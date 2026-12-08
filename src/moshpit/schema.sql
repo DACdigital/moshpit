@@ -317,7 +317,18 @@ CREATE TABLE IF NOT EXISTS roadmap_item (
   position INTEGER NOT NULL,
   spec_path TEXT NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this item starts (schema 7)
+  human_done INTEGER NOT NULL DEFAULT 0,  -- 1: done only when a human marks it (item_mark), not when its tasks are (L-60)
   PRIMARY KEY (project_id, id)
+);
+
+-- A human marked an item done (L-60). Kept apart from roadmap_item, which a replan rebuilds.
+CREATE TABLE IF NOT EXISTS item_mark (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  item_id TEXT NOT NULL,
+  note TEXT NOT NULL,
+  marked_by TEXT NOT NULL,
+  marked_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, item_id)
 );
 
 CREATE TABLE IF NOT EXISTS spec (

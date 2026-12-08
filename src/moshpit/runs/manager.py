@@ -339,6 +339,16 @@ class RunManager:
                         actor_id: str = "human") -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
+            # L-58: a planner run started with a task took the task over (ready -> building -> review) and skipped
+            # the milestone hold. A task runs only with its own role, or the reviewer while it is in review.
+            if task.get("role_id") and role["id"] != task["role_id"] and not (
+                    role["id"] == "reviewer" and task["status"] == "review"):
+                raise RunError(409, "ROLE_MISMATCH", f"task {task['id']} is for {task['role_id']}, not {role['id']}")
+            if task["status"] == "ready":
+                from moshpit.flow import plan as _plan
+                held = _plan.task_hold(c, project_id, task)
+                if held:
+                    raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
             self._check_free(project_id, agent_id)
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)

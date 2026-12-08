@@ -143,9 +143,10 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         items = []
         for ii, it in enumerate(m.get("items") or []):
             spec_rel = f"specs/{it['id']}.md"
-            conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path, after_items)"
-                         " VALUES (?,?,?,?,?,?,?)", (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
-                                                     json.dumps(it["after"]) if it.get("after") else None))
+            conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path, after_items,"
+                         " human_done) VALUES (?,?,?,?,?,?,?,?)",
+                         (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
+                          json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
             body = it["spec"].strip() + "\n"
             (repo / ".moshpit" / spec_rel).write_text(body)
             old = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, it["id"])).fetchone()
@@ -156,6 +157,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                 specs_changed.append(it["id"])
             items.append({"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
                           **({"after": it["after"]} if it.get("after") else {}),
+                          **({"human_done": True} if it.get("human_done") else {}),
                           "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]]}
                                     for t in it["tasks"]]})
             for t in it["tasks"]:
@@ -249,10 +251,16 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
             states = {t["status"] for t in ts if t["status"] != "cancelled"}
             status = ("backlog" if not states else "done" if states == {"done"} else
                       "building" if states & {"building", "review", "stuck"} else "spec")
+            mark = item_mark(conn, pid, it["id"])
+            if it["human_done"] and not mark and status == "done":
+                status = "waits_for_human"  # L-60: its tasks are done, a human has not marked it
+            elif mark:
+                status = "done"
             sp = specs.get(it["id"])
             items.append({"id": it["id"], "title": it["title"], "status": status, "spec_path": it["spec_path"],
                           "spec_status": sp["status"] if sp else None, "tasks": ts,
-                          "after": json.loads(it["after_items"] or "[]"), "held_by": item_hold(conn, pid, it["id"])})
+                          "after": json.loads(it["after_items"] or "[]"), "held_by": item_hold(conn, pid, it["id"]),
+                          "human_done": bool(it["human_done"]), "mark": mark})
         done = items and all(i["status"] == "done" for i in items)
         out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"),
                     "status": "done" if done else
@@ -262,11 +270,53 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
 
 # Holds (L-26) ---------------------------------------------------------------------------------
 
+def item_mark(conn: sqlite3.Connection, pid: str, item_id: str) -> dict | None:
+    r = conn.execute("SELECT note, marked_by, marked_at FROM item_mark WHERE project_id = ? AND item_id = ?",
+                     (pid, item_id)).fetchone()
+    return dict(r) if r else None
+
+
 def item_done(conn: sqlite3.Connection, pid: str, item_id: str) -> bool:
-    """An item is done when it has tasks and every task that is not cancelled is done."""
+    """An item is done when it has tasks and every task that is not cancelled is done. An item marked human_done is
+    done only when a human marked it (L-60): its tasks may be the prep, the real work is a person's (a measurement)."""
+    row = conn.execute("SELECT human_done FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item_id)).fetchone()
+    if row and row["human_done"]:
+        return item_mark(conn, pid, item_id) is not None
     states = [r["status"] for r in conn.execute(
         "SELECT status FROM task WHERE project_id = ? AND item_id = ? AND status != 'cancelled'", (pid, item_id))]
     return bool(states) and all(s == "done" for s in states)
+
+
+def waiting_for_human(conn: sqlite3.Connection, pid: str) -> list[dict]:
+    """human_done items with every task done and no mark yet, that something waits for."""
+    out = []
+    for it in conn.execute("SELECT id, title FROM roadmap_item WHERE project_id = ? AND human_done = 1 ORDER BY rowid",
+                           (pid,)).fetchall():
+        states = [r["status"] for r in conn.execute(
+            "SELECT status FROM task WHERE project_id = ? AND item_id = ? AND status != 'cancelled'", (pid, it["id"]))]
+        if states and all(s == "done" for s in states) and not item_mark(conn, pid, it["id"]):
+            out.append({"id": it["id"], "title": it["title"]})
+    return out
+
+
+def mark_item_done(conn: sqlite3.Connection, pid: str, item_id: str, note: str, *, actor_id: str) -> dict:
+    """L-60: a human marks a human_done item done, with the result or the written waiver as the note. HTTP only: not an
+    MCP tool, so neither the lead nor an outside agent can do it."""
+    row = conn.execute("SELECT human_done FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item_id)).fetchone()
+    if not row:
+        raise GateError(404, "NOT_FOUND", f"no item {item_id}")
+    if not row["human_done"]:
+        raise GateError(409, "NOT_HUMAN_DONE", f"{item_id} is done when its tasks are done; it takes no mark")
+    if not (note or "").strip():
+        raise GateError(422, "NOTE_REQUIRED", "say what was done: the measured result, or the written waiver")
+    if item_mark(conn, pid, item_id):
+        raise GateError(409, "ALREADY_MARKED", f"{item_id} is already marked done")
+    conn.execute("INSERT INTO item_mark (project_id, item_id, note, marked_by, marked_at) VALUES (?,?,?,?,?)",
+                 (pid, item_id, note.strip(), actor_id, db.now()))
+    audit.record(conn, pid, "marked item done", "item", item_id, {"note": note.strip()}, actor_type="human",
+                 actor_id=actor_id)
+    conn.commit()
+    return {"item_id": item_id, **(item_mark(conn, pid, item_id) or {})}
 
 
 def item_hold(conn: sqlite3.Connection, pid: str, item_id: str | None) -> list[str]:

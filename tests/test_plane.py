@@ -52,7 +52,7 @@ def env(tmp_path):
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('mock', 'u', 'Mock', '/r', 't')")
     c.execute("INSERT INTO milestone VALUES ('mock', 'M1', 'Core', 0, NULL)")
     for i, (iid, title) in enumerate([("R-1", "Add"), ("R-2", "Sub")]):
-        c.execute("INSERT INTO roadmap_item VALUES ('mock', ?, 'M1', ?, ?, 'specs/x.md', NULL)", (iid, title, i))
+        c.execute("INSERT INTO roadmap_item VALUES ('mock', ?, 'M1', ?, ?, 'specs/x.md', NULL, 0)", (iid, title, i))
         c.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('mock', ?, '1. works', 'draft')", (iid,))
     for tid, item, status in (("T-1", "R-1", "ready"), ("T-2", "R-1", "building"), ("T-3", "R-2", "stuck")):
         c.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, status, branch, created_by, created_at)"

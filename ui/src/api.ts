@@ -62,7 +62,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string; count?: number; primary: string
+  kind: string; title: string; detail?: string; screen: string; count?: number; primary: string; item?: string
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -174,6 +174,8 @@ export const api = {
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
+  markItemDone: (pid: string, item: string, note: string) =>
+    post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
   queue: () => get<{ cap: number; running: number }>('/v1/queue'),
 

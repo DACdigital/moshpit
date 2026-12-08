@@ -757,7 +757,9 @@ class FlowService:
 
     # Build -----------------------------------------------------------------------------------
 
-    async def start_planning(self, pid: str) -> dict:
+    async def start_planning(self, pid: str, note: str | None = None) -> dict:
+        """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
+        task. A replan the PO asks for passes its note (L-57): every planner start goes through here."""
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
@@ -776,14 +778,21 @@ class FlowService:
                 screens = ", ".join(s["id"] for s in design.read_screens(p["repo_path"], v))
                 prompt += ["", f"Accepted design: v{v}, screens {screens}, in .moshpit/design/v{v}/."]
             prompt += ["", "Roles you can give tasks to:"] + [f"- {r}" for r in roles]
-            current = [(t["item_id"], t["title"], t["status"]) for t in c.execute(
-                "SELECT item_id, title, status FROM task WHERE project_id = ? AND phase_id = 'build' AND status != 'cancelled'"
-                " ORDER BY rowid", (pid,))]
+            current = [dict(t) for t in c.execute(
+                "SELECT id, item_id, title, status, role_id, owns, description FROM task WHERE project_id = ?"
+                " AND phase_id = 'build' AND status != 'cancelled' ORDER BY rowid", (pid,))]
             if current:  # planning again: keep what holds, so tasks and their spec gates are not duplicated
                 prompt += ["", "There is already a plan (.moshpit/roadmap.yaml and .moshpit/specs/). Revise it: keep the "
                            "item ids and the task titles that still hold (a task is matched by item id and title; a new "
-                           "title makes a new task), change specs where needed, and add what is missing. Current tasks:"]
-                prompt += [f"- {i} [{s}] {t}" for i, t, s in current]
+                           "title makes a new task), change specs where needed, and add what is missing. Tasks you "
+                           "leave out are kept as they are. The current tasks (the database is the truth; roadmap.yaml "
+                           "may lack tasks added outside the planner):"]
+                prompt += [f"- {t['id']} item {t['item_id'] or '-'} [{t['status']}, {t['role_id']}] {t['title']}; owns "
+                           f"{', '.join(json.loads(t['owns'] or '[]')) or '-'}; "
+                           f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
+            if (note or "").strip():
+                prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
+                           "owns list and spec as it is:", note.strip()]
         return await self._start(pid, "planner", "\n".join(prompt))
 
     async def plan_write(self, pid: str, agent_id: str, plan_doc: dict) -> str:
@@ -938,6 +947,18 @@ class FlowService:
             res = checks.latest(c, pid, tid)
             summary = ", ".join(f"{k}: {v['outcome']}" for k, v in res.items()) or "no check results"
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
+            if t["item_id"]:  # L-59: the spec as approved on main now; the branch may hold an older copy
+                rel = f".moshpit/specs/{t['item_id']}.md"
+                on_main = git(p["repo_path"], "show", f"{p['main_branch']}:{rel}", check=False)
+                on_branch = git(p["repo_path"], "show", f"{t['branch']}:{rel}", check=False)
+                if on_main.returncode == 0:
+                    spec = (f"Spec {rel} as it is on {p['main_branch']} now. Judge against this copy:\n"
+                            f"{on_main.stdout.strip()}\n")
+                    if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
+                        spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
+                                 "branch was cut). Do not report differences from the branch copy.\n")
+            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"],
+                                           json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
@@ -949,6 +970,9 @@ class FlowService:
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
+                  + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
+                      "give one finding with that file and a one-line verdict: does the change belong in this task "
+                      "(advisory) or not (blocking)? A report without them is refused (L-61).\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: AI "
                   f"attribution in commit messages (`git log {p['main_branch']}..{t['branch']}`: Co-Authored-By, "
@@ -989,6 +1013,17 @@ class FlowService:
             clean.append({"severity": sev, "file": f.get("file"), "line": f.get("line"), "text": str(text)})
         if verdict == "approve" and any(f["severity"] == "blocking" for f in clean):
             raise ValueError("a review with blocking findings must have verdict changes")
+        with self.conn() as c:  # L-61: each file outside the task's owns gets its own verdict
+            p, t = self.project(c, pid), tasks.get(c, pid, tid)
+        owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
+        if t.get("branch"):
+            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], owns)
+            named = {(f["file"] or "").strip().removeprefix("./") for f in clean}
+            missing = [x for x in outside if x not in named]
+            if missing:
+                raise ValueError("give one finding for each file outside the task's owns, with the file and a "
+                                 "one-line verdict (belongs in this task: advisory; does not: blocking): "
+                                 + ", ".join(missing))
         with self.conn() as c:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
                       " VALUES (?,?,?,?,?,?,?,?)", (pid, db.new_uid(), tid, run_id, verdict, summary, db.dumps(clean), db.now()))
@@ -1094,7 +1129,7 @@ class FlowService:
         for _ in range(self.max_tries):
             run = self.live_run(pid, "planner")
             if not run:
-                await self._start(pid, "planner", text)
+                await self.start_planning(pid, note=text)  # L-57: the full context, not only the note
                 return
             try:
                 await self.get_mgr().send_message(pid, run, text)

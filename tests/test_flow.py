@@ -912,7 +912,7 @@ def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual
         await tools.done("ok", [])
 
     async def reviewer(client, text, tools):
-        await tools.review_report("approve", "ok", [])
+        await tools.review_report("approve", "ok", [{"severity": "advisory", "file": "add.py", "text": "shared module"}])
 
     f.script.on["backend-dev"] = backend
     f.script.on["reviewer"] = reviewer
@@ -1041,14 +1041,23 @@ def test_the_merge_gate_names_files_outside_the_task_owns(build_flow):
     """L-54: the reviewer missed a file the task does not own; the merge gate now shows such files itself."""
     f = build_flow
 
+    prompts = []
+
     async def reviewer(client, text, tools):
-        await tools.review_report("approve", "ok", [])
+        prompts.append(text)
+        try:
+            await tools.review_report("approve", "ok", [])
+        except ValueError as e:                               # L-61: refused, extra.py has no verdict
+            prompts.append(str(e))
+        await tools.review_report("approve", "ok", [{"severity": "advisory", "file": "extra.py",
+                                                     "text": "a helper add.py needs; it belongs here"}])
 
     f.script.on["reviewer"] = reviewer
-    tid = build_one(f)[0]                                     # owns implement_add.py, writes add.py
+    tid = build_one(f, {"add.py": GOOD_ADD, "extra.py": "X = 1\n"})[0]   # owns add.py, also writes extra.py
     f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    assert "outside the task's owns: extra.py" in prompts[0] and "extra.py" in prompts[1]
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
-    assert a["payload"]["outside_owns"] == ["add.py"]
+    assert a["payload"]["outside_owns"] == ["extra.py"]
     assert "1 file(s) outside its owns" in a["title"]
 
 
@@ -1064,3 +1073,118 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
     finally:
         flow.checking.clear()
     assert f.get("/next").json()["action"]["kind"] != "wait"
+
+
+def test_a_human_done_item_holds_its_milestone_until_a_human_marks_it(build_flow):
+    """L-60: the prep task of a human-run item merged, so the item counted as done and the next milestone opened while
+    the measurement was still not run. A human_done item is done only when a human marks it, with a note."""
+    f = build_flow
+    plan = {"milestones": [
+        {"id": "M1", "name": "Measure", "items": [
+            {"id": "R-1", "title": "Measure it (human-run)", "human_done": True, "spec": "1. A runbook exists.",
+             "tasks": [{"title": "Write the runbook", "owns": ["docs/runbook.md"], "role": "backend-dev"}]}]},
+        {"id": "M2", "name": "Flows", "after": ["R-1"], "items": [
+            {"id": "R-2", "title": "Flow", "spec": "1. The flow works.",
+             "tasks": [{"title": "Build the flow", "owns": ["flow.py"], "role": "backend-dev"}]}]}]}
+    ids = f.plan_and_approve_specs(plan)
+    for tid in ids:
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    assert "human_done: true" in (f.repo / ".moshpit/roadmap.yaml").read_text()
+    with f.c.app.state.flow.conn() as c:                        # the runbook task merged
+        c.execute("UPDATE task SET status = 'done' WHERE project_id = 'demo' AND id = ?", (ids[0],))
+        c.commit()
+    rm = f.get("/roadmap").json()["milestones"]
+    assert rm[0]["items"][0]["status"] == "waits_for_human" and rm[1]["items"][0]["held_by"] == ["R-1"]
+    nxt = f.get("/next").json()["action"]
+    assert nxt["kind"] == "human_done" and nxt["item"] == "R-1"
+    d = f.ok(f.post("/build/dispatch"))
+    assert not d["started"]                                     # Send skips the held task
+    assert f.post(f"/tasks/{ids[1]}/assign").json()["error"]["code"] == "TASK_HELD"
+    r = f.post("/roadmap/item/R-1/done", {"note": "  "})
+    assert r.status_code == 422
+    assert f.post("/roadmap/item/R-2/done", {"note": "x"}).json()["error"]["code"] == "NOT_HUMAN_DONE"
+    m = f.ok(f.post("/roadmap/item/R-1/done", {"note": "Measured: isolation pass. Results in docs/results.md."}), 201)
+    assert m["marked_by"] and m["note"].startswith("Measured")
+    assert f.post("/roadmap/item/R-1/done", {"note": "again"}).json()["error"]["code"] == "ALREADY_MARKED"
+    rm = f.get("/roadmap").json()["milestones"]
+    assert rm[0]["items"][0]["status"] == "done" and rm[1]["items"][0]["held_by"] == []
+    acts = [a for a in f.get("/audit", params={"limit": 50}).json()["items"] if a["action"] == "marked item done"]
+    assert acts and acts[0]["actor_type"] == "human"
+
+
+def test_marking_an_item_done_is_not_an_mcp_tool():
+    """L-60: only a person, over HTTP. Neither the worker tools nor the outside control server can mark an item done."""
+    import inspect
+    from moshpit import control_mcp
+    from moshpit.workers import mcp
+    assert "mark_item_done" not in inspect.getsource(mcp) and "mark_item_done" not in inspect.getsource(control_mcp)
+
+
+def test_a_replan_with_a_note_gets_the_full_task_list(build_flow):
+    """L-57: hand-started replans gave the planner only a note; it saw a stale roadmap.yaml. Every planner start now
+    goes through start_planning, with every current task (id, role, owns) and the PO's note."""
+    f = build_flow
+
+    async def planner(client, text, tools):
+        await tools.plan_write(PLAN)
+
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: f.approvals("spec"), "first plan")
+    flow, seen = f.c.app.state.flow, []
+
+    async def capture(pid, role, prompt):
+        seen.append((role, prompt))
+        return {"id": "A-04.9"}
+
+    flow._start = capture
+    f.ok(f.post("/planning/start", {"note": "Mark R-1 human_done."}), 201)
+    role, text = seen[0]
+    assert role == "planner"
+    assert "T-1 item R-1 [spec, backend-dev] Implement add(); owns add.py" in text
+    assert text.rstrip().endswith("Mark R-1 human_done.") and "Change only what it asks" in text
+
+
+def test_a_run_takes_a_task_only_with_its_own_role_and_not_while_held(build_flow):
+    """L-58: a planner run started with a task took it over (ready -> building -> review) and skipped the M4 hold."""
+    f = build_flow
+    plan = {"milestones": [
+        {"id": "M1", "name": "A", "items": [{"id": "R-1", "title": "A", "spec": "1. a.",
+                                             "tasks": [{"title": "A", "owns": ["a.py"], "role": "backend-dev"}]}]},
+        {"id": "M2", "name": "B", "after": ["R-1"], "items": [{"id": "R-2", "title": "B", "spec": "1. b.",
+                                                                "tasks": [{"title": "B", "owns": ["b.py"],
+                                                                           "role": "backend-dev"}]}]}]}
+    ids = f.plan_and_approve_specs(plan)
+    for tid in ids:
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    r = f.post("/runs", {"agent_id": "A-04", "task_id": ids[0], "prompt": "replan"})       # the planner
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ROLE_MISMATCH"
+    r = f.post("/runs", {"agent_id": "A-05", "task_id": ids[1], "prompt": "go"})           # M2 waits for R-1
+    assert r.status_code == 409 and r.json()["error"]["code"] == "TASK_HELD"
+    assert [f.task(t)["status"] for t in ids] == ["ready", "ready"] and f.task(ids[0])["agent_id"] is None
+
+
+def test_the_reviewer_judges_against_the_spec_on_main(build_flow):
+    """L-59: a spec change approved after the branch was cut never reached the review; the reviewer read the branch's
+    older copy. The prompt now carries main's copy and says when the branch copy differs."""
+    from tests.flow_env import commit_in
+    f = build_flow
+    prompts = []
+
+    async def reviewer(client, text, tools):
+        prompts.append(text)
+        await tools.review_report("approve", "ok", [])
+
+    async def backend(client, text, tools):
+        commit_in(f.repo, {".moshpit/specs/R-1.md": "Context: a toy.\n\n1. add(1, 2) returns 3.\n2. now 592.5 h.\n"},
+                  "spec changed on main")                     # main moves on while the task builds
+        commit_in(client.options.cwd, {"add.py": GOOD_ADD}, "add")
+        await tools.done("ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs(PLAN)
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: prompts, "review")
+    assert "now 592.5 h" in prompts[0] and "older copy of this spec" in prompts[0]

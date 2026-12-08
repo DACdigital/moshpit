@@ -32,7 +32,7 @@ WAIT_S = float(os.environ.get("MOSHPIT_TEST_WAIT_S", "30"))
 
 PLAN = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Add function", "spec": "Context: a toy.\n\n1. add(1, 2) returns 3.\n2. add(0, 0) returns 0.",
-     "tasks": [{"title": "Implement add()", "owns": ["implement_add.py"], "description": "Write add.py.", "role": "backend-dev"}]},
+     "tasks": [{"title": "Implement add()", "owns": ["add.py"], "description": "Write add.py.", "role": "backend-dev"}]},
 ]}]}
 
 

@@ -123,9 +123,10 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>
+          {act.kind !== 'human_done' && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>}
         </section>
       )}
+      {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
         <section className="card" aria-label="Stalled" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Stalled: no change for over 15 min, no agent working</div>
@@ -158,5 +159,26 @@ export default function ProjectHome() {
               {passes.length > 4 && <Link to={`/p/${pid}/approvals`} className="btn btn-line">All {passes.length} passes</Link>}</div>}
       </Guard>
     </>
+  )
+}
+
+
+/** L-60: a person marks a human_done item done, with the measured result or the written waiver. */
+function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {
+  const [note, setNote] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setErr(null)
+    try { await api.markItemDone(pid, item, note); setNote(''); onDone() } catch (e) { setErr(String((e as Error).message || e)) }
+    setBusy(false)
+  }
+  return (
+    <section className="card" aria-label={`Mark ${item} done`} style={{ marginTop: 14 }}>
+      <label className="plain" htmlFor="markdone">Result or written waiver for {item}</label>
+      <textarea id="markdone" rows={3} value={note} onChange={(e) => setNote(e.target.value)} style={{ width: '100%' }} />
+      {err && <p className="detail">{err}</p>}
+      <button className="btn btn-go" disabled={busy || !note.trim()} onClick={go}>Mark {item} done<Icon name="check" /></button>
+    </section>
   )
 }

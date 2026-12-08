@@ -75,6 +75,10 @@ class SetAfter(BaseModel):
     after: list[str] = Field(default_factory=list, max_length=50)
 
 
+class MarkDone(BaseModel):
+    note: str = Field(min_length=1, max_length=4000)
+
+
 class Assign(BaseModel):
     agent_id: str | None = None
 
@@ -337,9 +341,14 @@ def approve_design(pid: str, request: Request, body: ApproveDesign | None = None
 
 # Build --------------------------------------------------------------------------------------
 
+class PlanNote(BaseModel):
+    note: str | None = Field(default=None, max_length=8000)
+
+
 @router.post("/planning/start", status_code=201)
-async def start_planning(pid: str, request: Request):
-    return await _flow(request).start_planning(pid)
+async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
+    """Start the planner. A replan passes the PO's note (L-57); the planner gets the full context either way."""
+    return await _flow(request).start_planning(pid, note=body.note if body else None)
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -347,6 +356,12 @@ def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: S
               c: sqlite3.Connection = Conn):
     """L-26: tasks of this milestone or item start only after the named items are done (a review gate)."""
     return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor)
+
+
+@router.post("/roadmap/item/{item}/done", status_code=201)
+def mark_item_done(pid: str, item: str, body: MarkDone, request: Request, c: sqlite3.Connection = Conn):
+    """L-60: a human marks a human_done item done (the measured result or the written waiver). Not an MCP tool."""
+    return plan.mark_item_done(c, _proj(request, c, pid)["id"], item, body.note, actor_id=request.app.state.actor)
 
 
 @router.get("/roadmap")

@@ -165,6 +165,13 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if ready:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
                        "Ready tasks have no agent yet.", "home", "Send", ready)
+        human = plan.waiting_for_human(conn, pid)
+        if human:  # L-60: the next step is a person's (a measurement), and work waits for it
+            h = human[0]
+            a, w = act("human_done", f"{h['id']} waits for a human",
+                       f"{h['title']}. Do it, then mark it done with the result or a written waiver.", "home", "Mark done")
+            a["item"] = h["id"]
+            return a, w
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
