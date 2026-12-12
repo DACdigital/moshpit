@@ -407,9 +407,9 @@ async def dispatcher_pause(pid: str, request: Request, body: Reason):
 
 
 @router.post("/build/dispatcher/resume")
-async def dispatcher_resume(pid: str, request: Request):
+async def dispatcher_resume(pid: str, request: Request, body: Reason):
     f = _flow(request)
-    return f.dispatcher.resume(pid, f.actor)
+    return f.dispatcher.resume(pid, f.actor, body.reason)
 
 
 @router.post("/tasks/{tid}/dispatch-hold")
@@ -419,9 +419,9 @@ async def dispatch_hold(pid: str, tid: str, request: Request, body: Reason):
 
 
 @router.delete("/tasks/{tid}/dispatch-hold")
-async def dispatch_release(pid: str, tid: str, request: Request):
+async def dispatch_release(pid: str, tid: str, request: Request, body: Reason):
     f = _flow(request)
-    return f.dispatcher.release(pid, tid, f.actor)
+    return f.dispatcher.release(pid, tid, f.actor, body.reason)
 
 
 @router.post("/tasks/{tid}/assign", status_code=201)

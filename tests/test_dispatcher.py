@@ -62,11 +62,12 @@ def test_pause_and_task_hold_need_a_reason_and_are_audited(ready3):
     assert all(w["reason"].startswith("dispatch paused by ") and w["reason"].endswith(": seat near the limit")
                for w in s["waiting"])
     assert f.ok(f.post("/build/dispatcher/pass"))["started"] == []
-    f.ok(f.post("/build/dispatcher/resume"))
+    assert f.post("/build/dispatcher/resume").status_code == 422  # a resume needs a reason too
+    f.ok(f.post("/build/dispatcher/resume", json={"reason": "the PO answered"}))
     s = f.ok(f.post(f"/tasks/{t1}/dispatch-hold", json={"reason": "waits for a PO answer"}))
     assert s["next"]["task_id"] == t2
     assert {w["task_id"]: w["reason"] for w in s["waiting"]}[t1].endswith(": waits for a PO answer")
-    s = f.ok(f.c.delete(f.p + f"/tasks/{t1}/dispatch-hold"))
+    s = f.ok(f.c.request("DELETE", f.p + f"/tasks/{t1}/dispatch-hold", json={"reason": "answered"}))
     assert s["next"]["task_id"] == t1
     acts = [a["action"] for a in f.get("/audit").json()["items"]]
     for a in ("paused dispatch", "resumed dispatch", "held task from dispatch", "released task to dispatch"):
@@ -95,7 +96,7 @@ def test_pause_and_holds_survive_a_restart(ready3):
     fresh = Dispatcher(f.c.app.state.flow)
     s = fresh.status("demo")
     assert s["state"] == "paused" and s["paused"]["reason"] == "night" and s["holds"][t2]["reason"] == "waits for the PO"
-    fresh.resume("demo", "t")
+    fresh.resume("demo", "t", "test over")
     assert fresh.status("demo")["next"]["task_id"] == t1
 
 
@@ -139,7 +140,16 @@ def test_two_passes_at_once_start_each_task_once(ready3):
 def test_a_seat_at_its_pause_point_starts_nothing_new(ready3):
     f = ready3
     mgr = f.c.app.state.runs
-    mgr.seats["default"] = {"windows": {"five_hour": {"utilization": mgr.pause_at, "resets_at": mgr._clock() + 3600}}}
+    mgr.seats["default"] = {"windows": {"five_hour": {"utilization": 0.99, "resets_at": mgr._clock() + 3600}}}
+    mgr.seats["someone-else"] = {"windows": {"five_hour": {"utilization": 0.10, "resets_at": mgr._clock() + 3600}}}
     s = f.ok(f.get("/build/dispatcher"))
-    assert s["next"] is None and all("pause point" in w["reason"] for w in s["waiting"])
+    assert s["next"] is None and all("seat default" in w["reason"] for w in s["waiting"])
     assert f.ok(f.post("/build/dispatcher/pass"))["started"] == []
+
+
+def test_another_seat_at_its_limit_does_not_block(ready3):
+    f = ready3
+    mgr = f.c.app.state.runs
+    mgr.seats["someone-else"] = {"windows": {"five_hour": {"utilization": 0.99, "resets_at": mgr._clock() + 3600}}}
+    s = f.ok(f.get("/build/dispatcher"))
+    assert s["next"] is not None and not any("seat" in (w["reason"] or "") for w in s["waiting"])

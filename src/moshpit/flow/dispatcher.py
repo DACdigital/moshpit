@@ -10,11 +10,14 @@ restart. With no row the dispatcher is on. Waiting reasons and the recent histor
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass, field
 
 from moshpit import audit, db
 from moshpit.flow import plan
 from moshpit.gates.errors import GateError
+
+log = logging.getLogger("moshpit.dispatcher")
 
 ACTOR = "dispatcher"
 HISTORY = 20
@@ -75,7 +78,7 @@ class Dispatcher:
                     for pid in ([ev["project_id"]] if ev.get("project_id") else self._projects()):
                         self.poke(pid)
             except Exception:  # one bad event must not stop the listener
-                pass
+                log.exception("dispatcher: event handling failed")
 
     def poke(self, pid: str) -> None:
         """Schedule a pass for the project. An event that comes while one is pending makes it run once more,
@@ -92,7 +95,7 @@ class Dispatcher:
                 try:
                     await self.run_pass(pid)
                 except Exception:
-                    pass
+                    log.exception("dispatcher: pass for %s failed", pid)
                 if pid not in self._again:
                     return
 
@@ -151,10 +154,6 @@ class Dispatcher:
             if clash:
                 row["reason"] = f"owns overlap with {clash[0]} ({', '.join(clash[1])})"
                 continue
-            seat = self._seat_block(mgr)
-            if seat:
-                row["reason"] = seat
-                continue
             if running >= wip:
                 row["reason"] = f"WIP limit {running} of {wip}"
                 continue
@@ -163,6 +162,10 @@ class Dispatcher:
             except GateError as e:
                 row["reason"] = e.message
                 continue
+            seat = self._seat_block(c, mgr, pid, agent)
+            if seat:
+                row["reason"] = seat
+                continue
             row["agent_id"] = agent
             taken.add(agent)
             running += 1
@@ -170,15 +173,18 @@ class Dispatcher:
         return out
 
     @staticmethod
-    def _seat_block(mgr) -> str | None:
-        """A paused seat, or one at or over the pause point, starts nothing new. The run manager would only queue
-        the run; waiting here shows the reason on the panel."""
-        for key in list(getattr(mgr, "seats", {})):
-            if mgr.seat_paused(key):
-                return f"seat {key} is paused"
-            u = mgr.utilization(key)
-            if u >= mgr.pause_at:
-                return f"seat {key} at {u:.0%}, pause point {mgr.pause_at:.0%}"
+    def _seat_block(c, mgr, pid: str, agent: str) -> str | None:
+        """The seat the agent would run on: paused, or at the project's queue point, starts nothing new. The run
+        manager would only queue the run; waiting here shows the reason on the panel."""
+        a = c.execute("SELECT seat_user_id FROM agent WHERE project_id = ? AND id = ?", (pid, agent)).fetchone()
+        p = c.execute("SELECT queue_at FROM project WHERE id = ?", (pid,)).fetchone()
+        key = (a["seat_user_id"] if a else None) or "default"
+        limit = p["queue_at"] if p and p["queue_at"] is not None else mgr.pause_at
+        if mgr.seat_paused(key):
+            return f"seat {key} is paused"
+        u = mgr.utilization(key)
+        if u >= limit:
+            return f"seat {key} at its queue point ({limit:.0%})"
         return None
 
     def _free_agent(self, c, pid: str, role: str, taken: set[str]) -> str:
@@ -213,6 +219,11 @@ class Dispatcher:
             started, waiting = [], [r for r in plan_ if r["reason"]]
             for row in plan_:
                 if not row["agent_id"]:
+                    continue
+                with self.flow.conn() as c:  # a manual start since evaluate() may have taken the task
+                    still = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
+                                      (pid, row["task_id"])).fetchone()
+                if not still or still["status"] != "ready":
                     continue
                 try:
                     run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
@@ -265,8 +276,10 @@ class Dispatcher:
                             " paused_reason = excluded.paused_reason, paused_at = excluded.paused_at",
                             (pid, by, r, db.now()), "paused dispatch", pid, {"reason": r}, by)
 
-    def resume(self, pid: str, by: str) -> dict:
-        return self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid, {}, by)
+    def resume(self, pid: str, by: str, reason: str) -> dict:
+        r = self._reason(reason, "resume")
+        return self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid,
+                            {"reason": r}, by)
 
     def hold(self, pid: str, tid: str, by: str, reason: str) -> dict:
         r = self._reason(reason, "hold")
@@ -275,9 +288,10 @@ class Dispatcher:
                             " reason = excluded.reason, held_at = excluded.held_at",
                             (pid, tid, by, r, db.now()), "held task from dispatch", tid, {"reason": r}, by)
 
-    def release(self, pid: str, tid: str, by: str) -> dict:
+    def release(self, pid: str, tid: str, by: str, reason: str) -> dict:
+        r = self._reason(reason, "release")
         return self._change(pid, "DELETE FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, tid),
-                            "released task to dispatch", tid, {}, by)
+                            "released task to dispatch", tid, {"reason": r}, by)
 
     def status(self, pid: str) -> dict:
         with self.flow.conn() as c:
