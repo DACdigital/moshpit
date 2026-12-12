@@ -895,9 +895,14 @@ class RunManager:
             self._event(lv, None, "rate_limit", {"status": "resumed"})
             if lv.cut:
                 lv.cut = False
-                with contextlib.suppress(Exception):
-                    queued, lv.outbox = lv.outbox, []
+                queued, lv.outbox = lv.outbox, []
+                try:
                     await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
+                    if queued:
+                        self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
+                except Exception as ex:
+                    lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
+                    self._event(lv, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
@@ -984,7 +989,7 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self.live.pop((live.project_id, live.run_id), None)
-        if live.outbox:  # the run ended with messages still queued: say so, do not lose them silently
+        if live.outbox and reason != "handoff":  # ended with messages queued: say so, do not lose them silently
             self._event(live, None, "system", {"event": "messages_undelivered",
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
             live.outbox = []
@@ -1066,6 +1071,11 @@ class RunManager:
                 prompt = lead_prompt(c, live.project_id, note)
         else:  # analyst, designer, planner: the first prompt again plus the note
             prompt = live.entry.prompt + "\n\nYou continue earlier work of another session. Its handoff note:\n\n" + note
+        if live.outbox:  # messages that came during the handoff go to the new session
+            prompt += "\n\nMessages sent to the earlier session that it did not see:\n\n" + \
+                "\n\n".join(m["text"] for m in live.outbox)
+            self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in live.outbox]})
+            live.outbox = []
         e = self._entry(live.project_id, live.agent_id, f"{live.agent_id}.{n}", prompt, task, live.lead, agent)
         e.handoff_from, e.handoff_note_ref, e.resuming = live.run_id, live.note_path, True
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
@@ -1074,13 +1084,14 @@ class RunManager:
     async def _flush_outbox(self, live: _Live) -> None:
         """Send the queued messages as one user message, in the order they came."""
         items, live.outbox = live.outbox, []
-        self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
         self._set_agent(live.project_id, live.agent_id, status="running", step=None)
         try:
             await self._send(live, "\n\n".join(m["text"] for m in items))
-        except Exception:
+        except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
-            raise
+            self._event(live, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
+            return
+        self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
 
     def _queue(self, live: _Live, text: str) -> dict:
         live.msg_seq += 1
@@ -1162,9 +1173,10 @@ class RunManager:
         if not lv.turn_active:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
-        self._queue(lv, text)
         self._event(lv, None, "system", {"event": "redirect"})
         await self.adapter.interrupt(lv.handle)
+        # The interrupt is done. If the turn end is not handled yet, the queue goes out there; else send now.
+        await self.send_message(pid, run_id, text)
         return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str) -> None:

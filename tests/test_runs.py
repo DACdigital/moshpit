@@ -1107,3 +1107,56 @@ def test_broadcast_reaches_live_runs_of_the_project_except_skipped_agents(env):
         await env.until(lambda: [m["text"] for m in env.mgr.outbox("demo", "A-05.1")] == ["New decision D-1: x."])
         await env.mgr.stop("demo", "A-05.1")
     run(go())
+
+
+def test_message_queued_during_handoff_goes_to_the_fresh_session(env):
+    base = handoff_behavior()
+
+    async def behavior(client, text):
+        if text == HANDOFF_PROMPT:  # a message comes while the handoff turn runs
+            await env.mgr.send_message("demo", "A-05.1", "use the new API")
+        async for m in base(client, text):
+            yield m
+
+    env.sdk.behavior = behavior
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id='A-05.2' AND status='finished'"))
+
+    run(go())
+    assert "use the new API" in env.client(1).prompts[0]
+    ev = {e["event"] for e in env.events("A-05.1", "system")}
+    assert "message_carried" in ev and "messages_undelivered" not in ev
+
+
+def test_failed_flush_keeps_the_queue_and_says_so(env):
+    async def go():
+        await start_hanging(env)()
+        lv = env.mgr.live[("demo", "A-05.1")]
+        await env.until(lambda: lv.turn_active)
+        await env.mgr.send_message("demo", "A-05.1", "keep me")
+
+        async def broken(live, text):
+            raise RuntimeError("send failed")
+        env.mgr._send = broken
+        await env.mgr._flush_outbox(lv)
+        assert [m["text"] for m in env.mgr.outbox("demo", "A-05.1")] == ["keep me"]
+        assert not [e for e in env.events("A-05.1", "system") if e["event"] == "message_delivered"]
+        assert any(e.get("kind") == "message_send" for e in env.events("A-05.1", "error"))
+        del env.mgr._send
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_broadcast_skips_the_asking_run(env):
+    async def go():
+        await start_hanging(env)()
+        await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
+        assert await env.mgr.broadcast("demo", "New decision D-2: y.", set(), {"A-05.1"}) == []
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())

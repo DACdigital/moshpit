@@ -1273,12 +1273,14 @@ class FlowService:
         title = " ".join((d["question"] or "").split())[:120]
         skip = {row["agent_id"]} if row and row["agent_id"] else set()
         skip_runs = {row["run_id"]} if row and row["run_id"] else set()
-        self._pending.__dict__.setdefault("items", []).append((p["id"], d["id"], title, skip, skip_runs))
+        if getattr(self._pending, "conn", None) is not c:  # items of another (failed) connection are dropped
+            self._pending.conn, self._pending.items = c, []
+        self._pending.items.append((p["id"], d["id"], title, skip, skip_runs))
         return d
 
     def _announce_pending(self) -> None:
         """Call after commit. Scheduling before it would wait on our own open write (the loop needs the lock)."""
-        items, self._pending.items = getattr(self._pending, "items", []), []
+        items, self._pending.items, self._pending.conn = getattr(self._pending, "items", []), [], None
         for args in items:
             self._later(self._announce_decision, *args)
 
