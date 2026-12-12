@@ -423,6 +423,8 @@ class PlaneSync:
     async def _tasks(self, conn, api, pid, cfg, it, iid, states) -> int:
         writes, P = 0, api.project_id
         for t in it["tasks"]:
+            if t["status"] == "cancelled" and not self._link(conn, pid, "task", t["id"]):
+                continue  # a task cancelled before it was ever in Plane is not created there
             name = TASK_STATE.get(t["status"], "Todo")
             title = f"{t['id']} {t['title']}" if cfg.get("milestones") == "parent_item" else t["title"]
             tid, tnew = await self._upsert(conn, api, pid, "task", t["id"], title, "",

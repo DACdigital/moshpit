@@ -254,3 +254,11 @@ def test_an_empty_state_list_stops_the_sync(env):
     res = run(env.sync.sync_project("mock"))
     assert res["status"] == "failed" and "no states" in res["error"]
     assert env.sess.of("workitem", "create") == [] and env.sess.of("module", "create") == []
+
+
+def test_a_task_cancelled_before_it_reached_plane_is_not_created(env):
+    env.conn.execute("UPDATE task SET status = 'cancelled' WHERE id = 'T-1'")
+    env.conn.commit()
+    run(env.sync.sync_project("mock"))
+    names = [a["name"] for a in env.sess.of("workitem", "create")]
+    assert "Task T-1" not in names and "Task T-2" in names
