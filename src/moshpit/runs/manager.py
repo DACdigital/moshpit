@@ -244,6 +244,8 @@ class _Live:
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
+    outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
+    msg_seq: int = 0
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
 
     @property
@@ -894,7 +896,8 @@ class RunManager:
             if lv.cut:
                 lv.cut = False
                 with contextlib.suppress(Exception):
-                    await self._send(lv, RESUME_PROMPT)
+                    queued, lv.outbox = lv.outbox, []
+                    await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
@@ -913,6 +916,9 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self.adapter.stop(live.handle, "completed")
+            return
+        if live.outbox and not live.handoff_wanted and not live.exit_reason:
+            await self._flush_outbox(live)
             return
         if live.handoff_wanted:
             if live.note_path:
@@ -978,6 +984,10 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self.live.pop((live.project_id, live.run_id), None)
+        if live.outbox:  # the run ended with messages still queued: say so, do not lose them silently
+            self._event(live, None, "system", {"event": "messages_undelivered",
+                                               "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
+            live.outbox = []
         for attempt in range(10):  # a busy database must not leave the run "running" forever (L-19)
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
@@ -1061,6 +1071,25 @@ class RunManager:
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
         await self._enqueue(e, live.setup["mode"])
 
+    async def _flush_outbox(self, live: _Live) -> None:
+        """Send the queued messages as one user message, in the order they came."""
+        items, live.outbox = live.outbox, []
+        self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
+        self._set_agent(live.project_id, live.agent_id, status="running", step=None)
+        try:
+            await self._send(live, "\n\n".join(m["text"] for m in items))
+        except Exception:
+            live.outbox = items + live.outbox
+            raise
+
+    def _queue(self, live: _Live, text: str) -> dict:
+        live.msg_seq += 1
+        m = {"id": f"m{live.msg_seq}", "text": text, "at": db.now()}
+        live.outbox.append(m)
+        self._event(live, None, "system", {"event": "message_queued", "id": m["id"], "text": text,
+                                           "position": len(live.outbox)})
+        return m
+
     async def _send(self, live: _Live, text: str) -> None:
         live.turn_active = True
         try:
@@ -1091,19 +1120,52 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
-    async def send_message(self, pid: str, run_id: str, text: str) -> None:
+    async def send_message(self, pid: str, run_id: str, text: str) -> dict | None:
+        """Send at once, or queue (and return the queue entry) while a turn runs."""
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
+        if lv.turn_active:  # a turn runs: queue it, it goes out at turn end
+            return self._queue(lv, text)
         try:
             await self._send(lv, text)
-        except RuntimeError as e:
-            raise RunError(409, "TURN_RUNNING", str(e))
+        except RuntimeError:
+            return self._queue(lv, text)
         self._set_agent(pid, lv.agent_id, status="running", step=None)
+
+    def outbox(self, pid: str, run_id: str) -> list[dict]:
+        lv = self._live(pid, run_id)
+        return [dict(m) for m in lv.outbox]
+
+    async def broadcast(self, pid: str, text: str, skip_agents: set[str] = frozenset(),
+                        skip_runs: set[str] = frozenset()) -> list[str]:
+        """Send a message to every live run of the project except the skipped agents and runs. Returns run ids."""
+        sent = []
+        for (p, rid), lv in list(self.live.items()):
+            if p != pid or not lv.handle or lv.agent_id in skip_agents or rid in skip_runs:
+                continue
+            t = asyncio.create_task(self.deliver(pid, rid, text))
+            lv.gate_tasks.add(t)
+            t.add_done_callback(lv.gate_tasks.discard)
+            sent.append(rid)
+        return sent
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
         await self.adapter.interrupt(lv.handle)
+
+    async def redirect(self, pid: str, run_id: str, text: str) -> dict:
+        """Cut the current turn and send the message as the next one. The run and its session go on."""
+        lv = self._live(pid, run_id)
+        if lv.paused or self.seat_paused(lv.seat_key):
+            raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
+        if not lv.turn_active:
+            await self.send_message(pid, run_id, text)
+            return {"interrupted": False}
+        self._queue(lv, text)
+        self._event(lv, None, "system", {"event": "redirect"})
+        await self.adapter.interrupt(lv.handle)
+        return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
@@ -1201,7 +1263,12 @@ class _Tools:
         lv = self.lv
         late = getattr(self, "late_answers", {})
         if question in late:  # answered after a timeout (and sent as a message too): no second gate
-            return late.pop(question)
+            reply = late.pop(question)
+            text = self._late_text(question, reply)  # the agent has it: take the queued copy back
+            for m in [m for m in lv.outbox if m["text"] == text]:
+                lv.outbox.remove(m)
+                self.m._event(lv, None, "system", {"event": "message_withdrawn", "id": m["id"]})
+            return reply
         task = lv.asks.get(question)
         if task is None:
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
@@ -1222,6 +1289,10 @@ class _Tools:
         lv.asks.pop(question, None)
         return ask_reply(d)
 
+    @staticmethod
+    def _late_text(question: str, reply: str) -> str:
+        return f"Answer to your question \"{question[:300]}\": {reply}"
+
     def _late_answer(self, question: str, task: asyncio.Task) -> None:
         """The ask timed out and the agent did not collect the answer with a second call: send it."""
         lv = self.lv
@@ -1230,7 +1301,7 @@ class _Tools:
         lv.asks.pop(question, None)
         reply = ask_reply(task.result())
         self.late_answers = {**getattr(self, "late_answers", {}), question: reply}
-        text = f"Answer to your question \"{question[:300]}\": {reply}"
+        text = self._late_text(question, reply)
         asyncio.get_running_loop().create_task(self.m.deliver(lv.project_id, lv.run_id, text))
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,

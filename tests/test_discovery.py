@@ -476,9 +476,10 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     d = f.until(lambda: po.list_decisions(f.repo) and po.list_decisions(f.repo)[0], "decision")
     assert d["question"] == "Who signs off releases?" and d["answer"] == "The team lead"
     assert "analyst" in d["asked_by"]
-    f.until(lambda: any(r == "architect" and t.startswith("FYI") and "The team lead" in t
+    # queued messages (the FYI and the new-decision note, MOSH-58) can reach a busy run as one message
+    f.until(lambda: any(r == "architect" and "FYI: the PO answered" in t and "The team lead" in t
                         for r, t in f.script.calls), "FYI to the architect")
-    assert not any(r == "analyst" and t.startswith("FYI") for r, t in f.script.calls)
+    assert not any(r == "analyst" and "FYI" in t for r, t in f.script.calls)
 
 
 def test_sign_note_becomes_a_decision(flow):

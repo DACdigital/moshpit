@@ -202,6 +202,7 @@ export const api = {
   runs: (pid: string, status?: string) => get<{ items: RunSummary[] }>(`${P(pid)}/runs${q({ status })}`),
   run: (pid: string, rid: string, afterSeq = 0) => get<RunDetail>(`${P(pid)}/runs/${encodeURIComponent(rid)}${q({ after_seq: afterSeq || undefined })}`),
   runMessage: (pid: string, rid: string, text: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/messages`, { text }),
+  runRedirect: (pid: string, rid: string, text: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/redirect`, { text }),
   runInterrupt: (pid: string, rid: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/interrupt`),
   runStop: (pid: string, rid: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/stop`),
 
