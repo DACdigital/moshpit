@@ -249,3 +249,20 @@ def test_api_returns_the_model_of_each_agent(tmp_path, repo, monkeypatch):
         assert listed[new]["runs_on"] == "local:box"
         nope = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Ghost", "model": "local:none/x"})
         assert nope.status_code == 422 and nope.json()["error"]["code"] == "MODEL_REFUSED"
+
+
+def test_health_check_never_runs_on_the_event_loop():
+    import asyncio
+    from moshpit.flow.dispatcher import Dispatcher
+
+    def boom(url):
+        raise AssertionError("health check called on the event loop")
+    d = Dispatcher.__new__(Dispatcher)
+    d.health, d.health_ttl_s, d._health_seen = boom, 0, {}
+    ep = models.Endpoint("box", "http://x", None, 131072)
+
+    async def on_loop():
+        return d._up(ep)
+    assert asyncio.run(on_loop()) is False  # never checked yet: treated as down, no blocking call
+    d._health_seen["http://x"] = (0.0, True)
+    assert asyncio.run(on_loop()) is True  # stale result is used on the loop; run_pass refreshes it in a thread

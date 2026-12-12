@@ -201,11 +201,31 @@ class Dispatcher:
         return None, bool(target)
 
     def _up(self, ep: models.Endpoint) -> bool:
-        now = time.monotonic()
+        """Never blocks the event loop: there it reads the last result (run_pass refreshes it first in a thread).
+        Off the loop (an HTTP worker thread) a stale result is checked again here."""
         seen = self._health_seen.get(ep.url)
-        if seen is None or now - seen[0] >= self.health_ttl_s:
-            seen = self._health_seen[ep.url] = (now, bool(self.health(ep.url)))
-        return seen[1]
+        if seen is None or time.monotonic() - seen[0] >= self.health_ttl_s:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return self._check(ep.url)
+        return bool(seen and seen[1])
+
+    def _check(self, url: str) -> bool:
+        ok = bool(self.health(url))
+        self._health_seen[url] = (time.monotonic(), ok)
+        return ok
+
+    async def _refresh_health(self, pid: str) -> None:
+        """Check the stale local endpoints of the project in a thread, before the pass reads them."""
+        try:
+            eps = models.endpoints(self.flow.get_mgr().data_dir, pid)
+        except Exception:
+            return
+        now = time.monotonic()
+        stale = [e.url for e in eps.values()
+                 if (s := self._health_seen.get(e.url)) is None or now - s[0] >= self.health_ttl_s]
+        await asyncio.gather(*(asyncio.to_thread(self._check, u) for u in stale))
 
     @staticmethod
     def _seat_block(c, mgr, pid: str, agent: str) -> str | None:
@@ -243,6 +263,7 @@ class Dispatcher:
         """Start every ready task that passes the rules. One pass per project at a time."""
         st = self.state(pid)
         async with st.lock:
+            await self._refresh_health(pid)
             with self.flow.conn() as c:
                 plan_ = self.evaluate(c, pid)
                 for row in plan_:

@@ -806,7 +806,7 @@ class RunManager:
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (live.project_id, db.new_uid(), live.run_id, db.now(), live.spec.model, d.get("tokens_in", 0),
                  d.get("tokens_out", 0), d.get("cache_read"), d.get("cache_write"),
-                 round(d.get("cost_estimate", 0.0) * 1e6), None if live.local else self.utilization(live.seat_key),
+                 0 if live.local else round(d.get("cost_estimate", 0.0) * 1e6), None if live.local else self.utilization(live.seat_key),
                  db.now()))
             c.commit()
 
@@ -888,6 +888,8 @@ class RunManager:
         """Poll every known seat every few minutes. The app starts this at startup."""
         while True:
             for key in list(self.known_seats):
+                if key.startswith("local:"):  # a local endpoint is not a seat: nothing to poll
+                    continue
                 with contextlib.suppress(Exception):
                     await self.poll_usage(key, force=True)
             await self._sleep(interval_s)
