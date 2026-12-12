@@ -462,7 +462,7 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
     return _flow(request).merge(c, pid, tid)
 
 
-def install(app: FastAPI, **flow_kw) -> FlowService:
+def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:
     flow = FlowService(app.state.db_path, app.state.bus, lambda: app.state.runs, app.state.actor, **flow_kw)
     app.state.flow = flow
     app.state.runs.flow = flow
@@ -472,4 +472,7 @@ def install(app: FastAPI, **flow_kw) -> FlowService:
     app.include_router(router)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_shutdown.append(flow.stop_watch)
+    if dispatch_auto:  # L-63: moshpit starts ready tasks by itself
+        app.router.on_startup.append(flow.dispatcher.start)
+        app.router.on_shutdown.append(flow.dispatcher.stop)
     return flow

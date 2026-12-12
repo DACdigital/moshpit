@@ -204,7 +204,8 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
 
 
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
-               meter_poll_s: float | None = None, ui_dist: Path | str | None = None) -> FastAPI:
+               meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
+               dispatch_auto: bool = False) -> FastAPI:
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
     app = FastAPI(title="moshpit", version="0.1.0")
@@ -215,7 +216,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_gate_routes(app)
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine
     install_run_routes(app, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
-    install_flow_routes(app)
+    install_flow_routes(app, dispatch_auto=dispatch_auto)
     install_compare_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)

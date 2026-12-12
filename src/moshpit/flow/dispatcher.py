@@ -27,10 +27,87 @@ class _State:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
+TRIGGERS = {"task": ("ready", "done", "cancelled", "stuck"), "agent": ("done", "stopped", "failed")}
+
+
 class Dispatcher:
-    def __init__(self, flow):
+    def __init__(self, flow, *, tick_s: float = 60.0):
         self.flow = flow
+        self.tick_s = tick_s
         self._state: dict[str, _State] = {}
+        self._tasks: list[asyncio.Task] = []
+        self._pending: dict[str, asyncio.Task] = {}
+        self._queue: asyncio.Queue | None = None
+        self._again: set[str] = set()
+
+    # triggers ----------------------------------------------------------------------------------
+
+    async def start(self) -> None:
+        """Run a pass when a task becomes ready or ends, a run ends, a gate is decided or a seat resumes,
+        and every tick_s. Call from the app's event loop."""
+        self._queue = self.flow.bus.subscribe()
+        self._tasks = [asyncio.create_task(self._listen(self._queue))]
+        if self.tick_s:
+            self._tasks.append(asyncio.create_task(self._ticker()))
+
+    async def stop(self) -> None:
+        for t in [*self._tasks, *self._pending.values()]:
+            t.cancel()
+        self._tasks, self._pending = [], {}
+        if self._queue:
+            self.flow.bus.unsubscribe(self._queue)
+
+    def wants(self, ev: dict) -> bool:
+        kind = ev.get("kind")
+        if kind == "approval":
+            return ev.get("status") in ("approved", "rejected", "answered")
+        if kind == "seat":
+            return ev.get("level") == "resumed"
+        if kind in TRIGGERS:
+            return ev.get("status", (ev.get("fields") or {}).get("status")) in TRIGGERS[kind]
+        return False
+
+    async def _listen(self, q: asyncio.Queue) -> None:
+        while True:
+            ev = await q.get()
+            try:
+                if self.wants(ev):
+                    for pid in ([ev["project_id"]] if ev.get("project_id") else self._projects()):
+                        self.poke(pid)
+            except Exception:  # one bad event must not stop the listener
+                pass
+
+    def poke(self, pid: str) -> None:
+        """Schedule a pass for the project. An event that comes while one is pending makes it run once more,
+        so a change committed during a pass is never missed."""
+        t = self._pending.get(pid)
+        if t and not t.done():
+            self._again.add(pid)
+            return
+
+        async def go() -> None:
+            while True:
+                self._again.discard(pid)
+                await asyncio.sleep(0.05)  # let the event's own transaction finish first
+                try:
+                    await self.run_pass(pid)
+                except Exception:
+                    pass
+                if pid not in self._again:
+                    return
+
+        self._pending[pid] = asyncio.create_task(go())
+
+    def _projects(self) -> list[str]:
+        with self.flow.conn() as c:
+            return [r["project_id"] for r in c.execute(
+                "SELECT DISTINCT project_id FROM task WHERE status = 'ready'")]
+
+    async def _ticker(self) -> None:
+        while True:
+            await asyncio.sleep(self.tick_s)
+            for pid in self._projects():
+                self.poke(pid)
 
     def state(self, pid: str) -> _State:
         return self._state.setdefault(pid, _State())

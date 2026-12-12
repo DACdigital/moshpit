@@ -97,3 +97,40 @@ def test_pause_and_holds_survive_a_restart(ready3):
     assert s["state"] == "paused" and s["paused"]["reason"] == "night" and s["holds"][t2]["reason"] == "waits for the PO"
     fresh.resume("demo", "t")
     assert fresh.status("demo")["next"]["task_id"] == t1
+
+
+def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(tmp_path, repo, monkeypatch):
+    """No operator call: approving the specs makes tasks ready, and the dispatcher starts them (L-63)."""
+    client, f = make_api(tmp_path, repo, monkeypatch, dispatch_auto=True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+
+        async def planner(c, text, tools):
+            await tools.plan_write(THREE)
+        f.script.on["planner"] = planner
+        for role in ("backend-dev", "frontend-dev"):
+            f.script.on[role] = noop
+        f.ok(f.post("/planning/start"), 201)
+        f.until(lambda: len(f.approvals("spec")) == 3, "spec gates")
+        for a in f.approvals("spec"):
+            f.ok(f.decide(a["id"]))
+        t1, t2, t3 = ids(f)
+        f.until(lambda: {h["task_id"] for h in f.get("/build/dispatcher").json()["history"]} >= {t1, t3}, "auto dispatch")
+        done = [a["object_id"] for a in f.get("/audit").json()["items"] if a["action"] == "dispatched"]
+        assert sorted(done) == sorted([t1, t3])  # each started once; t2 waits for the busy backend-dev
+
+
+def test_two_passes_at_once_start_each_task_once(ready3):
+    import asyncio
+    f = ready3
+    t1, t2, t3 = ids(f)
+    d = f.c.app.state.flow.dispatcher
+
+    async def both():
+        return await asyncio.gather(d.run_pass("demo"), d.run_pass("demo"))
+
+    a, b = f.c.portal.call(both) if hasattr(f.c, "portal") and f.c.portal else asyncio.run(both())
+    started = [x["task_id"] for x in a["started"] + b["started"]]
+    assert sorted(started) == sorted([t1, t3])
