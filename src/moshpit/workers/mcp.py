@@ -312,7 +312,8 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_plan_write",
               "Write the roadmap, specs and tasks. plan = {milestones: [{id, name, after?, items: [{id, title, after?, "
               "human_done?, spec (Markdown with a numbered list of testable acceptance criteria), tasks: [{title, description, "
-              "role, owns}]}]}]}. after is an optional list of item ids that must be done before tasks of that milestone "
+              "role, owns}]}]}], remove?: [item ids]}. The plan replaces the whole roadmap: send every existing item, "
+              "changed or not; an item left out is refused unless its id is in remove. after is an optional list of item ids that must be done before tasks of that milestone "
               "or item start (for example a review gate item). human_done: true marks an item whose real work a person does "
               "(a measurement, a sign-off): it is done only when a human marks it, not when its tasks are. owns lists the files and folders the task creates or "
               "changes; tasks of different items that own the same path need an after link, and tasks of one item that "

@@ -125,6 +125,27 @@ def _check_after(after, items: set[str], own: set[str], where: str) -> None:
             raise GateError(422, "BAD_PLAN", f"{where}: after cannot name its own item {x}")
 
 
+def _check_drops(conn: sqlite3.Connection, pid: str, plan: dict) -> None:
+    """L-67: the plan replaces the whole roadmap. A plan that leaves out existing items (a planner that sent only
+    the items it changed) would delete them. Every existing item must be in the plan or listed in plan.remove."""
+    remove = plan.get("remove") or []
+    if not isinstance(remove, list) or not all(isinstance(x, str) for x in remove):
+        raise GateError(422, "BAD_PLAN", "plan.remove must be a list of item ids")
+    kept = {str(it.get("id")) for m in plan["milestones"] for it in m.get("items") or []}
+    existing = [r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? ORDER BY rowid", (pid,))]
+    unknown = [x for x in remove if x not in existing]
+    if unknown:
+        raise GateError(422, "BAD_PLAN", f"plan.remove names {', '.join(unknown)}, which are not items of the roadmap")
+    both = [x for x in remove if x in kept]
+    if both:
+        raise GateError(422, "BAD_PLAN", f"{', '.join(both)} are both in the plan and in plan.remove")
+    dropped = [x for x in existing if x not in kept and x not in remove]
+    if dropped:
+        raise GateError(422, "PLAN_DROPS_ITEMS", f"the plan leaves out {len(dropped)} existing item(s): "
+                        f"{', '.join(dropped)}. The plan replaces the whole roadmap: send every item, changed or not. "
+                        "To delete an item on purpose, list its id in plan.remove")
+
+
 def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agent_id: str | None,
                actor_type: str = "agent", actor_id: str = "planner") -> dict:
     """Replace roadmap.yaml, write the specs, create tasks for new (item, title) pairs and raise their spec gates."""
@@ -132,6 +153,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     roles = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM role WHERE project_id = ?", (pid,))
              if r["status"] == "active"}
     _check(plan, roles)
+    _check_drops(conn, pid, plan)
     (repo / ".moshpit" / "specs").mkdir(parents=True, exist_ok=True)
     doc = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))

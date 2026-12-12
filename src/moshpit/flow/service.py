@@ -790,6 +790,8 @@ class FlowService:
                 prompt += [f"- {t['id']} item {t['item_id'] or '-'} [{t['status']}, {t['role_id']}] {t['title']}; owns "
                            f"{', '.join(json.loads(t['owns'] or '[]')) or '-'}; "
                            f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
+            prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
+                       "not. An item left out is refused unless its id is in plan.remove (L-67)."]
             if (note or "").strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is:", note.strip()]
@@ -1121,7 +1123,9 @@ class FlowService:
             return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
         text = (f"The PO rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
-                f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks.")
+                f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
+                f"plan (every milestone and item from .moshpit/roadmap.yaml), not only {item}: the plan replaces the "
+                f"roadmap, and an item left out is refused (L-67).")
         self._later(self._to_planner, pid, text)
         return {"sent_to_planner": item}
 
@@ -1463,7 +1467,7 @@ class FlowService:
             self.apply_message(a).split("Apply it:")[0].strip(), f"The lead's note: {note}", "",
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
-            "no task is made twice), add new ones, leave out cut ones. Cancel the open tasks of cut items with "
+            "no task is made twice), add new ones, and list the ids of cut items in plan.remove (L-67). Cancel the open tasks of cut items with "
             "moshpit_task_cancel(task_id, reason). Then call moshpit_done."])
         run = await self._start(pid, "planner", text)
         return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}."

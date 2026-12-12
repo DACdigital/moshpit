@@ -1188,3 +1188,32 @@ def test_the_reviewer_judges_against_the_spec_on_main(build_flow):
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: prompts, "review")
     assert "now 592.5 h" in prompts[0] and "older copy of this spec" in prompts[0]
+
+
+def test_a_plan_that_leaves_out_existing_items_is_refused(build_flow):
+    """L-67: a planner sent only the item it changed; write_plan replaced the whole roadmap with it."""
+    f = build_flow
+    two = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        PLAN["milestones"][0]["items"][0],
+        {"id": "R-2", "title": "Sub function", "spec": "1. sub(3, 1) returns 2.",
+         "tasks": [{"title": "Implement sub()", "owns": ["sub.py"], "description": "Write sub.py.", "role": "backend-dev"}]}]}]}
+    only_r2 = {"milestones": [{"id": "M1", "name": "Core", "items": [two["milestones"][0]["items"][1]]}]}
+    out = []
+
+    async def planner(client, text, tools):
+        out.append(await tools.plan_write(two))
+        for p in (only_r2, {**only_r2, "remove": ["R-9"]}, {**two, "remove": ["R-1"]}, {**only_r2, "remove": ["R-1"]}):
+            try:
+                out.append(await tools.plan_write(p))
+            except GateError as e:
+                out.append(e.code + ": " + e.message)
+
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: len(out) == 5, "plans written")
+    assert out[1].startswith("PLAN_DROPS_ITEMS") and "R-1" in out[1] and "plan.remove" in out[1]
+    assert out[2].startswith("BAD_PLAN") and "R-9" in out[2]
+    assert out[3].startswith("BAD_PLAN") and "both in the plan and in plan.remove" in out[3]
+    assert out[4].startswith("ok")
+    items = [i["id"] for m in f.get("/roadmap").json()["milestones"] for i in m["items"]]
+    assert items == ["R-2"]

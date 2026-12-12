@@ -10,7 +10,7 @@ from moshpit.gates.errors import GateError
 from tests.flow_env import make_api
 from tests.test_po import PLAN2
 
-CUT = {"milestones": [{"id": "M1", "name": "Core", "items": [PLAN2["milestones"][0]["items"][0]]}]}
+CUT = {"milestones": [{"id": "M1", "name": "Core", "items": [PLAN2["milestones"][0]["items"][0]]}], "remove": ["R-2"]}
 PROPOSAL = dict(kind="cut", title="Cut the booking list from phase 1", why="Two of three users only cancel (invented).",
                 effect_goal="Same goal, sooner", effect_cost="About 8 h less", effect_risk="Lower",
                 changes="Scope: drop the list. Plan: remove R-2.", confidence="medium")
