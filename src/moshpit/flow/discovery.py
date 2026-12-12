@@ -14,6 +14,7 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
 
@@ -134,7 +135,7 @@ def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
     for key, (title, _) in DOCS[doc].items():
         if sections.get(key):
             parts.append(f"## {title}\n\n{sections[key].strip()}\n")
-    (d / f"{doc}.md").write_text("\n".join(parts))
+    (d / f"{doc}.md").write_text(scrub_paths("\n".join(parts)))
 
 
 def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, text: str | None = None,
@@ -319,7 +320,7 @@ def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_t
     est = normalize_estimate(raw)
     repo = Path(project["repo_path"])
     ddir(repo).mkdir(parents=True, exist_ok=True)
-    estimate_path(repo).write_text(yaml.safe_dump(est, sort_keys=False, allow_unicode=True))
+    estimate_path(repo).write_text(scrub_paths(yaml.safe_dump(est, sort_keys=False, allow_unicode=True)))
     commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
     view = estimate_view(conn, project)
     audit.record(conn, project["id"], "wrote estimate", "estimate", "estimate",
@@ -369,7 +370,7 @@ def write_challenge(conn: sqlite3.Connection, bus, project: dict, role: str, tex
         if cur[k]:
             parts.append(f"## {k}\n\nVerdict: {cur[k]['verdict']}\n\n{cur[k]['text']}\n")
     ddir(repo).mkdir(parents=True, exist_ok=True)
-    (ddir(repo) / "challenge.md").write_text("\n".join(parts))
+    (ddir(repo) / "challenge.md").write_text(scrub_paths("\n".join(parts)))
     commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
     flag = "ba_challenged" if role == "analyst" else "architect_challenged"
     set_state(conn, project, bus, **{flag: True})
@@ -390,7 +391,7 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
     ddir(repo).mkdir(parents=True, exist_ok=True)
     body = (f"# Verdict\n\n## best_we_can_ship\n\n{'yes' if v['best'] else 'no'}: {v['summary']}\n\n"
             "## tradeoffs\n\n" + ("\n".join(f"- {t}" for t in tradeoffs) or "none") + "\n")
-    (ddir(repo) / "verdict.md").write_text(body)
+    (ddir(repo) / "verdict.md").write_text(scrub_paths(body))
     commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
     set_state(conn, project, bus, verdict=v)
     audit.record(conn, project["id"], "wrote verdict", "verdict", "verdict", {"best": v["best"], "commit": commit},

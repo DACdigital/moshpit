@@ -6,6 +6,8 @@ import subprocess
 from importlib import resources
 from pathlib import Path
 
+from moshpit.privacy import git_identity_args
+
 
 class TemplateError(Exception):
     pass
@@ -20,6 +22,13 @@ def slugify(name: str) -> str:
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check)
+
+
+def identity_args(repo: Path) -> list[str]:
+    """Never commit as the global git user: keep a neutral local identity, else pass the moshpit one."""
+    def local(key: str) -> str:
+        return git(repo, "config", "--local", "--get", key, check=False).stdout.strip()
+    return git_identity_args(local("user.name"), local("user.email"))
 
 
 def head_commit(repo: Path) -> str | None:
@@ -76,9 +85,7 @@ def git_init(repo: Path, project_id: str | None = None) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], capture_output=True, text=True, check=True)
     if project_id:
         ensure_identity(repo, project_id)
-    msg = ["commit", "-q", "--allow-empty", "-m", "Initial commit"]
-    if git(repo, *msg, check=False).returncode != 0:
-        git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", *msg)
+    git(repo, *identity_args(repo), "commit", "-q", "--allow-empty", "-m", "Initial commit")
 
 
 GITIGNORE = """__pycache__/
@@ -114,8 +121,5 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     if commit:
         git(repo, "add", ".moshpit", ".gitignore")
         msg = "Add moshpit project definition"
-        if git(repo, "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore", check=False).returncode != 0:
-            # No git identity configured: fall back to a local one for this commit only.
-            git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost",
-                "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
+        git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
     return pid

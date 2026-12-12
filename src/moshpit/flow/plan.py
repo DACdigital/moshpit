@@ -10,6 +10,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
@@ -169,7 +170,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                          " human_done) VALUES (?,?,?,?,?,?,?,?)",
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
                           json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
-            body = it["spec"].strip() + "\n"
+            body = scrub_paths(it["spec"].strip()) + "\n"
             (repo / ".moshpit" / spec_rel).write_text(body)
             old = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, it["id"])).fetchone()
             if not old or old["body"] != body:
@@ -205,7 +206,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                 new_tasks.append((tid, it["id"], title, role))
         doc["milestones"].append({"id": m["id"], "name": m["name"].strip(),
                                   **({"after": m["after"]} if m.get("after") else {}), "items": items})
-    (repo / ".moshpit" / "roadmap.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    (repo / ".moshpit" / "roadmap.yaml").write_text(scrub_paths(yaml.safe_dump(doc, sort_keys=False)))
     commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
@@ -388,7 +389,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
                     node["after"] = after
                 else:
                     node.pop("after", None)
-        path.write_text(yaml.safe_dump(doc, sort_keys=False))
+        path.write_text(scrub_paths(yaml.safe_dump(doc, sort_keys=False)))
     commit = commit_paths(repo, [".moshpit/roadmap.yaml"], f"Set {target} to wait for {', '.join(after) or 'nothing'}")
     audit.record(conn, pid, "set hold", kind, target, {"after": after, "commit": commit}, actor_type="human", actor_id=actor_id)
     conn.commit()

@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_identity_args, scrub_paths
 
 
 # Writes to the project repo (commits, merges) take turns: two git processes on one index would fail.
@@ -23,14 +24,18 @@ def head(repo: Path | str, ref: str = "HEAD") -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def identity_args(repo: Path | str) -> list[str]:
+    """Always commit as the repo's own neutral identity, never the global git user (L-69)."""
+    def local(key: str) -> str:
+        return git(repo, "config", "--local", "--get", key, check=False).stdout.strip()
+    return git_identity_args(local("user.name"), local("user.email"))
+
+
 def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed."""
     with REPO_LOCK:
         git(repo, "add", "--", *paths)
         if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
             return None
-        r = git(repo, "commit", "-q", "-m", message, "--", *paths, check=False)
-        if r.returncode != 0:  # no git identity configured: use a local one for this commit only
-            git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost",
-                "commit", "-q", "-m", message, "--", *paths)
+        git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
         return head(repo)

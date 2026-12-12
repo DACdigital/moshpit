@@ -18,6 +18,7 @@ import yaml
 from moshpit import db
 from moshpit.flow.discovery import ddir, rel
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.workers import connectors
 
@@ -204,7 +205,7 @@ def _sha(body: str) -> str:
 
 
 def _clip(content: str) -> str:
-    content = content.replace("\r\n", "\n")
+    content = scrub_paths(content.replace("\r\n", "\n"))
     return content if len(content) <= MAX_CONTENT else content[:MAX_CONTENT] + "\n\n[cut: the source is longer]\n"
 
 
@@ -216,7 +217,7 @@ def add(project: dict, kind: str, ref: str, note: str = "", *, added_by: str, co
     if kind not in ks:
         raise GateError(422, "BAD_SOURCE_KIND", f"kind is one of {', '.join(ks)}")
     fetch = not ks[kind].get("builtin")
-    ref, note = (ref or "").strip(), (note or "").strip()
+    ref, note = scrub_paths((ref or "").strip()), scrub_paths((note or "").strip())
     if fetch and not ref:
         raise GateError(422, "SOURCE_REF_REQUIRED", "give a link or a reference (a thread, a search, an id)")
     if len(ref) > MAX_REF or len(note) > MAX_NOTE:
@@ -224,7 +225,7 @@ def add(project: dict, kind: str, ref: str, note: str = "", *, added_by: str, co
     if not fetch and not (content or "").strip():
         raise GateError(422, "SOURCE_EMPTY", "the text is empty")
     sid = _next_id(repo)
-    meta = {"id": sid, "kind": kind, "ref": ref or None, "note": note or None, "title": title or None,
+    meta = {"id": sid, "kind": kind, "ref": ref or None, "note": note or None, "title": scrub_paths(title) or None,
             "status": "pending" if fetch else "fetched", "added_by": added_by, "added_at": db.now(),
             "fetched_at": None, "fetched_by": None, "sha256": None, "error": None}
     body = ""
@@ -244,7 +245,7 @@ def save_snapshot(project: dict, sid: str, title: str, content: str, *, fetched_
     if not (content or "").strip():
         raise GateError(422, "SOURCE_EMPTY", "the snapshot is empty; call moshpit_source_failed if you cannot read it")
     body = _clip(content)
-    meta.update(status="fetched", title=(title or "").strip()[:200] or meta.get("title"), fetched_at=db.now(),
+    meta.update(status="fetched", title=scrub_paths((title or "").strip())[:200] or meta.get("title"), fetched_at=db.now(),
                 fetched_by=fetched_by, sha256=_sha(body), error=None)
     _write(repo, meta, body)
     commit_paths(repo, [rel("sources")], f"Snapshot discovery source {sid}")
@@ -256,7 +257,7 @@ def mark_failed(project: dict, sid: str, reason: str, *, fetched_by: str) -> dic
     meta, body = read(repo, sid)
     if meta.get("status") == "fetched":
         raise GateError(409, "SOURCE_ALREADY_FETCHED", f"{sid} already has a snapshot")
-    meta.update(status="failed", error=(reason or "no reason given").strip()[:500], fetched_by=fetched_by,
+    meta.update(status="failed", error=scrub_paths((reason or "no reason given").strip())[:500], fetched_by=fetched_by,
                 fetched_at=db.now())
     _write(repo, meta, body)
     commit_paths(repo, [rel("sources")], f"Mark discovery source {sid} as failed")
