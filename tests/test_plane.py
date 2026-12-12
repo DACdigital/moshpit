@@ -276,3 +276,16 @@ def test_adoption_stops_when_plane_has_more_than_one_page(env):
     env.sess.call_tool = paged
     res = run(env.sync.sync_project("mock"))
     assert res["status"] == "failed" and env.sess.of("workitem", "create") == []
+
+
+def test_a_rate_limit_inside_an_exception_group_is_named_and_waited_out(env):
+    waits = []
+    async def sleep(s):
+        waits.append(s)
+    env.sync.sleep = sleep
+    async def limited(name, args):
+        raise BaseExceptionGroup("tg", [plane.PlaneError("HTTP 429: Too Many Requests")])
+    env.sess.call_tool = limited
+    res = run(env.sync.sync_project("mock"))
+    assert res["status"] == "failed" and "429" in res["error"]
+    assert waits and all(w >= env.sync.rate_limit_s for w in waits)

@@ -200,6 +200,17 @@ def _has(e: BaseException, cls) -> bool:
     return isinstance(e, BaseExceptionGroup) and any(_has(x, cls) for x in e.exceptions)
 
 
+def _first(e: BaseException, cls):
+    """The first exception of a class inside nested exception groups (the MCP client wraps errors in them)."""
+    if isinstance(e, cls):
+        return e
+    if isinstance(e, BaseExceptionGroup):
+        for x in e.exceptions:
+            if (f := _first(x, cls)) is not None:
+                return f
+    return None
+
+
 def _fp(*parts) -> str:
     return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -212,6 +223,7 @@ class PlaneSync:
         self.db_path, self.bus = Path(db_path), bus
         self.factory = session_factory or stdio_session
         self.sleep, self.backoff, self.debounce_s = sleep, backoff, debounce_s
+        self.rate_limit_s = 65.0
         self.status: dict[str, str] = {}  # project -> "ok", "off", "disabled: ...", "failed"
         self._disabled: set[str] = set()
         self._states: dict[str, States] = {}
@@ -316,9 +328,12 @@ class PlaneSync:
                 if _has(e, PlaneScopeError):
                     self.status[pid] = "refused"
                     return {"status": "refused"}
-                last = str(e)[:200] if isinstance(e, PlaneError) else type(e).__name__
+                pe = _first(e, PlaneError)
+                last = str(pe)[:200] if pe is not None else type(e).__name__
                 if attempt < len(self.backoff):
-                    await self.sleep(self.backoff[attempt])
+                    # Plane's rate limit lasts about a minute; the short backoff would only hit it again
+                    wait = max(self.backoff[attempt], self.rate_limit_s) if "HTTP 429" in last else self.backoff[attempt]
+                    await self.sleep(wait)
         self.status[pid] = "failed"
         self._audit(pid, "plane sync failed", {"error": last, "attempts": len(self.backoff) + 1})
         return {"status": "failed", "error": last}
