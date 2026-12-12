@@ -1,0 +1,86 @@
+"""The dispatcher starts ready tasks by itself under the rules, with reasons and audit events (L-63)."""
+
+import pytest
+
+from tests.flow_env import make_api, noop
+
+THREE = {"milestones": [{"id": "M1", "name": "Core", "items": [
+    {"id": "R-1", "title": "Add", "spec": "1. add works.",
+     "tasks": [{"title": "Add", "owns": ["add.py"], "description": "a", "role": "backend-dev"}]},
+    {"id": "R-2", "title": "Sub", "spec": "1. sub works.",
+     "tasks": [{"title": "Sub", "owns": ["sub.py"], "description": "b", "role": "backend-dev"}]},
+    {"id": "R-3", "title": "Page", "spec": "1. page works.",
+     "tasks": [{"title": "Page", "owns": ["page.tsx"], "description": "c", "role": "frontend-dev"}]}]}]}
+
+
+@pytest.fixture
+def ready3(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+
+        async def planner(c, text, tools):
+            await tools.plan_write(THREE)
+        f.script.on["planner"] = planner
+        for role in ("backend-dev", "frontend-dev"):
+            f.script.on[role] = noop
+        f.ok(f.post("/planning/start"), 201)
+        f.until(lambda: len(f.approvals("spec")) == 3, "spec gates")
+        for a in f.approvals("spec"):
+            f.ok(f.decide(a["id"]))
+        yield f
+
+
+def ids(f):
+    return [t["id"] for t in f.get("/tasks").json()["items"]]
+
+
+def test_status_shows_next_pick_and_reasons_then_a_pass_starts_what_passes(ready3):
+    f = ready3
+    t1, t2, t3 = ids(f)
+    s = f.ok(f.get("/build/dispatcher"))
+    assert s["state"] == "on" and s["next"]["task_id"] == t1
+    waiting = {w["task_id"]: w["reason"] for w in s["waiting"]}
+    assert waiting == {t2: "no free backend-dev agent"}  # t1 takes the only backend-dev; t2 does not block t3
+    r = f.ok(f.post("/build/dispatcher/pass"))
+    assert [x["task_id"] for x in r["started"]] == [t1, t3]
+    assert r["waiting"] == [{"task_id": t2, "reason": "no free backend-dev agent"}]
+    hist = f.ok(f.get("/build/dispatcher"))["history"]
+    assert [h["task_id"] for h in hist] == [t3, t1] and all(h["run_id"] for h in hist)
+    acts = [(a["action"], a["object_id"]) for a in f.get("/audit").json()["items"] if a["actor_id"] == "dispatcher"]
+    assert ("dispatched", t1) in acts and ("dispatched", t3) in acts and ("dispatch waits", t2) in acts
+
+
+def test_pause_and_task_hold_need_a_reason_and_are_audited(ready3):
+    f = ready3
+    t1, t2, t3 = ids(f)
+    assert f.post("/build/dispatcher/pause", json={"reason": " "}).status_code == 422
+    s = f.ok(f.post("/build/dispatcher/pause", json={"reason": "seat near the limit"}))
+    assert s["state"] == "paused" and s["next"] is None
+    assert all(w["reason"].startswith("dispatch paused by ") and w["reason"].endswith(": seat near the limit")
+               for w in s["waiting"])
+    assert f.ok(f.post("/build/dispatcher/pass"))["started"] == []
+    f.ok(f.post("/build/dispatcher/resume"))
+    s = f.ok(f.post(f"/tasks/{t1}/dispatch-hold", json={"reason": "waits for a PO answer"}))
+    assert s["next"]["task_id"] == t2
+    assert {w["task_id"]: w["reason"] for w in s["waiting"]}[t1].endswith(": waits for a PO answer")
+    s = f.ok(f.c.delete(f.p + f"/tasks/{t1}/dispatch-hold"))
+    assert s["next"]["task_id"] == t1
+    acts = [a["action"] for a in f.get("/audit").json()["items"]]
+    for a in ("paused dispatch", "resumed dispatch", "held task from dispatch", "released task to dispatch"):
+        assert a in acts
+
+
+def test_plan_holds_open_gates_and_owns_overlap_make_a_task_wait(ready3):
+    f = ready3
+    t1, t2, t3 = ids(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        c.execute("UPDATE task SET status = 'building', owns = '[\"page.tsx\"]' WHERE project_id='demo' AND id=?", (t1,))
+        c.execute("UPDATE roadmap_item SET after_items = '[\"R-1\"]' WHERE project_id='demo' AND id='R-2'")
+        c.commit()
+    waiting = {w["task_id"]: w["reason"] for w in f.ok(f.get("/build/dispatcher"))["waiting"]}
+    assert waiting[t2] == "waits for R-1"
+    assert waiting[t3] == f"owns overlap with {t1} (page.tsx)"
