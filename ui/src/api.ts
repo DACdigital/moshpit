@@ -87,7 +87,7 @@ export interface Role {
 }
 export interface Agent {
   id: string; role_id: string; stage_name: string; def_status: string; avatar: { seed?: number } & AvatarParts
-  status: string; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; worker?: string | null; prompt_additions?: string
+  status: string; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null; prompt_additions?: string
 }
 export interface CreateAgentBody { role: string; stage_name: string; model?: string; seed?: number; prompt_additions?: string }
 export interface GateRule { level: string; gate: string; [k: string]: unknown }

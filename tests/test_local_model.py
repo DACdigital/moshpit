@@ -1,0 +1,251 @@
+"""Model per agent: the seat, or a local model `local:<endpoint>/<model>` (MOSH-46)."""
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+import yaml
+
+from moshpit import models
+from moshpit.runs.manager import RunError
+from moshpit.workers.base import RunSpec, Seat
+from moshpit.workers.claude import ClaudeAdapter
+from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
+from tests.flow_env import make_api
+from tests.run_env import Env
+from tests.test_dispatcher import ready3, ids  # noqa: F401  (fixture)
+from tests.test_runs import finish_behavior, run
+
+BOX = {"url": "http://127.0.0.1:9", "token_env": "MOSHPIT_TEST_BOX_TOKEN", "context": 131072, "max_output": 8192}
+
+
+def write_cfg(data_dir, endpoints, pid="demo"):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({pid: {"models": {"endpoints": endpoints}}}))
+
+
+def set_model(conn, agent, model):
+    conn.execute("UPDATE agent SET setup = ? WHERE project_id = 'demo' AND id = ?", (json.dumps({"model": model}), agent))
+    conn.commit()
+
+
+# env building ----------------------------------------------------------------------------------
+
+def test_parse_only_local_prefix():
+    assert models.parse("local:box/qwen-coder") == ("box", "qwen-coder")
+    assert models.parse("local:box/org/model:q4") == ("box", "org/model:q4")
+    for other in ("sonnet", "opus", None, "local:box", "local:/x"):
+        assert models.parse(other) is None
+
+
+def test_local_env_has_the_box_settings_and_the_token():
+    ep = models.Endpoint("box", "http://10.0.0.5:8080", "T", 65536, 4096)
+    env, warn = models.local_env(ep, "qwen", {"T": "s3cret"})
+    assert warn is None
+    assert env == {
+        "ANTHROPIC_BASE_URL": "http://10.0.0.5:8080", "ANTHROPIC_AUTH_TOKEN": "s3cret", "ANTHROPIC_MODEL": "qwen",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen", "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1", "CLAUDE_CODE_DISABLE_THINKING": "1",
+        "DISABLE_PROMPT_CACHING": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "4096"}
+
+
+def test_missing_token_env_sends_none_and_warns():
+    for token_env in ("T", None):
+        env, warn = models.local_env(models.Endpoint("box", "http://x", token_env), "m", {})
+        assert env["ANTHROPIC_AUTH_TOKEN"] == "none"  # never the seat login
+        assert (warn is not None and "T" in warn) == (token_env is not None)
+
+
+def test_endpoints_come_from_integrations_yaml(tmp_path):
+    write_cfg(tmp_path, {"box": BOX, "bad": {"token_env": "X"}})
+    eps = models.endpoints(tmp_path, "demo")
+    assert set(eps) == {"box"} and eps["box"].context == 131072 and eps["box"].max_output == 8192
+    assert models.endpoints(tmp_path, "other") == {} and models.endpoints(None, "demo") == {}
+
+
+# context fit -----------------------------------------------------------------------------------
+
+def test_context_fit_refuses_a_role_that_does_not_fit():
+    small = models.Endpoint("tiny", "http://x", None, 32768)
+    big = models.Endpoint("box", "http://x", None, 131072)
+    assert "backend-dev" in models.fit_error("backend-dev", small) and "32768" in models.fit_error("backend-dev", small)
+    assert models.fit_error("backend-dev", big) is None
+    assert models.fit_error("docs-writer", models.Endpoint("box", "http://x", None, 65536))  # peaks are of a 400k window
+    assert models.fit_error("docs-writer", models.Endpoint("box", "http://x", None, 131072)) is None
+    assert models.check("local:nope/m", "backend-dev", {"box": big}) == "unknown model endpoint 'nope'"
+    assert models.check("sonnet", "backend-dev", {}) is None
+
+
+def test_manager_refuses_a_run_when_the_context_is_too_small(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    write_cfg(tmp_path / "data", {"box": {**BOX, "context": 32768}})
+    set_model(env.conn, "A-05", "local:box/qwen")
+    tid = env.task()
+    with pytest.raises(RunError) as e:
+        run(env.mgr.start_run("demo", "A-05", tid))
+    assert e.value.code == "MODEL_REFUSED" and "32768" in e.value.message
+    env.close()
+
+
+# adapter env: no leakage -----------------------------------------------------------------------
+
+def spec(tmp_path, **kw):
+    base = dict(run_id="A-01.1", agent_id="A-01", workdir=str(tmp_path), prompt="go", system_append="x",
+                model="sonnet", mode="build", seat=Seat("u1", "/seat/dir"))
+    return RunSpec(**{**base, **kw})
+
+
+def start_env(tmp_path, **kw):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, **kw))
+        await a.stop(h)
+
+    asyncio.run(go())
+    return sdk.clients[0].options
+
+
+def test_claude_agent_gets_no_anthropic_env(tmp_path, monkeypatch):
+    for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "DISABLE_PROMPT_CACHING"):
+        monkeypatch.setenv(k, "leak")
+    o = start_env(tmp_path)
+    assert not [k for k in o.env if k.startswith("ANTHROPIC_")] and "DISABLE_PROMPT_CACHING" not in o.env
+    assert o.env["CLAUDE_CONFIG_DIR"] == "/seat/dir" and o.model == "sonnet"
+
+
+def test_local_agent_gets_the_box_env_and_not_the_seat_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "leak")
+    ep = models.Endpoint("box", "http://10.0.0.5:8080", "T", 65536, 8192)
+    env, _ = models.local_env(ep, "qwen", {"T": "tok"})
+    o = start_env(tmp_path, model="qwen", env=env, seat=Seat("local:box", str(tmp_path / "iso"), "none"))
+    assert o.env["ANTHROPIC_BASE_URL"] == "http://10.0.0.5:8080" and o.env["ANTHROPIC_AUTH_TOKEN"] == "tok"
+    assert o.env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "iso") and "/seat/dir" not in o.env.values()
+    assert "leak" not in o.env.values() and o.model == "qwen"
+
+
+# a local run through the manager ---------------------------------------------------------------
+
+def test_local_run_env_metering_and_no_seat_use(tmp_path, repo, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_TEST_BOX_TOKEN", "s3cret-token")
+    env = Env(tmp_path, repo, monkeypatch)
+    write_cfg(tmp_path / "data", {"box": BOX})
+    set_model(env.conn, "A-05", "local:box/qwen")
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+
+    async def go():
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        env.now += 40  # 40 s of wall time
+        await env.until(lambda: env.run(r["id"])["status"] != "running")
+
+    run(go())
+    o = env.client().options
+    assert o.env["ANTHROPIC_BASE_URL"] == BOX["url"] and o.env["ANTHROPIC_AUTH_TOKEN"] == "s3cret-token"
+    assert o.env["ANTHROPIC_MODEL"] == "qwen" and o.model == "qwen"
+    assert o.env["CLAUDE_CONFIG_DIR"].endswith("local-config/box")
+    row = env.run("A-05.1")
+    assert row["status"] == "finished" and row["model"] == "local:box/qwen"
+    assert row["tokens_in"] is not None and row["tokens_out"] > 0
+    assert row["wall_seconds"] >= 40 and row["tokens_per_s"] == pytest.approx(row["tokens_out"] / row["wall_seconds"], rel=0.05)
+    u = env.q("SELECT * FROM usage_record WHERE run_id = 'A-05.1'")
+    assert u and all(x["plan_utilization"] is None for x in u)  # not on the seat meter
+    assert env.mgr.seats.get("default", {}).get("windows", {}) == {} and not any(k.startswith("local:") and v.get("windows")
+                                                                              for k, v in env.mgr.seats.items())
+    dump = json.dumps(env.q("SELECT payload FROM run_event")) + json.dumps(env.q("SELECT * FROM audit_event"))
+    assert "s3cret-token" not in dump  # the token never reaches the database
+    env.close()
+
+
+def test_missing_token_warns_in_the_run_log(tmp_path, repo, monkeypatch):
+    monkeypatch.delenv("MOSHPIT_TEST_BOX_TOKEN", raising=False)
+    env = Env(tmp_path, repo, monkeypatch)
+    write_cfg(tmp_path / "data", {"box": BOX})
+    set_model(env.conn, "A-05", "local:box/qwen")
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    run(env.mgr.start_run("demo", "A-05", tid))
+    assert env.client().options.env["ANTHROPIC_AUTH_TOKEN"] == "none"
+    assert any(e.get("event") == "warning" and "MOSHPIT_TEST_BOX_TOKEN" in e["message"] for e in env.events("A-05.1", "system"))
+    env.close()
+
+
+def test_a_seat_run_is_unchanged(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+
+    async def go():
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run(r["id"])["status"] != "running")
+
+    run(go())
+    o = env.client().options
+    assert not [k for k in o.env if k.startswith("ANTHROPIC_")]
+    row = env.run("A-05.1")
+    assert row["tokens_in"] is None and row["wall_seconds"] is None
+    env.close()
+
+
+# health check ----------------------------------------------------------------------------------
+
+class Health(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/health" else 404)
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def test_health_ok_against_a_fake_server():
+    srv = HTTPServer(("127.0.0.1", 0), Health)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert models.health_ok(f"http://127.0.0.1:{srv.server_port}")
+    finally:
+        srv.shutdown()
+    assert not models.health_ok(f"http://127.0.0.1:{srv.server_port}", 0.5)  # closed port
+
+
+def test_dispatcher_skips_an_agent_whose_endpoint_is_down(ready3):
+    f = ready3
+    t1, t2, t3 = ids(f)
+    flow = f.c.app.state.flow
+    write_cfg(f.c.app.state.runs.data_dir, {"box": BOX})
+    with flow.conn() as c:
+        set_model(c, "A-05", "local:box/qwen")
+    up = {"v": False}
+    flow.dispatcher.health = lambda url: up["v"]
+    flow.dispatcher.health_ttl_s = 0
+    s = f.ok(f.get("/build/dispatcher"))
+    waiting = {w["task_id"]: w["reason"] for w in s["waiting"]}
+    assert waiting[t1] == "endpoint box down" and s["next"]["task_id"] == t3  # no fallback to Claude, others go on
+    r = f.ok(f.post("/build/dispatcher/pass"))
+    assert [x["task_id"] for x in r["started"]] == [t3]
+    up["v"] = True
+    assert f.ok(f.get("/build/dispatcher"))["next"]["task_id"] == t1
+
+
+# API -------------------------------------------------------------------------------------------
+
+def test_api_returns_the_model_of_each_agent(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    write_cfg(tmp_path, {"box": BOX})
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        agents = {a["id"]: a for a in f.ok(client.get("/v1/projects/demo/agents"))["items"]}
+        assert agents["A-05"]["runs_on"] == "seat" and agents["A-05"]["model"] in ("sonnet", "opus", "haiku")
+        ok = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Local", "model": "local:box/qwen"})
+        assert ok.status_code == 201
+        new = ok.json()["id"]
+        detail = {a["id"]: a for a in client.get("/v1/projects/demo").json()["agents"]}
+        assert detail[new]["model"] == "local:box/qwen" and detail[new]["runs_on"] == "local:box"
+        listed = {a["id"]: a for a in client.get("/v1/projects/demo/agents").json()["items"]}
+        assert listed[new]["runs_on"] == "local:box"
+        nope = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Ghost", "model": "local:none/x"})
+        assert nope.status_code == 422 and nope.json()["error"]["code"] == "MODEL_REFUSED"

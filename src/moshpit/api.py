@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
-from moshpit import audit, db
+from moshpit import audit, db, models
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -91,7 +91,7 @@ class CreateTask(BaseModel):
 class CreateAgent(BaseModel):
     role: str = Field(min_length=1)
     stage_name: str = Field(min_length=1, max_length=40)
-    model: Literal["haiku", "sonnet", "opus"] | None = None
+    model: Literal["haiku", "sonnet", "opus"] | str | None = Field(None, pattern=r"^(haiku|sonnet|opus|local:[^/\s]+/\S+)$")
     seed: int | None = Field(None, ge=0, le=2**31 - 1)
     prompt_additions: str = Field(default="", max_length=4000)
 
@@ -115,6 +115,15 @@ def _project(conn: sqlite3.Connection, pid: str) -> sqlite3.Row:
     return row
 
 
+def _with_model(agent: dict, roles: list[dict]) -> dict:
+    """The model the agent runs on: its own setting, else its role's. `runs_on` is "seat" or "local:<endpoint>"."""
+    role = next((r for r in roles if r["id"] == agent["role_id"]), {})
+    agent["model"] = agent.get("model") or (agent.get("setup") or {}).get("model") or role.get("model")
+    loc = models.parse(agent["model"])
+    agent["runs_on"] = f"local:{loc[0]}" if loc else "seat"
+    return agent
+
+
 def project_detail(conn: sqlite3.Connection, pid: str) -> dict:
     p = _row(_project(conn, pid), ("budget_cap",))
     q = lambda t, order: conn.execute(  # noqa: E731
@@ -122,7 +131,7 @@ def project_detail(conn: sqlite3.Connection, pid: str) -> dict:
     p["phases"] = [_row(r, ("roles", "outputs")) for r in q("phase", "position")]
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
-    p["agents"] = [_row(r, ("setup", "avatar")) for r in q("agent", "id")]
+    p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
     return p
@@ -285,7 +294,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     def list_agents(pid: str, conn: sqlite3.Connection = Conn):
         _project(conn, pid)
         rows = conn.execute("SELECT * FROM agent WHERE project_id = ? ORDER BY id", (pid,)).fetchall()
-        return {"items": [_row(r, ("setup", "avatar")) for r in rows]}
+        roles = [_row(r, ()) for r in conn.execute("SELECT id, model FROM role WHERE project_id = ?", (pid,))]
+        return {"items": [_with_model(_row(r, ("setup", "avatar")), roles) for r in rows]}
 
     @app.post("/v1/projects/{pid}/agents", status_code=201)
     def create_agent(pid: str, body: CreateAgent, conn: sqlite3.Connection = Conn):
@@ -298,6 +308,10 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             raise ApiError(422, "UNKNOWN_ROLE", f"role '{body.role}' is not an active role of this project")
         if conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND stage_name = ?", (pid, stage)).fetchone():
             raise ApiError(409, "STAGE_NAME_TAKEN", f"stage name '{stage}' is already used")
+        if body.model:
+            problem = models.check(body.model, body.role, models.endpoints(path.parent, pid))
+            if problem:
+                raise ApiError(422, "MODEL_REFUSED", problem)
         repo = Path(p["repo_path"])
         agents_dir = repo / ".moshpit" / "agents"
         numbers = [int(f.stem[2:]) for f in agents_dir.glob("A-*.md") if f.stem[2:].isdigit()]

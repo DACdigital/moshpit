@@ -1,0 +1,114 @@
+"""Models per agent: the Claude seat (default) or a local model, `local:<endpoint>/<model>`.
+
+Endpoints are listed in the project's integrations.yaml (outside the repos, see integrations/config.py):
+
+    <project id>:
+      models:
+        endpoints:
+          box: {url: "http://10.0.0.5:8080", token_env: "MOSHPIT_BOX_TOKEN", context: 65536, max_output: 8192}
+
+The token is read from the env var named in `token_env`. It is never stored in the database and never
+put in a prompt or a log.
+"""
+
+import logging
+import os
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping
+
+from moshpit.integrations import config
+
+log = logging.getLogger("moshpit.models")
+
+PREFIX = "local:"
+OVERHEAD = 16_000  # Claude Code's own prompt and tools use this much of the context window
+CLAUDE_WINDOW = 400_000  # the window of the dogfood runs: every turn_end of those runs reports max_tokens 400000
+# Measured peak context per role, in tokens (docs/m5/context-use.md: peak as a share of the window). The study names
+# four peaks (0.22 to 0.24); the other roles averaged 0.09 to 0.22, so 0.22 is used as their upper bound. The
+# designer has no data. The study gives no better rule (no per-role peaks beyond those four), so the bound is kept.
+ROLE_PEAK = {"docs-writer": 96_000, "planner": 92_000, "architect": 88_000, "backend-dev": 88_000,
+             "reviewer": 88_000, "frontend-dev": 88_000, "qa": 88_000, "agentic-engineer": 88_000, "advisor": 88_000}
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    name: str
+    url: str
+    token_env: str | None = None
+    context: int = 65_536
+    max_output: int = 8_192
+
+
+def parse(model: str | None) -> tuple[str, str] | None:
+    """(endpoint, model) of a `local:<endpoint>/<model>` setting. None for anything else (the seat)."""
+    if not model or not model.startswith(PREFIX):
+        return None
+    name, _, rest = model[len(PREFIX):].partition("/")
+    return (name, rest) if name and rest else None
+
+
+def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoint]:
+    block = (config.section(data_dir, project_id, "models") or {}).get("endpoints")
+    out = {}
+    for name, e in (block.items() if isinstance(block, dict) else ()):
+        if isinstance(e, dict) and e.get("url"):
+            out[str(name)] = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"),
+                                      int(e.get("context") or 65_536), int(e.get("max_output") or 8_192))
+    return out
+
+
+def fit_error(role_id: str, ep: Endpoint) -> str | None:
+    """A role whose measured peak context does not fit the endpoint (minus the Claude Code overhead) is refused."""
+    peak = ROLE_PEAK.get(role_id)
+    room = ep.context - OVERHEAD
+    if peak is not None and peak > room:
+        return (f"role '{role_id}' needs about {peak} tokens of context, but endpoint '{ep.name}' has {ep.context} "
+                f"({room} after {OVERHEAD} for Claude Code)")
+    return None
+
+
+def check(model: str | None, role_id: str, eps: Mapping[str, Endpoint]) -> str | None:
+    """None when the setting is the seat or a local model that exists and fits; else the error text."""
+    loc = parse(model)
+    if loc is None:
+        return f"'{model}' is not a valid local model; use local:<endpoint>/<model>" if (model or "").startswith(PREFIX) else None
+    ep = eps.get(loc[0])
+    if ep is None:
+        return f"unknown model endpoint '{loc[0]}'"
+    return fit_error(role_id, ep)
+
+
+def local_env(ep: Endpoint, model: str, environ: Mapping[str, str] | None = None) -> tuple[dict[str, str], str | None]:
+    """The env a local agent gets on top of the clean env, and a warning (or None).
+
+    ANTHROPIC_AUTH_TOKEN is always set: without it Claude Code would send the seat login to the box."""
+    environ = os.environ if environ is None else environ
+    token = environ.get(ep.token_env) if ep.token_env else None
+    warning = None
+    if not token:
+        token = "none"
+        if ep.token_env:
+            warning = f"endpoint '{ep.name}': env var {ep.token_env} is not set; sending no token"
+    env = {
+        "ANTHROPIC_BASE_URL": ep.url, "ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model, "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+        "CLAUDE_CODE_DISABLE_THINKING": "1", "DISABLE_PROMPT_CACHING": "1",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(ep.max_output),
+    }
+    return env, warning
+
+
+def health_ok(url: str, timeout_s: float = 2.0) -> bool:
+    """GET <url>/health (llama-server). Any answer below 400 within the timeout is up."""
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=timeout_s) as r:
+            return r.status < 400
+    except Exception:
+        return False
+
+
+HealthCheck = Callable[[str], bool]

@@ -7,6 +7,7 @@ It talks to a WorkerAdapter and a GateClient only. See docs/spec/worker-adapter.
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import random
 import sqlite3
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from moshpit import audit, db
+from moshpit import audit, db, models
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
@@ -82,6 +83,8 @@ def bash_hint(allow: list[str]) -> str:
 # Event kinds the worker emits, mapped to stored run event kinds.
 STORED_KIND = {"started": "system", "finished": "system", "assistant_text": "assistant"}
 
+log = logging.getLogger("moshpit.runs")
+
 
 class RunError(Exception):
     def __init__(self, status: int, code: str, message: str):
@@ -113,6 +116,16 @@ def resolve_setup(role: dict, agent: dict) -> dict:
     if agent.get("model"):
         out["model"] = agent["model"]
     return out
+
+
+def local_target(model: str | None, project_id: str, data_dir: Path | str, role_id: str) -> tuple[models.Endpoint, str] | None:
+    """(endpoint, model name) when the setting is `local:<endpoint>/<model>`. Raises RunError when the endpoint is
+    unknown or the role does not fit its context. None for the seat."""
+    loc = models.parse(model)
+    problem = models.check(model, role_id, eps := models.endpoints(data_dir, project_id))
+    if problem:
+        raise RunError(422, "MODEL_REFUSED", problem)
+    return (eps[loc[0]], loc[1]) if loc else None
 
 
 def decisions_block(repo) -> str:
@@ -213,7 +226,7 @@ class _Entry:
     lead: bool = False
     task_created: tuple = ("", 0)  # (created_at, rowid) of the task: oldest task first
     seq: int = 0
-    seat_key: str = "default"
+    seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -247,6 +260,8 @@ class _Live:
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
     msg_seq: int = 0
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
+    local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
+    t0: float = 0.0
 
     @property
     def run_id(self) -> str:
@@ -454,6 +469,7 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
+        local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
         return dict(project), agent, task, role
 
     def _check_free(self, pid: str, agent_id: str) -> None:
@@ -490,9 +506,12 @@ class RunManager:
             row = c.execute("SELECT created_at, rowid FROM task WHERE project_id = ? AND id = ?",
                             (pid, task["id"] if task else None)).fetchone()
         created = (row["created_at"], row["rowid"]) if row else ("", 0)
+        with self._db() as c:
+            role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
+        loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created,
                       seq=self._seq,
-                      seat_key=agent["seat_user_id"] or "default")
+                      seat_key=f"local:{loc[0]}" if loc else agent["seat_user_id"] or "default")
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
         if self._can_start(entry):
@@ -591,7 +610,9 @@ class RunManager:
         with self._db() as c:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
             setup = resolve_setup(role, agent)
-            seat = self._seat(c, agent)
+            target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
+            seat = self._seat(c, agent) if not target else Seat(
+                e.seat_key, str(self.data_dir / "local-config" / target[0].name), "none")
             self.known_seats[e.seat_key] = seat
             repo = Path(project["repo_path"])
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
@@ -599,7 +620,7 @@ class RunManager:
             rules = [r["body"] for r in c.execute(
                 f"SELECT body FROM rule_set WHERE project_id = ? AND id IN ({','.join('?' * len(setup['rule_sets']))})",
                 (e.project_id, *setup["rule_sets"]))] if setup["rule_sets"] else []
-        if self.auth_check:
+        if self.auth_check and not target:  # a local run never uses the seat login
             st = await self.adapter.check(seat)
             if not st.ok:
                 with self._db() as c:
@@ -610,7 +631,11 @@ class RunManager:
                 return
         extra = self._named_servers(repo, setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
-                     e.lead)
+                     e.lead, local=target[0].name if target else None, t0=self._clock())
+        local_env, warning = {}, None
+        if target:
+            Path(seat.config_dir).mkdir(parents=True, exist_ok=True)
+            local_env, warning = models.local_env(target[0], target[1])
         tools = _Tools(self, live)
         budget = setup["budget"]
         live.spec = RunSpec(
@@ -618,7 +643,7 @@ class RunManager:
             workdir=task["worktree_path"] if task else project["repo_path"],
             system_append="\n\n".join([role["prompt"], agent["prompt_additions"], *rules]).strip() + RULES_FOOTER
             + bash_hint(list(setup["tools"].get("allow", []))),
-            model=setup["model"], mode=setup["mode"],
+            model=target[1] if target else setup["model"], mode=setup["mode"], env=local_env,
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
             max_turns=budget.get("max_turns"), budget=Budget(max_usd=budget.get("usd_per_task")),
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
@@ -630,17 +655,20 @@ class RunManager:
             n_def = c.execute("SELECT synced_commit FROM project WHERE id = ?", (e.project_id,)).fetchone()[0]
             c.execute(
                 "INSERT INTO run (project_id, id, uid, agent_id, mode, status, resumed_from, handoff_from,"
-                " handoff_note_ref, definition_commit, started_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " handoff_note_ref, definition_commit, model, started_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, setup["mode"], "running", e.resumed_from,
-                 e.handoff_from, e.handoff_note_ref, n_def, db.now(), db.now()))
+                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now()))
             audit.record(c, e.project_id, "started run", "run", e.run_id,
                          {"agent": e.agent_id, "seat": seat.user_id, "auth_mode": seat.auth, "model": setup["model"]},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
         self._set_agent(e.project_id, e.agent_id, status="starting", step=None, started_at=db.now(), ended_at=None)
-        if self.poll_on_start:
+        if self.poll_on_start and not target:
             self._poll_soon(e.seat_key)
         self.live[(e.project_id, e.run_id)] = live
+        if warning:
+            log.warning("%s", warning)
+            self._event(live, None, "system", {"event": "warning", "message": warning})
         live.driver = asyncio.create_task(self._drive(live))
         await live.ready.wait()
 
@@ -778,8 +806,19 @@ class RunManager:
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (live.project_id, db.new_uid(), live.run_id, db.now(), live.spec.model, d.get("tokens_in", 0),
                  d.get("tokens_out", 0), d.get("cache_read"), d.get("cache_write"),
-                 round(d.get("cost_estimate", 0.0) * 1e6), self.utilization(live.seat_key), db.now()))
+                 round(d.get("cost_estimate", 0.0) * 1e6), None if live.local else self.utilization(live.seat_key),
+                 db.now()))
             c.commit()
+
+    def _meter_local(self, live: _Live) -> None:
+        """Tokens, wall time and tokens per second of a local run, kept on the run row (MOSH-46)."""
+        with self._db() as c:
+            u = c.execute("SELECT COALESCE(SUM(tokens_in), 0) AS i, COALESCE(SUM(tokens_out), 0) AS o"
+                          " FROM usage_record WHERE project_id = ? AND run_id = ?",
+                          (live.project_id, live.run_id)).fetchone()
+        wall = max(0.0, self._clock() - live.t0)
+        self._set_run(live.project_id, live.run_id, tokens_in=u["i"], tokens_out=u["o"], wall_seconds=round(wall, 2),
+                      tokens_per_s=round(u["o"] / wall, 2) if wall > 0 else None)
 
     async def _on_rate_limit(self, live: _Live, d: dict) -> None:
         seat = self.seats.setdefault(live.seat_key, {"windows": {}})
@@ -1000,6 +1039,8 @@ class RunManager:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
         try:
             self._fill_from_transcript(live)
+            if live.local:
+                self._meter_local(live)
         except Exception as ex:  # the log stays as it is; ending the run matters more
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff":

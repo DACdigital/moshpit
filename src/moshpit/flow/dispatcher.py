@@ -11,11 +11,13 @@ restart. With no row the dispatcher is on. Waiting reasons and the recent histor
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 
-from moshpit import audit, db
+from moshpit import audit, db, models
 from moshpit.flow import plan
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError, local_target, resolve_setup
 
 log = logging.getLogger("moshpit.dispatcher")
 
@@ -34,9 +36,12 @@ TRIGGERS = {"task": ("ready", "done", "cancelled", "stuck"), "agent": ("done", "
 
 
 class Dispatcher:
-    def __init__(self, flow, *, tick_s: float = 60.0):
+    def __init__(self, flow, *, tick_s: float = 60.0, health: models.HealthCheck = models.health_ok,
+                 health_ttl_s: float = 10.0):
         self.flow = flow
         self.tick_s = tick_s
+        self.health, self.health_ttl_s = health, health_ttl_s  # the check of a local endpoint is injectable
+        self._health_seen: dict[str, tuple[float, bool]] = {}
         self._state: dict[str, _State] = {}
         self._tasks: list[asyncio.Task] = []
         self._pending: dict[str, asyncio.Task] = {}
@@ -158,19 +163,49 @@ class Dispatcher:
                 row["reason"] = f"WIP limit {running} of {wip}"
                 continue
             try:
-                agent = self._free_agent(c, pid, t["role_id"] or plan.DEFAULT_ROLE, taken)
+                free = self._free_agents(c, pid, t["role_id"] or plan.DEFAULT_ROLE, taken)
             except GateError as e:
                 row["reason"] = e.message
                 continue
-            seat = self._seat_block(c, mgr, pid, agent)
-            if seat:
-                row["reason"] = seat
+            agent, blocks = None, []
+            for cand in free:  # an agent that cannot start is skipped; the next free one of the role may
+                why, local = self._model_block(c, pid, cand)
+                why = why or (None if local else self._seat_block(c, mgr, pid, cand))  # a local run uses no seat
+                if not why:
+                    agent = cand
+                    break
+                blocks.append(why)
+            if not agent:
+                row["reason"] = blocks[0]
                 continue
             row["agent_id"] = agent
             taken.add(agent)
             running += 1
             active.append({"id": t["id"], "owns": t["owns"]})
         return out
+
+    def _model_block(self, c, pid: str, agent: str) -> tuple[str | None, bool]:
+        """(reason, is local). A local agent waits when its endpoint is unknown, too small for its role, or down. No fallback to
+        Claude."""
+        a = c.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (pid, agent)).fetchone()
+        role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, a["role_id"])).fetchone() if a else None
+        if not role:
+            return None, False
+        model = resolve_setup(dict(role), dict(a))["model"]
+        try:
+            target = local_target(model, pid, self.flow.get_mgr().data_dir, role["id"])
+        except RunError as e:
+            return e.message, False
+        if target and not self._up(target[0]):
+            return f"endpoint {target[0].name} down", True
+        return None, bool(target)
+
+    def _up(self, ep: models.Endpoint) -> bool:
+        now = time.monotonic()
+        seen = self._health_seen.get(ep.url)
+        if seen is None or now - seen[0] >= self.health_ttl_s:
+            seen = self._health_seen[ep.url] = (now, bool(self.health(ep.url)))
+        return seen[1]
 
     @staticmethod
     def _seat_block(c, mgr, pid: str, agent: str) -> str | None:
@@ -187,7 +222,7 @@ class Dispatcher:
             return f"seat {key} at its queue point ({limit:.0%})"
         return None
 
-    def _free_agent(self, c, pid: str, role: str, taken: set[str]) -> str:
+    def _free_agents(self, c, pid: str, role: str, taken: set[str]) -> list[str]:
         if role in ("planner", "advisor", "lead", "product-owner"):
             raise GateError(409, "NOT_DISPATCHED", f"role '{role}' is never dispatched")
         mgr = self.flow.get_mgr()
@@ -200,7 +235,7 @@ class Dispatcher:
         free = [i for i in ids if i not in busy]
         if not free:
             raise GateError(409, "AGENT_BUSY", f"no free {role} agent")
-        return free[0]
+        return free
 
     # pass --------------------------------------------------------------------------------------
 
