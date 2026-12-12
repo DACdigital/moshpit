@@ -244,8 +244,9 @@ def test_first_sync_adopts_existing_items_and_moves_them_under_their_milestone(e
     upd = {a["workitem_id"]: a for a in env.sess.of("workitem", "update")}
     assert upd["w-r1"]["parent"] == "w-m1" and upd["w-r1"]["name"] == "R-1 Add"
     assert "plane adopted" in env.actions()
-    run(env.sync.sync_project("mock"))  # a second sync creates nothing new
+    run(env.sync.sync_project("mock"))  # a second sync (cfg reread from disk) creates nothing new and no modules
     assert [a["name"] for a in env.sess.of("workitem", "create")] == names
+    assert env.sess.of("module", "create") == []
 
 
 def test_an_empty_state_list_stops_the_sync(env):
@@ -262,3 +263,16 @@ def test_a_task_cancelled_before_it_reached_plane_is_not_created(env):
     run(env.sync.sync_project("mock"))
     names = [a["name"] for a in env.sess.of("workitem", "create")]
     assert "Task T-1" not in names and "Task T-2" in names
+
+
+def test_adoption_stops_when_plane_has_more_than_one_page(env):
+    env.sess.workitems = [{"id": "w-r1", "name": "R-1 Add"}]
+    orig = env.sess.call_tool
+    async def paged(name, args):
+        r = await orig(name, args)
+        if name == "workitem" and args["action"] == "list":
+            r["result"]["next_page_results"] = True
+        return r
+    env.sess.call_tool = paged
+    res = run(env.sync.sync_project("mock"))
+    assert res["status"] == "failed" and env.sess.of("workitem", "create") == []

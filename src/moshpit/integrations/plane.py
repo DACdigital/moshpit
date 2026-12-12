@@ -25,6 +25,7 @@ log = logging.getLogger("moshpit.plane")
 
 DEFAULT_MCP_CONFIG = "~/.claude.json"
 EXTERNAL_SOURCE = "moshpit"
+MILESTONE_RE = __import__("re").compile(r"^M\d+$")
 ADOPT_RE = __import__("re").compile(r"^\s*(M\d+|R-\d+|T-\d+)\b")
 ALLOWED = {
     "state": {"list"},
@@ -337,6 +338,9 @@ class PlaneSync:
                 dst.close()
             finally:
                 src.close()
+            pre = db.connect(copy)
+            before = {r["local_id"] for r in pre.execute("SELECT local_id FROM plane_link WHERE project_id = ?", (pid,))}
+            pre.close()
             twin = PlaneSync(copy, None, session_factory=self.factory)
             twin._data_dir = self.data_dir
             async with self.factory(cfg) as session:
@@ -362,7 +366,7 @@ class PlaneSync:
             if w.get("parent"):
                 row["parent"] = links.get(w["parent"], w["parent"]).replace("dry:", "")
             out.append(row)
-        return {"status": "dry-run", "adopted": adopted, "writes": out}
+        return {"status": "dry-run", "adopted": [a for a in adopted if a not in before], "writes": out}
 
     async def _sync(self, api: PlaneApi, pid: str, cfg: dict) -> int:
         P = api.project_id
@@ -442,9 +446,18 @@ class PlaneSync:
         The links get an empty fingerprint, so the sync then updates their name, state and parent. Returns the
         milestone mode: the configured one, else parent_item if the project already has M<n> parent items, else module."""
         mode = cfg.get("milestones")
-        if conn.execute("SELECT 1 FROM plane_link WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
-            return mode or "module"
-        rows = _items(await api.call("workitem", {"action": "list", "project_id": api.project_id}))
+        links = [r["local_id"] for r in conn.execute("SELECT local_id FROM plane_link WHERE project_id = ? AND kind = 'item'",
+                                                      (pid,))]
+        if links or conn.execute("SELECT 1 FROM plane_link WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
+            # already synced: a linked M<n> item means milestones are parent items (the mode is not stored)
+            mode = mode or ("parent_item" if any(MILESTONE_RE.match(x) for x in links) else "module")
+            cfg["milestones"] = mode
+            return mode
+        raw = await api.call("workitem", {"action": "list", "project_id": api.project_id})
+        page = raw.get("result", raw) if isinstance(raw, dict) else {}
+        if isinstance(page, dict) and page.get("next_page_results"):
+            raise PlaneError("Plane has more work items than one page; adoption needs the full list")
+        rows = _items(raw)
         if not rows:
             return mode or "module"
         kinds = {"M": "item", "R": "item", "T": "task"}  # a milestone parent item is an "item" row (M ids never clash with R ids)
@@ -457,7 +470,9 @@ class PlaneSync:
                 local = m.group(1) if m else None
             if not local or not w.get("id"):
                 continue
-            kind = kinds[local[0]]
+            kind = kinds.get(local[0])
+            if not kind:
+                continue
             if not self._link(conn, pid, kind, local):
                 self._set_link(conn, pid, kind, local, w["id"], "")
                 adopted.append(local)
