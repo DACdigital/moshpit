@@ -989,10 +989,8 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self.live.pop((live.project_id, live.run_id), None)
-        if live.outbox and reason != "handoff":  # ended with messages queued: say so, do not lose them silently
-            self._event(live, None, "system", {"event": "messages_undelivered",
-                                               "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
-            live.outbox = []
+        if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
+            self._report_undelivered(live)
         for attempt in range(10):  # a busy database must not leave the run "running" forever (L-19)
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
@@ -1005,7 +1003,10 @@ class RunManager:
         except Exception as ex:  # the log stays as it is; ending the run matters more
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff":
-            await self._handoff_run(live)
+            try:
+                await self._handoff_run(live)
+            finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
+                self._report_undelivered(live)
         elif live.lead and status == "failed" and self.lead_exit_hook:
             self._timers["lead-exit:" + live.run_id] = asyncio.create_task(
                 self.lead_exit_hook(live.project_id, live.run_id, reason))
@@ -1093,6 +1094,13 @@ class RunManager:
             return
         self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
 
+    def _report_undelivered(self, live: _Live) -> None:
+        """The run ended with messages still queued: say so, do not lose them silently."""
+        if live.outbox:
+            self._event(live, None, "system", {"event": "messages_undelivered",
+                                               "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
+            live.outbox = []
+
     def _queue(self, live: _Live, text: str) -> dict:
         live.msg_seq += 1
         m = {"id": f"m{live.msg_seq}", "text": text, "at": db.now()}
@@ -1176,7 +1184,10 @@ class RunManager:
         self._event(lv, None, "system", {"event": "redirect"})
         await self.adapter.interrupt(lv.handle)
         # The interrupt is done. If the turn end is not handled yet, the queue goes out there; else send now.
-        await self.send_message(pid, run_id, text)
+        if lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active:
+            self._queue(lv, text)  # the turn is cut already: keep the message for the resume or the turn end
+        else:
+            await self.send_message(pid, run_id, text)
         return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str) -> None:

@@ -62,6 +62,7 @@ function line(e: RunEvent): string {
       if (ev === 'message_delivered') return `queued message delivered (${((p.ids as string[]) ?? []).join(', ')})`
       if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: the agent already has it`
       if (ev === 'messages_undelivered') return `run ended with ${((p.messages as unknown[]) ?? []).length} undelivered message(s)`
+      if (ev === 'message_carried') return `queued message(s) carried to the next session (${((p.ids as string[]) ?? []).join(', ')})`
       return JSON.stringify(p).slice(0, 400)
     }
     case 'turn_end': return `turn ended${p.reason ? `: ${p.reason}` : ''}`
@@ -99,6 +100,7 @@ export function RunView() {
       if (p.event === 'message_queued') open.add(String(p.id))
       else if (p.event === 'message_delivered') ((p.ids as string[]) ?? []).forEach((i) => open.delete(i))
       else if (p.event === 'message_withdrawn') open.delete(String(p.id))
+      else if (p.event === 'message_carried') ((p.ids as string[]) ?? []).forEach((i) => open.delete(i))
       else if (p.event === 'messages_undelivered') open.clear()
     }
     return open.size

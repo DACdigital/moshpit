@@ -1160,3 +1160,21 @@ def test_broadcast_skips_the_asking_run(env):
         assert await env.mgr.broadcast("demo", "New decision D-2: y.", set(), {"A-05.1"}) == []
         await env.mgr.stop("demo", "A-05.1")
     run(go())
+
+
+def test_failed_handoff_reports_the_queued_messages(env):
+    async def go():
+        await start_hanging(env)()
+        lv = env.mgr.live[("demo", "A-05.1")]
+        await env.until(lambda: lv.turn_active)
+        await env.mgr.send_message("demo", "A-05.1", "lost?")
+
+        async def no_handoff(live):
+            return  # as when the "task too big" gate is denied
+        env.mgr._handoff_run = no_handoff
+        lv.exit_reason = "handoff"
+        await env.mgr.adapter.stop(lv.handle, "handoff")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        ev = [e for e in env.events("A-05.1", "system") if e["event"] == "messages_undelivered"]
+        assert ev and ev[0]["messages"] == [{"id": "m1", "text": "lost?"}]
+    run(go())
