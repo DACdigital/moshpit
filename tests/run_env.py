@@ -71,6 +71,7 @@ class Env:
         monkeypatch.setattr(manager_mod, "build_server", build_server)
         self.mgr = RunManager(self.db_path, self.bus, OkAdapter(self.sdk), self.gate, tmp_path / "data",
                               sleep=fake_sleep, clock=lambda: self.now, jitter=lambda a, b: a, **{"idle_nudge": False, **mgr_kw})
+        self.mgr.transcripts_root = tmp_path / "transcripts"
 
     def close(self):
         self.conn.close()

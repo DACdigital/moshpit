@@ -21,6 +21,7 @@ from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
+from moshpit.runs import transcript
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
@@ -287,6 +288,7 @@ class RunManager:
         self.poll_min_s, self.poll_on_start, self.idle_nudge = poll_min_s, poll_on_start, idle_nudge
         self.done_grace = float(os.environ.get("MOSHPIT_DONE_GRACE", "120"))  # stop a run with done but no turn end
         self.db_retry_s = 0.5  # back-off step when the database is busy (L-19)
+        self.transcripts_root: Path | None = None  # None: the seat's Claude config dir (L-62)
         self.global_cap = global_cap if global_cap is not None else _env_cap()
         # Seat thresholds over any window that has not reset: warn once per window, pause every run on the seat
         # until the window resets, then resume on its own (MOSHPIT_WARN_AT, MOSHPIT_PAUSE_AT).
@@ -983,12 +985,43 @@ class RunManager:
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
+        try:
+            self._fill_from_transcript(live)
+        except Exception as ex:  # the log stays as it is; ending the run matters more
+            print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff":
             await self._handoff_run(live)
         elif live.lead and status == "failed" and self.lead_exit_hook:
             self._timers["lead-exit:" + live.run_id] = asyncio.create_task(
                 self.lead_exit_hook(live.project_id, live.run_id, reason))
         await self._drain()
+
+    def _fill_from_transcript(self, live: _Live) -> None:
+        """Record the usage and tool calls that run_event missed, from the session transcript (L-62)."""
+        sid = live.handle.session_id if live.handle else None
+        seat = live.spec.seat if live.spec else None
+        root = self.transcripts_root or transcript.projects_root(seat.config_dir if seat else None)
+        path = transcript.find(Path(root), sid)
+        if not path:
+            return
+        t = transcript.summarize(path)
+        with self._db() as c:
+            logged = {json.loads(r["payload"]).get("id") for r in c.execute(
+                "SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'tool_call'",
+                (live.project_id, live.run_id))}
+            u = dict(c.execute(
+                "SELECT COALESCE(SUM(tokens_in), 0) AS i, COALESCE(SUM(tokens_out), 0) AS o,"
+                " COALESCE(SUM(tokens_cache_read), 0) AS r, COALESCE(SUM(tokens_cache_write), 0) AS w"
+                " FROM usage_record WHERE project_id = ? AND run_id = ?", (live.project_id, live.run_id)).fetchone())
+        for call in t.tool_calls:
+            if call["id"] not in logged:
+                self._event(live, None, "tool_call", {**call, "source": "transcript"})
+        if t.tokens_out > u["o"]:
+            d = {"tokens_in": max(0, t.tokens_in - u["i"]), "tokens_out": t.tokens_out - u["o"],
+                 "cache_read": max(0, t.cache_read - u["r"]), "cache_write": max(0, t.cache_write - u["w"]),
+                 "cost_estimate": 0.0, "source": "transcript"}
+            self._event(live, None, "usage", d)
+            self._record_usage(live, d)
 
     async def _handoff_run(self, live: _Live) -> None:
         with self._db() as c:

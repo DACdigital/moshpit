@@ -976,3 +976,65 @@ def test_a_stale_run_report_after_a_reset_does_not_overwrite_the_poll(env):
 
     meter = run(go())
     assert meter[0]["five_hour"]["utilization"] == 0.0
+
+
+# transcript gaps (L-62) --------------------------------------------------------------------------
+
+def _write_transcript(root, session_id, lines):
+    d = root / "-some-project"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{session_id}.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+
+
+def _assistant(mid, usage, *tools, sidechain=False):
+    return {"type": "assistant", "isSidechain": sidechain, "message": {
+        "id": mid, "usage": usage, "content": [{"type": "tool_use", "id": t, "name": n, "input": {}} for t, n in tools]}}
+
+
+def test_transcript_fills_missing_usage_and_tool_calls(env):
+    from tests.fakes import tool_msg
+
+    async def behavior(client, text):
+        yield init_msg()
+        yield tool_msg("Read", {"file_path": "a.py"}, id="t1")
+        await client._gate.wait()
+        yield result_msg(subtype="error_during_execution", is_error=True, tokens=(10, 5))
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["session_id"] and any(
+            e["kind"] == "tool_call" for e in env.events("A-05.1")))
+        u1 = {"input_tokens": 100, "output_tokens": 40, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 50}
+        u2 = {"input_tokens": 50, "output_tokens": 20, "cache_read_input_tokens": 500, "cache_creation_input_tokens": 0}
+        _write_transcript(env.mgr.transcripts_root, env.run("A-05.1")["session_id"], [
+            _assistant("m1", u1, ("t1", "Read")), _assistant("m1", u1),  # one API message written as two lines
+            _assistant("m2", u2, ("t2", "Bash")),
+            _assistant("m3", {"output_tokens": 999}, ("t3", "Grep"), sidechain=True)])
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+
+    run(go())
+    calls = env.events("A-05.1", "tool_call")
+    assert [(c["id"], c.get("source")) for c in calls] == [("t1", None), ("t2", "transcript")]
+    u = env.q("SELECT tokens_in, tokens_out, tokens_cache_read, tokens_cache_write FROM usage_record"
+              " WHERE run_id='A-05.1' ORDER BY rowid")
+    assert sum(r["tokens_out"] for r in u) == 60 and sum(r["tokens_in"] for r in u) == 150
+    assert u[-1] == {"tokens_in": 140, "tokens_out": 55, "tokens_cache_read": 1497, "tokens_cache_write": 48}
+
+
+def test_transcript_adds_nothing_when_the_log_is_complete(env):
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["session_id"])
+        _write_transcript(env.mgr.transcripts_root, env.run("A-05.1")["session_id"], [
+            _assistant("m1", {"input_tokens": 10, "output_tokens": 5})])
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+
+    run(go())
+    assert env.q("SELECT COUNT(*) AS n FROM usage_record WHERE run_id='A-05.1'") == [{"n": 1}]
+    assert not [e for e in env.events("A-05.1") if e["kind"] == "tool_call"]
