@@ -332,7 +332,7 @@ class PlaneSync:
                 last = str(pe)[:200] if pe is not None else type(e).__name__
                 if attempt < len(self.backoff):
                     # Plane's rate limit lasts about a minute; the short backoff would only hit it again
-                    wait = max(self.backoff[attempt], self.rate_limit_s) if "429" in last else self.backoff[attempt]
+                    wait = max(self.backoff[attempt], self.rate_limit_s) if "HTTP 429" in last else self.backoff[attempt]
                     await self.sleep(wait)
         self.status[pid] = "failed"
         self._audit(pid, "plane sync failed", {"error": last, "attempts": len(self.backoff) + 1})
