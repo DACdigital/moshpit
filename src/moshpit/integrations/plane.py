@@ -25,6 +25,7 @@ log = logging.getLogger("moshpit.plane")
 
 DEFAULT_MCP_CONFIG = "~/.claude.json"
 EXTERNAL_SOURCE = "moshpit"
+ADOPT_RE = __import__("re").compile(r"^\s*(M\d+|R-\d+|T-\d+)\b")
 ALLOWED = {
     "state": {"list"},
     "module": {"list", "create", "update", "manage_workitems"},
@@ -38,6 +39,7 @@ TASK_STATE = {"backlog": "Todo", "spec": "Todo", "ready": "Todo", "building": "I
 ITEM_STATE = {"backlog": "Todo", "spec": "Todo", "building": "In Progress", "done": "Done"}
 GROUPS = {"Todo": ("unstarted", "backlog"), "In Progress": ("started",), "In Review": ("started",),
           "Done": ("completed",), "Cancelled": ("cancelled",)}
+MILESTONE_STATE = {"done": "Done", "active": "In Progress", "planned": "Todo"}
 MODULE_STATUS = {"done": "completed", "active": "in-progress", "planned": "planned"}
 
 
@@ -87,6 +89,8 @@ class PlaneApi:
 
 
 def _items(data) -> list[dict]:
+    while isinstance(data, dict) and "result" in data:  # the plane MCP server wraps lists in {"result": {...}}
+        data = data["result"]
     if isinstance(data, dict):
         data = data.get("results") or data.get("items") or data.get("data") or []
     return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
@@ -202,7 +206,7 @@ class PlaneSync:
 
     @property
     def data_dir(self) -> Path:
-        return self.db_path.parent
+        return getattr(self, "_data_dir", None) or self.db_path.parent
 
     def _cfg(self, pid: str) -> dict | None:
         cfg = config.section(self.data_dir, pid, "plane")
@@ -306,15 +310,30 @@ class PlaneSync:
         P = api.project_id
         states = self._states.get(pid)
         if states is None:
-            states = self._states[pid] = States(_items(await api.call("state", {"action": "list", "project_id": P})))
+            rows = _items(await api.call("state", {"action": "list", "project_id": P}))
+            if not rows:  # never guess a state from ids (L-68)
+                raise PlaneError("Plane returned no states for the project")
+            states = self._states[pid] = States(rows)
         conn = db.connect(self.db_path)
         writes = 0
         try:
             road = plan.get_roadmap(conn, pid)
             specs = {r["item_id"]: r["body"] for r in conn.execute("SELECT item_id, body FROM spec WHERE project_id = ?", (pid,))}
             plane_item: dict[str, str] = {}
+            mode = await self._adopt(conn, api, pid, cfg)
             for m in road["milestones"]:
                 module_id = None
+                if mode == "parent_item":  # the milestone is a parent work item; its items sit under it (L-68)
+                    mid, mnew = await self._upsert(conn, api, pid, "milestone", m["id"], f"{m['id']} {m['name']}", "",
+                                                   states.resolve(MILESTONE_STATE.get(m["status"], "Todo")), None)
+                    writes += bool(mnew is not None)
+                    for it in m["items"]:
+                        iid, new = await self._upsert(conn, api, pid, "item", it["id"], f"{it['id']} {it['title']}",
+                                                      (specs.get(it["id"]) or "")[:3000],
+                                                      states.resolve(ITEM_STATE.get(it["status"], "Todo")), mid)
+                        writes += bool(new is not None)
+                        writes += await self._tasks(conn, api, pid, cfg, it, iid, states)
+                    continue
                 link = self._link(conn, pid, "module", m["id"])
                 fp = _fp(m["name"], m["status"])
                 args = {"project_id": P, "name": m["name"], "description": f"moshpit milestone {m['id']}",
@@ -338,18 +357,55 @@ class PlaneSync:
                     if new is True:  # first time: put the work item into its module
                         await api.call("module", {"action": "manage_workitems", "project_id": P, "module_id": module_id,
                                                   "add_ids": iid}, it["id"])
-                    for t in it["tasks"]:
-                        name = TASK_STATE.get(t["status"], "Todo")
-                        tid, tnew = await self._upsert(conn, api, pid, "task", t["id"], t["title"], "",
-                                                       states.resolve(name), iid, extra=t["status"] == "stuck")
-                        writes += bool(tnew is not None)
-                        label = cfg.get("stuck_label_id")
-                        if tnew is not None and t["status"] == "stuck" and label:
-                            await api.call("workitem", {"action": "manage_label", "project_id": P, "workitem_id": tid,
-                                                        "add_label_id": str(label)}, t["id"])
+                    writes += await self._tasks(conn, api, pid, cfg, it, iid, states)
         finally:
             conn.close()
         return writes
+
+    async def _tasks(self, conn, api, pid, cfg, it, iid, states) -> int:
+        writes, P = 0, api.project_id
+        for t in it["tasks"]:
+            name = TASK_STATE.get(t["status"], "Todo")
+            title = f"{t['id']} {t['title']}" if cfg.get("milestones") == "parent_item" else t["title"]
+            tid, tnew = await self._upsert(conn, api, pid, "task", t["id"], title, "",
+                                           states.resolve(name), iid, extra=t["status"] == "stuck")
+            writes += bool(tnew is not None)
+            label = cfg.get("stuck_label_id")
+            if tnew is not None and t["status"] == "stuck" and label:
+                await api.call("workitem", {"action": "manage_label", "project_id": P, "workitem_id": tid,
+                                            "add_label_id": str(label)}, t["id"])
+        return writes
+
+    async def _adopt(self, conn, api, pid: str, cfg: dict) -> str:
+        """First sync into a Plane project that already has work items: link them instead of creating copies
+        (L-68). Match by external_id (moshpit:<pid>:<id>), then by a leading M<n>, R-<n> or T-<n> in the name.
+        The links get an empty fingerprint, so the sync then updates their name, state and parent. Returns the
+        milestone mode: the configured one, else parent_item if the project already has M<n> parent items, else module."""
+        mode = cfg.get("milestones")
+        if conn.execute("SELECT 1 FROM plane_link WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
+            return mode or "module"
+        rows = _items(await api.call("workitem", {"action": "list", "project_id": api.project_id}))
+        if not rows:
+            return mode or "module"
+        kinds = {"M": "milestone", "R": "item", "T": "task"}
+        adopted = []
+        for w in rows:
+            ext = str(w.get("external_id") or "")
+            local = ext.split(":", 1)[1] if w.get("external_source") == EXTERNAL_SOURCE and ext.startswith(pid + ":") else None
+            if not local:
+                m = ADOPT_RE.match(str(w.get("name") or ""))
+                local = m.group(1) if m else None
+            if not local or not w.get("id"):
+                continue
+            kind = kinds[local[0]]
+            if not self._link(conn, pid, kind, local):
+                self._set_link(conn, pid, kind, local, w["id"], "")
+                adopted.append(local)
+        if mode is None:
+            mode = "parent_item" if any(a.startswith("M") for a in adopted) else "module"
+        cfg["milestones"] = mode
+        self._audit(pid, "plane adopted", {"items": adopted, "unmatched": len(rows) - len(adopted), "milestones": mode})
+        return mode
 
     async def _upsert(self, conn, api, pid, kind, local_id, title, body, state_id, parent, extra=False):
         """Create or update one work item. Returns (plane id, True if created / False if updated / None if unchanged)."""
@@ -361,13 +417,13 @@ class PlaneSync:
             args["description_stripped"] = body
         if link and link["fingerprint"] == fp:
             return link["plane_id"], None
+        if parent:
+            args["parent"] = parent
         if link:
             await api.call("workitem", {"action": "update", "workitem_id": link["plane_id"], **args}, local_id)
             self._set_link(conn, pid, kind, local_id, link["plane_id"], fp)
             return link["plane_id"], False
         create = {"action": "create", **args, "external_source": EXTERNAL_SOURCE, "external_id": f"{pid}:{local_id}"}
-        if parent:
-            create["parent"] = parent
         plane_id = _id(await api.call("workitem", create, local_id))
         self._set_link(conn, pid, kind, local_id, plane_id, fp)
         return plane_id, True
