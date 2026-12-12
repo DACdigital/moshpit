@@ -159,3 +159,24 @@ def test_question_checks_and_decisions_file_round_trip(tmp_path):
     assert [(d["id"], d["answer"], d["lead"], d["replaced_by"]) for d in items] == [
         ("D-2", "two", True, None), ("D-1", "one", False, "D-2")]
     assert po.answer_text(["a", "b"]) == "a, b" and po.answer_text({"q": "yes"}) == "yes"
+
+
+def test_decision_numbers_follow_hand_written_entries(tmp_path, repo):
+    """A decision written into the file by hand must not get its number reused (L-64)."""
+    from moshpit import db
+    from moshpit.sync import sync_project
+    from moshpit.template import write_template
+    write_template(repo, "Demo", "demo")
+    path = tmp_path / "po.db"
+    db.init_db(path)
+    c = db.connect(path)
+    sync_project(c, repo)
+    project = {"id": "demo", "repo_path": str(repo)}
+    first = po.add(c, project, "First?", "one", by="human")
+    f = po.path(repo)
+    f.write_text(f.read_text().replace(f"### {first['id']}:", f"### D-7: By hand?\n- Answer: yes\n- Kind: question\n"
+                                       f"- Answered by: PO, t\n\n### {first['id']}:", 1))
+    assert po.add(c, project, "Next?", "two", by="human")["id"] == "D-8"
+    assert po.add(c, project, "Then?", "three", by="human")["id"] == "D-9"
+    assert [d["id"] for d in po.list_decisions(repo)] == ["D-9", "D-8", "D-7", first["id"]]
+    c.close()

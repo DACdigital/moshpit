@@ -98,7 +98,12 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
         raise ValueError(f"unknown decision kind {kind}")
     repo = project["repo_path"]
     items = list_decisions(repo)
-    did = f"D-{db.next_id(conn, project['id'], 'decision')}"
+    n = db.next_id(conn, project["id"], "decision")
+    top = max((int(d["id"][2:]) for d in items if d["id"][2:].isdigit()), default=0)
+    if n <= top:  # decisions written into the file by hand do not move the counter (L-64)
+        n = top + 1
+        conn.execute("UPDATE counter SET value = ? WHERE project_id = ? AND name = 'decision'", (n, project["id"]))
+    did = f"D-{n}"
     d = {"id": did, "question": question, "answer": answer, "kind": kind, "asked_by": asked_by,
          "by": f"{by}, {db.now()}", "approval_id": approval_id, "context": context, "note": note, "replaces": replaces}
     if replaces:
