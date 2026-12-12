@@ -4,8 +4,8 @@ Picking a task is a rule check, so it is code, not an agent. A pass looks at eve
 and starts the ones that pass every rule. A task that waits never blocks the tasks behind it. Every start and
 every change of a task's waiting reason is audited with actor "dispatcher".
 
-Step 1: the rules, the pass, pause and resume, per-task holds, and the status for the panel. State is kept
-in memory and defaults to on; persisting it and the event triggers come next.
+Pause (the off switch) and per-task holds are kept in dispatch_state and dispatch_hold, so they survive a
+restart. With no row the dispatcher is on. Waiting reasons and the recent history are kept in memory.
 """
 
 import asyncio
@@ -22,8 +22,6 @@ HISTORY = 20
 
 @dataclass
 class _State:
-    paused: dict | None = None  # {"by", "reason", "at"}
-    holds: dict[str, dict] = field(default_factory=dict)  # task id -> {"by", "reason", "at"}
     reasons: dict[str, str] = field(default_factory=dict)  # task id -> last audited waiting reason
     history: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -41,7 +39,7 @@ class Dispatcher:
 
     def evaluate(self, c, pid: str) -> list[dict]:
         """Each ready task, oldest first, with the agent it would get or the reason it waits."""
-        st = self.state(pid)
+        paused, holds = self._paused(c, pid), self._holds(c, pid)
         mgr = self.flow.get_mgr()
         proj = c.execute("SELECT max_parallel_agents FROM project WHERE id = ?", (pid,)).fetchone()
         wip = proj["max_parallel_agents"] if proj else 1
@@ -56,11 +54,11 @@ class Dispatcher:
                 "SELECT * FROM task WHERE project_id = ? AND status = 'ready' ORDER BY rowid", (pid,))]:
             row = {"task_id": t["id"], "item_id": t["item_id"], "role": t["role_id"], "agent_id": None, "reason": None}
             out.append(row)
-            if st.paused:
-                row["reason"] = f"dispatch paused by {st.paused['by']}: {st.paused['reason']}"
+            if paused:
+                row["reason"] = f"dispatch paused by {paused['by']}: {paused['reason']}"
                 continue
-            if t["id"] in st.holds:
-                h = st.holds[t["id"]]
+            if t["id"] in holds:
+                h = holds[t["id"]]
                 row["reason"] = f"held by {h['by']}: {h['reason']}"
                 continue
             held = plan.task_hold(c, pid, t)
@@ -144,39 +142,55 @@ class Dispatcher:
 
     # human control -----------------------------------------------------------------------------
 
-    def _audit(self, pid: str, action: str, target: str, data: dict, by: str) -> None:
+    @staticmethod
+    def _paused(c, pid: str) -> dict | None:
+        r = c.execute("SELECT * FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL", (pid,)).fetchone()
+        return {"by": r["paused_by"], "reason": r["paused_reason"], "at": r["paused_at"]} if r else None
+
+    @staticmethod
+    def _holds(c, pid: str) -> dict[str, dict]:
+        return {r["task_id"]: {"by": r["held_by"], "reason": r["reason"], "at": r["held_at"]}
+                for r in c.execute("SELECT * FROM dispatch_hold WHERE project_id = ? ORDER BY held_at", (pid,))}
+
+    def _change(self, pid: str, sql: str, args: tuple, action: str, target: str, data: dict, by: str) -> dict:
         with self.flow.conn() as c:
+            c.execute(sql, args)
             audit.record(c, pid, action, "dispatch", target, data, actor_type="human", actor_id=by)
             c.commit()
+        return self.status(pid)
+
+    @staticmethod
+    def _reason(reason: str, what: str) -> str:
+        if not (reason or "").strip():
+            raise GateError(422, "REASON_REQUIRED", f"a {what} needs a reason")
+        return reason.strip()
 
     def pause(self, pid: str, by: str, reason: str) -> dict:
-        if not reason.strip():
-            raise GateError(422, "REASON_REQUIRED", "a pause needs a reason")
-        self.state(pid).paused = {"by": by, "reason": reason.strip(), "at": db.now()}
-        self._audit(pid, "paused dispatch", pid, {"reason": reason.strip()}, by)
-        return self.status(pid)
+        r = self._reason(reason, "pause")
+        return self._change(pid, "INSERT INTO dispatch_state (project_id, paused_by, paused_reason, paused_at) VALUES (?,?,?,?)"
+                            " ON CONFLICT(project_id) DO UPDATE SET paused_by = excluded.paused_by,"
+                            " paused_reason = excluded.paused_reason, paused_at = excluded.paused_at",
+                            (pid, by, r, db.now()), "paused dispatch", pid, {"reason": r}, by)
 
     def resume(self, pid: str, by: str) -> dict:
-        self.state(pid).paused = None
-        self._audit(pid, "resumed dispatch", pid, {}, by)
-        return self.status(pid)
+        return self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid, {}, by)
 
     def hold(self, pid: str, tid: str, by: str, reason: str) -> dict:
-        if not reason.strip():
-            raise GateError(422, "REASON_REQUIRED", "a hold needs a reason")
-        self.state(pid).holds[tid] = {"by": by, "reason": reason.strip(), "at": db.now()}
-        self._audit(pid, "held task from dispatch", tid, {"reason": reason.strip()}, by)
-        return self.status(pid)
+        r = self._reason(reason, "hold")
+        return self._change(pid, "INSERT INTO dispatch_hold (project_id, task_id, held_by, reason, held_at) VALUES (?,?,?,?,?)"
+                            " ON CONFLICT(project_id, task_id) DO UPDATE SET held_by = excluded.held_by,"
+                            " reason = excluded.reason, held_at = excluded.held_at",
+                            (pid, tid, by, r, db.now()), "held task from dispatch", tid, {"reason": r}, by)
 
     def release(self, pid: str, tid: str, by: str) -> dict:
-        self.state(pid).holds.pop(tid, None)
-        self._audit(pid, "released task to dispatch", tid, {}, by)
-        return self.status(pid)
+        return self._change(pid, "DELETE FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, tid),
+                            "released task to dispatch", tid, {}, by)
 
     def status(self, pid: str) -> dict:
-        st = self.state(pid)
         with self.flow.conn() as c:
             rows = self.evaluate(c, pid)
+            paused, holds = self._paused(c, pid), self._holds(c, pid)
         nxt = next((r for r in rows if r["agent_id"]), None)
-        return {"state": "paused" if st.paused else ("idle" if not rows else "on"), "paused": st.paused,
-                "next": nxt, "waiting": [r for r in rows if r["reason"]], "holds": st.holds, "history": st.history}
+        return {"state": "paused" if paused else ("idle" if not rows else "on"), "paused": paused,
+                "next": nxt, "waiting": [r for r in rows if r["reason"]], "holds": holds,
+                "history": self.state(pid).history}

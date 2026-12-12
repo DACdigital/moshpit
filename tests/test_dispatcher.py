@@ -84,3 +84,16 @@ def test_plan_holds_open_gates_and_owns_overlap_make_a_task_wait(ready3):
     waiting = {w["task_id"]: w["reason"] for w in f.ok(f.get("/build/dispatcher"))["waiting"]}
     assert waiting[t2] == "waits for R-1"
     assert waiting[t3] == f"owns overlap with {t1} (page.tsx)"
+
+
+def test_pause_and_holds_survive_a_restart(ready3):
+    from moshpit.flow.dispatcher import Dispatcher
+    f = ready3
+    t1, t2, t3 = ids(f)
+    f.ok(f.post("/build/dispatcher/pause", json={"reason": "night"}))
+    f.ok(f.post(f"/tasks/{t2}/dispatch-hold", json={"reason": "waits for the PO"}))
+    fresh = Dispatcher(f.c.app.state.flow)
+    s = fresh.status("demo")
+    assert s["state"] == "paused" and s["paused"]["reason"] == "night" and s["holds"][t2]["reason"] == "waits for the PO"
+    fresh.resume("demo", "t")
+    assert fresh.status("demo")["next"]["task_id"] == t1

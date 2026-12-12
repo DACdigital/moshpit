@@ -386,3 +386,21 @@ CREATE TABLE IF NOT EXISTS plane_link (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project_id, kind, local_id)
 );
+
+-- The dispatcher's human controls (L-63). Pausing is the off switch; no row means on.
+CREATE TABLE IF NOT EXISTS dispatch_state (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  paused_by TEXT,
+  paused_reason TEXT,
+  paused_at TEXT
+);
+
+-- A task a human keeps out of dispatch, with the reason (L-63).
+CREATE TABLE IF NOT EXISTS dispatch_hold (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  held_by TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  held_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id)
+);
