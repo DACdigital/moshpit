@@ -134,3 +134,12 @@ def test_two_passes_at_once_start_each_task_once(ready3):
     a, b = f.c.portal.call(both) if hasattr(f.c, "portal") and f.c.portal else asyncio.run(both())
     started = [x["task_id"] for x in a["started"] + b["started"]]
     assert sorted(started) == sorted([t1, t3])
+
+
+def test_a_seat_at_its_pause_point_starts_nothing_new(ready3):
+    f = ready3
+    mgr = f.c.app.state.runs
+    mgr.seats["default"] = {"windows": {"five_hour": {"utilization": mgr.pause_at, "resets_at": mgr._clock() + 3600}}}
+    s = f.ok(f.get("/build/dispatcher"))
+    assert s["next"] is None and all("pause point" in w["reason"] for w in s["waiting"])
+    assert f.ok(f.post("/build/dispatcher/pass"))["started"] == []

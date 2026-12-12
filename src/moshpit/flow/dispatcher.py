@@ -151,6 +151,10 @@ class Dispatcher:
             if clash:
                 row["reason"] = f"owns overlap with {clash[0]} ({', '.join(clash[1])})"
                 continue
+            seat = self._seat_block(mgr)
+            if seat:
+                row["reason"] = seat
+                continue
             if running >= wip:
                 row["reason"] = f"WIP limit {running} of {wip}"
                 continue
@@ -164,6 +168,18 @@ class Dispatcher:
             running += 1
             active.append({"id": t["id"], "owns": t["owns"]})
         return out
+
+    @staticmethod
+    def _seat_block(mgr) -> str | None:
+        """A paused seat, or one at or over the pause point, starts nothing new. The run manager would only queue
+        the run; waiting here shows the reason on the panel."""
+        for key in list(getattr(mgr, "seats", {})):
+            if mgr.seat_paused(key):
+                return f"seat {key} is paused"
+            u = mgr.utilization(key)
+            if u >= mgr.pause_at:
+                return f"seat {key} at {u:.0%}, pause point {mgr.pause_at:.0%}"
+        return None
 
     def _free_agent(self, c, pid: str, role: str, taken: set[str]) -> str:
         if role in ("planner", "advisor", "lead", "product-owner"):
