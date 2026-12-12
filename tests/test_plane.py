@@ -31,12 +31,14 @@ class FakeSession:
         a = args["action"]
         if name == "state":
             return {"results": self.states}
+        if name == "workitem" and a == "list":
+            return {"result": {"results": getattr(self, "workitems", [])}}
         if a == "create":
             self.n += 1
             self.objects[f"p{self.n}"] = dict(args)
             return {"id": f"p{self.n}"}
         if a == "update":
-            self.objects[args.get("workitem_id") or args["module_id"]].update(args)
+            self.objects.setdefault(args.get("workitem_id") or args["module_id"], {}).update(args)  # adopted items too
             return {"id": args.get("workitem_id") or args["module_id"]}
         return {}
 
@@ -218,3 +220,59 @@ def test_schema_6_adds_plane_link(tmp_path):
         "project_id", "kind", "local_id", "plane_id", "updated_at"}
     assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert "after_items" in {r["name"] for r in c.execute("PRAGMA table_info(milestone)")}  # schema 7 (L-26)
+
+
+def test_first_sync_adopts_existing_items_and_moves_them_under_their_milestone(env):
+    """L-68: a Plane project with hand-made items (milestones as parent items, no external ids) is adopted:
+    no copies, the milestone mode follows the project, moshpit is the source of truth for names, states, parents."""
+    env.sess.workitems = [{"id": "w-m1", "name": "M1 Core", "parent": None},
+                          {"id": "w-r1", "name": "R-1 Add (old title)", "parent": "w-other"},
+                          {"id": "w-x", "name": "Notes from a call", "parent": None}]
+    dry = run(env.sync.dry_run("mock"))
+    assert sorted(dry["adopted"]) == ["M1", "R-1"]
+    creates = [w["local_id"] for w in dry["writes"] if w["op"] == "create"]
+    assert "M1" not in creates and "R-1" not in creates and "R-2" in creates
+    moved = next(w for w in dry["writes"] if w["local_id"] == "R-1")
+    assert moved["op"] == "update" and moved["parent"] == "M1" and moved["name"] == "R-1 Add" and moved["state"] == "In Progress"
+    assert env.sess.of("workitem", "create") == [] and env.sess.of("workitem", "update") == []  # the dry run wrote nothing
+    assert env.conn.execute("SELECT COUNT(*) FROM plane_link").fetchone()[0] == 0  # nor any link
+    res = run(env.sync.sync_project("mock"))
+    assert res["status"] == "ok", res
+    names = [a["name"] for a in env.sess.of("workitem", "create")]
+    assert not any(n.startswith(("M1", "R-1 ")) for n in names) and "R-2 Sub" in names
+    assert env.sess.of("module", "create") == []  # parent-item mode: no modules
+    upd = {a["workitem_id"]: a for a in env.sess.of("workitem", "update")}
+    assert upd["w-r1"]["parent"] == "w-m1" and upd["w-r1"]["name"] == "R-1 Add"
+    assert "plane adopted" in env.actions()
+    run(env.sync.sync_project("mock"))  # a second sync (cfg reread from disk) creates nothing new and no modules
+    assert [a["name"] for a in env.sess.of("workitem", "create")] == names
+    assert env.sess.of("module", "create") == []
+
+
+def test_an_empty_state_list_stops_the_sync(env):
+    """L-68: never guess a state from ids."""
+    env.sess.states = []
+    res = run(env.sync.sync_project("mock"))
+    assert res["status"] == "failed" and "no states" in res["error"]
+    assert env.sess.of("workitem", "create") == [] and env.sess.of("module", "create") == []
+
+
+def test_a_task_cancelled_before_it_reached_plane_is_not_created(env):
+    env.conn.execute("UPDATE task SET status = 'cancelled' WHERE id = 'T-1'")
+    env.conn.commit()
+    run(env.sync.sync_project("mock"))
+    names = [a["name"] for a in env.sess.of("workitem", "create")]
+    assert "Task T-1" not in names and "Task T-2" in names
+
+
+def test_adoption_stops_when_plane_has_more_than_one_page(env):
+    env.sess.workitems = [{"id": "w-r1", "name": "R-1 Add"}]
+    orig = env.sess.call_tool
+    async def paged(name, args):
+        r = await orig(name, args)
+        if name == "workitem" and args["action"] == "list":
+            r["result"]["next_page_results"] = True
+        return r
+    env.sess.call_tool = paged
+    res = run(env.sync.sync_project("mock"))
+    assert res["status"] == "failed" and env.sess.of("workitem", "create") == []
