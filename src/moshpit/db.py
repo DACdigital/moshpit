@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -62,7 +62,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     design_version.feasibility, and brief_section.doc (the section check is gone, so it is rebuilt).
     v5 adds project.mcp_can_decide and approval.draft_answer. v7 adds after_items to milestone and roadmap_item.
     v8 adds project.sandbox_hosts. v9 adds task.owns (L-41). v10 adds roadmap_item.human_done and item_mark (L-60).
-    v11 adds dispatch_state and dispatch_hold (L-63, new tables only)."""
+    v11 adds dispatch_state and dispatch_hold (L-63, new tables only). v12 adds run.model and the local run
+    metering columns (MOSH-46)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -71,7 +72,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("approval", "draft_answer", "TEXT"), ("milestone", "after_items", "TEXT"),
                                 ("roadmap_item", "after_items", "TEXT"),
                                 ("project", "sandbox_hosts", "TEXT"), ("task", "owns", "TEXT"),
-                                ("roadmap_item", "human_done", "INTEGER NOT NULL DEFAULT 0")):
+                                ("roadmap_item", "human_done", "INTEGER NOT NULL DEFAULT 0"),
+                                ("run", "model", "TEXT"), ("run", "tokens_in", "INTEGER"), ("run", "tokens_out", "INTEGER"),
+                                ("run", "wall_seconds", "REAL"), ("run", "tokens_per_s", "REAL")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     if "doc" not in cols("brief_section"):

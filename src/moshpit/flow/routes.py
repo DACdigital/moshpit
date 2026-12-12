@@ -392,7 +392,9 @@ class Reason(BaseModel):
 @router.get("/build/dispatcher")
 async def dispatcher_status(pid: str, request: Request):
     """The dispatcher panel: state, next pick, waiting tasks with reasons, holds and the last dispatches (L-63)."""
-    return _flow(request).dispatcher.status(pid)
+    d = _flow(request).dispatcher
+    await d._refresh_health(pid)  # a local endpoint is checked in a thread, not on the loop
+    return d.status(pid)
 
 
 @router.post("/build/dispatcher/pass")

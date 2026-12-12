@@ -2,6 +2,8 @@ import { Link } from 'react-router-dom'
 import type { Agent, ProjectDetail } from '../api'
 import { Avatar, RoleTag, STATE_INFO, specFor, stateOf } from '../lib/avatar'
 
+const localModel = (m?: string | null) => (m ?? '').replace(/^local:[^/]*\//, '')
+
 export function CrewCard({ a, d }: { a: Agent; d: ProjectDetail }) {
   const role = d.roles.find((r) => r.id === a.role_id)
   const st = stateOf(a.status, a.started_at, a.step)
@@ -19,6 +21,9 @@ export function CrewCard({ a, d }: { a: Agent; d: ProjectDetail }) {
           <span>{a.id}</span>
           <span title={info ? `${info.name}: ${info.plain}` : 'Off stage: idle, no run yet'}>{info ? info.plain : 'idle'}</span>
           {a.task_id && <span>on {a.task_id}</span>}
+        </div>
+        <div className="sub" title="The model this agent runs on">
+          <span>{a.runs_on?.startsWith('local:') ? `local: ${a.runs_on.slice(6)}/${localModel(a.model ?? role?.model)}` : 'Claude seat'}</span>
         </div>
         {a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
       </div>

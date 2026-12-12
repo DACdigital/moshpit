@@ -73,6 +73,42 @@ my-project:
   - Only an allow list of Plane tools is called. Each call must carry the configured project id.
   - The Plane token is passed to the MCP server process only. It is never logged.
 
+## Local models
+
+An agent can run on a local model server instead of the Claude seat. Set the endpoints in `integrations.yaml`:
+
+```yaml
+my-project:
+  models:
+    endpoints:
+      box:
+        url: http://192.0.2.10:8080
+        token_env: BOX_TOKEN     # name of an env var; the token itself is never in the file
+        context: 131072          # context window of the server, in tokens (64k fits no measured role, see below)
+        max_output: 8192         # most tokens one answer may have
+```
+
+Then set the agent (or role) model to `local:<endpoint>/<model>`, for example `local:box/qwen-coder`. The crew screen shows each agent as "Claude seat" or "local: <endpoint>/<model>".
+
+- **Token:** read from the env var in `token_env` when the agent starts. It is never stored, logged or shown to agents.
+- **Auth variable:** `ANTHROPIC_AUTH_TOKEN` is always set for a local agent. If the env var is empty, it is set to `none`, so the seat login is never sent to the server.
+- **Health check:** before a dispatch, moshpit calls `<url>/health` in a background thread (the result is kept for 10 seconds). If it fails within 2 seconds, the agent is skipped with "endpoint <name> down". There is no fallback to Claude for that agent, but the dispatcher tries the next free agent of the same role, which may run on the Claude seat.
+- **Cost and meter:** local runs record tokens, wall time and tokens/s. Their cost is 0, and they do not count against the seat meter.
+- **Fit:** a role is refused when its peak context is more than the endpoint `context` minus 16k, the space Claude Code uses for its own prompt and tools.
+
+Which roles fit? This is from `docs/m5/context-use.md`, a study of 113 dogfood runs. It gives peaks as a share of the context window. Those runs had a 400k window (each turn reports `max_tokens` 400000), so a share of 0.22 is about 88k tokens.
+
+| Role | Measured peak | Fits 64k (48k free) | Fits 128k (112k free) |
+|---|---|---|---|
+| docs-writer | 0.24 (about 96k) | no | yes |
+| planner | 0.23 (about 92k) | no | yes |
+| architect | 0.22 (about 88k) | no | yes |
+| backend-dev | 0.22 (about 88k) | no | yes |
+| reviewer, frontend-dev, qa, agentic-engineer, advisor | not measured per role; 0.22 is used as the bound (about 88k) | no | yes |
+| designer | not measured | not measured | not measured |
+
+So no measured role fits a 64k server. Run the server with a 128k context (`--ctx-size 131072`), or keep tasks small and measure again on the local model.
+
 ## Control MCP
 
 Other agents can drive moshpit through the control MCP server at `/mcp` on the moshpit server (local only).
