@@ -119,6 +119,22 @@ class States:
         raise PlaneError(f"no Plane state for '{name}'")
 
 
+class DryApi(PlaneApi):
+    """Reads go to Plane; writes are only recorded (L-68: show the plan before the first real sync)."""
+
+    def __init__(self, session, project_id: str, record):
+        super().__init__(session, project_id, record)
+        self.planned: list[dict] = []
+
+    async def call(self, tool: str, args: dict, local_id: str | None = None):
+        if args.get("action") in READ_ONLY:
+            return await super().call(tool, args, local_id)
+        check_call(self.project_id, tool, args)
+        self.planned.append({"tool": tool, "local_id": local_id,
+                             **{k: v for k, v in args.items() if k not in ("project_id", "description_stripped")}})
+        return {"id": f"dry:{local_id}"}
+
+
 # the real session ---------------------------------------------------------------------------------
 
 def load_server(config_path: str | Path, name: str) -> dict:
@@ -306,6 +322,48 @@ class PlaneSync:
         self._audit(pid, "plane sync failed", {"error": last, "attempts": len(self.backoff) + 1})
         return {"status": "failed", "error": last}
 
+    async def dry_run(self, pid: str, cfg: dict | None = None) -> dict:
+        """What a sync would write, without writing: runs on a copy of the database with writes recorded."""
+        import tempfile
+        cfg = cfg or self._cfg(pid)  # a cfg can be given to plan a sync that is still off
+        if not cfg:
+            return {"status": "off"}
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "dry.db"
+            src = db.connect(self.db_path)
+            try:
+                dst = sqlite3.connect(copy)
+                src.backup(dst)
+                dst.close()
+            finally:
+                src.close()
+            twin = PlaneSync(copy, None, session_factory=self.factory)
+            twin._data_dir = self.data_dir
+            async with self.factory(cfg) as session:
+                api = DryApi(session, str(cfg["project_id"]), lambda a, d: None)
+                states = {r["id"]: r.get("name") for r in _items(await api.call("state", {"action": "list",
+                                                                                         "project_id": api.project_id}))}
+                await twin._sync(api, pid, dict(cfg))
+            c = db.connect(copy)
+            try:
+                links = {r["plane_id"]: r["local_id"] for r in c.execute(
+                    "SELECT plane_id, local_id FROM plane_link WHERE project_id = ?", (pid,))}
+                adopted = [r["local_id"] for r in c.execute(
+                    "SELECT local_id FROM plane_link WHERE project_id = ? AND plane_id NOT LIKE 'dry:%'", (pid,))]
+            finally:
+                c.close()
+        out = []
+        for w in api.planned:
+            row = {"op": w["action"], "local_id": w["local_id"], "tool": w["tool"]}
+            if w.get("name"):
+                row["name"] = w["name"]
+            if w.get("state"):
+                row["state"] = states.get(w["state"], w["state"])
+            if w.get("parent"):
+                row["parent"] = links.get(w["parent"], w["parent"]).replace("dry:", "")
+            out.append(row)
+        return {"status": "dry-run", "adopted": adopted, "writes": out}
+
     async def _sync(self, api: PlaneApi, pid: str, cfg: dict) -> int:
         P = api.project_id
         states = self._states.get(pid)
@@ -324,7 +382,7 @@ class PlaneSync:
             for m in road["milestones"]:
                 module_id = None
                 if mode == "parent_item":  # the milestone is a parent work item; its items sit under it (L-68)
-                    mid, mnew = await self._upsert(conn, api, pid, "milestone", m["id"], f"{m['id']} {m['name']}", "",
+                    mid, mnew = await self._upsert(conn, api, pid, "item", m["id"], f"{m['id']} {m['name']}", "",
                                                    states.resolve(MILESTONE_STATE.get(m["status"], "Todo")), None)
                     writes += bool(mnew is not None)
                     for it in m["items"]:
@@ -387,7 +445,7 @@ class PlaneSync:
         rows = _items(await api.call("workitem", {"action": "list", "project_id": api.project_id}))
         if not rows:
             return mode or "module"
-        kinds = {"M": "milestone", "R": "item", "T": "task"}
+        kinds = {"M": "item", "R": "item", "T": "task"}  # a milestone parent item is an "item" row (M ids never clash with R ids)
         adopted = []
         for w in rows:
             ext = str(w.get("external_id") or "")
