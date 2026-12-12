@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from moshpit.api import create_app
 
-        uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=300), host=HOST, port=args.port)
+        uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=300, dispatch_auto=True), host=HOST, port=args.port)
         return 0
     repo = args.repo.expanduser().resolve()
     try:

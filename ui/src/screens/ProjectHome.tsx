@@ -149,6 +149,8 @@ export default function ProjectHome() {
       <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
       {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
 
+      <DispatchCard pid={pid} tick={tick} />
+
       <AdvisorCard pid={pid} tick={tick} />
 
       <h2 className="sec">Backstage passes waiting <small>{passes.length}</small></h2>
@@ -180,5 +182,57 @@ function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: ()
       {err && <p className="detail">{err}</p>}
       <button className="btn btn-go" disabled={busy || !note.trim()} onClick={go}>Mark {item} done<Icon name="check" /></button>
     </section>
+  )
+}
+
+
+/** L-63: what the self-dispatcher will start next, and why the other ready tasks wait. */
+function DispatchCard({ pid, tick }: { pid: string; tick: number }) {
+  const q = useAsync(() => api.dispatcher(pid), [pid], tick)
+  const act = useAction()
+  const [reason, setReason] = useState('')
+  const d = q.data
+  const toggle = async () => {
+    const why = reason.trim()
+    if (!why || !d) return
+    const r = await act.run(() => d.paused ? api.dispatcherResume(pid, why) : api.dispatcherPause(pid, why))
+    if (r !== undefined) { setReason(''); q.reload() }
+  }
+  const pass = async () => { if (await act.run(() => api.dispatcherPass(pid)) !== undefined) q.reload() }
+  return (
+    <>
+      <h2 className="sec">Dispatcher <small>{d ? (d.state === 'paused' ? 'paused' : d.state === 'idle' ? 'nothing ready' : 'on') : ''}</small></h2>
+      <Guard loading={q.loading} error={q.error} what="the dispatcher">
+        <section className="card" aria-label="Dispatcher">
+          {d?.paused && <div className="note"><Icon name="alert" />Paused by {d.paused.by}: {d.paused.reason}</div>}
+          <div className="row wrap" style={{ marginBottom: 8 }}>
+            <span className="plain">Next</span>
+            {d?.next ? <span><strong>{d.next.task_id}</strong> to {d.next.agent_id}</span> : <span className="plain">No task can start now</span>}
+            <span className="grow" />
+            <button className="btn btn-line btn-sm" onClick={pass} disabled={act.busy || d?.state !== 'on'}><Icon name="send" />Run a pass now</button>
+          </div>
+          {(d?.waiting ?? []).length > 0 && (
+            <>
+              <div className="plain" style={{ margin: '8px 0 4px' }}>Waiting</div>
+              <div className="stack">{d!.waiting.map((w) => (
+                <div key={w.task_id} className="row"><strong>{w.task_id}</strong><span className="plain">{w.reason}</span></div>))}</div>
+            </>
+          )}
+          {(d?.history ?? []).length > 0 && (
+            <>
+              <div className="plain" style={{ margin: '8px 0 4px' }}>Last started</div>
+              <div className="stack">{d!.history.slice(0, 5).map((h) => (
+                <div key={h.run_id} className="row"><strong>{h.task_id}</strong><span className="plain">{h.agent_id}, {ago(h.at)}</span><span className="grow" />
+                  <Link to={`/p/${pid}/runs/${h.run_id}`} className="btn btn-line btn-sm">Run</Link></div>))}</div>
+            </>
+          )}
+          <div className="row wrap" style={{ marginTop: 10 }}>
+            <input type="text" aria-label="Reason" placeholder={d?.paused ? 'Why resume' : 'Why pause'} value={reason} onChange={(e) => setReason(e.target.value)} style={{ flex: 1 }} />
+            <button className="btn btn-line btn-sm" onClick={toggle} disabled={act.busy || !reason.trim()}>{d?.paused ? 'Resume' : 'Pause'}</button>
+          </div>
+          {act.error && <ErrorBox error={act.error} what="The dispatcher did not change." />}
+        </section>
+      </Guard>
+    </>
   )
 }

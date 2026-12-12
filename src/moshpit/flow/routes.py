@@ -385,6 +385,45 @@ async def dispatch(pid: str, request: Request):
     return await _flow(request).dispatch(pid)
 
 
+class Reason(BaseModel):
+    reason: str = ""
+
+
+@router.get("/build/dispatcher")
+async def dispatcher_status(pid: str, request: Request):
+    """The dispatcher panel: state, next pick, waiting tasks with reasons, holds and the last dispatches (L-63)."""
+    return _flow(request).dispatcher.status(pid)
+
+
+@router.post("/build/dispatcher/pass")
+async def dispatcher_pass(pid: str, request: Request):
+    return await _flow(request).dispatcher.run_pass(pid)
+
+
+@router.post("/build/dispatcher/pause")
+async def dispatcher_pause(pid: str, request: Request, body: Reason):
+    f = _flow(request)
+    return f.dispatcher.pause(pid, f.actor, body.reason)
+
+
+@router.post("/build/dispatcher/resume")
+async def dispatcher_resume(pid: str, request: Request, body: Reason):
+    f = _flow(request)
+    return f.dispatcher.resume(pid, f.actor, body.reason)
+
+
+@router.post("/tasks/{tid}/dispatch-hold")
+async def dispatch_hold(pid: str, tid: str, request: Request, body: Reason):
+    f = _flow(request)
+    return f.dispatcher.hold(pid, tid, f.actor, body.reason)
+
+
+@router.delete("/tasks/{tid}/dispatch-hold")
+async def dispatch_release(pid: str, tid: str, request: Request, body: Reason):
+    f = _flow(request)
+    return f.dispatcher.release(pid, tid, f.actor, body.reason)
+
+
 @router.post("/tasks/{tid}/assign", status_code=201)
 async def assign(pid: str, tid: str, request: Request, body: Assign | None = None):
     return await _flow(request).assign(pid, tid, body.agent_id if body else None)
@@ -423,7 +462,7 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
     return _flow(request).merge(c, pid, tid)
 
 
-def install(app: FastAPI, **flow_kw) -> FlowService:
+def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:
     flow = FlowService(app.state.db_path, app.state.bus, lambda: app.state.runs, app.state.actor, **flow_kw)
     app.state.flow = flow
     app.state.runs.flow = flow
@@ -433,4 +472,7 @@ def install(app: FastAPI, **flow_kw) -> FlowService:
     app.include_router(router)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_shutdown.append(flow.stop_watch)
+    if dispatch_auto:  # L-63: moshpit starts ready tasks by itself
+        app.router.on_startup.append(flow.dispatcher.start)
+        app.router.on_shutdown.append(flow.dispatcher.stop)
     return flow

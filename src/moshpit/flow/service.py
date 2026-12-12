@@ -16,6 +16,7 @@ import anyio
 
 from moshpit import audit, db
 from moshpit.events import append_run_event
+from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import advisor, checks, codemap, deps, design, discovery, hygiene, merge, plan, po, sources
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths, git
@@ -45,6 +46,7 @@ class FlowService:
                  feasibility_delay_s: float = 10.0, fetch_wait_s: float = 900.0):
         """auto_review: when a builder reports done, run the checks and start the reviewer by itself."""
         self.db_path, self.bus, self.get_mgr, self.actor = Path(db_path), bus, get_mgr, actor
+        self.dispatcher = Dispatcher(self)  # L-63
         self.auto_review, self.max_test_failures, self.check_timeout = auto_review, max_test_failures, check_timeout
         self.wait_run_s, self.poll_s, self.max_tries = wait_run_s, poll_s, max_tries
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it

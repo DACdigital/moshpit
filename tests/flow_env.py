@@ -237,7 +237,8 @@ async def _designer_script(client, text, tools):
         await tools.design_write("home", MOCKUP, "Home")
 
 
-def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False, **flow_kw):
+def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
+             dispatch_auto=False, **flow_kw):
     """Returns (TestClient context manager, Flow). Use `with` on the first."""
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
@@ -253,6 +254,10 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
     for k, v in flow_kw.items():
         setattr(app.state.flow, k, v)
     app.state.runs.flow = app.state.flow
+    if dispatch_auto:  # L-63: the dispatcher listens to the bus; no tick in tests
+        app.state.flow.dispatcher.tick_s = 0
+        app.router.on_startup.append(app.state.flow.dispatcher.start)
+        app.router.on_shutdown.append(app.state.flow.dispatcher.stop)
     script = Script(sdk)
     client = TestClient(app)
     return client, Flow(client, sdk, script, repo)
