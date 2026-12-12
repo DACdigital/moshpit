@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -53,6 +54,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self.background: set[asyncio.Task] = set()
+        self._pending = threading.local()  # decisions to announce after the caller commits
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
         self.watch_debounce_s = 0.5
         self._watch: asyncio.Task | None = None
@@ -1193,11 +1195,12 @@ class FlowService:
         by = "human" if a["decider_kind"] == "human" else "lead (autonomous)"
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
             (", blocking" if pl.get("blocking") else "")
-        d = po.add(c, p, pl.get("question") or a["title"], answer, by=by, asked_by=asked, approval_id=a["id"],
+        d = self._add_decision(c, p, pl.get("question") or a["title"], answer, by=by, asked_by=asked, approval_id=a["id"],
                    context=pl.get("context") or "", note=a["decision_note"] or "")
         audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                      actor_type="agent" if a["decider_kind"] == "lead" else "human", actor_id=a["decided_by"] or self.actor)
         c.commit()
+        self._announce_pending()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         if a["run_id"]:
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
@@ -1221,12 +1224,13 @@ class FlowService:
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
         ids = []
         for q, ans in pairs:
-            d = po.add(c, p, q, ans, by=by, asked_by=asked, approval_id=a["id"], note=a["decision_note"] or "")
+            d = self._add_decision(c, p, q, ans, by=by, asked_by=asked, approval_id=a["id"], note=a["decision_note"] or "")
             ids.append(d["id"])
             audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                          actor_type="agent" if a["decider_kind"] == "lead" else "human",
                          actor_id=a["decided_by"] or self.actor)
         c.commit()
+        self._announce_pending()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
@@ -1247,16 +1251,42 @@ class FlowService:
             raise GateError(409, "NOT_OVERRIDABLE", f"{did} is not a live answer to a question")
         if not (answer or "").strip():
             raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
-        d = po.add(c, p, old["question"], answer.strip(), by="human", asked_by=old["asked_by"],
+        d = self._add_decision(c, p, old["question"], answer.strip(), by="human", asked_by=old["asked_by"],
                    approval_id=old["approval_id"], context=old["context"], note=note, replaces=did)
         audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
         c.commit()
+        self._announce_pending()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
         row = c.execute("SELECT run_id FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
         if row and row["run_id"]:
             self._later(self._tell_asker, pid, row["run_id"], old["approval_id"],
                         f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
         return d
+
+    def _add_decision(self, c, p: dict, *args, **kw) -> dict:
+        """po.add, and remember to tell the live runs (not the asker) once the caller has committed."""
+        d = po.add(c, p, *args, **kw)
+        row = None
+        if kw.get("approval_id"):
+            row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
+                            (p["id"], kw["approval_id"])).fetchone()
+        title = " ".join((d["question"] or "").split())[:120]
+        skip = {row["agent_id"]} if row and row["agent_id"] else set()
+        skip_runs = {row["run_id"]} if row and row["run_id"] else set()
+        if getattr(self._pending, "conn", None) is not c:  # items of another (failed) connection are dropped
+            self._pending.conn, self._pending.items = c, []
+        self._pending.items.append((p["id"], d["id"], title, skip, skip_runs))
+        return d
+
+    def _announce_pending(self) -> None:
+        """Call after commit. Scheduling before it would wait on our own open write (the loop needs the lock)."""
+        items, self._pending.items, self._pending.conn = getattr(self._pending, "items", []), [], None
+        for args in items:
+            self._later(self._announce_decision, *args)
+
+    async def _announce_decision(self, pid: str, did: str, title: str, skip: set[str], skip_runs: set[str]) -> None:
+        await self.get_mgr().broadcast(
+            pid, f"New decision {did}: {title}. Check whether it changes your task.", skip, skip_runs)
 
     async def _tell_asker(self, pid: str, run_id: str, aid: str, text: str) -> None:
         """Send the answer to the asking run if it is still live; it may be mid-turn, so try again shortly."""
@@ -1414,11 +1444,12 @@ class FlowService:
         """The PO accepted or rejected a proposal: write it down; an accepted one goes to the lead to apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         ok = a["status"] == "approved"
-        d = po.add(c, p, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
+        d = self._add_decision(c, p, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
                    pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
                    kind="proposal accepted" if ok else "proposal rejected", by="human", asked_by="advisor",
                    approval_id=a["id"], context=pl.get("why", ""), note=a["decision_note"] or "")
         c.commit()
+        self._announce_pending()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         if ok:
             self._later(self._ask_lead, p["id"], self.apply_message(a))
@@ -1549,12 +1580,13 @@ class FlowService:
             if phase == "design":
                 design.write_accepted(c, p)
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too (L-17)
-                d = po.add(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
+                d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
                            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
                            approval_id=a["id"])
                 audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
                              actor_id=a["decided_by"] or self.actor)
                 c.commit()
+                self._announce_pending()
                 fx["decision"] = d["id"]
             self._stop_phase_runs(pid, phase)
             if self.advisor_auto:  # the advisor looks at each phase step

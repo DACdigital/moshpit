@@ -66,8 +66,21 @@ async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
 
 @router.post("/projects/{pid}/runs/{rid}/messages", status_code=202)
 async def send_message(pid: str, rid: str, body: Message, request: Request):
-    await _mgr(request).send_message(pid, rid, body.text)
-    return {"run_id": rid, "accepted": True}
+    queued = await _mgr(request).send_message(pid, rid, body.text)
+    return {"run_id": rid, "accepted": True, "queued": queued is not None, "message_id": (queued or {}).get("id")}
+
+
+@router.get("/projects/{pid}/runs/{rid}/messages")
+async def queued_messages(pid: str, rid: str, request: Request):
+    """Messages sent while a turn runs and not yet delivered, in order."""
+    return {"items": _mgr(request).outbox(pid, rid)}
+
+
+@router.post("/projects/{pid}/runs/{rid}/redirect", status_code=202)
+async def redirect(pid: str, rid: str, body: Message, request: Request):
+    """Interrupt the current turn, keep the run, and send the message as the next turn."""
+    res = await _mgr(request).redirect(pid, rid, body.text)
+    return {"run_id": rid, "accepted": True, **res}
 
 
 @router.post("/projects/{pid}/runs/{rid}/interrupt", status_code=202)

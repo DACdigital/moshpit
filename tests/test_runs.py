@@ -1038,3 +1038,143 @@ def test_transcript_adds_nothing_when_the_log_is_complete(env):
     run(go())
     assert env.q("SELECT COUNT(*) AS n FROM usage_record WHERE run_id='A-05.1'") == [{"n": 1}]
     assert not [e for e in env.events("A-05.1") if e["kind"] == "tool_call"]
+
+
+# messages to running agents (MOSH-58) -----------------------------------------------------------------
+
+def start_hanging(env):
+    env.sdk.behavior = hang_behavior()
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.events("A-05.1", "system"))
+    return go
+
+
+def test_message_during_a_turn_is_queued_and_delivered_at_turn_end_in_order(env):
+    async def go():
+        await start_hanging(env)()
+        await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
+        a = await env.mgr.send_message("demo", "A-05.1", "first")
+        b = await env.mgr.send_message("demo", "A-05.1", "second")
+        assert (a["id"], b["id"]) == ("m1", "m2")
+        assert [m["text"] for m in env.mgr.outbox("demo", "A-05.1")] == ["first", "second"]
+        assert env.client().prompts == [env.client().prompts[0]]  # nothing sent yet
+        await env.mgr.interrupt("demo", "A-05.1")
+        await env.until(lambda: len(env.client().prompts) == 2)
+        assert env.client().prompts[1] == "first\n\nsecond"
+        assert env.mgr.outbox("demo", "A-05.1") == []
+        ev = [e for e in env.events("A-05.1", "system") if e["event"].startswith("message_")]
+        assert [e["event"] for e in ev] == ["message_queued", "message_queued", "message_delivered"]
+        assert ev[2]["ids"] == ["m1", "m2"]
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_redirect_keeps_the_session_and_sends_the_message(env):
+    async def go():
+        await start_hanging(env)()
+        await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
+        res = await env.mgr.redirect("demo", "A-05.1", "do B instead")
+        assert res == {"interrupted": True}
+        await env.until(lambda: len(env.client().prompts) == 2)
+        assert env.client().prompts[1] == "do B instead" and env.client().interrupted == 1
+        assert not env.client().disconnected and env.run("A-05.1")["status"] == "running"
+        assert len(env.sdk.clients) == 1
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_run_that_ends_with_queued_messages_reports_them(env):
+    async def go():
+        await start_hanging(env)()
+        await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
+        await env.mgr.send_message("demo", "A-05.1", "too late")
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        ev = [e for e in env.events("A-05.1", "system") if e["event"] == "messages_undelivered"]
+        assert ev and ev[0]["messages"] == [{"id": "m1", "text": "too late"}]
+    run(go())
+
+
+def test_broadcast_reaches_live_runs_of_the_project_except_skipped_agents(env):
+    async def go():
+        await start_hanging(env)()
+        await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
+        assert await env.mgr.broadcast("demo", "New decision D-1: x.", {"A-99"}) == ["A-05.1"]
+        assert await env.mgr.broadcast("demo", "skipped", {"A-05"}) == []
+        await env.until(lambda: [m["text"] for m in env.mgr.outbox("demo", "A-05.1")] == ["New decision D-1: x."])
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_message_queued_during_handoff_goes_to_the_fresh_session(env):
+    base = handoff_behavior()
+
+    async def behavior(client, text):
+        if text == HANDOFF_PROMPT:  # a message comes while the handoff turn runs
+            await env.mgr.send_message("demo", "A-05.1", "use the new API")
+        async for m in base(client, text):
+            yield m
+
+    env.sdk.behavior = behavior
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id='A-05.2' AND status='finished'"))
+
+    run(go())
+    assert "use the new API" in env.client(1).prompts[0]
+    ev = {e["event"] for e in env.events("A-05.1", "system")}
+    assert "message_carried" in ev and "messages_undelivered" not in ev
+
+
+def test_failed_flush_keeps_the_queue_and_says_so(env):
+    async def go():
+        await start_hanging(env)()
+        lv = env.mgr.live[("demo", "A-05.1")]
+        await env.until(lambda: lv.turn_active)
+        await env.mgr.send_message("demo", "A-05.1", "keep me")
+
+        async def broken(live, text):
+            raise RuntimeError("send failed")
+        env.mgr._send = broken
+        await env.mgr._flush_outbox(lv)
+        assert [m["text"] for m in env.mgr.outbox("demo", "A-05.1")] == ["keep me"]
+        assert not [e for e in env.events("A-05.1", "system") if e["event"] == "message_delivered"]
+        assert any(e.get("kind") == "message_send" for e in env.events("A-05.1", "error"))
+        del env.mgr._send
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_broadcast_skips_the_asking_run(env):
+    async def go():
+        await start_hanging(env)()
+        await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
+        assert await env.mgr.broadcast("demo", "New decision D-2: y.", set(), {"A-05.1"}) == []
+        await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_failed_handoff_reports_the_queued_messages(env):
+    async def go():
+        await start_hanging(env)()
+        lv = env.mgr.live[("demo", "A-05.1")]
+        await env.until(lambda: lv.turn_active)
+        await env.mgr.send_message("demo", "A-05.1", "lost?")
+
+        async def no_handoff(live):
+            return  # as when the "task too big" gate is denied
+        env.mgr._handoff_run = no_handoff
+        lv.exit_reason = "handoff"
+        await env.mgr.adapter.stop(lv.handle, "handoff")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        ev = [e for e in env.events("A-05.1", "system") if e["event"] == "messages_undelivered"]
+        assert ev and ev[0]["messages"] == [{"id": "m1", "text": "lost?"}]
+    run(go())

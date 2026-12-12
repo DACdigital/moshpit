@@ -56,6 +56,15 @@ function line(e: RunEvent): string {
     case 'tool_result': return String(p.text ?? p.content ?? p.summary ?? JSON.stringify(p)).slice(0, 600)
     case 'question': return String(p.question ?? (p.questions ? JSON.stringify(p.questions) : ''))
     case 'error': return String(p.message ?? p.error ?? JSON.stringify(p))
+    case 'system': {
+      const ev = String(p.event ?? '')
+      if (ev === 'message_queued') return `message queued (${p.id}): ${p.text}`
+      if (ev === 'message_delivered') return `queued message delivered (${((p.ids as string[]) ?? []).join(', ')})`
+      if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: the agent already has it`
+      if (ev === 'messages_undelivered') return `run ended with ${((p.messages as unknown[]) ?? []).length} undelivered message(s)`
+      if (ev === 'message_carried') return `queued message(s) carried to the next session (${((p.ids as string[]) ?? []).join(', ')})`
+      return JSON.stringify(p).slice(0, 400)
+    }
     case 'turn_end': return `turn ended${p.reason ? `: ${p.reason}` : ''}`
     case 'usage': return `usage ${p.context_used != null ? `context ${ctxPct(Number(p.context_used))}%` : JSON.stringify(p)}`.slice(0, 200)
     default: return JSON.stringify(p).slice(0, 400)
@@ -83,6 +92,19 @@ export function RunView() {
   const run = q.data
   const ag = detail?.agents.find((a) => a.id === run?.agent_id)
   const role = detail?.roles.find((x) => x.id === ag?.role_id)
+  const queued = useMemo(() => {
+    const open = new Set<string>()
+    for (const e of events) {
+      if (e.kind !== 'system') continue
+      const p = e.payload || {}
+      if (p.event === 'message_queued') open.add(String(p.id))
+      else if (p.event === 'message_delivered') ((p.ids as string[]) ?? []).forEach((i) => open.delete(i))
+      else if (p.event === 'message_withdrawn') open.delete(String(p.id))
+      else if (p.event === 'message_carried') ((p.ids as string[]) ?? []).forEach((i) => open.delete(i))
+      else if (p.event === 'messages_undelivered') open.clear()
+    }
+    return open.size
+  }, [events])
   const live = run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting'
   const ctx = useMemo(() => {
     const u = run?.context_used ?? [...events].reverse().find((e) => e.kind === 'usage' && e.payload?.context_used != null)?.payload.context_used
@@ -90,6 +112,7 @@ export function RunView() {
   }, [run, events])
   if (!pid || !rid) return <Navigate to="/" replace />
   const send = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runMessage(pid, rid, t)) !== undefined) setMsg('') }
+  const redirect = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runRedirect(pid, rid, t)) !== undefined) setMsg('') }
   return (
     <>
       <PageHead title={`Run ${rid}`} sub={run ? `${run.state ?? run.status}` : ''}>
@@ -107,13 +130,15 @@ export function RunView() {
               <div className="card">
                 <div className="field" style={{ marginBottom: 8 }}>
                   <label htmlFor="rm">Message to the agent</label>
-                  <textarea id="rm" value={msg} onChange={(e) => setMsg(e.target.value)} rows={2} disabled={!live} placeholder={live ? 'Tell it something. It reads this at its next turn.' : 'The run is not live.'} />
+                  <textarea id="rm" value={msg} onChange={(e) => setMsg(e.target.value)} rows={2} disabled={!live} placeholder={live ? 'Tell it something. While a turn runs it is queued and read at turn end.' : 'The run is not live.'} />
                 </div>
                 <div className="row wrap">
                   <button className="btn btn-go" disabled={!live || act.busy || !msg.trim()} onClick={send}><Icon name="send" />Send</button>
+                  <button className="btn btn-line" disabled={!live || act.busy || !msg.trim()} onClick={redirect} title="Cut the current turn, keep the run, and send this as the next turn"><Icon name="send" />Redirect</button>
                   <button className="btn btn-line" disabled={!live || act.busy} onClick={() => act.run(() => api.runInterrupt(pid, rid)).then(q.reload)} title="Interrupt the current turn, keep the run"><Icon name="pause" />Interrupt</button>
                   <button className="btn btn-kill" disabled={!live || act.busy} onClick={() => setStopAsk(true)} title="Stop the run"><Icon name="power" />Stop</button>
                 </div>
+                {queued > 0 && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>{queued} message{queued > 1 ? 's' : ''} queued. Delivered when the current turn ends.</p>}
                 {act.error && <div style={{ marginTop: 8 }}><ErrorBox error={act.error} /></div>}
               </div>
             </div>

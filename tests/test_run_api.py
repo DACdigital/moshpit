@@ -58,12 +58,18 @@ def test_run_lifecycle_over_http(api):
     later = api.get("/v1/projects/demo/runs/A-05.1", params={"after_seq": 1}).json()
     assert all(e["seq"] > 1 for e in later["events"])
 
-    # a turn is running: messages are refused
-    assert api.post("/v1/projects/demo/runs/A-05.1/messages", json={"text": "hi"}).status_code == 409
+    # a turn is running: the message is queued, and goes out at turn end
+    q = api.post("/v1/projects/demo/runs/A-05.1/messages", json={"text": "queued hi"})
+    assert q.status_code == 202 and q.json()["queued"] is True and q.json()["message_id"] == "m1"
+    items = api.get("/v1/projects/demo/runs/A-05.1/messages").json()["items"]
+    assert [m["text"] for m in items] == ["queued hi"]
     assert api.post("/v1/projects/demo/runs/A-05.1/interrupt").status_code == 202
     wait_for(api, "A-05.1", lambda r: any(e["kind"] == "turn_end" for e in r["events"]))
-    assert api.post("/v1/projects/demo/runs/A-05.1/messages", json={"text": "hi"}).status_code == 202
     wait_for(api, "A-05.1", lambda r: sum(e["kind"] == "turn_end" for e in r["events"]) == 2)
+    assert api.get("/v1/projects/demo/runs/A-05.1/messages").json()["items"] == []
+    r = api.post("/v1/projects/demo/runs/A-05.1/messages", json={"text": "hi"})
+    assert r.status_code == 202 and r.json()["queued"] is False
+    wait_for(api, "A-05.1", lambda r: sum(e["kind"] == "turn_end" for e in r["events"]) == 3)
 
     assert api.post("/v1/projects/demo/runs/A-05.1/stop").status_code == 202
     run = wait_for(api, "A-05.1", lambda r: r["status"] != "running")
@@ -97,3 +103,15 @@ def test_errors(api):
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
     r = api.post("/v1/projects/nope/runs", json={"agent_id": "A-05", "task_id": "T-1"})
     assert r.status_code == 404 and r.json()["error"]["code"] == "PROJECT_NOT_FOUND"
+
+
+def test_redirect_over_http(api):
+    hang(api.sdk)
+    api.post("/v1/projects/demo/runs", json={"agent_id": "A-05", "task_id": api.task})
+    wait_for(api, "A-05.1", lambda r: any(e["kind"] == "rate_limit" for e in r["events"]))
+    r = api.post("/v1/projects/demo/runs/A-05.1/redirect", json={"text": "do B instead"})
+    assert r.status_code == 202 and r.json()["interrupted"] is True
+    run = wait_for(api, "A-05.1", lambda r: sum(e["kind"] == "turn_end" for e in r["events"]) == 2)
+    assert run["status"] == "running"
+    assert api.sdk.clients[0].prompts[-1] == "do B instead"
+    assert api.post("/v1/projects/demo/runs/A-05.1/redirect", json={"text": ""}).status_code == 422

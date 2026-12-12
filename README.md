@@ -104,7 +104,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `POST /projects/{id}/build/dispatcher/pause`, `/resume` | Pause or resume dispatch (body: `reason`) |
 | `POST`, `DELETE /projects/{id}/tasks/{task}/dispatch-hold` | Hold or release one task (body: `reason`) |
 | `POST /projects/{id}/runs`, `GET .../runs/{rid}` | Start a run; read it with its events |
-| `POST .../runs/{rid}/messages`, `stop`, `resume` | Talk to or control a run |
+| `POST .../runs/{rid}/messages`, `redirect`, `interrupt`, `stop`, `resume` | Talk to or control a run. A message sent while a turn runs is queued and sent at turn end (`GET .../messages` lists the queue). `redirect` cuts the turn, keeps the run, and sends the text next |
 | `GET /projects/{id}/audit` | Audit log, newest first |
 | `GET /projects/{id}/events` | Server-sent events |
 | `POST /stop-all` | Stop every live run and drop the queue |
