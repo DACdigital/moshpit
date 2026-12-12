@@ -235,6 +235,21 @@ export const api = {
 
   planningStart: (pid: string) => post<unknown>(`${P(pid)}/planning/start`),
   dispatch: (pid: string) => post<unknown>(`${P(pid)}/build/dispatch`),
+  dispatcher: (pid: string) => get<Dispatcher>(`${P(pid)}/build/dispatcher`),
+  dispatcherPass: (pid: string) => post<{ started: unknown[] }>(`${P(pid)}/build/dispatcher/pass`),
+  dispatcherPause: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/pause`, { reason }),
+  dispatcherResume: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/resume`, { reason }),
+}
+
+/** L-63: the self-dispatcher's view of the ready tasks. */
+export type DispatchRow = { task_id: string; item_id: string; role: string; agent_id: string | null; reason: string | null }
+export type Dispatcher = {
+  state: 'on' | 'paused' | 'idle'
+  paused: { by: string; reason: string; at: string } | null
+  next: DispatchRow | null
+  waiting: DispatchRow[]
+  holds: Record<string, { by: string; reason: string; at: string }>
+  history: { at: string; task_id: string; agent_id: string; run_id: string }[]
 }
 
 /** Plain text for an error, with detail lines. */

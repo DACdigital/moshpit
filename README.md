@@ -44,7 +44,7 @@ Main settings, all optional:
 
 **Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal.
 
-**Dispatch.** Ready tasks start on a free agent of the task's role (`POST /build/dispatch`). A task that waits for an earlier item, a human step or a gate is held. The run queue respects the per-project and global limits and the seat's usage window.
+**Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
 
 **Plane and git push.** moshpit can sync the roadmap one way to Plane, and push merged branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
 
@@ -99,6 +99,10 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
+| `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |
+| `POST /projects/{id}/build/dispatcher/pass` | Run one dispatch pass now |
+| `POST /projects/{id}/build/dispatcher/pause`, `/resume` | Pause or resume dispatch (body: `reason`) |
+| `POST`, `DELETE /projects/{id}/tasks/{task}/dispatch-hold` | Hold or release one task (body: `reason`) |
 | `POST /projects/{id}/runs`, `GET .../runs/{rid}` | Start a run; read it with its events |
 | `POST .../runs/{rid}/messages`, `stop`, `resume` | Talk to or control a run |
 | `GET /projects/{id}/audit` | Audit log, newest first |
