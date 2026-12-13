@@ -1,4 +1,4 @@
-"""MOSH-95 extra cases for local_call_usage: a field that is not a number gives None, not an error.
+"""Extra cases for local_call_usage: a field that is not a number gives None, not an error.
 
 The docstring promises None for text that does not parse. A usage field such as
 {"usage": {"input_tokens": "x"}} used to raise ValueError. These tests pin the fix.

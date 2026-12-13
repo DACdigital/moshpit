@@ -1,6 +1,6 @@
-"""MOSH-95 acceptance: calls, tokens, context per call and tok/s for local-model runs.
+"""Acceptance: calls, tokens, context per call and tok/s for local-model runs.
 
-A local run is Claude Code pointed at a llama.cpp server that speaks the Anthropic Messages API (MOSH-46).
+A local run is Claude Code pointed at a llama.cpp server that speaks the Anthropic Messages API.
 llama.cpp sends input_tokens and cache_read_input_tokens in message_start, output_tokens in message_delta, and a
 `timings` object on the last event. These tests use canned streams only: no network, no real model.
 Model names are invented and differ per test: nothing may hard-code the served model.

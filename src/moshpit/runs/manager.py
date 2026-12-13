@@ -279,7 +279,7 @@ class _Live:
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
-    local_calls: list = field(default_factory=list)  # parsed llama.cpp responses (MOSH-95)
+    local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
 
     @property
     def run_id(self) -> str:
