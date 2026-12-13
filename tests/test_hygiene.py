@@ -44,7 +44,7 @@ def test_attribution_bytecode_and_home_paths_block(repo):
     commit(repo, {"b.py": "y = 2\n"}, "Add b\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>")
     commit(repo, {"pkg/__pycache__/b.cpython-313.pyc": b"\x00\x01", "c.pyc": b"\x00"})
     commit(repo, {"cfg.txt": "path = /home/someone/projects/x\n"})
-    found = hygiene.scan(str(repo), "main", "task/T-1")
+    found = hygiene.scan(str(repo), "main", "task/T-1", attribution=True)
     text = " | ".join(found["blockers"])
     assert "AI attribution" in text and "Co-Authored-By: Claude" in text
     assert "pkg/__pycache__/b.cpython-313.pyc" in text and "c.pyc" in text
@@ -56,7 +56,7 @@ def test_human_co_author_and_generated_with_ai(repo):
     commit(repo, {"b.py": "1\n"}, "Pair work\n\nCo-Authored-By: Sam Example <sam@example.invalid>")
     assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
     commit(repo, {"c.py": "1\n"}, "Add c\n\nGenerated with Claude Code")
-    assert len(hygiene.scan(str(repo), "main", "task/T-1")["blockers"]) == 1
+    assert len(hygiene.scan(str(repo), "main", "task/T-1", attribution=True)["blockers"]) == 1
 
 
 def test_dependency_files_are_listed_not_blocked(repo):
@@ -76,3 +76,41 @@ def test_dependency_request_is_checked_and_always_human():
         with pytest.raises(ValueError):
             deps.check_request(*bad, False)
     assert human_only("dependency", p)
+
+
+def _project(repo, hygiene_yaml=None):
+    if hygiene_yaml is not None:
+        (repo / ".moshpit").mkdir(exist_ok=True)
+        (repo / ".moshpit" / "project.yaml").write_text(hygiene_yaml)
+    return {"repo_path": str(repo)}
+
+
+def _user_config(tmp_path, monkeypatch, text):
+    f = tmp_path / "user.yaml"
+    f.write_text(text)
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(f))
+
+
+def test_attribution_is_off_by_default(repo):
+    commit(repo, {"b.py": "y = 2\n"}, "Add b\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+    assert not hygiene.attribution_rule_on(_project(repo))
+    assert hygiene.scan(str(repo), "main", "task/T-1", hygiene.attribution_rule_on(_project(repo)))["blockers"] == []
+
+
+def test_attribution_on_via_user_config(repo, tmp_path, monkeypatch):
+    _user_config(tmp_path, monkeypatch, "hygiene:\n  no_ai_attribution: true\n")
+    assert hygiene.attribution_rule_on(_project(repo))
+
+
+def test_attribution_on_via_project(repo):
+    assert hygiene.attribution_rule_on(_project(repo, "hygiene:\n  no_ai_attribution: true\n"))
+
+
+def test_project_false_overrides_user_true(repo, tmp_path, monkeypatch):
+    _user_config(tmp_path, monkeypatch, "hygiene:\n  no_ai_attribution: true\n")
+    assert not hygiene.attribution_rule_on(_project(repo, "hygiene:\n  no_ai_attribution: false\n"))
+
+
+def test_broken_user_config_means_defaults(repo, tmp_path, monkeypatch):
+    _user_config(tmp_path, monkeypatch, "hygiene: [unclosed\n")
+    assert not hygiene.attribution_rule_on(_project(repo))
