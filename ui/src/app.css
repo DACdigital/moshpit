@@ -154,7 +154,7 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .pass .btn-no { color: var(--card-text); border-color: var(--card-text); }
 .pass.done { opacity: .85; }
 .verdict { display: inline-flex; align-items: center; gap: 5px; font: 700 12px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; }
-.verdict.approved, .verdict.answered { color: var(--acid); } .verdict.rejected, .verdict.expired { color: var(--danger); } .verdict.reversed { color: var(--gold); }
+.verdict.approved, .verdict.answered { color: var(--acid); } .verdict.rejected, .verdict.expired { color: var(--danger); } .verdict.reversed, .verdict.withdrawn { color: var(--gold); }
 .verdict .i { width: 13px; height: 13px; stroke-width: 2.8; }
 
 /* forms */

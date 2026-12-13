@@ -453,3 +453,160 @@ def test_last_phase_gate_just_finishes(conn, bus, pid):
     assert phase_status(conn, pid)["build"] == "done"
     assert conn.execute("SELECT current_phase FROM project").fetchone()[0] == "build"
     assert phases  # module imported
+
+
+# ---- MOSH-70: withdraw ----
+
+def _changed_gate(conn, bus, pid, repo, *, now="new text\n"):
+    """An item with an approved spec, then a changed spec gate that holds a task."""
+    from moshpit.flow.gitio import commit_paths
+    rel = ".moshpit/specs/R-1.md"
+    (repo / ".moshpit" / "specs").mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_text("old text\n")
+    commit_paths(repo, [rel], "spec")
+    old_commit = approvals._head(str(repo))
+    t = mk_task(conn, pid)
+    tasks.transition(conn, bus, pid, t, "spec", actor_id="m")
+    conn.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES (?, 'R-1', ?, 'draft')", (pid, now))
+    (repo / rel).write_text(now)
+    payload = {"item_id": "R-1", "changed": True, "held_tasks": [t], "changed_body": now,
+               "previous": {"body": "old text\n", "approved_commit": old_commit}}
+    gate = raise_(conn, bus, pid, "spec", task_id=t, payload=payload).approval["id"]
+    return gate, t, old_commit, repo / rel
+
+
+def _spec(conn, pid):
+    return conn.execute("SELECT body, status, approved_commit FROM spec WHERE item_id = 'R-1'").fetchone()
+
+
+def test_withdraw_restores_the_last_approved_spec(conn, bus, pid, repo):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    gate, t, old_commit, path = _changed_gate(conn, bus, pid, repo)
+    approvals.decide(conn, bus, pid, gate, "withdraw", decider_kind="human", decider_id="m", note="mistake")
+    s = _spec(conn, pid)
+    assert (s["body"], s["status"], s["approved_commit"]) == ("old text\n", "approved", old_commit)
+    assert path.read_text() == "old text\n"
+    assert tasks.get(conn, pid, t)["status"] == "ready"
+
+
+def test_withdraw_leaves_a_newer_draft_to_its_own_gate(conn, bus, pid, repo):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    gate, t, _, path = _changed_gate(conn, bus, pid, repo)
+    conn.execute("UPDATE spec SET body = 'newer text\n' WHERE item_id = 'R-1'")  # the item changed again
+    path.write_text("newer text\n")
+    approvals.decide(conn, bus, pid, gate, "withdraw", decider_kind="human", decider_id="m")
+    s = _spec(conn, pid)
+    assert (s["body"], s["status"]) == ("newer text\n", "draft")
+    assert path.read_text() == "newer text\n"
+    assert tasks.get(conn, pid, t)["status"] == "spec"  # still held by the newer gate
+
+
+def test_withdrawn_phase_gate_puts_the_phase_back_to_active(conn, bus, pid):
+    set_rules(conn, pid, ("phase", "human", None, None))
+    a = raise_(conn, bus, pid, "phase", title="Approve the brief").approval["id"]
+    assert phase_status(conn, pid)["discovery"] == "at_gate"
+    approvals.decide(conn, bus, pid, a, "withdraw", decider_kind="human", decider_id="m")
+    assert phase_status(conn, pid)["discovery"] == "active"
+
+
+def test_lead_cannot_withdraw(conn, bus, pid):
+    set_rules(conn, pid, ("spec", "lead", None, None))
+    a = raise_(conn, bus, pid, "spec", agent_id=DEV).approval["id"]
+    with pytest.raises(GateError) as e:
+        approvals.decide(conn, bus, pid, a, "withdraw", decider_kind="lead", decider_id=LEAD, note="x")
+    assert e.value.status == 403 and e.value.code == "LEAD_CANNOT_WITHDRAW"
+
+
+def _plan_with(spec):
+    from tests.flow_env import PLAN
+    item = PLAN["milestones"][0]["items"][0]
+    return {"milestones": [{"id": "M1", "name": "Core", "items": [dict(item, spec=spec)]}]}
+
+
+def _replan(conn, bus, pid, repo, spec):
+    from moshpit.flow import plan
+    project = {"id": pid, "repo_path": str(repo)}
+    return plan.write_plan(conn, bus, project, _plan_with(spec), agent_id=None, actor_id="planner")
+
+
+def _open_gates(conn, pid):
+    return [r["id"] for r in conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open' ORDER BY rowid", (pid,))]
+
+
+def test_chain_of_changed_gates_withdraw_newest_then_oldest(conn, bus, pid, repo):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    _replan(conn, bus, pid, repo, "1. text one.")
+    g0 = _open_gates(conn, pid)[0]
+    approvals.decide(conn, bus, pid, g0, "approve", decider_kind="human", decider_id="m")
+    approved = _spec(conn, pid)
+    t = conn.execute("SELECT id FROM task WHERE project_id = ?", (pid,)).fetchone()["id"]
+    assert tasks.get(conn, pid, t)["status"] == "ready"
+    _replan(conn, bus, pid, repo, "1. text two.")
+    _replan(conn, bus, pid, repo, "1. text three.")
+    g1, g2 = _open_gates(conn, pid)
+    assert tasks.get(conn, pid, t)["status"] == "spec"
+    approvals.decide(conn, bus, pid, g2, "withdraw", decider_kind="human", decider_id="m")
+    s = _spec(conn, pid)
+    assert (s["body"], s["status"]) == (approved["body"], "approved")
+    assert tasks.get(conn, pid, t)["status"] == "ready"
+    approvals.decide(conn, bus, pid, g1, "withdraw", decider_kind="human", decider_id="m")
+    s = _spec(conn, pid)
+    assert (s["body"], s["status"], s["approved_commit"]) == (approved["body"], "approved", approved["approved_commit"])
+    assert (repo / ".moshpit" / "specs" / "R-1.md").read_text() == approved["body"]
+    assert tasks.get(conn, pid, t)["status"] == "ready"
+
+
+def test_chain_of_changed_gates_withdraw_oldest_then_newest(conn, bus, pid, repo):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    _replan(conn, bus, pid, repo, "1. text one.")
+    approvals.decide(conn, bus, pid, _open_gates(conn, pid)[0], "approve", decider_kind="human", decider_id="m")
+    approved = _spec(conn, pid)
+    t = conn.execute("SELECT id FROM task WHERE project_id = ?", (pid,)).fetchone()["id"]
+    _replan(conn, bus, pid, repo, "1. text two.")
+    _replan(conn, bus, pid, repo, "1. text three.")
+    g1, g2 = _open_gates(conn, pid)
+    approvals.decide(conn, bus, pid, g1, "withdraw", decider_kind="human", decider_id="m")
+    assert _spec(conn, pid)["body"] == "1. text three.\n" and tasks.get(conn, pid, t)["status"] == "spec"  # g2 owns it
+    approvals.decide(conn, bus, pid, g2, "withdraw", decider_kind="human", decider_id="m")
+    s = _spec(conn, pid)
+    assert (s["body"], s["status"]) == (approved["body"], "approved")
+    assert tasks.get(conn, pid, t)["status"] == "ready"
+
+
+def _refused(conn, bus, pid, gate):
+    before = (_spec(conn, pid), conn.execute("SELECT id, status FROM task").fetchall() and
+              [tuple(r) for r in conn.execute("SELECT id, status FROM task ORDER BY id")])
+    with pytest.raises(GateError) as e:
+        approvals.decide(conn, bus, pid, gate, "withdraw", decider_kind="human", decider_id="m", note="x")
+    assert e.value.status == 409 and e.value.code == "WITHDRAW_NOT_SAFE"
+    assert approvals.get(conn, pid, gate)["status"] == "open"
+    after = (_spec(conn, pid), [tuple(r) for r in conn.execute("SELECT id, status FROM task ORDER BY id")])
+    assert tuple(before[0]) == tuple(after[0]) and before[1] == after[1]
+
+
+def test_withdraw_refused_for_a_new_spec_gate(conn, bus, pid, repo):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    _replan(conn, bus, pid, repo, "1. text one.")
+    gate = _open_gates(conn, pid)[0]
+    conn.execute("INSERT OR REPLACE INTO spec (project_id, item_id, body, status) VALUES (?, 'R-1', 'text one', 'draft')",
+                 (pid,))
+    _refused(conn, bus, pid, gate)
+
+
+def test_withdraw_refused_for_a_changed_gate_without_approved_text(conn, bus, pid, repo):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    _replan(conn, bus, pid, repo, "1. text one.")  # never approved
+    _replan(conn, bus, pid, repo, "1. text two.")
+    gate = _open_gates(conn, pid)[-1]
+    assert approvals.get(conn, pid, gate)["payload"].get("changed")
+    _refused(conn, bus, pid, gate)
+
+
+def test_withdraw_refused_for_a_scenarios_gate(conn, bus, pid):
+    set_rules(conn, pid, ("spec", "human", None, None))
+    gate = raise_(conn, bus, pid, "spec", payload={"kind": "scenarios", "item_id": "R-1"}).approval["id"]
+    with pytest.raises(GateError) as e:
+        approvals.decide(conn, bus, pid, gate, "withdraw", decider_kind="human", decider_id="m")
+    assert e.value.status == 409 and e.value.code == "WITHDRAW_NOT_SAFE" and "waive" in e.value.message
+    assert approvals.get(conn, pid, gate)["status"] == "open"

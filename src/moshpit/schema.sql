@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS approval (
   payload TEXT NOT NULL DEFAULT '{}',
   configured_mode TEXT NOT NULL CHECK (configured_mode IN ('human','lead','reviewer','auto','deny')),
   mode TEXT NOT NULL CHECK (mode IN ('human','lead','reviewer','auto')),
-  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','approved','rejected','answered','expired','reversed')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','approved','rejected','answered','expired','reversed','withdrawn')),
   decided_by TEXT,
   decider_kind TEXT CHECK (decider_kind IN ('human','lead','reviewer','auto','mcp')),
   decision_note TEXT,

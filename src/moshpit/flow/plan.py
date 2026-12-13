@@ -159,7 +159,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     doc = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
-    new_tasks, specs_changed = [], []
+    new_tasks, specs_changed, previous = [], [], {}
     for mi, m in enumerate(plan["milestones"]):
         conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items) VALUES (?,?,?,?,?)",
                      (pid, m["id"], m["name"].strip(), mi, json.dumps(m["after"]) if m.get("after") else None))
@@ -172,8 +172,15 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                           json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
             body = scrub_paths(it["spec"].strip()) + "\n"
             (repo / ".moshpit" / spec_rel).write_text(body)
-            old = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, it["id"])).fetchone()
+            old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
+                               (pid, it["id"])).fetchone()
             if not old or old["body"] != body:
+                if old and old["status"] == "approved":  # MOSH-70: a withdrawn changed-spec gate puts this back
+                    previous[it["id"]] = {"body": old["body"], "approved_commit": old["approved_commit"]}
+                elif old and old["status"] == "draft":  # L-53: an open changed gate already holds the approved text
+                    carried = _open_changed_gate(conn, pid, it["id"])
+                    if carried and carried.get("previous"):
+                        previous[it["id"]] = carried["previous"]
                 conn.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES (?,?,?, 'draft')"
                              " ON CONFLICT(project_id, item_id) DO UPDATE SET body = excluded.body, status = 'draft',"
                              " approved_commit = NULL", (pid, it["id"], body))
@@ -223,13 +230,25 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     for item in specs_changed:
         if item in new_items:
             continue
-        gates.append(_changed_spec_gate(conn, bus, pid, item, agent_id, actor_type, agent_id or actor_id))
+        gates.append(_changed_spec_gate(conn, bus, pid, item, agent_id, actor_type, agent_id or actor_id,
+                                        previous.get(item)))
     publish(bus, pid, "plan", event="written", tasks=[t[0] for t in new_tasks])
     return {"tasks": [{"task_id": t[0], "item_id": t[1], "title": t[2], "role": t[3]} for t in new_tasks],
             "spec_gates": gates, "specs_changed": specs_changed, "commit": commit}
 
 
-def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str, actor_id) -> dict:
+def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
+    """The payload of the newest open changed-spec gate of this item, if any."""
+    for r in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'"
+                          " ORDER BY rowid DESC", (pid,)):
+        p = json.loads(r["payload"] or "{}")
+        if p.get("changed") and p.get("item_id") == item:
+            return p
+    return None
+
+
+def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str, actor_id,
+                       previous: dict | None = None) -> dict:
     """A replan changed the spec of an item with tasks already planned (L-38): its ready tasks wait again, and the
     changed spec goes to a gate like a new one."""
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()[0]
@@ -249,12 +268,17 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
                 "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'spec' AND status = 'open'",
                 (pid, t["id"])).fetchone():
             held.append(t["id"])
+    for tid in (_open_changed_gate(conn, pid, item) or {}).get("held_tasks") or []:  # L-53: carry the older gate's tasks
+        row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+        if row and row["status"] == "spec" and tid not in held:
+            held.append(tid)
     conn.commit()
+    now = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+    payload = {"item_id": item, "spec_path": f".moshpit/specs/{item}.md", "changed": True, "held_tasks": held,
+               "changed_body": now["body"] if now else None, **({"previous": previous} if previous else {})}
     res = approvals.raise_gate(conn, bus, pid, "spec", f"Approve changed spec {item}: {title}",
                                task_id=held[0] if held else None, agent_id=agent_id,
-                               role=None if agent_id else "planner",
-                               payload={"item_id": item, "spec_path": f".moshpit/specs/{item}.md", "changed": True,
-                                        "held_tasks": held})
+                               role=None if agent_id else "planner", payload=payload)
     return {"task_id": held[0] if held else None, "item_id": item,
             "approval_id": res.approval["id"] if res.approval else None, "outcome": res.outcome}
 

@@ -208,7 +208,7 @@ export const api = {
     post<unknown>(`${P(pid)}/decisions/${encodeURIComponent(did)}/override`, { answer, note: note || '' }),
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
   askAdvisor: (pid: string, note?: string) => post<unknown>(`${P(pid)}/advisor`, { note: note || '' }),
-  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer', note?: string, answer?: unknown, covers?: string) =>
+  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string) =>
     post<Approval>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) }),
   acceptance: (pid: string) => get<{ enabled: boolean; items: AcceptanceItem[] }>(`${P(pid)}/acceptance`),
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),

@@ -28,7 +28,7 @@ class RaiseGate(BaseModel):
 
 
 class Decide(BaseModel):
-    outcome: Literal["approve", "reject", "answer"]
+    outcome: Literal["approve", "reject", "answer", "withdraw"]
     decider_kind: Literal["human", "lead"] = "human"  # lead is refused: the lead decides in its own session
     note: str | None = None
     answer: dict | str | list | None = None
