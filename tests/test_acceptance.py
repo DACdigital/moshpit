@@ -157,7 +157,7 @@ def test_a_spec_without_criteria_is_said_so_not_invented(acc):
     f.ok(f.decide(gate["id"]))
     assert [t["role_id"] for t in f.get("/tasks").json()["items"]] == ["backend-dev"]   # no test task
     with f.c.app.state.flow.conn() as c:
-        assert acceptance.merge_wait(c, f.c.app.state.flow.project(c, "demo"), dict(role_id="backend-dev", item_id="R-1")) is None
+        assert acceptance.merge_wait(c, f.c.app.state.flow.project(c, "demo"), dict(id="T-1", role_id="backend-dev", item_id="R-1")) is None
 
 
 def test_a_rejected_set_goes_back_to_the_po_agent_not_the_planner(acc):
@@ -362,10 +362,15 @@ def test_a_po_agent_that_ended_without_scenarios_is_restarted(acc):
         runs.append(text)
         if len(runs) >= 2:
             await tools.scenarios_write("R-1", f.scenarios, None)
+        else:
+            await tools.done("could not write them", [])
     f.script.on["po-agent"] = po
     f.plan_and_approve_specs()
     f.until(lambda: len(runs) == 1, "first run")
-    f.until(lambda: not f.c.app.state.flow._po_busy(f.c.app.state.flow.conn().__enter__(), "demo"), "run ended")
+    def idle():
+        with f.c.app.state.flow.conn() as c:
+            return not f.c.app.state.flow._po_busy(c, "demo")
+    f.until(idle, "run ended")
     f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
     assert f.until(lambda: scenario_gates(f), "gate after the restart") and len(runs) == 2
     assert "restarted po-agent" in [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
@@ -391,6 +396,7 @@ def test_waive_needs_a_note_records_a_decision_and_lets_the_builder_go(acc):
     msg = r.json()["error"]["message"]
     assert r.json()["error"]["code"] == "ACCEPTANCE_PENDING" and "cancelled" in msg and "waive" in msg.lower()
     assert f.post("/acceptance/items/R-1/waive", {"note": ""}).status_code == 422
+    asked.clear()
     out = f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}), 201)
     assert out["status"] == "waived"
     f.until(lambda: asked == ["T-1"], "waiting builder released")
