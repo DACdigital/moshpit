@@ -168,10 +168,34 @@ def test_find_answer_matches_a_question_with_a_home_path(me, tmp_path, repo, mon
 @pytest.mark.parametrize("name,email,keep", [
     ("demo-po", "demo-po@noreply.invalid", True),
     ("bot", "bot@localhost", True),
-    ("bot", "bot@users.noreply.example.org", True),
+    ("bot", "bot@users.noreply.example.org", False),
+    ("bot", "1234+alex@users.noreply.github.com", False),
     ("bot", "bot@example.com", False),
     ("demo-po", "", False),
     ("Alex Smith", "x@noreply.invalid", False),
 ])
 def test_local_identity_is_kept_only_when_neutral(me, name, email, keep):
     assert (privacy.git_identity_args(name, email) == []) is keep
+
+
+def test_git_env_drops_identity_variables():
+    env = privacy.git_env({"PATH": "/usr/bin", "GIT_AUTHOR_NAME": "Alex Smith", "GIT_AUTHOR_EMAIL": "alex@example.com",
+                           "GIT_COMMITTER_NAME": "Alex Smith", "GIT_COMMITTER_EMAIL": "alex@example.com",
+                           "EMAIL": "alex@example.com"})
+    assert env == {"PATH": "/usr/bin"}
+
+
+def test_identity_env_in_moshpit_process_does_not_reach_commits(me, tmp_path, monkeypatch):
+    from moshpit.flow import gitio
+    repo = tmp_path / "envrepo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(k, "Alex Smith")
+    for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(k, "alex@example.com")
+    (repo / "a.txt").write_text("x")
+    assert gitio.commit_paths(repo, ["a.txt"], "add a")
+    log = subprocess.run(["git", "-C", str(repo), "log", "--format=%an %ae %cn %ce"], capture_output=True, text=True,
+                         env=privacy.git_env()).stdout
+    assert "Alex" not in log and "alex@example.com" not in log

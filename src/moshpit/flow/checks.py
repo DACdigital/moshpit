@@ -7,6 +7,7 @@ from moshpit import audit, db
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import head
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_env
 
 TIMEOUT_S = 900
 LOG_TAIL = 4000
@@ -66,7 +67,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S) -> 
     wt = Path(task["worktree_path"]).parent / f"_merge-{task['id']}"
 
     def git(*args, cwd=None):
-        return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True)
+        return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, env=git_env())
 
     git("worktree", "remove", "--force", str(wt))
     r = git("worktree", "add", "--detach", str(wt), main)
