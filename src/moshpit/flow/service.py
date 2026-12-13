@@ -18,7 +18,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import advisor, checks, codemap, deps, design, discovery, hygiene, merge, plan, po, sources
+from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, plan, po, sources
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths, git
 from moshpit.privacy import expand_home, neutral_actor
@@ -40,6 +40,12 @@ def merge_check_message(m: dict, main: str) -> str:
     if m["reason"] == "tests_fail":
         return (f"the tests fail when the branch is merged with the current {main}. Rebase on the local {main} "
                 f"(`git rebase {main}` in your worktree; never fetch or pull) and fix them.")
+    if m["reason"] == "acceptance_fail":
+        bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in m.get("scenarios") or []
+                        if x["outcome"] != "pass")
+        return (f"the acceptance scenarios fail when the branch is merged with the current {main} ({bad}). The tests "
+                "are in tests/acceptance/ and you must not change them; fix the feature. Rebase on the local "
+                f"{main} (`git rebase {main}`; never fetch or pull) if main changed.")
     return f"the merge check with {main} could not run"
 
 
@@ -1100,7 +1106,11 @@ class FlowService:
         rev = self.review_of(c, pid, tid)
         if rev and rev[-1]["verdict"] == "changes":
             raise GateError(409, "REVIEW_CHANGES", f"task {tid}: the latest review asked for changes")
-        found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"], hygiene.attribution_rule_on(p))
+        wait = acceptance.merge_wait(c, p, t)  # MOSH-79: done only when the item's scenarios pass
+        if wait:
+            raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
+        found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"], hygiene.attribution_rule_on(p),
+                             guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
         if found["blockers"]:  # D-30 (attribution only when switched on, MOSH-88): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -1121,7 +1131,9 @@ class FlowService:
                 open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
                 if open_gate:
                     return {"outcome": "pending", "approval": open_gate}
-                merged = checks.merged_with_main(p, t, timeout=self.check_timeout)
+                merged = checks.merged_with_main(p, t, timeout=self.check_timeout,
+                                                 acceptance_spec=acceptance.should_run(c, p, t),
+                                                 data_dir=self.get_mgr().data_dir)
                 if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
                     audit.record(c, pid, "merge check failed", "task", tid,
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
@@ -1147,10 +1159,106 @@ class FlowService:
                 with self._merge_lock:
                     self.checking.pop((pid, tid), None)
 
+    # acceptance scenarios (MOSH-79) ---------------------------------------------------------
+
+    async def acceptance_step(self, pid: str) -> None:
+        """Start the po-agent for every item whose spec is approved and has no scenarios yet. Safe to call often: an
+        item is claimed once. A project without the po-agent role (or an agent for it) skips the flow, with an audit note."""
+        with self.conn() as c:
+            p = self.project(c, pid)
+            if not acceptance.settings(p)["on"]:
+                return
+            items = acceptance.items_to_start(c, pid)
+        for item in items:
+            with self.conn() as c:
+                missing = acceptance.has_roles(c, pid, "po-agent")
+                if missing:
+                    self._skip_acceptance(c, pid, item, "the project has no po-agent role (older template)")
+                    continue
+                if not acceptance.claim(c, pid, item):
+                    continue
+                body = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()["body"]
+                p = self.project(c, pid)
+            try:
+                await self._start(pid, "po-agent", acceptance.prompt(p, item, body))
+            except GateError as e:
+                with self.conn() as c:
+                    acceptance.release(c, pid, item)
+                    if e.code == "NO_AGENT":
+                        self._skip_acceptance(c, pid, item, e.message)
+                        continue
+                    audit.record(c, pid, "scenarios not started", "scenarios", item, {"code": e.code},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                return  # busy or paused: the next pass tries again
+
+    @staticmethod
+    def _skip_acceptance(c, pid: str, item: str, why: str) -> None:
+        if acceptance.claim(c, pid, item, "skipped", why):
+            audit.record(c, pid, "acceptance flow skipped", "scenarios", item, {"reason": why}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+
+    async def scenarios_write(self, pid: str, agent_id: str, item: str, scenarios: list[dict], note: str | None) -> str:
+        def work() -> dict:
+            with self.conn() as c:
+                p = self.project(c, pid)
+                payload = acceptance.write_scenarios(c, self.bus, p, item, scenarios, note, agent_id=agent_id)
+                res = approvals.raise_gate(c, self.bus, pid, "spec", f"Approve acceptance scenarios {item}",
+                                           agent_id=agent_id, payload=payload)
+                return {"gate": self._gate_out(c, res), "payload": payload}
+        out = await asyncio.to_thread(work)
+        pl = out["payload"]
+        if pl["no_criteria"]:
+            return "ok. The PO sees that the spec has no acceptance criteria. Stop now."
+        flag = f" Criteria with no scenario (flagged for the PO): {pl['uncovered']}." if pl["uncovered"] else ""
+        return f"ok. Saved {len(pl['scenarios'])} scenario(s) in {pl['path']}.{flag} The PO approves them. Stop now."
+
+    def scenarios_rejected(self, c, a: dict) -> dict:
+        pid = a["project_id"]
+        item = (a["payload"] or {}).get("item_id")
+        s = acceptance.get_set(c, pid, item)
+        if not s:
+            return {}
+        acceptance._save(c, pid, item, status="writing")
+        c.commit()
+        note = (a["decision_note"] or "").strip()
+        self._later(self._to_po_agent, pid, item, note)
+        return {"sent_to_po_agent": item}
+
+    async def _to_po_agent(self, pid: str, item: str, note: str) -> None:
+        with self.conn() as c:
+            p = self.project(c, pid)
+            row = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+        old = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
+        prev = old.read_text() if old.is_file() else None
+        text = acceptance.prompt(p, item, row["body"] if row else "", note=note or "", previous=prev)
+        for _ in range(self.max_tries):
+            try:
+                await self._start(pid, "po-agent", text)
+                return
+            except GateError as e:
+                if e.code not in ("AGENT_BUSY", "NO_AGENT"):
+                    raise
+                if e.code == "NO_AGENT":
+                    return
+                await asyncio.sleep(self.poll_s)
+
+    def _release_waiting_builders(self, c, pid: str, test_task: dict) -> None:
+        """The tests of an item are merged: builder tasks of it that wait in review ask for their merge again."""
+        if not self.auto_merge_request or not test_task.get("item_id"):
+            return
+        for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'review' AND"
+                           " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')",
+                           (pid, test_task["item_id"])).fetchall():
+            self._later(self._auto_merge_request, pid, r["id"])
+
     def spec_rejected(self, c, a: dict) -> dict:
         """L-52: a rejected spec goes back to the planner with the human's note. The planner's run had often ended, so
         the note reached nobody and the task sat in spec."""
         pid = a["project_id"]
+        if acceptance.is_scenarios_gate(a):  # MOSH-79: scenarios go back to the po-agent, not to a replan
+            return self.scenarios_rejected(c, a)
         item = (a["payload"] or {}).get("item_id")
         if not item and a["task_id"]:
             item = tasks.get(c, pid, a["task_id"])["item_id"]
@@ -1589,6 +1697,11 @@ class FlowService:
             return self.merge_rejected(c, a)
         if a["gate"] == "spec" and a["status"] == "rejected":
             return self.spec_rejected(c, a)
+        if a["gate"] == "spec" and a["status"] == "approved":  # MOSH-79
+            if acceptance.is_scenarios_gate(a):
+                fx = acceptance.approved(c, self.bus, self.project(c, a["project_id"]), a)
+                return fx
+            self._later(self.acceptance_step, a["project_id"])
         if a["gate"] == "dependency" and a["status"] == "rejected" and a.get("run_id"):
             note = (a["decision_note"] or "").strip()
             self._later(self.get_mgr().deliver, a["project_id"], a["run_id"],
@@ -1626,6 +1739,8 @@ class FlowService:
             try:
                 r = self.merge(c, pid, a["task_id"])
                 fx["merge"] = {"outcome": "merged", "commit": r["merge_commit"], "branches": r["branches"]}
+                if r["task"].get("role_id") == "test-agent":
+                    self._release_waiting_builders(c, pid, r["task"])
             except merge.MergeConflict as e:
                 fx["merge"] = {"outcome": "conflict", "files": e.files}
             except GateError as e:

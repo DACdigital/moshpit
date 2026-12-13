@@ -30,7 +30,7 @@ def audit_actions(client, pid="demo"):
 def test_create_project_from_template(project):
     assert project["id"] == "demo" and project["current_phase"] == "discovery"
     assert [p["id"] for p in project["phases"]] == ["discovery", "design", "build"]
-    assert len(project["roles"]) == 14 and len(project["agents"]) == 14
+    assert len(project["roles"]) == 16 and len(project["agents"]) == 16
     assert project["roles"][0]["avatar_family"]["glyph"]
     assert project["max_parallel_agents"] == 30
 

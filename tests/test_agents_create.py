@@ -30,17 +30,17 @@ def test_create_agent(client, project, repo):
                                  "prompt_additions": "Be brief."})
     assert r.status_code == 201, r.text
     a = r.json()
-    assert a["id"] == "A-15" and a["stage_name"] == "Night Owl" and a["role_id"] == role
+    assert a["id"] == "A-17" and a["stage_name"] == "Night Owl" and a["role_id"] == role
     assert a["created_by"] == "human" and a["def_status"] == "active"
     assert a["avatar"] == {"seed": 42} and a["setup"] == {} and a["prompt_additions"] == "Be brief."
-    text = (repo / ".moshpit" / "agents" / "A-15.md").read_text()
+    text = (repo / ".moshpit" / "agents" / "A-17.md").read_text()
     assert "stage_name: Night Owl" in text and text.rstrip().endswith("Be brief.")
     log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%s"], capture_output=True,
                          text=True, check=True).stdout.strip()
-    assert log == "Add agent A-15 (Night Owl)"
+    assert log == "Add agent A-17 (Night Owl)"
     detail = client.get("/v1/projects/demo").json()
-    assert "A-15" in [x["id"] for x in detail["agents"]]
-    assert "A-15" in [x["id"] for x in client.get(url()).json()["items"]]
+    assert "A-17" in [x["id"] for x in detail["agents"]]
+    assert "A-17" in [x["id"] for x in client.get(url()).json()["items"]]
     events = client.get("/v1/projects/demo/audit").json()["items"]
     assert "created agent" in [e["action"] for e in events]
 
@@ -74,7 +74,7 @@ def test_model_override(client, project, repo):
     r = client.post(url(), json={"role": project["roles"][0]["id"], "stage_name": "Echo", "model": "haiku"})
     assert r.status_code == 201
     assert r.json()["setup"] == {"model": "haiku"}
-    assert "model: haiku" in (repo / ".moshpit" / "agents" / "A-15.md").read_text()
+    assert "model: haiku" in (repo / ".moshpit" / "agents" / "A-17.md").read_text()
     bad = client.post(url(), json={"role": project["roles"][0]["id"], "stage_name": "Foxtrot", "model": "gpt"})
     assert bad.status_code == 422
 

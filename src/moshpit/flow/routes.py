@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from moshpit import audit, db
-from moshpit.flow import checks, design, discovery, plan, po, sources
+from moshpit.flow import acceptance, checks, design, discovery, plan, po, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.flow.service import FlowService
@@ -469,6 +469,51 @@ def merge_request(pid: str, tid: str, request: Request, c: sqlite3.Connection = 
 def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
     """Merge after the merge gate is approved. Normally done by moshpit at approval; use this to retry."""
     return _flow(request).merge(c, pid, tid)
+
+
+@router.get("/acceptance")
+def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """Outcome review (MOSH-79). {enabled, items: [{item_id, status, uncovered, no_criteria, totals}]}.
+    status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
+    p = _proj(request, c, pid)
+    data_dir = request.app.state.runs.data_dir
+    items = [acceptance.item_view(c, data_dir, pid, r["item_id"]) for r in
+             c.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,))]
+    return {"enabled": acceptance.settings(p)["on"],
+            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals")} for i in items]}
+
+
+@router.get("/acceptance/items/{item}")
+def acceptance_item(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
+    """The scenarios of an item and the latest result of each.
+    {item_id, status ("none" when there is no set), path, uncovered: [criterion numbers with no scenario], no_criteria,
+     note, approval_id, test_task_id, test_task_status, totals: {pass, fail, not_run},
+     scenarios: [{id, title, covers: [criterion numbers], given, when, then,
+                  status: "pass" | "fail" | "not-run", run, ran_at, message, task_id,
+                  evidence: {screenshot: [url], video: [url], trace: [url]}}]}
+    Evidence urls are served by GET /v1/projects/{pid}/evidence/{item}/{scenario}/{run}/{file}."""
+    _proj(request, c, pid)
+    return acceptance.item_view(c, request.app.state.runs.data_dir, pid, item)
+
+
+@router.get("/acceptance/tasks/{tid}")
+def acceptance_task(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
+    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, ...item view},
+    where each scenario shows only runs made for this task (not-run when there is none)."""
+    _proj(request, c, pid)
+    t = tasks.get(c, pid, tid)
+    view = acceptance.item_view(c, request.app.state.runs.data_dir, pid, t["item_id"], tid) if t["item_id"] else {
+        "item_id": None, "status": "none", "scenarios": [], "uncovered": [], "totals": {"pass": 0, "fail": 0, "not_run": 0}}
+    return {"task": {k: t[k] for k in ("id", "title", "status", "role_id", "item_id")},
+            "done_summary": acceptance.done_summary(c, pid, tid), **view}
+
+
+@router.get("/evidence/{item}/{scenario}/{run}/{name}")
+def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, request: Request,
+                  c: sqlite3.Connection = Conn):
+    """One evidence file (screenshot, video or trace) of a scenario run."""
+    _proj(request, c, pid)
+    return FileResponse(acceptance.evidence_file(request.app.state.runs.data_dir, pid, item, scenario, run, name))
 
 
 def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:

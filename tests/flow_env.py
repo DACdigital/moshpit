@@ -6,6 +6,7 @@ script calls `await tools.brief_update(...)` like the model would call the MCP t
 with "Discovery for project", challenge prompts with "Challenge round", the lead's with a digest.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -85,11 +86,16 @@ async def noop(client, text, tools):
     return None
 
 
-def make_project(repo: Path, eval_command: str | None = None, test_command: str = "python3 check.py") -> None:
-    """The default template plus a test command, a check script and (optionally) an eval for the agentic engineer."""
+def make_project(repo: Path, eval_command: str | None = None, test_command: str = "python3 check.py",
+                 acceptance: bool = False, acceptance_command: str | None = None) -> None:
+    """The default template plus a test command, a check script and (optionally) an eval for the agentic engineer.
+    MOSH-79: the acceptance flow is off here unless asked for, so the older flow tests stay focused."""
     write_template(repo, "Demo", "demo")
     p = repo / ".moshpit" / "project.yaml"
-    p.write_text(p.read_text() + f"test_command: {test_command}\n")
+    extra = "" if acceptance else "acceptance: false\n"
+    if acceptance_command:
+        extra += f"acceptance_command: {json.dumps(acceptance_command)}\n"
+    p.write_text(p.read_text() + f"test_command: {test_command}\n" + extra)
     if eval_command:
         r = repo / ".moshpit" / "roles" / "agentic-engineer.md"
         r.write_text(r.read_text().replace("mcp_servers: []", f"mcp_servers: []\neval_command: {eval_command}", 1))
@@ -238,11 +244,11 @@ async def _designer_script(client, text, tools):
 
 
 def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
-             dispatch_auto=False, **flow_kw):
+             dispatch_auto=False, acceptance=False, acceptance_command=None, **flow_kw):
     """Returns (TestClient context manager, Flow). Use `with` on the first."""
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
-    make_project(repo, eval_command)
+    make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
     app = create_app(tmp_path / "api.db")
     sdk = FakeSDK()
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), EngineGate(app.state.db_path, app.state.bus),

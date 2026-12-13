@@ -113,7 +113,7 @@ def test_list_and_get_projects(mc):
     _, m = mc
     assert [p["id"] for p in m.ok("list_projects")["items"]] == ["demo"]
     p = m.ok("get_project", project_id="demo")
-    assert p["name"] == "Demo" and p["mcp_can_decide"] == 0 and len(p["roles"]) == 14
+    assert p["name"] == "Demo" and p["mcp_can_decide"] == 0 and len(p["roles"]) == 16
     err, text = m.call("get_project", project_id="nope")
     assert err and "PROJECT_NOT_FOUND" in text
 
