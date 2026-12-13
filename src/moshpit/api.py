@@ -1,6 +1,7 @@
 """REST API (FastAPI). Every state change writes an audit event in the same transaction."""
 
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -36,6 +37,9 @@ from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.workers.claude import sandbox_status
+
+log = logging.getLogger(__name__)
 
 
 class SpaFiles(StaticFiles):
@@ -205,7 +209,8 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on")})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
-                                                            "queued": len(q["queued"])}}
+                                                            "queued": len(q["queued"])},
+            "sandbox": sandbox_status()}
 
 
 def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -223,6 +228,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     # the human actor's label in records and repo files: never the OS user name (L-21)
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
+    sandbox = sandbox_status()
+    if not sandbox["ok"]:  # MOSH-53: say it at start, not at the first run
+        log.warning("%s", sandbox["message"])
     install_gate_routes(app)
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine
     install_run_routes(app, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
@@ -254,7 +262,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.get("/v1/health")
     def health():
-        return {"status": "ok"}
+        return {"status": "ok", "sandbox": sandbox_status()}
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
