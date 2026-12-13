@@ -313,7 +313,7 @@ def test_settings_default_on_and_off_by_project(tmp_path):
     proj = {"repo_path": str(tmp_path)}
     assert acceptance.settings(proj)["on"] is True and "{item}" in acceptance.settings(proj)["command"]
     (tmp_path / ".moshpit" / "project.yaml").write_text("acceptance: false\nacceptance_command: x {item}\n")
-    assert acceptance.settings(proj) == {"on": False, "command": "x {item}"}
+    assert acceptance.settings(proj) == {"on": False, "command": "x {item}", "viewports": ["phone", "desktop"]}
 
 
 # MOSH-79 review ---------------------------------------------------------------------------------
@@ -562,8 +562,6 @@ def test_waive_closes_the_open_scenarios_gate(acc):
     assert closed["status"] == "expired" and "waived" in closed["decision_note"]
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
 
-
-    assert acceptance.settings(proj) == {"on": False, "command": "x {item}", "viewports": ["phone", "desktop"]}
 
 
 # MOSH-85: viewports -------------------------------------------------------------------------------
