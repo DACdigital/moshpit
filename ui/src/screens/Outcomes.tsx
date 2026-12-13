@@ -1,0 +1,128 @@
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
+import { api, type AcceptanceItem, type ScenarioView } from '../api'
+import { useAsync } from '../hooks'
+import { Icon } from '../lib/avatar'
+import { useProject } from '../Shell'
+import { Empty, Guard, PageHead } from '../ui'
+
+/** MOSH-79: outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
+ * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
+export default function Outcomes() {
+  const { pid, tick } = useProject()
+  const { item } = useParams()
+  const [sp] = useSearchParams()
+  const task = sp.get('task')
+  if (!pid) return <Navigate to="/" replace />
+  if (task) return <TaskOutcome pid={pid} tid={task} tick={tick} />
+  if (item) return <ItemOutcome pid={pid} item={item} tick={tick} />
+  return <AllItems pid={pid} tick={tick} />
+}
+
+function AllItems({ pid, tick }: { pid: string; tick: number }) {
+  const q = useAsync(() => api.acceptance(pid), [pid], tick)
+  const items = q.data?.items ?? []
+  return (
+    <>
+      <PageHead title="Outcomes" sub="What works, shown, not told" />
+      <Guard loading={q.loading} error={q.error} what="outcomes">
+        {q.data && !q.data.enabled && <div className="note">Acceptance scenarios are off for this project (acceptance: false).</div>}
+        {items.length === 0
+          ? <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>
+          : <div className="stack">{items.map((it) => (
+            <Link key={it.item_id} to={`/p/${pid}/outcomes/${encodeURIComponent(it.item_id)}`} className="card outcome-row">
+              <span className="t">{it.item_id}</span>
+              <Totals it={it} />
+              <span className="detail">{statusText(it)}</span>
+            </Link>
+          ))}</div>}
+      </Guard>
+    </>
+  )
+}
+
+function ItemOutcome({ pid, item, tick }: { pid: string; item: string; tick: number }) {
+  const q = useAsync(() => api.acceptanceItem(pid, item), [pid, item], tick)
+  return (
+    <>
+      <PageHead title={`Outcome ${item}`} sub="Scenarios and evidence"><Link to={`/p/${pid}/outcomes`} className="btn btn-line btn-sm"><Icon name="list" />All items</Link></PageHead>
+      <Guard loading={q.loading} error={q.error} what="the scenarios">{q.data && <ItemBody pid={pid} it={q.data} />}</Guard>
+    </>
+  )
+}
+
+function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: number }) {
+  const q = useAsync(() => api.acceptanceTask(pid, tid), [pid, tid], tick)
+  const d = q.data
+  return (
+    <>
+      <PageHead title={`Outcome of ${tid}`} sub={d?.task.title ?? ''}><Link to={`/p/${pid}/outcomes`} className="btn btn-line btn-sm"><Icon name="list" />All items</Link></PageHead>
+      <Guard loading={q.loading} error={q.error} what="the task outcome">
+        {d && (
+          <>
+            {d.done_summary && <div className="card"><div className="t">What changed</div><p className="detail">{d.done_summary}</p></div>}
+            <ItemBody pid={pid} it={d} />
+          </>
+        )}
+      </Guard>
+    </>
+  )
+}
+
+function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
+  const sc = it.scenarios ?? []
+  return (
+    <div className="stack">
+      <div className="row wrap"><Totals it={it} /><span className="detail" style={{ margin: 0 }}>{statusText(it)}</span></div>
+      {it.uncovered.length > 0 && <div className="note warn-note">No scenario covers criteria {it.uncovered.join(', ')} of the spec.</div>}
+      {it.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so there are no scenarios. {it.note}</div>}
+      {it.approval_id && it.status === 'review' && <Link className="btn btn-go" to={`/p/${pid}/approvals`}><Icon name="ticket" />Review the scenarios ({it.approval_id})</Link>}
+      {sc.map((s) => <ScenarioCard key={s.id} s={s} />)}
+    </div>
+  )
+}
+
+function ScenarioCard({ s }: { s: ScenarioView }) {
+  const shot = s.evidence.screenshot[s.evidence.screenshot.length - 1]
+  return (
+    <article className={`card scenario ${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
+      <div className="row wrap">
+        <span className={`verdict ${s.status === 'pass' ? 'approved' : s.status === 'fail' ? 'rejected' : 'open'}`}>
+          <Icon name={s.status === 'pass' ? 'check' : s.status === 'fail' ? 'x' : 'clock'} />{s.status === 'not-run' ? 'not run' : s.status}
+        </span>
+        <span className="t" style={{ margin: 0 }}>{s.id}: {s.title}</span>
+      </div>
+      <dl className="gwt">
+        <dt>Given</dt><dd>{s.given}</dd>
+        <dt>When</dt><dd>{s.when}</dd>
+        <dt>Then</dt><dd>{s.then}</dd>
+      </dl>
+      {s.covers.length > 0 && <p className="detail">Covers criteria {s.covers.join(', ')}.</p>}
+      {s.message && s.status === 'fail' && <pre className="fail-msg">{s.message}</pre>}
+      {shot && <a href={shot} target="_blank" rel="noreferrer"><img className="shot" src={shot} alt={`Screenshot of ${s.id}`} loading="lazy" /></a>}
+      {s.evidence.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
+      <div className="row wrap">
+        {s.evidence.trace.map((t) => <a key={t} className="btn btn-line btn-sm" href={t} download><Icon name="folder" />Trace</a>)}
+        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran {s.ran_at.replace('T', ' ').slice(0, 16)}{s.task_id ? ` for ${s.task_id}` : ''}</span>}
+      </div>
+    </article>
+  )
+}
+
+function Totals({ it }: { it: AcceptanceItem }) {
+  const t = it.totals
+  return (
+    <span className="totals" aria-label={`${t.pass} pass, ${t.fail} fail, ${t.not_run} not run`}>
+      <span className="tick ok">{t.pass}</span><span className="tick bad">{t.fail}</span><span className="tick no">{t.not_run}</span>
+    </span>
+  )
+}
+
+function statusText(it: AcceptanceItem): string {
+  switch (it.status) {
+    case 'writing': return 'The PO agent is writing the scenarios.'
+    case 'review': return 'The scenarios wait for your approval.'
+    case 'approved': return it.test_task_status === 'done' ? 'Tests written; each build runs them.' : `Approved; the test agent writes the tests${it.test_task_id ? ` (${it.test_task_id})` : ''}.`
+    case 'skipped': return 'Skipped: this project has no PO agent or test agent.'
+    default: return 'No scenarios yet.'
+  }
+}

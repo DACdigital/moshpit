@@ -114,6 +114,16 @@ export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
   context?: string; replaced_by?: string | null; replaces?: string | null; note?: string; lead?: boolean; covers?: string
 }
+export interface ScenarioView {
+  id: string; title: string; covers: number[]; given: string; when: string; then: string
+  status: 'pass' | 'fail' | 'not-run'; run?: string | null; ran_at?: string | null; message?: string | null; task_id?: string | null
+  evidence: { screenshot: string[]; video: string[]; trace: string[] }
+}
+export interface AcceptanceItem {
+  item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
+  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null
+  totals: { pass: number; fail: number; not_run: number }; scenarios?: ScenarioView[]
+}
 export interface SpecReviewItem {
   approval_id: string; title: string; task_id?: string | null; item_id?: string | null; changed: boolean; held_tasks: string[]
   spec_path?: string | null; created_at: string; diff: string
@@ -194,6 +204,10 @@ export const api = {
   askAdvisor: (pid: string, note?: string) => post<unknown>(`${P(pid)}/advisor`, { note: note || '' }),
   decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer', note?: string, answer?: unknown, covers?: string) =>
     post<Approval>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) }),
+  acceptance: (pid: string) => get<{ enabled: boolean; items: AcceptanceItem[] }>(`${P(pid)}/acceptance`),
+  acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),
+  acceptanceTask: (pid: string, tid: string) =>
+    get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
   specReview: (pid: string) => get<{ items: SpecReviewItem[] }>(`${P(pid)}/spec-review`),
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),
