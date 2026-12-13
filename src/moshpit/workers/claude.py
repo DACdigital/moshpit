@@ -9,6 +9,7 @@ import contextlib
 import fnmatch
 import json
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -151,6 +152,18 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
         if p and p.rstrip("/") in text:
             return p
     return None
+
+
+# MOSH-71: a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
+_REMOTE_GIT = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+(?:fetch|pull|ls-remote|remote\s+(?:add|set-url))\b")
+REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
+                   "current; to bring your branch up to date run `git rebase main` (or the project's main branch name) "
+                   "in your worktree.")
+
+
+def bash_uses_remote(command: str) -> bool:
+    """True when a Bash command fetches or pulls, or changes remotes, anywhere in a chain (`cd x && git fetch`)."""
+    return bool(_REMOTE_GIT.search(command or ""))
 
 
 MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only reviewed changes may touch. Bash here "
@@ -296,8 +309,11 @@ class ClaudeAdapter:
         async def keepalive(hook_input, _tool_use_id, _ctx):  # the Python SDK needs a PreToolUse hook
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
             if (hook_input or {}).get("tool_name") == "Bash":
-                hit = bash_reads_denied(str(((hook_input or {}).get("tool_input") or {}).get("command") or ""),
-                                        spec.deny_read)
+                command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
+                if bash_uses_remote(command):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": REMOTE_GIT_DENY}}
+                hit = bash_reads_denied(command, spec.deny_read)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": "Outside your workdir: read only files "
