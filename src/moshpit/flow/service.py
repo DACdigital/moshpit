@@ -8,6 +8,7 @@ publishes a bus event (kinds discovery, design, plan, tests, review, merge, task
 import asyncio
 import contextlib
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -31,6 +32,19 @@ from moshpit.workers import connectors
 MAX_TEST_FAILURES = 3
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
+EXCEPTION_KINDS = ("scope", "spec", "hours")
+EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
+
+
+def exception_kinds(a: dict) -> list[str]:
+    """The kinds a decided gate grants an exception for, in order and without duplicates. A merge with files outside
+    the task's owns is a scope exception; `exception: <kind>` in the decision note (any case) grants that kind on any
+    gate. The word "exception" alone grants nothing."""
+    pl = a.get("payload")
+    pl = json.loads(pl) if isinstance(pl, str) else (pl or {})
+    found = ["scope"] if a.get("gate") == "merge" and pl.get("outside_owns") else []
+    found += [m.group(1).lower() for m in EXCEPTION_RE.finditer(a.get("decision_note") or "")]
+    return [k for k in EXCEPTION_KINDS if k in found]
 
 
 def merge_check_message(m: dict, main: str) -> str:
@@ -1522,6 +1536,35 @@ class FlowService:
         c.commit()
         return d
 
+    def _exception_decision(self, c, a: dict) -> str | None:
+        """MOSH-68: an approved gate granted an exception (files outside owns, or the note asks for one). Record it as
+        a decision, so the agents see it and do not ask the same thing again. One entry per approval: a replay of the
+        effects of this decision writes nothing and returns the D-number it already wrote."""
+        kinds = exception_kinds(a)
+        if not kinds or a.get("gate") in ("question", "proposal"):
+            return None
+        p = self.project(c, a["project_id"])
+        for d in po.list_decisions(p["repo_path"]):  # already recorded: this is a replay
+            if d["kind"] == "exception" and d["approval_id"] == a["id"]:
+                return d["id"]
+        pl = a.get("payload")
+        pl = json.loads(pl) if isinstance(pl, str) else (pl or {})
+        note = (a.get("decision_note") or "").strip()
+        who = a.get("decider_kind")
+        by = {"human": "human", "mcp": f"po agent {a.get('decided_by') or 'moshpit'}"}.get(who, "lead (autonomous)")
+        authority = {"human": "product owner",
+                     "mcp": "mcp_can_decide (turned on by a human for this project)"}.get(who, "lead mode by gate policy")
+        outside = pl.get("outside_owns") or []
+        d = self._add_decision(c, p, f"Exception ({', '.join(kinds)}) at {a['gate']} gate {a['id']}: {a.get('title') or ''}",
+                               "Approved" + (f": {note}" if note else ""), kind="exception", by=by,
+                               asked_by=a.get("agent_id") or "moshpit", approval_id=a["id"], authority=authority,
+                               exception=", ".join(kinds), note=note,
+                               context=("files outside owns: " + ", ".join(outside)) if outside else "")
+        audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "exceptions": kinds},
+                     actor_type={"lead": "agent", "mcp": "mcp"}.get(who, "human"), actor_id=a.get("decided_by") or self.actor)
+        c.commit()
+        return d["id"]
+
     def _add_decision(self, c, p: dict, *args, **kw) -> dict:
         """po.add, and remember to tell the live runs (not the asker) once the caller has committed."""
         d = po.add(c, p, *args, **kw)
@@ -1798,7 +1841,16 @@ class FlowService:
         return out
 
     def after_decision(self, c, a: dict) -> dict:
-        """Called after an approval was approved over HTTP (or by auto): do what the flow needs next."""
+        """Called after an approval was approved over HTTP (or by auto): do what the flow needs next, and record an
+        exception the decision granted as a decision of its own (MOSH-68)."""
+        fx = self._gate_effects(c, a) or {}
+        if a.get("status") == "approved":
+            did = self._exception_decision(c, a)
+            if did:
+                fx["exception_decision"] = did
+        return fx
+
+    def _gate_effects(self, c, a: dict) -> dict:
         if a["gate"] == "question" and a["status"] in ("answered", "rejected"):
             return self.question_decided(c, a)
         if a["gate"] == "proposal" and a["status"] in ("approved", "rejected"):
