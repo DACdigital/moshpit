@@ -31,7 +31,7 @@ def attribution_rule_on(project: dict) -> bool:
     try:
         data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
         value = (data.get("hygiene") or {}).get("no_ai_attribution")
-    except (OSError, yaml.YAMLError, AttributeError, KeyError, TypeError):
+    except (OSError, ValueError, yaml.YAMLError, AttributeError, KeyError, TypeError):  # ValueError: not UTF-8
         value = None
     if isinstance(value, bool):
         return value

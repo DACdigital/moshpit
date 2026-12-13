@@ -114,3 +114,16 @@ def test_project_false_overrides_user_true(repo, tmp_path, monkeypatch):
 def test_broken_user_config_means_defaults(repo, tmp_path, monkeypatch):
     _user_config(tmp_path, monkeypatch, "hygiene: [unclosed\n")
     assert not hygiene.attribution_rule_on(_project(repo))
+
+
+def test_non_utf8_or_non_dict_config_means_defaults(repo, tmp_path, monkeypatch):
+    bad = tmp_path / "bad.yaml"
+    bad.write_bytes(b"hygiene:\n  no_ai_attribution: \xff\xfe true\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(bad))
+    assert not hygiene.attribution_rule_on(_project(repo))
+    _user_config(tmp_path, monkeypatch, "- just\n- a list\n")
+    assert not hygiene.attribution_rule_on(_project(repo))
+    p = _project(repo)
+    (repo / ".moshpit").mkdir(exist_ok=True)
+    (repo / ".moshpit" / "project.yaml").write_bytes(b"name: \xff\n")
+    assert not hygiene.attribution_rule_on(p)  # a project file that is not UTF-8 falls back, no error

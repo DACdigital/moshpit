@@ -14,13 +14,13 @@ import yaml
 
 def path() -> Path:
     env = os.environ.get("MOSHPIT_CONFIG")
-    return Path(env) if env else Path.home() / ".moshpit" / "config.yaml"
+    return Path(env).expanduser() if env else Path.home() / ".moshpit" / "config.yaml"
 
 
 def load() -> dict:
     try:
         data = yaml.safe_load(path().read_text())
-    except (OSError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError):  # ValueError: not UTF-8
         return {}
     return data if isinstance(data, dict) else {}
 
