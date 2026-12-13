@@ -320,8 +320,8 @@ a.chip { text-decoration: none; }
 
 @media (max-width: 900px) {
   .app { display: block; background: none; }
-  .side { position: fixed; z-index: 95; left: 0; top: 0; bottom: 0; width: min(300px, 86vw); height: auto; transform: translateX(-102%); transition: transform .18s ease; box-shadow: 8px 0 30px rgba(0,0,0,.5); padding-bottom: 90px; }
-  .side.open { transform: none; }
+  .side { position: fixed; z-index: 95; left: 0; top: 0; bottom: 0; width: min(300px, 86vw); height: auto; transform: translateX(-102%); transition: transform .18s ease, visibility 0s linear .18s; visibility: hidden; box-shadow: 8px 0 30px rgba(0,0,0,.5); padding-bottom: 90px; }
+  .side.open { transform: none; visibility: visible; transition: transform .18s ease; }
   .side-scrim { display: block; position: fixed; inset: 0; z-index: 90; background: rgba(5,4,8,.6); }
   .main { min-width: 0; }
 

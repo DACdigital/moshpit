@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
 import { api, errText, isMissing, type MeterSeat, type MeterWindow, type ProjectDetail } from './api'
 import { useAsync, useProjectEvents } from './hooks'
@@ -85,7 +85,17 @@ export default function Shell() {
 
   const [killAsk, setKillAsk] = useState(false)
   const [menu, setMenu] = useState(false) // phone: the sidebar is a drawer
+  const menuBtn = useRef<HTMLButtonElement>(null)
   useEffect(() => { setMenu(false) }, [loc.pathname])
+  useEffect(() => { // focus into the drawer, Escape closes it and gives focus back, no page scroll behind it
+    if (!menu) return
+    document.getElementById('side')?.querySelector<HTMLElement>('a, button')?.focus()
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(false); menuBtn.current?.focus() } }
+    document.addEventListener('keydown', onKey)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
+  }, [menu])
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   const ov = overview?.projects.find((p) => p.id === pid)
   const totalRunning = overview ? overview.projects.reduce((n, p) => n + p.agents_running, 0) : 0
@@ -133,7 +143,8 @@ export default function Shell() {
     <PC.Provider value={ctx}>
       <Sprite />
       <div className="app">
-        <aside className={`side ${menu ? 'open' : ''}`} id="side" aria-label="Main">
+        <aside className={`side ${menu ? 'open' : ''}`} id="side" aria-label="Main"
+          onClick={(e) => { if ((e.target as HTMLElement).closest('a')) setMenu(false) }}>
           <Link to="/" className="brand" aria-label="moshpit, all projects"><Logo width={200} /></Link>
           <div>
             <h4>Projects <span title="Switch project">(tour dates)</span></h4>
@@ -167,7 +178,7 @@ export default function Shell() {
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
         <div className="main" style={{ minWidth: 0 }}>
           <header className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
-            <button className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
+            <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
             <span className="ttl">{d?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}

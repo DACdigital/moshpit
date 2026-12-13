@@ -113,17 +113,32 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
     try:
         bar = page.get_by_role("navigation", name="Quick links")
         assert bar.is_visible()
-        assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] < 0  # drawer is closed, off screen
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer is closed
         page.get_by_role("button", name="Menu").click()
-        page.wait_for_timeout(300)
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        page.wait_for_timeout(250)  # the slide-in
         audit = page.get_by_role("link", name="Audit")
         assert 0 <= audit.bounding_box()["x"] < 390
         audit.click()
         page.wait_for_url("**/audit")
-        page.wait_for_timeout(300)
-        assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] < 0  # drawer closed again
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer closed again
         bar.get_by_role("link", name="Passes").click()
         page.wait_for_url("**/approvals")
+        # closed drawer links are out of the tab order; Escape closes it and focus goes back to the button
+        assert page.evaluate("getComputedStyle(document.getElementById('side')).visibility") == "hidden"
+        menu = page.get_by_role("button", name="Menu")
+        menu.click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        assert menu.get_attribute("aria-expanded") == "true"
+        assert page.evaluate("document.getElementById('side').contains(document.activeElement)")
+        page.keyboard.press("Escape")
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")
+        assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Menu"
+        # tapping the link of the page you are on also closes it
+        menu.click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        page.locator("#side").get_by_role("link", name="Approvals").first.click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")
     finally:
         ctx.close()
 
