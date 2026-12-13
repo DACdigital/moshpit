@@ -50,7 +50,8 @@ GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
 def git_env(base: dict | None = None) -> dict:
     """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*` (MOSH-75)."""
     src = os.environ if base is None else base
-    return {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV}
+    # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
+    return {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
 
 
 def neutral_actor(value: str | None) -> str:
