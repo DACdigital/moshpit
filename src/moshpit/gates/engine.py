@@ -90,6 +90,9 @@ def match_every_command(pattern: str, action: str | None) -> bool:
         return match_action(pattern, action)
     from moshpit.shellwords import simple_commands
 
+    text = action[len("Bash("):-1]
+    if any(x in text for x in ("`", "$(", "<(", ">(", ">", "<<")):
+        return False  # substitution, a redirect or a heredoc can hide another command: the human decides
     inner_re = _inner_re(pattern)
     cmds = [w for w in simple_commands(action[len("Bash("):-1]) if not (w and w[0] == "cd" and len(w) <= 2)]
     return bool(cmds) and all(any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(" ".join(
