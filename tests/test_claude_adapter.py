@@ -436,8 +436,13 @@ def test_main_checkout_runs_only_read(tmp_path):
 @pytest.mark.parametrize("cmd,hit", [
     ("git fetch origin", True), ("cd wt && git fetch", True), ("git -C . pull --rebase", True),
     ("git -c a=b fetch", True), ("git remote add up x", True), ("git remote set-url origin x", True),
-    ("git ls-remote origin", True), ("git rebase main", False), ("git log --oneline", False),
-    ("echo fetch the data", False), ("git remote -v", False), ("git merge main", False),
+    ("git ls-remote origin", True), ("git  fetch", True), ("/usr/bin/git fetch", True), ("env X=1 git fetch", True),
+    ("sh -c 'git pull'", True), ("git --git-dir=x fetch", True), ("git --no-pager fetch", True),
+    ('git -C "a b" fetch', True), ("git remote update", True), ("git submodule update --remote", True),
+    ("git clone https://example.org/x.git", True), ("pytest -q\ngit pull", True),
+    ("git rebase main", False), ("git log --oneline", False), ("echo fetch the data", False),
+    ("git remote -v", False), ("git merge main", False), ('git commit -m "fix git fetch bug"', False),
+    ('grep "git pull" README.md', False), ("git clone ../local-copy x", False), ("git submodule update", False),
 ])
 def test_bash_uses_remote(cmd, hit):
     from moshpit.workers.claude import bash_uses_remote

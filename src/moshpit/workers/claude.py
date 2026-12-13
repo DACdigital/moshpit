@@ -10,6 +10,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import uuid
@@ -155,15 +156,50 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
 
 
 # MOSH-71: a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
-_REMOTE_GIT = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+(?:fetch|pull|ls-remote|remote\s+(?:add|set-url))\b")
+# A first check, like bash_reads_denied: the sandbox network allowlist is what really holds an agent offline.
 REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
-                   "current; to bring your branch up to date run `git rebase main` (or the project's main branch name) "
-                   "in your worktree.")
+                   "current; to bring your branch up to date, rebase it on the project's main branch in your worktree "
+                   "(usually `git rebase main`).")
+_SEGMENT = re.compile(r"&&|\|\||[;|\n]")
+_GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+
+
+def _remote_git_args(args: list[str]) -> bool:
+    """args follow `git`: skip the global options, then look at the subcommand."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in _GIT_OPTS_WITH_ARG else 1
+    if i >= len(args):
+        return False
+    sub, rest = args[i], args[i + 1:]
+    if sub in ("fetch", "pull", "ls-remote"):
+        return True
+    if sub == "remote":
+        return bool(rest) and rest[0] in ("add", "set-url", "update")
+    if sub == "submodule":
+        return "update" in rest and "--remote" in rest
+    if sub == "clone":
+        return any("://" in a or a.startswith("git@") for a in rest)
+    return False
 
 
 def bash_uses_remote(command: str) -> bool:
-    """True when a Bash command fetches or pulls, or changes remotes, anywhere in a chain (`cd x && git fetch`)."""
-    return bool(_REMOTE_GIT.search(command or ""))
+    """True when a Bash command fetches, pulls or otherwise reaches a git remote, anywhere in a chain
+    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count."""
+    for seg in _SEGMENT.split(command or ""):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            words = seg.split()
+        for i, w in enumerate(words):
+            if w in ("sh", "bash", "zsh") and i + 2 < len(words) and words[i + 1] == "-c":
+                if bash_uses_remote(words[i + 2]):
+                    return True
+            if w == "git" or w.endswith("/git"):
+                if _remote_git_args(words[i + 1:]):
+                    return True
+                break  # the rest of the segment are git's own args
+    return False
 
 
 MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only reviewed changes may touch. Bash here "
