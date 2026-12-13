@@ -1083,9 +1083,118 @@ def test_resumed_run_does_not_count_the_earlier_run_calls_again(env):
     run(go())
     first = env.q("SELECT calls, context_sum FROM usage_record WHERE run_id='A-05.1' ORDER BY rowid")
     assert first == [{"calls": 2, "context_sum": 150}]
-    # the worker row lost the calls; the transcript gap adds m3 and m4 only, not m1 and m2 again
-    second = env.q("SELECT calls, context_sum FROM usage_record WHERE run_id='A-05.2' ORDER BY rowid")
-    assert second == [{"calls": 0, "context_sum": 0}, {"calls": 2, "context_sum": 500}]
+    # the worker row lost the calls; the transcript gap adds m3 and m4 only, not m1 and m2 again,
+    # and it also subtracts the tokens of the earlier run's worker row
+    second = env.q("SELECT tokens_in, tokens_out, calls, context_sum FROM usage_record"
+                   " WHERE run_id='A-05.2' ORDER BY rowid")
+    assert second == [{"tokens_in": 10, "tokens_out": 5, "calls": 0, "context_sum": 0},
+                      {"tokens_in": 630, "tokens_out": 55, "calls": 2, "context_sum": 500}]
+
+
+def test_resumed_run_chain_subtracts_every_earlier_run(env):
+    """A third run on the same session subtracts the rows of runs 1 and 2, not only run 2."""
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    def amsg(mid, usage):
+        return AssistantMessage(content=[TextBlock(text="work")], model="haiku", usage=usage, message_id=mid)
+
+    u1 = {"input_tokens": 100, "output_tokens": 10}
+    u2 = {"input_tokens": 50, "output_tokens": 5}
+    u3 = {"input_tokens": 200, "output_tokens": 20}
+    u4 = {"input_tokens": 300, "output_tokens": 30}
+    u5 = {"input_tokens": 400, "output_tokens": 40}
+    u6 = {"input_tokens": 500, "output_tokens": 50}
+    state = {"n": 0}
+
+    async def behavior(client, text):
+        yield init_msg()
+        state["n"] += 1
+        if state["n"] == 1:  # the first run: the worker sees m1 and m2
+            yield amsg("m1", u1)
+            yield amsg("m2", u2)
+        elif state["n"] == 2:  # the second run: the worker sees m3 and m4
+            yield amsg("m3", u3)
+            yield amsg("m4", u4)
+        # the third run: the stream lost everything, the transcript has m1..m6
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.events("A-05.1", "turn_end"))
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.until(lambda: env.events("A-05.2", "turn_end"))
+        await env.mgr.stop("demo", "A-05.2")
+        await env.until(lambda: env.run("A-05.2")["status"] != "running")
+        await env.mgr.resume_run("demo", "A-05.2", "again")
+        await env.until(lambda: env.events("A-05.3", "turn_end"))
+        _write_transcript(env.mgr.transcripts_root, env.run("A-05.3")["session_id"], [
+            _assistant("m1", u1), _assistant("m2", u2), _assistant("m3", u3),
+            _assistant("m4", u4), _assistant("m5", u5), _assistant("m6", u6)])
+        await env.mgr.stop("demo", "A-05.3")
+        await env.until(lambda: env.run("A-05.3")["status"] != "running")
+
+    run(go())
+    # runs 1 and 2 ended before the transcript was written, so they only have their worker row
+    assert env.q("SELECT tokens_in, tokens_out, calls, context_sum FROM usage_record"
+                 " WHERE run_id='A-05.1' ORDER BY rowid") == [
+        {"tokens_in": 10, "tokens_out": 5, "calls": 2, "context_sum": 150}]
+    assert env.q("SELECT tokens_in, tokens_out, calls, context_sum FROM usage_record"
+                 " WHERE run_id='A-05.2' ORDER BY rowid") == [
+        {"tokens_in": 10, "tokens_out": 5, "calls": 2, "context_sum": 500}]
+    # the gap of the third run subtracts the rows of runs 1 and 2 as well: calls 6-0-4, context 1550-0-650
+    third = env.q("SELECT tokens_in, tokens_out, calls, context_sum FROM usage_record"
+                  " WHERE run_id='A-05.3' ORDER BY rowid")
+    assert third == [{"tokens_in": 10, "tokens_out": 5, "calls": 0, "context_sum": 0},
+                     {"tokens_in": 1520, "tokens_out": 140, "calls": 2, "context_sum": 900}]
+
+
+def test_resumed_run_that_missed_nothing_gets_no_gap_row(env):
+    """The transcript of a resumed run holds every message; the earlier run's rows already cover them."""
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    def amsg(mid, usage):
+        return AssistantMessage(content=[TextBlock(text="work")], model="haiku", usage=usage, message_id=mid)
+
+    m1 = {"input_tokens": 1, "output_tokens": 1}
+    m2 = {"input_tokens": 2, "output_tokens": 2}
+    m3 = {"input_tokens": 3, "output_tokens": 4}
+    state = {"n": 0}
+
+    async def behavior(client, text):
+        yield init_msg()
+        state["n"] += 1
+        if state["n"] == 1:  # the first run: the worker sees m1 and m2
+            yield amsg("m1", m1)
+            yield amsg("m2", m2)
+        else:  # the resumed run: the worker sees m3, nothing is lost
+            yield amsg("m3", m3)
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.events("A-05.1", "turn_end"))
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.until(lambda: env.events("A-05.2", "turn_end"))
+        _write_transcript(env.mgr.transcripts_root, env.run("A-05.2")["session_id"], [
+            _assistant("m1", m1), _assistant("m2", m2), _assistant("m3", m3)])
+        await env.mgr.stop("demo", "A-05.2")
+        await env.until(lambda: env.run("A-05.2")["status"] != "running")
+
+    run(go())
+    # tokens_out 1+2+4=7 does not exceed the worker row 5 plus the earlier run's 5, so there is no gap row
+    rows = env.q("SELECT tokens_in, tokens_out, calls, context_sum FROM usage_record"
+                 " WHERE run_id='A-05.2' ORDER BY rowid")
+    assert rows == [{"tokens_in": 10, "tokens_out": 5, "calls": 1, "context_sum": 3}]
 
 
 # messages to running agents -----------------------------------------------------------------
