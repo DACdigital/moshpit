@@ -70,6 +70,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
 
 LEAD_CONTEXT_MAX = 150_000  # default for the lead's average context per call
 log = logging.getLogger("moshpit.runs")
+_load_warned: set[tuple[str, str]] = set()  # MOSH-94: (project id, message) pairs already logged, so the poll does not spam the log
 
 
 def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
@@ -101,9 +102,12 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
     limit = LEAD_CONTEXT_MAX
     try:
         limit = load_definition(proj["repo_path"]).project.lead.avg_context_max
-    except (LoadError, OSError) as e:
-        w = f"project definition could not be loaded: lead.avg_context_max falls back to the default {LEAD_CONTEXT_MAX}"
-        log.warning("%s (%s)", w, e)
+    except (LoadError, OSError, ValueError) as e:
+        problem = e.problems[0] if isinstance(e, LoadError) else str(e)
+        w = f"project definition could not be loaded ({problem}): lead.avg_context_max falls back to the default {LEAD_CONTEXT_MAX}"
+        if (pid, w) not in _load_warned:  # the Runs page polls this endpoint; log each problem once per project
+            _load_warned.add((pid, w))
+            log.warning(w)
         warnings.append(w)
     total = sum(r["input"] + r["output"] + r["cache_read"] + r["cache_write"] for r in rows)
     roles = []
@@ -116,7 +120,7 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
                       "max_context": r["max_context"], "share": round(tokens / total, 4) if total else 0.0})
     lead = next((r for r in roles if r["role"] == proj["lead_role"]), None)
     if lead is None and roles:  # MOSH-94: other roles used tokens but the lead did not
-        warnings.append(f"lead role '{proj['lead_role']}' has no usage in this window although other roles do")
+        warnings.append(f"lead role '{proj['lead_role']}' has no usage although other roles do")
     lead_share = lead["share"] if lead else 0.0
     return {"since": since_ts, "roles": roles, "lead_avg_context_max": limit,
             "lead_avg_context": lead["avg_context"] if lead else None,

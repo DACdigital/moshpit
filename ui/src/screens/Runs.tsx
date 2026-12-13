@@ -63,16 +63,18 @@ function UsageByRole({ u }: { u?: RoleUsage | null }) {
     <div className="card" style={{ padding: 6, marginTop: 16 }}>
       <h3 style={{ margin: '8px 10px' }}>Usage by role</h3>
       {(u.warnings || []).map((w, i) => (
-        <p key={i} style={{ margin: '8px 10px', fontSize: 12.5, color: 'var(--amber)' }}>{w}</p>
+        <div key={i} className="note warn-note" style={{ margin: '8px 10px' }}>{w}</div>
       ))}
-      <table className="t">
-        <thead><tr><th>Role</th><th className="num">Runs</th><th className="num">Calls</th><th className="num">In</th><th className="num">Out</th><th className="num">Cache</th><th className="num">Avg ctx</th><th className="num">Max ctx</th><th className="num">Share</th></tr></thead>
-        <tbody>
-          {u.roles.map((r) => (
-            <tr key={r.role}><td>{r.role}</td><td className="num">{r.runs}</td><td className="num">{r.calls}</td><td className="num">{kn(r.input)}</td><td className="num">{kn(r.output)}</td><td className="num">{kn(r.cache_read + r.cache_write)}</td><td className="num">{kn(r.avg_context)}</td><td className="num">{kn(r.max_context)}</td><td className="num">{Math.round(r.share * 100)}%</td></tr>
-          ))}
-        </tbody>
-      </table>
+      {u.roles.length > 0 && (
+        <table className="t">
+          <thead><tr><th>Role</th><th className="num">Runs</th><th className="num">Calls</th><th className="num">In</th><th className="num">Out</th><th className="num">Cache</th><th className="num">Avg ctx</th><th className="num">Max ctx</th><th className="num">Share</th></tr></thead>
+          <tbody>
+            {u.roles.map((r) => (
+              <tr key={r.role}><td>{r.role}</td><td className="num">{r.runs}</td><td className="num">{r.calls}</td><td className="num">{kn(r.input)}</td><td className="num">{kn(r.output)}</td><td className="num">{kn(r.cache_read + r.cache_write)}</td><td className="num">{kn(r.avg_context)}</td><td className="num">{kn(r.max_context)}</td><td className="num">{Math.round(r.share * 100)}%</td></tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       <p className="muted" style={{ fontSize: 12.5, margin: '8px 10px' }}>
         Lead share below workers {flag(u.lead_share_ok)} Lead avg context under {kn(u.lead_avg_context_max)}{u.lead_avg_context != null ? ` (now ${kn(u.lead_avg_context)})` : ''} {flag(u.lead_avg_context_ok)}
       </p>
