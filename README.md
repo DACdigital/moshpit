@@ -229,6 +229,8 @@ Code layout:
 
 Work on one branch per change, `feat/...` or `fix/...`, in its own worktree. Push it and open a pull request to `main`. A change merges after review on the pull request and a green test run.
 
+GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
+
 ```
 uv run pytest                        # full suite, no model calls
 uv run pytest tests/test_flow_e2e.py # one project from Discovery to a merged task
