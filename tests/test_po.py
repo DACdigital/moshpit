@@ -162,7 +162,7 @@ def test_question_checks_and_decisions_file_round_trip(tmp_path):
 
 
 def test_decision_numbers_follow_hand_written_entries(tmp_path, repo):
-    """A decision written into the file by hand must not get its number reused (L-64)."""
+    """A decision written into the file by hand must not get its number reused."""
     from moshpit import db
     from moshpit.sync import sync_project
     from moshpit.template import write_template
@@ -183,7 +183,7 @@ def test_decision_numbers_follow_hand_written_entries(tmp_path, repo):
 
 
 def test_a_new_decision_is_sent_to_the_other_live_runs_of_the_project(build):
-    """MOSH-58: a live run is told about D-n while its turn runs (queued); the asking run is not told twice."""
+    """A live run is told about D-n while its turn runs (queued); the asking run is not told twice."""
     f = build
 
     async def slow(client, text, tools):

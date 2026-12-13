@@ -34,7 +34,7 @@ async def _run(*cmd: str, cwd: str) -> tuple[int, str]:
                                              stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), 600)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         p.kill()
         return 1, "timed out after 600 s"
     return p.returncode or 0, out.decode(errors="replace")

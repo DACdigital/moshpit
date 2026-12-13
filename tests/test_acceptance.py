@@ -1,4 +1,4 @@
-"""MOSH-79: outcome review. Scenarios after the spec, a test task after the scenarios, evidence at the merge check.
+"""Outcome review. Scenarios after the spec, a test task after the scenarios, evidence at the merge check.
 No browser: the acceptance command is a small script that writes JUnit results and dummy evidence files."""
 
 import json
@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import db
 from moshpit.flow import acceptance
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in, make_api
@@ -316,7 +315,7 @@ def test_settings_default_on_and_off_by_project(tmp_path):
     assert acceptance.settings(proj) == {"on": False, "command": "x {item}", "viewports": ["phone", "desktop"]}
 
 
-# MOSH-79 review ---------------------------------------------------------------------------------
+# review ---------------------------------------------------------------------------------
 
 def test_the_scope_guard_sees_renames_and_odd_names(repo):
     run_git(repo, "checkout", "-q", "-b", "base0")
@@ -564,7 +563,7 @@ def test_waive_closes_the_open_scenarios_gate(acc):
 
 
 
-# MOSH-85: viewports -------------------------------------------------------------------------------
+# viewports -------------------------------------------------------------------------------
 
 VP_RUNNER = '''import json, os, pathlib, sys
 item, results, evidence = sys.argv[1:4]

@@ -367,7 +367,7 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
 
     assert bash(f"pytest -q; cat {other}/README.md")["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert bash("pytest -q tests/") == {"continue_": True}
-    # MOSH-71: no fetch or pull, anywhere in a chain; the reason says to rebase on the local main
+    # no fetch or pull, anywhere in a chain; the reason says to rebase on the local main
     for cmd in ("git fetch origin", "cd sub && git fetch", "git -C . pull --rebase", "git remote add up x"):
         out = bash(cmd)["hookSpecificOutput"]
         assert out["permissionDecision"] == "deny" and "git rebase main" in out["permissionDecisionReason"], cmd
@@ -412,7 +412,7 @@ def test_sandbox_hosts_come_from_the_project(monkeypatch):
 
 
 def test_main_checkout_runs_only_read(tmp_path):
-    """L-39: a run in the main checkout (no task worktree) may read with Bash but not write, and has no edit tools."""
+    """A run in the main checkout (no task worktree) may read with Bash but not write, and has no edit tools."""
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 

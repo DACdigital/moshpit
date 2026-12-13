@@ -121,7 +121,7 @@ class States:
 
 
 class DryApi(PlaneApi):
-    """Reads go to Plane; writes are only recorded (L-68: show the plan before the first real sync)."""
+    """Reads go to Plane; writes are only recorded (show the plan before the first real sync)."""
 
     def __init__(self, session, project_id: str, record):
         super().__init__(session, project_id, record)
@@ -388,7 +388,7 @@ class PlaneSync:
         states = self._states.get(pid)
         if states is None:
             rows = _items(await api.call("state", {"action": "list", "project_id": P}))
-            if not rows:  # never guess a state from ids (L-68)
+            if not rows:  # never guess a state from ids
                 raise PlaneError("Plane returned no states for the project")
             states = self._states[pid] = States(rows)
         conn = db.connect(self.db_path)
@@ -400,7 +400,7 @@ class PlaneSync:
             mode = await self._adopt(conn, api, pid, cfg)
             for m in road["milestones"]:
                 module_id = None
-                if mode == "parent_item":  # the milestone is a parent work item; its items sit under it (L-68)
+                if mode == "parent_item":  # the milestone is a parent work item; its items sit under it
                     mid, mnew = await self._upsert(conn, api, pid, "item", m["id"], f"{m['id']} {m['name']}", "",
                                                    states.resolve(MILESTONE_STATE.get(m["status"], "Todo")), None)
                     writes += bool(mnew is not None)
@@ -456,8 +456,8 @@ class PlaneSync:
         return writes
 
     async def _adopt(self, conn, api, pid: str, cfg: dict) -> str:
-        """First sync into a Plane project that already has work items: link them instead of creating copies
-        (L-68). Match by external_id (moshpit:<pid>:<id>), then by a leading M<n>, R-<n> or T-<n> in the name.
+        """First sync into a Plane project that already has work items: link them instead of creating copies.
+        Match by external_id (moshpit:<pid>:<id>), then by a leading M<n>, R-<n> or T-<n> in the name.
         The links get an empty fingerprint, so the sync then updates their name, state and parent. Returns the
         milestone mode: the configured one, else parent_item if the project already has M<n> parent items, else module."""
         mode = cfg.get("milestones")

@@ -15,7 +15,7 @@ def run_git(repo, *args):
 
 @pytest.fixture(autouse=True)
 def _no_user_config(tmp_path, monkeypatch):
-    """MOSH-88: tests never read the real ~/.moshpit/config.yaml."""
+    """Tests never read the real ~/.moshpit/config.yaml."""
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
 
 

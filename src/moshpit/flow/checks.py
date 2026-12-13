@@ -65,12 +65,12 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
 
 def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
                      data_dir: Path | None = None, mobile_spec: dict | None = None) -> dict:
-    """L-41: merge the task branch into the current main in a scratch worktree and run the tests there.
+    """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same.
-    MOSH-79: with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
+    with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
-    MOSH-85: with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
+    with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo, main, branch = project["repo_path"], project["main_branch"], task["branch"]
     base = Path(task["worktree_path"]).parent

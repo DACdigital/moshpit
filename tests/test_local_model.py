@@ -1,4 +1,4 @@
-"""Model per agent: the seat, or a local model `local:<endpoint>/<model>` (MOSH-46)."""
+"""Model per agent: the seat, or a local model `local:<endpoint>/<model>`."""
 
 import asyncio
 import json
@@ -12,7 +12,7 @@ from moshpit import models
 from moshpit.runs.manager import RunError
 from moshpit.workers.base import RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter
-from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
+from tests.fakes import FakeSDK
 from tests.flow_env import make_api
 from tests.run_env import Env
 from tests.test_dispatcher import ready3, ids  # noqa: F401  (fixture)

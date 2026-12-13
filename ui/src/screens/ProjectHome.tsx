@@ -165,7 +165,7 @@ export default function ProjectHome() {
 }
 
 
-/** L-60: a person marks a human_done item done, with the measured result or the written waiver. */
+/** A person marks a human_done item done, with the measured result or the written waiver. */
 function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {
   const [note, setNote] = useState('')
   const [err, setErr] = useState<string | null>(null)
@@ -186,7 +186,7 @@ function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: ()
 }
 
 
-/** L-63: what the self-dispatcher will start next, and why the other ready tasks wait. */
+/** What the self-dispatcher will start next, and why the other ready tasks wait. */
 function DispatchCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.dispatcher(pid), [pid], tick)
   const act = useAction()

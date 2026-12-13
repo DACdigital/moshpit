@@ -1,4 +1,4 @@
-"""Read a Claude Code session transcript to fill gaps in a run's event log (L-62).
+"""Read a Claude Code session transcript to fill gaps in a run's event log.
 
 A run that is interrupted, or whose event pump drops events, loses usage and tool calls in run_event.
 The session transcript on disk still has them. When a run ends, moshpit compares the two and records

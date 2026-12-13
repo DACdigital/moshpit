@@ -1,4 +1,4 @@
-"""MOSH-68, more checks: the lead path, a gate approved at once by policy, a failed write, and a hand-written entry.
+"""More checks: the lead path, a gate approved at once by policy, a failed write, and a hand-written entry.
 
 Each test checks the text of the decisions.md entry. The audit row is checked where the actor matters.
 """

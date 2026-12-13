@@ -1,4 +1,4 @@
-"""MOSH-53: the Bash sandbox dependencies are checked at start and shown, not found missing at the first run."""
+"""The Bash sandbox dependencies are checked at start and shown, not found missing at the first run."""
 import logging
 
 from fastapi.testclient import TestClient

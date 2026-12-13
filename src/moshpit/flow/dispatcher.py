@@ -1,4 +1,4 @@
-"""The dispatcher: moshpit starts ready tasks by itself (L-63, docs/m5/self-dispatch.md).
+"""The dispatcher: moshpit starts ready tasks by itself (docs/m5/self-dispatch.md).
 
 Picking a task is a rule check, so it is code, not an agent. A pass looks at every ready task, oldest first,
 and starts the ones that pass every rule. A task that waits never blocks the tasks behind it. Every start and
@@ -276,7 +276,7 @@ class Dispatcher:
         st = self.state(pid)
         async with st.lock:
             try:
-                await self.flow.acceptance_step(pid)  # MOSH-79: scenarios for items whose spec was just approved
+                await self.flow.acceptance_step(pid)  # scenarios for items whose spec was just approved
             except Exception:
                 log.exception("dispatcher: acceptance step for %s failed", pid)
             await self._refresh_health(pid)

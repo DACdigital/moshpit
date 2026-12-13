@@ -25,7 +25,7 @@ def head(repo: Path | str, ref: str = "HEAD") -> str | None:
 
 
 def identity_args(repo: Path | str) -> list[str]:
-    """Always commit as the repo's own neutral identity, never the global git user (L-69)."""
+    """Always commit as the repo's own neutral identity, never the global git user."""
     def local(key: str) -> str:
         return git(repo, "config", "--local", "--get", key, check=False).stdout.strip()
     return git_identity_args(local("user.name"), local("user.email"))

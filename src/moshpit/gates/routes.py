@@ -32,7 +32,7 @@ class Decide(BaseModel):
     decider_kind: Literal["human", "lead"] = "human"  # lead is refused: the lead decides in its own session
     note: str | None = None
     answer: dict | str | list | None = None
-    covers: str | None = None  # MOSH-62: on approve, remember it as a decision covering matching gates
+    covers: str | None = None  # on approve, remember it as a decision covering matching gates
 
 
 def check_covers(outcome: str, covers: str | None) -> str | None:

@@ -100,14 +100,14 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
     """Write a new decision at the top. `by` says who answered: "human", "lead (autonomous)"."""
     if kind not in KINDS:
         raise ValueError(f"unknown decision kind {kind}")
-    if covers:  # MOSH-62: narrow covers only; raises CoverError (a ValueError) otherwise
+    if covers:  # narrow covers only; raises CoverError (a ValueError) otherwise
         from moshpit.gates import cover
         covers = "; ".join(f"{g} {sel}" for g, sel in cover.parse(covers))
     repo = project["repo_path"]
     items = list_decisions(repo)
     n = db.next_id(conn, project["id"], "decision")
     top = max((int(d["id"][2:]) for d in items if d["id"][2:].isdigit()), default=0)
-    if n <= top:  # decisions written into the file by hand do not move the counter (L-64)
+    if n <= top:  # decisions written into the file by hand do not move the counter
         n = top + 1
         conn.execute("UPDATE counter SET value = ? WHERE project_id = ? AND name = 'decision'", (n, project["id"]))
     did = f"D-{n}"

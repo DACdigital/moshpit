@@ -162,7 +162,7 @@ def test_unknown_event_kind_rejected(tmp_path):
 
 
 def test_new_project_gets_a_neutral_git_identity_and_actor(client, tmp_path, monkeypatch):
-    """L-21: agents see the repo's git user, and the actor goes into repo files: neither may be a person's name."""
+    """Agents see the repo's git user, and the actor goes into repo files: neither may be a person's name."""
     import subprocess
     monkeypatch.delenv("MOSHPIT_ACTOR", raising=False)
     assert client.app_state.actor == "po"

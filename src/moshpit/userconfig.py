@@ -1,4 +1,4 @@
-"""User-level moshpit config, outside any repo (MOSH-88): `$MOSHPIT_CONFIG`, else `~/.moshpit/config.yaml`.
+"""User-level moshpit config, outside any repo: `$MOSHPIT_CONFIG`, else `~/.moshpit/config.yaml`.
 
     hygiene:
       no_ai_attribution: true

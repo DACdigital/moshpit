@@ -1,0 +1,50 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: No tracker ids in code
+        run: scripts/check-tracker-ids.sh
+      - name: Ruff
+        run: uv run ruff check .
+      - name: Mypy
+        run: uv run mypy src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI (typecheck and bundle, used by the layout tests)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Install Chromium for Playwright tests
+        run: uv run playwright install --with-deps chromium
+      - name: Git identity for tests that commit
+        run: |
+          git config --global user.name "moshpit ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Run tests
+        run: uv run pytest -q -p no:cacheprovider

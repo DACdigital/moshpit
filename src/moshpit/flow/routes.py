@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from moshpit import audit, db
-from moshpit.flow import acceptance, checks, design, discovery, plan, po, sources
+from moshpit.flow import acceptance, design, discovery, plan, po, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.flow.service import FlowService
@@ -131,7 +131,7 @@ async def ask_advisor(pid: str, body: AskAdvisor, request: Request):
 
 @router.get("/spec-review")
 def spec_review(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """MOSH-62: all open spec gates with their diffs, to decide in one sitting (each still its own decision)."""
+    """All open spec gates with their diffs, to decide in one sitting (each still its own decision)."""
     p = _proj(request, c, pid)
     return {"items": plan.spec_review(c, pid, p["repo_path"])}
 
@@ -354,20 +354,20 @@ class PlanNote(BaseModel):
 
 @router.post("/planning/start", status_code=201)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
-    """Start the planner. A replan passes the PO's note (L-57); the planner gets the full context either way."""
+    """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     return await _flow(request).start_planning(pid, note=body.note if body else None)
 
 
 @router.put("/roadmap/{kind}/{target}/after")
 def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: SetAfter, request: Request,
               c: sqlite3.Connection = Conn):
-    """L-26: tasks of this milestone or item start only after the named items are done (a review gate)."""
+    """Tasks of this milestone or item start only after the named items are done (a review gate)."""
     return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor)
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)
 def mark_item_done(pid: str, item: str, body: MarkDone, request: Request, c: sqlite3.Connection = Conn):
-    """L-60: a human marks a human_done item done (the measured result or the written waiver). Not an MCP tool."""
+    """A human marks a human_done item done (the measured result or the written waiver). Not an MCP tool."""
     return plan.mark_item_done(c, _proj(request, c, pid)["id"], item, body.note, actor_id=request.app.state.actor)
 
 
@@ -398,7 +398,7 @@ class Reason(BaseModel):
 
 @router.get("/build/dispatcher")
 async def dispatcher_status(pid: str, request: Request):
-    """The dispatcher panel: state, next pick, waiting tasks with reasons, holds and the last dispatches (L-63)."""
+    """The dispatcher panel: state, next pick, waiting tasks with reasons, holds and the last dispatches."""
     d = _flow(request).dispatcher
     await d._refresh_health(pid)  # a local endpoint is checked in a thread, not on the loop
     return d.status(pid)
@@ -473,7 +473,7 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
 
 @router.get("/acceptance")
 def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Outcome review (MOSH-79). {enabled, items: [{item_id, status, uncovered, no_criteria, totals}]}.
+    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals}]}.
     status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
     p = _proj(request, c, pid)
     data_dir = request.app.state.runs.data_dir
@@ -539,7 +539,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     app.include_router(router)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_shutdown.append(flow.stop_watch)
-    if dispatch_auto:  # L-63: moshpit starts ready tasks by itself
+    if dispatch_auto:  # moshpit starts ready tasks by itself
         app.router.on_startup.append(flow.dispatcher.start)
         app.router.on_shutdown.append(flow.dispatcher.stop)
     return flow

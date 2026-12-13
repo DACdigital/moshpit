@@ -1,7 +1,7 @@
-"""Does a recorded PO decision already cover this gate? (MOSH-62, L-29)
+"""Does a recorded PO decision already cover this gate?
 
 A decision can carry `- Covers: risky Bash(npm install*); spec T-35`. A gate it covers is approved at once, citing
-the D-number, instead of going to the PO again. Pure functions, no database, so MOSH-51 charters can reuse them.
+the D-number, instead of going to the PO again. Pure functions, no database, so other callers can reuse them.
 
 Covers must be narrow (PO, 2026-12-13): one command or one spec, never a wildcard over many.
 """

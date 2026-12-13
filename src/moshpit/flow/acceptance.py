@@ -1,4 +1,4 @@
-"""Outcome review (MOSH-79): acceptance scenarios first, test evidence as the demo.
+"""Outcome review: acceptance scenarios first, test evidence as the demo.
 
 Flow per roadmap item, after its spec is approved: the po-agent writes Given/When/Then scenarios
 (moshpit_scenarios_write) -> a `spec` gate with payload {kind: "scenarios", item_id, path, uncovered, ...}
@@ -11,7 +11,7 @@ are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
 
-MOSH-85: the run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
+The run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
 desktop]`) and MOSHPIT_VIEWPORT_SIZES ("phone=390x844,tablet=820x1180,desktop=1440x900"). Tests parametrize over them
 (the test id has the viewport, e.g. test_s1_adds[phone]); a scenario fails when any viewport fails, and the message names
 the viewport. Evidence whose path names a viewport is kept as <viewport>--<file> and shown grouped by viewport.
@@ -30,7 +30,7 @@ import signal
 import subprocess
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import quote
 
@@ -375,7 +375,7 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
 # running ----------------------------------------------------------------------------------------
 
 def _stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + secrets.token_hex(2)
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f") + secrets.token_hex(2)
 
 
 def _read_junit(path: Path) -> list[dict]:

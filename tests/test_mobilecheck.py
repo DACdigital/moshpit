@@ -1,4 +1,4 @@
-"""MOSH-85: mobile by default. The findings logic runs in a real browser (skipped when there is none); the flow tests
+"""Mobile by default. The findings logic runs in a real browser (skipped when there is none); the flow tests
 fake the browser check."""
 
 import functools
@@ -13,7 +13,7 @@ from moshpit import audit
 from moshpit.flow import mobilecheck, po
 from moshpit.flow.render import find_chrome
 from tests.conftest import run_git
-from tests.flow_env import GOOD_ADD, PLAN, builder
+from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, flow  # noqa: F401  (fixtures)
 
 META = '<meta name="viewport" content="width=device-width, initial-scale=1">'

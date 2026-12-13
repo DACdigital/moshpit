@@ -76,7 +76,7 @@ def settings(repo: Path | str) -> DiscoveryDef:
 
 def ensure_row(conn: sqlite3.Connection, project: dict) -> None:
     # Read first: an INSERT, even an ignored one, opens a write transaction that holds the database lock until
-    # the connection commits or closes (L-19). GET requests call this.
+    # the connection commits or closes. GET requests call this.
     if conn.execute("SELECT 1 FROM discovery WHERE project_id = ?", (project["id"],)).fetchone():
         return
     conn.execute("INSERT OR IGNORE INTO discovery (project_id, project_type, updated_at) VALUES (?,?,?)",

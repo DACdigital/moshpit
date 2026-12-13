@@ -303,10 +303,10 @@ def _older_window(cur: dict | None, w: dict) -> bool:
 
 
 def newer_windows(old: dict, new: dict) -> dict:
-    """Merge usage windows, keeping per window the reading of the newest window (L-46). A session that started before
+    """Merge usage windows, keeping per window the reading of the newest window. A session that started before
     a window reset can still report the old window (higher use, an earlier resets_at); it must not overwrite the
     fresh reading of the new window, or the meter flips between the two. Reset times within WINDOW_JITTER_S are
-    the same window: the new reading wins (L-65)."""
+    the same window: the new reading wins."""
     out = dict(old)
     for name, w in new.items():
         if not _older_window(out.get(name), w):
@@ -333,8 +333,8 @@ class RunManager:
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
         self.poll_min_s, self.poll_on_start, self.idle_nudge = poll_min_s, poll_on_start, idle_nudge
         self.done_grace = float(os.environ.get("MOSHPIT_DONE_GRACE", "120"))  # stop a run with done but no turn end
-        self.db_retry_s = 0.5  # back-off step when the database is busy (L-19)
-        self.transcripts_root: Path | None = None  # None: the seat's Claude config dir (L-62)
+        self.db_retry_s = 0.5  # back-off step when the database is busy
+        self.transcripts_root: Path | None = None  # None: the seat's Claude config dir
         self.global_cap = global_cap if global_cap is not None else _env_cap()
         # Seat thresholds over any window that has not reset: warn once per window, pause every run on the seat
         # until the window resets, then resume on its own (MOSHPIT_WARN_AT, MOSHPIT_PAUSE_AT).
@@ -390,7 +390,7 @@ class RunManager:
                         actor_id: str = "human") -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
-            # L-58: a planner run started with a task took the task over (ready -> building -> review) and skipped
+            # a planner run started with a task took the task over (ready -> building -> review) and skipped
             # the milestone hold. A task runs only with its own role, or the reviewer while it is in review.
             if task.get("role_id") and role["id"] != task["role_id"] and not (
                     role["id"] == "reviewer" and task["status"] == "review"):
@@ -833,7 +833,7 @@ class RunManager:
 
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no
-        more events, while its tools still work (L-15, L-19). Retry, then drop the one event and go on."""
+        more events, while its tools still work. Retry, then drop the one event and go on."""
         for attempt in range(5):
             try:
                 await self._on_event(live, ev)
@@ -914,7 +914,7 @@ class RunManager:
             c.commit()
 
     def _meter_local(self, live: _Live) -> None:
-        """Tokens, wall time and tokens per second of a local run, kept on the run row (MOSH-46)."""
+        """Tokens, wall time and tokens per second of a local run, kept on the run row."""
         with self._db() as c:
             u = c.execute("SELECT COALESCE(SUM(tokens_in), 0) AS i, COALESCE(SUM(tokens_out), 0) AS o"
                           " FROM usage_record WHERE project_id = ? AND run_id = ?",
@@ -1151,7 +1151,7 @@ class RunManager:
         self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
     def watch_done(self, live: _Live) -> None:
-        """After done the run ends at its turn end. If no turn end comes (L-15: the CLI kept a run "running" for
+        """After done the run ends at its turn end. If no turn end comes (the CLI kept a run "running" for
         15 minutes after done), stop it after `done_grace` seconds."""
         async def watch():
             await asyncio.sleep(self.done_grace)
@@ -1185,7 +1185,7 @@ class RunManager:
         self.live.pop((live.project_id, live.run_id), None)
         if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
             self._report_undelivered(live)
-        for attempt in range(10):  # a busy database must not leave the run "running" forever (L-19)
+        for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
                 self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
@@ -1209,7 +1209,7 @@ class RunManager:
         await self._drain()
 
     def _fill_from_transcript(self, live: _Live) -> None:
-        """Record the usage and tool calls that run_event missed, from the session transcript (L-62)."""
+        """Record the usage and tool calls that run_event missed, from the session transcript."""
         sid = live.handle.session_id if live.handle else None
         seat = live.spec.seat if live.spec else None
         root = self.transcripts_root or transcript.projects_root(seat.config_dir if seat else None)
@@ -1503,7 +1503,7 @@ class _Tools:
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:
             d: Decision = await asyncio.wait_for(asyncio.shield(task), self.m.ask_wait_s)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             if not getattr(task, "late_hook", False):  # an answer after this goes to the agent as a message
                 task.late_hook = True
                 task.add_done_callback(lambda t, q=question: self._late_answer(q, t))
@@ -1572,7 +1572,7 @@ class _Tools:
                 "install it another way.")
 
     async def html_text(self, path: str) -> str:
-        """L-23: read an HTML file of the run's own workdir as text, so agents need no sed for mockups."""
+        """Read an HTML file of the run's own workdir as text, so agents need no sed for mockups."""
         root = Path(self.lv.spec.workdir).resolve()
         f = (root / path).resolve()
         if not f.is_relative_to(root):
@@ -1718,7 +1718,7 @@ class _Tools:
         return out
 
     async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str:
-        if self.lv.lead or self.lv.role_id != "reviewer":  # MOSH-93: a review is never the lead's own work
+        if self.lv.lead or self.lv.role_id != "reviewer":  # a review is never the lead's own work
             raise ValueError("only a reviewer agent reports a review; the lead delegates reviews")
         out = await self._flow().review_report(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
                                                self.lv.task_id, verdict, summary, findings)

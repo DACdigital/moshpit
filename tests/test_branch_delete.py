@@ -1,4 +1,4 @@
-"""MOSH-89: a merged task branch is deleted locally, and on the remote when the push succeeded."""
+"""A merged task branch is deleted locally, and on the remote when the push succeeded."""
 
 import subprocess
 

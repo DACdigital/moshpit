@@ -1,7 +1,7 @@
 """Split a Bash command into its simple commands, the way gate rules and guards should see it.
 
 Gate patterns and the remote-git guard look at command words only: a heredoc body or a quoted commit message is
-data, not a command (L-30, L-72). This is a first check; the sandbox is what really limits Bash.
+data, not a command. This is a first check; the sandbox is what really limits Bash.
 """
 
 import re

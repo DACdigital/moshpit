@@ -10,7 +10,6 @@ import contextlib
 import json
 import logging
 import re
-import sqlite3
 import threading
 from pathlib import Path
 from typing import Callable
@@ -22,7 +21,7 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import commit_paths, git
+from moshpit.flow.gitio import git
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
@@ -83,25 +82,25 @@ class FlowService:
                  feasibility_delay_s: float = 10.0, fetch_wait_s: float = 900.0):
         """auto_review: when a builder reports done, run the checks and start the reviewer by itself."""
         self.db_path, self.bus, self.get_mgr, self.actor = Path(db_path), bus, get_mgr, neutral_actor(actor)
-        self.dispatcher = Dispatcher(self)  # L-63
+        self.dispatcher = Dispatcher(self)
         self.auto_review, self.max_test_failures, self.check_timeout = auto_review, max_test_failures, check_timeout
         self.wait_run_s, self.poll_s, self.max_tries = wait_run_s, poll_s, max_tries
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self.background: set[asyncio.Task] = set()
-        self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic (MOSH-67)
+        self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
         self.watch_debounce_s = 0.5
         self._watch: asyncio.Task | None = None
         self._watch_q = None
         self._replans: dict[str, str] = {}  # project -> proposal id of the open replan
-        self.review_queue: list[tuple[str, str]] = []  # (project, task) waiting for a free reviewer (L-31)
+        self.review_queue: list[tuple[str, str]] = []  # (project, task) waiting for a free reviewer
         self.review_poll_s = 5.0
-        self.auto_merge_request = True  # L-47: an approving review asks for the merge gate by itself
-        self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running (L-56)
+        self.auto_merge_request = True  # an approving review asks for the merge gate by itself
+        self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
-        self._acc_lock = asyncio.Lock()  # one acceptance step at a time (MOSH-79)
+        self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -157,7 +156,7 @@ class FlowService:
         with self.conn() as c:
             agent = self.pick_agent(c, pid, role)
             repo = self.project(c, pid)["repo_path"]
-        block = po.prompt_block(repo) if role != "advisor" else ""  # the advisor prompt has its own (L-22)
+        block = po.prompt_block(repo) if role != "advisor" else ""  # the advisor prompt has its own
         if block:
             prompt += "\n\n" + block
         try:
@@ -190,7 +189,7 @@ class FlowService:
 
     def _later(self, coro_fn, *args) -> None:
         """Run a coroutine in the background from sync code: an HTTP worker thread or the event loop.
-        With a write transaction open on this thread it waits for the commit (MOSH-73): the coroutine often needs
+        With a write transaction open on this thread it waits for the commit: the coroutine often needs
         the DB, and the loop would block on our lock while we block on the loop. A rollback drops it."""
         if not db.after_commit(lambda: self._later_now(coro_fn, *args)):
             self._later_now(coro_fn, *args)
@@ -772,7 +771,7 @@ class FlowService:
             prompt = self.designer_prompt(c, p, text, new)
         run_id = None
         for _ in range(self.max_tries):
-            # The designer's screens can be saved before its turn ends; wait for the turn instead of a 409 (L-51).
+            # The designer's screens can be saved before its turn ends; wait for the turn instead of a 409.
             live = self.live_run(pid, "designer")
             if not live:
                 run_id = (await self._start(pid, "designer", prompt))["id"]
@@ -809,7 +808,7 @@ class FlowService:
 
     async def start_planning(self, pid: str, note: str | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
-        task. A replan the PO asks for passes its note (L-57): every planner start goes through here."""
+        task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
@@ -841,7 +840,7 @@ class FlowService:
                            f"{', '.join(json.loads(t['owns'] or '[]')) or '-'}; "
                            f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
-                       "not. An item left out is refused unless its id is in plan.remove (L-67)."]
+                       "not. An item left out is refused unless its id is in plan.remove."]
             if (note or "").strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is:", note.strip()]
@@ -859,7 +858,7 @@ class FlowService:
             if t["status"] != "ready":
                 raise GateError(409, "TASK_NOT_READY", f"task {tid} is {t['status']}; only ready tasks are assigned")
             held = plan.task_hold(c, pid, t)
-            if held:  # L-26: a later milestone waits for a review gate item
+            if held:  # a later milestone waits for a review gate item
                 raise GateError(409, "TASK_HELD", f"task {tid} waits for {', '.join(held)} to be done")
             agent_id = agent_id or self.pick_agent(c, pid, t["role_id"] or DEFAULT_ROLE)
         try:
@@ -958,7 +957,7 @@ class FlowService:
         return "building"
 
     def queue_review(self, pid: str, tid: str) -> None:
-        """Every reviewer is busy: the review waits in a first-in-first-out queue and starts when one is free (L-31)."""
+        """Every reviewer is busy: the review waits in a first-in-first-out queue and starts when one is free."""
         if (pid, tid) not in self.review_queue:
             self.review_queue.append((pid, tid))
             with self.conn() as c:
@@ -999,7 +998,7 @@ class FlowService:
             res = checks.latest(c, pid, tid)
             summary = ", ".join(f"{k}: {v['outcome']}" for k, v in res.items()) or "no check results"
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
-            if t["item_id"]:  # L-59: the spec as approved on main now; the branch may hold an older copy
+            if t["item_id"]:  # the spec as approved on main now; the branch may hold an older copy
                 rel = f".moshpit/specs/{t['item_id']}.md"
                 on_main = git(p["repo_path"], "show", f"{p['main_branch']}:{rel}", check=False)
                 on_branch = git(p["repo_path"], "show", f"{t['branch']}:{rel}", check=False)
@@ -1024,7 +1023,7 @@ class FlowService:
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
                       "give one finding with that file and a one-line verdict: does the change belong in this task "
-                      "(advisory) or not (blocking)? A report without them is refused (L-61).\n") if outside else "")
+                      "(advisory) or not (blocking)? A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {p['main_branch']}..{t['branch']}`: Co-Authored-By, "
@@ -1060,14 +1059,14 @@ class FlowService:
             sev = f.get("severity", "advisory")
             if sev not in ("blocking", "advisory"):
                 raise ValueError("severity must be blocking or advisory")
-            # L-50: reviewers also name the text message, summary or description; keep it under any of them
+            # reviewers also name the text message, summary or description; keep it under any of them
             text = next((f[k] for k in ("text", "message", "summary", "description", "note") if f.get(k)), "")
             if not str(text).strip():
                 raise ValueError("each finding needs text: say what is wrong and why")
             clean.append({"severity": sev, "file": f.get("file"), "line": f.get("line"), "text": str(text)})
         if verdict == "approve" and any(f["severity"] == "blocking" for f in clean):
             raise ValueError("a review with blocking findings must have verdict changes")
-        with self.conn() as c:  # L-61: each file outside the task's owns gets its own verdict
+        with self.conn() as c:  # each file outside the task's owns gets its own verdict
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
         if t.get("branch"):
@@ -1095,7 +1094,7 @@ class FlowService:
         return "ok. The task waits for the merge gate."
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
-        """L-47: after an approving review, ask for the merge gate without waiting for a person. The merge check and
+        """After an approving review, ask for the merge gate without waiting for a person. The merge check and
         the human merge gate still hold: a clash with main or a hygiene blocker goes back to the builder."""
         def work():
             with self.conn() as c:
@@ -1138,12 +1137,12 @@ class FlowService:
         rev = self.review_of(c, pid, tid)
         if rev and rev[-1]["verdict"] == "changes":
             raise GateError(409, "REVIEW_CHANGES", f"task {tid}: the latest review asked for changes")
-        wait = acceptance.merge_wait(c, p, t)  # MOSH-79: done only when the item's scenarios pass
+        wait = acceptance.merge_wait(c, p, t)  # done only when the item's scenarios pass
         if wait:
             raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
         found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"], hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
-        if found["blockers"]:  # D-30 (attribution only when switched on, MOSH-88): build output, home paths never reach main
+        if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
@@ -1158,7 +1157,7 @@ class FlowService:
                                     "wait for it to end, then look at the merge gate or ask again")
                 self.checking[(pid, tid)] = "merge check"
                 claimed = True
-                acc_spec = acceptance.should_run(c, p, t)  # decided under the lock (MOSH-79)
+                acc_spec = acceptance.should_run(c, p, t)  # decided under the lock
         try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
             if claimed:
                 open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
@@ -1168,7 +1167,7 @@ class FlowService:
                                                  acceptance_spec=acc_spec,
                                                  data_dir=self.get_mgr().data_dir,
                                                  mobile_spec=mobilecheck.plan(c, p, t))
-                if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
+                if not merged["ok"]:  # a clash with the current main never reaches a human
                     audit.record(c, pid, "merge check failed", "task", tid,
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
                                  actor_id="moshpit")
@@ -1177,12 +1176,12 @@ class FlowService:
                                     + merged.get("log_tail", "")[-800:])
             payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
-            if claimed and merged.get("warnings"):  # MOSH-85: not configured, or no browser: shown, not blocking
+            if claimed and merged.get("warnings"):  # not configured, or no browser: shown, not blocking
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
             outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
-            if outside:  # L-54: the reviewer can miss these; the gate shows them
+            if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
                 payload["dependency_files"] = found["dependency_files"]
@@ -1197,7 +1196,7 @@ class FlowService:
                 with self._merge_lock:
                     self.checking.pop((pid, tid), None)
 
-    # acceptance scenarios (MOSH-79) ---------------------------------------------------------
+    # acceptance scenarios ---------------------------------------------------------
 
     async def acceptance_step(self, pid: str) -> None:
         """Start the po-agent for every item whose spec is approved and has no scenarios yet, and restart it for an
@@ -1377,10 +1376,10 @@ class FlowService:
         return {"item_id": item, "status": "waived", "decision": d["id"]}
 
     def spec_rejected(self, c, a: dict) -> dict:
-        """L-52: a rejected spec goes back to the planner with the human's note. The planner's run had often ended, so
+        """A rejected spec goes back to the planner with the human's note. The planner's run had often ended, so
         the note reached nobody and the task sat in spec."""
         pid = a["project_id"]
-        if acceptance.is_scenarios_gate(a):  # MOSH-79: scenarios go back to the po-agent, not to a replan
+        if acceptance.is_scenarios_gate(a):  # scenarios go back to the po-agent, not to a replan
             return self.scenarios_rejected(c, a)
         item = (a["payload"] or {}).get("item_id")
         if not item and a["task_id"]:
@@ -1391,7 +1390,7 @@ class FlowService:
         text = (f"The PO rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
                 f"plan (every milestone and item from .moshpit/roadmap.yaml), not only {item}: the plan replaces the "
-                f"roadmap, and an item left out is refused (L-67).")
+                f"roadmap, and an item left out is refused.")
         self._later(self._to_planner, pid, text)
         return {"sent_to_planner": item}
 
@@ -1399,7 +1398,7 @@ class FlowService:
         for _ in range(self.max_tries):
             run = self.live_run(pid, "planner")
             if not run:
-                await self.start_planning(pid, note=text)  # L-57: the full context, not only the note
+                await self.start_planning(pid, note=text)  # the full context, not only the note
                 return
             try:
                 await self.get_mgr().send_message(pid, run, text)
@@ -1410,7 +1409,7 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
 
     def merge_rejected(self, c, a: dict) -> dict:
-        """L-35: a rejected merge goes back to the agent that built it, with the human's note as its prompt."""
+        """A rejected merge goes back to the agent that built it, with the human's note as its prompt."""
         pid, tid = a["project_id"], a["task_id"]
         t = tasks.get(c, pid, tid)
         if t["status"] != "review" or not t["agent_id"]:
@@ -1474,7 +1473,7 @@ class FlowService:
 
     def stuck_answered(self, c, a: dict) -> dict:
         """An agent's moshpit_ask was answered. The run gets the answer from its wait; here the answer is
-        written to the decisions file, and in Discovery the other role hears it too (L-6, L-7)."""
+        written to the decisions file, and in Discovery the other role hears it too."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         role = approvals._agent_role(c, p["id"], a["agent_id"])
         if pl.get("questions"):
@@ -1526,8 +1525,8 @@ class FlowService:
         return d
 
     def record_cover(self, c, a: dict, covers: str, *, by: str) -> dict:
-        """MOSH-62: the PO approved a gate and asked to remember it. Write a decision whose Covers line answers the
-        same narrow kind of gate from now on, so it does not come back to the PO one by one (L-29)."""
+        """The PO approved a gate and asked to remember it. Write a decision whose Covers line answers the
+        same narrow kind of gate from now on, so it does not come back to the PO one by one."""
         p = self.project(c, a["project_id"])
         answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
         d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
@@ -1539,7 +1538,7 @@ class FlowService:
         return d
 
     def _exception_decision(self, c, a: dict) -> str | None:
-        """MOSH-68: an approved gate granted an exception (files outside owns, or the note asks for one). Record it as
+        """An approved gate granted an exception (files outside owns, or the note asks for one). Record it as
         a decision, so the agents see it and do not ask the same thing again. One entry per approval: a replay of the
         effects of this decision writes nothing and returns the D-number it already wrote."""
         kinds = exception_kinds(a)
@@ -1734,7 +1733,7 @@ class FlowService:
             await self.get_mgr().deliver(pid, a["run_id"], text)
 
     def advisor_report(self, pid: str, agent_id: str, run_id: str, read: dict, checklist: dict, summary: str) -> dict:
-        """The advisor's closing report (L-15): what it read and an answer per checklist item."""
+        """The advisor's closing report: what it read and an answer per checklist item."""
         with self.conn() as c:
             n = c.execute("SELECT COUNT(*) AS n FROM approval WHERE project_id = ? AND gate = 'proposal' AND run_id = ?",
                           (pid, run_id)).fetchone()["n"]
@@ -1803,7 +1802,7 @@ class FlowService:
             self.apply_message(a).split("Apply it:")[0].strip(), f"The lead's note: {note}", "",
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
-            "no task is made twice), add new ones, and list the ids of cut items in plan.remove (L-67). Cancel the open tasks of cut items with "
+            "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
             "moshpit_task_cancel(task_id, reason). Then call moshpit_done."])
         run = await self._start(pid, "planner", text)
         return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}."
@@ -1853,7 +1852,7 @@ class FlowService:
     def after_decision(self, c, a: dict) -> dict:
         """Called after an approval was approved, rejected or answered (over HTTP, by the lead or an agent, or at once
         by gate policy): do what the flow needs next, and record an exception an approval granted as a decision of
-        its own (MOSH-68)."""
+        its own."""
         fx = self._gate_effects(c, a) or {}
         if a.get("status") == "approved":
             try:
@@ -1861,7 +1860,7 @@ class FlowService:
                 if did:
                     fx["exception_decision"] = did
             except Exception as e:  # the gate is decided; say the entry was not saved instead of failing the decide
-                log.exception("MOSH-68: exception decision for %s not saved", a.get("id"))
+                log.exception("exception decision for %s not saved", a.get("id"))
                 fx["exception_decision_error"] = f"approved, but the exception decision was not saved: {e}"[:300]
         return fx
 
@@ -1874,7 +1873,7 @@ class FlowService:
             return self.merge_rejected(c, a)
         if a["gate"] == "spec" and a["status"] == "rejected":
             return self.spec_rejected(c, a)
-        if a["gate"] == "spec" and a["status"] == "approved":  # MOSH-79
+        if a["gate"] == "spec" and a["status"] == "approved":
             if acceptance.is_scenarios_gate(a):
                 fx = acceptance.approved(c, self.bus, self.project(c, a["project_id"]), a)
                 if not fx.get("test_task"):  # nothing to wait for: no scenarios (no criteria) or no test-agent
@@ -1903,7 +1902,7 @@ class FlowService:
             phase = a["payload"].get("phase_id")
             if phase == "design":
                 design.write_accepted(c, p)
-            if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too (L-17)
+            if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
                 d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
                            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
                            approval_id=a["id"])

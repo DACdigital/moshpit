@@ -45,7 +45,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
   const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
   const waitingLead = open && a.mode !== 'human'
-  // MOSH-62: approve once and remember it for the same narrow kind of gate
+  // approve once and remember it for the same narrow kind of gate
   const [remember, setRemember] = useState(false)
   const [covers, setCovers] = useState(() => suggestCovers(a))
   const canRemember = ['risky', 'spec', 'merge'].includes(a.gate) && !(a.gate === 'spec' && a.payload?.changed) && !!suggestCovers(a)
@@ -136,7 +136,7 @@ export function suggestCovers(a: Approval): string {
   return id ? `${a.gate} ${id}` : ''
 }
 
-/** MOSH-79: the scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */
+/** The scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */
 function ScenarioList({ a, pid }: { a: Approval; pid: string }) {
   const p = a.payload || {}
   const sc: any[] = Array.isArray(p.scenarios) ? p.scenarios : []

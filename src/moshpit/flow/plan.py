@@ -98,7 +98,7 @@ def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
 
 
 def _check_owners(ms: list[dict]) -> None:
-    """L-41: tasks of different items that own the same files must be ordered with after. Tasks of one item that
+    """Tasks of different items that own the same files must be ordered with after. Tasks of one item that
     share files run in plan order (moshpit holds the later ones)."""
     waits = _waits_for(ms)
     tasks_ = [(str(it["id"]), t) for m in ms for it in m.get("items") or [] for t in it["tasks"]]
@@ -114,7 +114,7 @@ def _check_owners(ms: list[dict]) -> None:
 
 
 def _check_after(after, items: set[str], own: set[str], where: str) -> None:
-    """`after` lists item ids that must be done first (L-26: a review gate before the next milestones)."""
+    """`after` lists item ids that must be done first (a review gate before the next milestones)."""
     if after is None:
         return
     if not isinstance(after, list) or not all(isinstance(x, str) for x in after):
@@ -127,7 +127,7 @@ def _check_after(after, items: set[str], own: set[str], where: str) -> None:
 
 
 def _check_drops(conn: sqlite3.Connection, pid: str, plan: dict) -> None:
-    """L-67: the plan replaces the whole roadmap. A plan that leaves out existing items (a planner that sent only
+    """The plan replaces the whole roadmap. A plan that leaves out existing items (a planner that sent only
     the items it changed) would delete them. Every existing item must be in the plan or listed in plan.remove."""
     remove = plan.get("remove") or []
     if not isinstance(remove, list) or not all(isinstance(x, str) for x in remove):
@@ -175,9 +175,9 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
             old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
                                (pid, it["id"])).fetchone()
             if not old or old["body"] != body:
-                if old and old["status"] == "approved":  # MOSH-70: a withdrawn changed-spec gate puts this back
+                if old and old["status"] == "approved":  # a withdrawn changed-spec gate puts this back
                     previous[it["id"]] = {"body": old["body"], "approved_commit": old["approved_commit"]}
-                elif old and old["status"] == "draft":  # L-53: an open changed gate already holds the approved text
+                elif old and old["status"] == "draft":  # an open changed gate already holds the approved text
                     carried = _open_changed_gate(conn, pid, it["id"])
                     if carried and carried.get("previous"):
                         previous[it["id"]] = carried["previous"]
@@ -249,7 +249,7 @@ def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
 
 def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str, actor_id,
                        previous: dict | None = None) -> dict:
-    """A replan changed the spec of an item with tasks already planned (L-38): its ready tasks wait again, and the
+    """A replan changed the spec of an item with tasks already planned: its ready tasks wait again, and the
     changed spec goes to a gate like a new one."""
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()[0]
     held = []
@@ -260,7 +260,7 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
                      {"from": "ready", "to": "spec", "note": "spec changed by a replan", "via": "plan"},
                      actor_type=actor_type, actor_id=actor_id)
         held.append(t["id"])
-    # L-53: tasks still in spec after an earlier changed-spec gate was rejected have no gate of their own; without
+    # tasks still in spec after an earlier changed-spec gate was rejected have no gate of their own; without
     # them in held_tasks, approving the resubmitted spec released nothing.
     for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'spec' ORDER BY rowid",
                           (pid, item)).fetchall():
@@ -268,7 +268,7 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
                 "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'spec' AND status = 'open'",
                 (pid, t["id"])).fetchone():
             held.append(t["id"])
-    for tid in (_open_changed_gate(conn, pid, item) or {}).get("held_tasks") or []:  # L-53: carry the older gate's tasks
+    for tid in (_open_changed_gate(conn, pid, item) or {}).get("held_tasks") or []:  # carry the older gate's tasks
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
         if row and row["status"] == "spec" and tid not in held:
             held.append(tid)
@@ -300,7 +300,7 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
                       "building" if states & {"building", "review", "stuck"} else "spec")
             mark = item_mark(conn, pid, it["id"])
             if it["human_done"] and not mark and status == "done":
-                status = "waits_for_human"  # L-60: its tasks are done, a human has not marked it
+                status = "waits_for_human"  # its tasks are done, a human has not marked it
             elif mark:
                 status = "done"
             sp = specs.get(it["id"])
@@ -315,7 +315,7 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
     return {"milestones": out}
 
 
-# Holds (L-26) ---------------------------------------------------------------------------------
+# Holds ---------------------------------------------------------------------------------
 
 def item_mark(conn: sqlite3.Connection, pid: str, item_id: str) -> dict | None:
     r = conn.execute("SELECT note, marked_by, marked_at FROM item_mark WHERE project_id = ? AND item_id = ?",
@@ -325,7 +325,7 @@ def item_mark(conn: sqlite3.Connection, pid: str, item_id: str) -> dict | None:
 
 def item_done(conn: sqlite3.Connection, pid: str, item_id: str) -> bool:
     """An item is done when it has tasks and every task that is not cancelled is done. An item marked human_done is
-    done only when a human marked it (L-60): its tasks may be the prep, the real work is a person's (a measurement)."""
+    done only when a human marked it: its tasks may be the prep, the real work is a person's (a measurement)."""
     row = conn.execute("SELECT human_done FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item_id)).fetchone()
     if row and row["human_done"]:
         return item_mark(conn, pid, item_id) is not None
@@ -347,7 +347,7 @@ def waiting_for_human(conn: sqlite3.Connection, pid: str) -> list[dict]:
 
 
 def mark_item_done(conn: sqlite3.Connection, pid: str, item_id: str, note: str, *, actor_id: str) -> dict:
-    """L-60: a human marks a human_done item done, with the result or the written waiver as the note. HTTP only: not an
+    """A human marks a human_done item done, with the result or the written waiver as the note. HTTP only: not an
     MCP tool, so neither the lead nor an outside agent can do it."""
     row = conn.execute("SELECT human_done FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item_id)).fetchone()
     if not row:
@@ -380,7 +380,7 @@ def item_hold(conn: sqlite3.Connection, pid: str, item_id: str | None) -> list[s
 
 
 def task_hold(conn: sqlite3.Connection, pid: str, task: dict) -> list[str]:
-    """Items to finish first, then earlier tasks of the same item that own some of the same files (L-41)."""
+    """Items to finish first, then earlier tasks of the same item that own some of the same files."""
     held = item_hold(conn, pid, task.get("item_id"))
     mine = json.loads(task.get("owns") or "[]")
     if not mine or not task.get("item_id"):
@@ -421,7 +421,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
 
 
 def spec_diff(repo: Path | str, rel: str, max_chars: int = 20000) -> str:
-    """MOSH-62, L-45: what changed in a spec, for the batch review. Uncommitted change: HEAD against the file.
+    """What changed in a spec, for the batch review. Uncommitted change: HEAD against the file.
     Committed: the last two versions of the file. A new file shows in full."""
     from moshpit.flow.gitio import git
 

@@ -47,7 +47,7 @@ def accepted_version(conn, pid: str) -> int | None:
 
 def _ensure_row(conn, pid: str, version: int) -> None:
     if conn.execute("SELECT 1 FROM design_version WHERE project_id = ? AND version = ?", (pid, version)).fetchone():
-        return  # an INSERT would take the write lock even when it inserts nothing (L-19)
+        return  # an INSERT would take the write lock even when it inserts nothing
     conn.execute("INSERT OR IGNORE INTO design_version (project_id, version, accepted, created_at) VALUES (?,?,0,?)",
                  (pid, version, db.now()))
 
@@ -78,7 +78,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     pid, repo = project["id"], Path(project["repo_path"])
     version = current_version(conn, pid) or 1
     _ensure_row(conn, pid, version)
-    conn.commit()  # never hold the write lock while rendering and committing to git (L-19)
+    conn.commit()  # never hold the write lock while rendering and committing to git
     d = vdir(repo, version)
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{screen}.html").write_text(scrub_paths(html))
