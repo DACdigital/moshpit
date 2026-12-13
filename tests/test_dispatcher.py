@@ -118,9 +118,15 @@ def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(tmp_path,
         for a in f.approvals("spec"):
             f.ok(f.decide(a["id"]))
         t1, t2, t3 = ids(f)
-        f.until(lambda: {h["task_id"] for h in f.get("/build/dispatcher").json()["history"]} >= {t1, t3}, "auto dispatch")
+        # t1 and t2 are both backend-dev with one free agent. Passes run between the three approvals, so which of
+        # them starts first depends on timing (MOSH-76); the frontend task t3 always starts.
+        f.until(lambda: len({h["task_id"] for h in f.get("/build/dispatcher").json()["history"]} & {t1, t2}) == 1
+                and t3 in {h["task_id"] for h in f.get("/build/dispatcher").json()["history"]}, "auto dispatch")
         done = [a["object_id"] for a in f.get("/audit").json()["items"] if a["action"] == "dispatched"]
-        assert sorted(done) == sorted([t1, t3])  # each started once; t2 waits for the busy backend-dev
+        assert len(done) == 2 and t3 in done and len(set(done) & {t1, t2}) == 1  # each started once
+        waiting = f.get("/build/dispatcher").json()["waiting"]
+        assert [w["task_id"] for w in waiting] == list({t1, t2} - set(done))  # the other backend task waits
+        assert "no free backend-dev agent" in waiting[0]["reason"]
 
 
 def test_two_passes_at_once_start_each_task_once(ready3):
