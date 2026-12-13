@@ -1,6 +1,7 @@
 """Run API under /v1. Handlers are async so they run in the same loop as the run manager."""
 
 import asyncio
+import logging
 from datetime import datetime, UTC
 from pathlib import Path
 
@@ -68,12 +69,14 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
 
 
 LEAD_CONTEXT_MAX = 150_000  # default for the lead's average context per call
+log = logging.getLogger("moshpit.runs")
 
 
 def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
     """Tokens per role from usage_record. Context per call is input + cache read + cache write.
     share is the role's part of all tokens. The lead flags are the done-check: the lead uses less than the workers
-    and its average context per call stays under `lead.avg_context_max` of project.yaml (default 150000)."""
+    and its average context per call stays under `lead.avg_context_max` of project.yaml (default 150000).
+    MOSH-94: `warnings` lists a project.yaml load failure (the default limit is used) and a lead role without usage."""
     since_ts = None
     if since:
         try:  # a "+" in a query string arrives as a space; ts is stored as UTC seconds
@@ -94,11 +97,14 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
             " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
             " WHERE u.project_id = ? AND (? IS NULL OR u.ts >= ?) GROUP BY a.role_id ORDER BY a.role_id",
             (pid, since_ts, since_ts)).fetchall()
+    warnings: list[str] = []  # MOSH-94: things the caller should see, plain strings
     limit = LEAD_CONTEXT_MAX
     try:
         limit = load_definition(proj["repo_path"]).project.lead.avg_context_max
-    except (LoadError, OSError):
-        pass
+    except (LoadError, OSError) as e:
+        w = f"project definition could not be loaded: lead.avg_context_max falls back to the default {LEAD_CONTEXT_MAX}"
+        log.warning("%s (%s)", w, e)
+        warnings.append(w)
     total = sum(r["input"] + r["output"] + r["cache_read"] + r["cache_write"] for r in rows)
     roles = []
     for r in rows:
@@ -109,11 +115,14 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
                       "avg_context": round(r["csum"] / r["calls"]) if r["calls"] else 0,
                       "max_context": r["max_context"], "share": round(tokens / total, 4) if total else 0.0})
     lead = next((r for r in roles if r["role"] == proj["lead_role"]), None)
+    if lead is None and roles:  # MOSH-94: other roles used tokens but the lead did not
+        warnings.append(f"lead role '{proj['lead_role']}' has no usage in this window although other roles do")
     lead_share = lead["share"] if lead else 0.0
     return {"since": since_ts, "roles": roles, "lead_avg_context_max": limit,
             "lead_avg_context": lead["avg_context"] if lead else None,
             "lead_share_ok": lead_share < 1 - lead_share if lead else True,
-            "lead_avg_context_ok": lead["avg_context"] < limit if lead and lead["calls"] else True}
+            "lead_avg_context_ok": lead["avg_context"] < limit if lead and lead["calls"] else True,
+            "warnings": warnings}
 
 
 @router.get("/projects/{pid}/usage/roles")

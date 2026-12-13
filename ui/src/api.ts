@@ -183,6 +183,7 @@ export interface CreateProjectBody {
 
 export type RoleUsage = {
   since: string | null; lead_avg_context: number | null; lead_avg_context_max: number; lead_share_ok: boolean; lead_avg_context_ok: boolean
+  warnings: string[]
   roles: { role: string; models: string[]; runs: number; calls: number; input: number; output: number; cache_read: number; cache_write: number; avg_context: number; max_context: number; share: number }[]
 }
 

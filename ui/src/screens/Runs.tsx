@@ -57,11 +57,14 @@ export default function Runs() {
 const kn = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n))
 
 function UsageByRole({ u }: { u?: RoleUsage | null }) {
-  if (!u || u.roles.length === 0) return null
+  if (!u || (u.roles.length === 0 && !(u.warnings || []).length)) return null
   const flag = (ok: boolean) => <span className={`pill ${ok ? 'cyan' : 'bad'}`}>{ok ? 'ok' : 'over'}</span>
   return (
     <div className="card" style={{ padding: 6, marginTop: 16 }}>
       <h3 style={{ margin: '8px 10px' }}>Usage by role</h3>
+      {(u.warnings || []).map((w, i) => (
+        <p key={i} style={{ margin: '8px 10px', fontSize: 12.5, color: 'var(--amber)' }}>{w}</p>
+      ))}
       <table className="t">
         <thead><tr><th>Role</th><th className="num">Runs</th><th className="num">Calls</th><th className="num">In</th><th className="num">Out</th><th className="num">Cache</th><th className="num">Avg ctx</th><th className="num">Max ctx</th><th className="num">Share</th></tr></thead>
         <tbody>
