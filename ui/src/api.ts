@@ -118,6 +118,7 @@ export interface ScenarioView {
   id: string; title: string; covers: number[]; given: string; when: string; then: string
   status: 'pass' | 'fail' | 'not-run'; run?: string | null; ran_at?: string | null; message?: string | null; task_id?: string | null
   evidence: { screenshot: string[]; video: string[]; trace: string[] }
+  by_viewport?: Record<string, { screenshot: string[]; video: string[]; trace: string[] }>
 }
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null

@@ -98,8 +98,18 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
       </dl>
       {s.covers.length > 0 && <p className="detail">Covers criteria {s.covers.join(', ')}.</p>}
       {s.message && s.status === 'fail' && <pre className="fail-msg">{s.message}</pre>}
-      {shot && <a href={shot} target="_blank" rel="noreferrer"><img className="shot" src={shot} alt={`Screenshot of ${s.id}`} loading="lazy" /></a>}
-      {s.evidence.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
+      {Object.keys(s.by_viewport ?? {}).length > 0
+        ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
+            <div key={vp}>
+              <p className="detail"><strong>{vp}</strong></p>
+              {ev.screenshot.slice(-1).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer"><img className="shot" src={u} alt={`Screenshot of ${s.id} at ${vp}`} loading="lazy" /></a>)}
+              {ev.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
+            </div>
+          ))
+        : <>
+            {shot && <a href={shot} target="_blank" rel="noreferrer"><img className="shot" src={shot} alt={`Screenshot of ${s.id}`} loading="lazy" /></a>}
+            {s.evidence.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
+          </>}
       <div className="row wrap">
         {s.evidence.trace.map((t) => <a key={t} className="btn btn-line btn-sm" href={t} download><Icon name="folder" />Trace</a>)}
         {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran {s.ran_at.replace('T', ' ').slice(0, 16)}{s.task_id ? ` for ${s.task_id}` : ''}</span>}
