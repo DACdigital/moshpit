@@ -163,7 +163,7 @@ export default function Shell() {
         </aside>
 
         <div className="main" style={{ minWidth: 0 }}>
-          <header className="top">
+          <header className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <span className="ttl">{d?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}

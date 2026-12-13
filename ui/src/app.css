@@ -38,8 +38,8 @@
 .chip.live { color: var(--cyan); }
 .chip.danger { color: var(--danger); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
-.sandbox-warn.off { color: var(--amber, #F29A4A); border-color: var(--amber, #F29A4A); }
-.top:has(.sandbox-warn) { flex-wrap: wrap; }
+.sandbox-warn.off { color: var(--amber); border-color: var(--amber); }
+.top.warn { flex-wrap: wrap; }
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
 .meter { display: flex; align-items: center; gap: 10px; }
@@ -247,7 +247,7 @@ table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-al
 .doc .sec .txt.empty-t { color: var(--text-2); font-style: italic; }
 .tick { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; flex: none; border: 1.5px solid var(--ink-hard); }
 .tick .i { width: 10px; height: 10px; stroke-width: 3.4; }
-.tick.ok { background: var(--acid); color: var(--ink); } .tick.no { background: var(--bone); color: var(--ink); } .tick.bad { background: var(--danger); color: var(--ink); } .tick.warn { background: var(--amber, #F29A4A); color: var(--ink); }
+.tick.ok { background: var(--acid); color: var(--ink); } .tick.no { background: var(--bone); color: var(--ink); } .tick.bad { background: var(--danger); color: var(--ink); } .tick.warn { background: var(--amber); color: var(--ink); }
 .checks { display: flex; flex-direction: column; gap: 6px; }
 .checks .c { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; }
 .checks .c small { color: var(--text-2); display: block; }
