@@ -21,7 +21,7 @@ export default function Runs() {
         ) : (
           <div className="card" style={{ padding: 6 }}>
             <table className="t">
-              <thead><tr><th>Run</th><th>Agent</th><th>State</th><th>Mode</th><th className="num">Context</th><th>Started</th></tr></thead>
+              <thead><tr><th>Run</th><th>Agent</th><th>State</th><th>Mode</th><th className="num">Context</th><th className="num">Calls</th><th className="num">In</th><th className="num">Out</th><th className="num">Avg ctx</th><th className="num">Max ctx</th><th className="num">Tok/s</th><th>Started</th></tr></thead>
               <tbody>
                 {items.map((r) => {
                   const ag = detail?.agents.find((a) => a.id === r.agent_id)
@@ -34,6 +34,12 @@ export default function Runs() {
                       <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span></td>
                       <td>{r.mode ?? ''}</td>
                       <td className="num">{r.context_used != null ? `${ctxPct(r.context_used)}%` : ''}</td>
+                      <td className="num">{r.calls ?? ''}</td>
+                      <td className="num">{r.tokens_in != null ? kn(r.tokens_in) : ''}</td>
+                      <td className="num">{r.tokens_out != null ? kn(r.tokens_out) : ''}</td>
+                      <td className="num">{r.avg_context != null ? kn(r.avg_context) : ''}</td>
+                      <td className="num">{r.max_context != null ? kn(r.max_context) : ''}</td>
+                      <td className="num">{r.tokens_per_s != null ? r.tokens_per_s.toFixed(1) : ''}</td>
                       <td>{ago(r.started_at)}</td>
                     </tr>
                   )
