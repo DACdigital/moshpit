@@ -39,7 +39,7 @@ export default function Runs() {
                       <td className="num">{r.tokens_out != null ? kn(r.tokens_out) : ''}</td>
                       <td className="num">{r.avg_context != null ? kn(r.avg_context) : ''}</td>
                       <td className="num">{r.max_context != null ? kn(r.max_context) : ''}</td>
-                      <td className="num">{r.tokens_per_s != null ? r.tokens_per_s : ''}</td>
+                      <td className="num">{r.tokens_per_s != null ? r.tokens_per_s.toFixed(1) : ''}</td>
                       <td>{ago(r.started_at)}</td>
                     </tr>
                   )

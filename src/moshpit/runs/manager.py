@@ -1239,13 +1239,21 @@ class RunManager:
                 " COALESCE(SUM(calls), 0) AS n, COALESCE(SUM(context_sum), 0) AS cs,"
                 " COALESCE(SUM(tokens_cache_read), 0) AS r, COALESCE(SUM(tokens_cache_write), 0) AS w"
                 " FROM usage_record WHERE project_id = ? AND run_id = ?", (live.project_id, live.run_id)).fetchone())
+            prev = {"n": 0, "cs": 0}
+            if live.entry.resumed_from:  # the transcript also holds the messages of the earlier runs of this session
+                prev = dict(c.execute(
+                    "SELECT COALESCE(SUM(x.calls), 0) AS n, COALESCE(SUM(x.context_sum), 0) AS cs"
+                    " FROM usage_record x JOIN run r ON r.project_id = x.project_id AND r.id = x.run_id"
+                    " WHERE x.project_id = ? AND r.session_id = ? AND x.run_id != ?",
+                    (live.project_id, sid, live.run_id)).fetchone())
         for call in t.tool_calls:
             if call["id"] not in logged:
                 self._event(live, None, "tool_call", {**call, "source": "transcript"})
         if t.tokens_out > u["o"]:
             d = {"tokens_in": max(0, t.tokens_in - u["i"]), "tokens_out": t.tokens_out - u["o"],
                  "cache_read": max(0, t.cache_read - u["r"]), "cache_write": max(0, t.cache_write - u["w"]),
-                 "calls": max(0, t.calls - u["n"]), "context_sum": max(0, t.context_sum - u["cs"]),
+                 "calls": max(0, t.calls - u["n"] - prev["n"]),
+                 "context_sum": max(0, t.context_sum - u["cs"] - prev["cs"]),
                  "context_max": t.context_max, "cost_estimate": 0.0, "source": "transcript"}
             self._event(live, None, "usage", d)
             self._record_usage(live, d)

@@ -1043,6 +1043,51 @@ def test_transcript_adds_nothing_when_the_log_is_complete(env):
     assert not [e for e in env.events("A-05.1") if e["kind"] == "tool_call"]
 
 
+def test_resumed_run_does_not_count_the_earlier_run_calls_again(env):
+    """A resumed run reads a transcript that also holds the earlier run's messages."""
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    def amsg(mid, usage):
+        return AssistantMessage(content=[TextBlock(text="work")], model="haiku", usage=usage, message_id=mid)
+
+    u1 = {"input_tokens": 100, "output_tokens": 10}
+    u2 = {"input_tokens": 50, "output_tokens": 5}
+    u3 = {"input_tokens": 200, "output_tokens": 20}
+    u4 = {"input_tokens": 300, "output_tokens": 30}
+    state = {"n": 0}
+
+    async def behavior(client, text):
+        yield init_msg()
+        state["n"] += 1
+        if state["n"] == 1:  # the first run: the worker sees m1 and m2
+            yield amsg("m1", u1)
+            yield amsg("m2", u2)
+        # the resumed run: the stream lost m3 and m4, the transcript has them
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.events("A-05.1", "turn_end"))
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.until(lambda: env.events("A-05.2", "turn_end"))
+        _write_transcript(env.mgr.transcripts_root, env.run("A-05.2")["session_id"], [
+            _assistant("m1", u1), _assistant("m2", u2), _assistant("m3", u3), _assistant("m4", u4)])
+        await env.mgr.stop("demo", "A-05.2")
+        await env.until(lambda: env.run("A-05.2")["status"] != "running")
+
+    run(go())
+    first = env.q("SELECT calls, context_sum FROM usage_record WHERE run_id='A-05.1' ORDER BY rowid")
+    assert first == [{"calls": 2, "context_sum": 150}]
+    # the worker row lost the calls; the transcript gap adds m3 and m4 only, not m1 and m2 again
+    second = env.q("SELECT calls, context_sum FROM usage_record WHERE run_id='A-05.2' ORDER BY rowid")
+    assert second == [{"calls": 0, "context_sum": 0}, {"calls": 2, "context_sum": 500}]
+
+
 # messages to running agents -----------------------------------------------------------------
 
 def start_hanging(env):
