@@ -86,7 +86,7 @@ def test_unmerged_branch_is_never_force_deleted(build_flow, tmp_path):
     run_git(f.repo, "checkout", "-q", "main")
     project = {"id": "demo", "repo_path": str(f.repo), "main_branch": "main"}
     with f.c.app.state.flow.conn() as c:
-        out = merge._delete_branches(c, None, project, {"branch": "task/x"}, actor_type="human", actor_id="m")
+        out = merge._delete_branches(c, None, project, {"branch": "task/x"}, keep=False, actor_type="human", actor_id="m")
         assert out["local"] == "failed"
         assert "branch delete failed" in [e["action"] for e in __import__("moshpit.audit", fromlist=["x"]).list_events(c, "demo")[0]]
     assert "task/x" in run_git(f.repo, "branch", "--list").split()
@@ -188,3 +188,11 @@ def test_opt_out_without_decision_is_ignored_in_a_merge(build_flow, tmp_path):
     tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True, project_yaml={"delete_merged": False})
     assert m["branches"] == {"local": "deleted", "remote": "deleted"}
     assert "branch opt-out ignored" in audit_actions(f)
+
+
+
+def test_opt_out_decision_must_be_about_branches(proj):
+    repo, project, conn = proj
+    settings(repo, delete_merged=False, decision="D-12")
+    (repo / ".moshpit" / "decisions.md").write_text(po.HEAD + "\n### D-12: Use dark mode?\n- Answer: Yes.\n")
+    assert merge.keep_branches(conn, project, "human", "m") is False  # a live decision, but not about branches

@@ -120,7 +120,7 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
         problem = None
         if not remote or not cfg.get("key"):
             problem = "push config needs remote and key"
-        elif branch == project["main_branch"] or branch in (cfg.get("branches") or []):
+        elif not branch.startswith("task/") or branch == project["main_branch"] or branch in (cfg.get("branches") or []):
             problem = f"'{branch}' is a protected branch"
         else:
             problem = _url_problem(repo, remote)
@@ -128,7 +128,7 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
             outcome, action, detail = "refused", "remote branch delete refused", {**detail, "reason": problem}
         else:
             r = _git(repo, "-c", "core.hooksPath=/dev/null", "push", "origin", "--delete", f"refs/heads/{branch}",
-                     env=_env(cfg))
+                     env={**_env(cfg), "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
             err = (r.stderr or r.stdout).strip()
             if r.returncode == 0:
                 outcome, action = "deleted", "remote branch deleted"

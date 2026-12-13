@@ -34,7 +34,9 @@ def keep_branches(conn, project: dict, actor_type: str, actor_id: str) -> bool:
     except (OSError, ValueError, yaml.YAMLError, AttributeError):
         return False
     try:
-        live = bool(did) and not po.get(project["repo_path"], did)["replaced_by"]
+        d = po.get(project["repo_path"], did) if did else None
+        # the decision must be live and about branches, not any decision id (review of #17)
+        live = bool(d) and not d["replaced_by"] and "branch" in f"{d['question']} {d['answer']}".lower()
     except GateError:
         live = False
     if live:
@@ -45,11 +47,13 @@ def keep_branches(conn, project: dict, actor_type: str, actor_id: str) -> bool:
     return False
 
 
-def _delete_branches(conn, bus, project, task, *, actor_type, actor_id) -> dict:
+def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_id) -> dict:
     """Delete the merged task branch locally (`git branch -d` only, never -D), then on the remote if main was pushed."""
     repo, branch, pid = project["repo_path"], task["branch"], project["id"]
-    if keep_branches(conn, project, actor_type, actor_id):
+    if keep:
         return {"local": "kept", "remote": "kept"}
+    if not str(branch or "").startswith("task/"):
+        return {"local": "skipped"}
     r = git(repo, "branch", "-d", branch, check=False)
     local = "deleted" if r.returncode == 0 else "failed"
     audit.record(conn, pid, "branch deleted" if local == "deleted" else "branch delete failed", "branch", branch,
@@ -76,6 +80,11 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur}', not '{main}'; check out {main} first")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
+    # Read the opt-out from main BEFORE the merge, so a task cannot switch it on for itself (review of #17).
+    try:
+        keep = keep_branches(conn, project, actor_type, actor_id)
+    except Exception:
+        keep = False
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             task["branch"], check=False)
@@ -107,12 +116,19 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     tasks.publish_task(bus, pid, out)
     publish(bus, pid, "merge", task_id=tid, outcome="merged", commit=merge_commit)
     # Only a removed worktree frees the branch for deletion; a leftover one keeps it checked out.
-    branches = _delete_branches(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id) if removed else \
-        {"local": "skipped"}
+    try:  # the merge is done: nothing below may fail it
+        branches = _delete_branches(conn, bus, project, task, keep=keep, actor_type=actor_type,
+                                    actor_id=actor_id) if removed else {"local": "skipped"}
+    except Exception as e:
+        branches = {"local": "failed", "error": f"{type(e).__name__}: {e}"[:300]}
     pushed = push.push_after_merge(conn, bus, project, merge_commit, actor_type=actor_type, actor_id=actor_id)
-    if branches["local"] != "kept" and pushed.get("outcome") == "pushed":
-        branches["remote"] = push.delete_remote_branch(conn, project, task["branch"], actor_type=actor_type,
-                                                       actor_id=actor_id)["outcome"]
+    if branches["local"] == "deleted" and pushed.get("outcome") == "pushed":
+        try:
+            branches["remote"] = push.delete_remote_branch(conn, project, task["branch"], actor_type=actor_type,
+                                                           actor_id=actor_id)["outcome"]
+        except Exception as e:
+            branches["remote"] = "failed"
+            branches["error"] = f"{type(e).__name__}: {e}"[:300]
     conn.commit()
     # MOSH-43: when merges go through a forge pull request, pass delete-branch there.
     return {"task": tasks.get(conn, pid, tid), "merge_commit": merge_commit, "worktree_removed": removed, "push": pushed,
