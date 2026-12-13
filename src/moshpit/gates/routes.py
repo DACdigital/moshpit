@@ -32,6 +32,21 @@ class Decide(BaseModel):
     decider_kind: Literal["human", "lead"] = "human"  # lead is refused: the lead decides in its own session
     note: str | None = None
     answer: dict | str | list | None = None
+    covers: str | None = None  # MOSH-62: on approve, remember it as a decision covering matching gates
+
+
+def check_covers(outcome: str, covers: str | None) -> str | None:
+    """Validate before deciding, so a bad Covers line never leaves a decided gate without its decision."""
+    if not (covers or "").strip():
+        return None
+    if outcome != "approve":
+        raise GateError(422, "COVERS_ON_APPROVE_ONLY", "only an approval can be remembered for matching gates")
+    from moshpit.gates import cover
+    try:
+        cover.parse(covers)
+    except cover.CoverError as e:
+        raise GateError(422, "COVERS_TOO_WIDE", str(e))
+    return covers.strip()
 
 
 class Note(BaseModel):
@@ -89,10 +104,13 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
     if body.decider_kind != "human":
         raise GateError(403, "LEAD_SESSION_ONLY", "the HTTP API decides as the human; the lead agent decides "
                         "through moshpit_decide in its own session")
+    covers = check_covers(body.outcome, body.covers)
     a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
                          decider_id=request.app.state.actor, note=body.note, answer=body.answer)
     flow = getattr(request.app.state, "flow", None)
     fx = flow.after_decision(conn, a) if flow else {}  # project flow: accept design, write vision, merge
+    if covers and flow:
+        fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
     return {**a, "effects": fx} if fx else a
 
 

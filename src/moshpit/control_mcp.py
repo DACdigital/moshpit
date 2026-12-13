@@ -34,6 +34,7 @@ from moshpit.api import (ApiError, CreateProject, WizardSource, create_project_f
                          overview_data, project_detail)
 from moshpit.flow import next_action, plan, po
 from moshpit.gates import approvals
+from moshpit.gates.routes import check_covers
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import list_runs_data
@@ -269,9 +270,11 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
-                     note: str | None = None, answer: dict | str | list | None = None) -> dict:
+                     note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None) -> dict:
         """Decide an approval: outcome approve, reject or answer (questions and stuck gates). Refused unless a human
-        turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name."""
+        turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
+        `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
+        "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards."""
         with conn() as c:
             row = c.execute("SELECT mcp_can_decide FROM project WHERE id = ?", (project_id,)).fetchone()
             if not row:
@@ -284,9 +287,12 @@ def install(app: FastAPI) -> MCPServer:
                 c.commit()
                 raise GateError(403, "MCP_DECIDE_OFF", "deciding through MCP is off for this project; a human decides "
                                 "in the UI (or turns on mcp_can_decide). Use draft_answer to suggest an answer")
+            cov = check_covers(outcome, covers)
             a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
                                  decider_id=caller_of(ctx), note=note, answer=answer, reason=reason)
             fx = flow().after_decision(c, a)
+            if cov:
+                fx = {**(fx or {}), "decision": flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")}
         record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                answer=answer)
         return {**a, "effects": fx} if fx else a

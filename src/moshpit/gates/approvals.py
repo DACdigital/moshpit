@@ -121,8 +121,17 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     if gate == "phase":
         phase_id = phases.prepare_exit(conn, project_id, payload)
         payload["phase_id"] = phase_id
+    covered = None
+    if decision.mode in ("human", "lead") and not human_only(gate, payload):
+        covered = _covered(conn, project_id, gate, action, task_id, payload)
+        if covered:
+            payload["covered_by"] = covered[0]["id"]
     aid = f"AP-{db.next_id(conn, project_id, 'approval')}"
-    auto = decision.mode == "auto"
+    auto = decision.mode == "auto" or covered is not None
+    by, kind, note = ("moshpit", "auto", "automatic by gate policy")
+    if covered:  # MOSH-62: the lead answers it from a recorded PO decision and says which one
+        d, entry = covered
+        by, kind, note = ("lead", "lead", f"covered by {d['id']} ({entry}): {d['question']} -> {d['answer']}"[:2000])
     ts = db.now()
     conn.execute(
         "INSERT INTO approval (project_id, id, uid, gate, title, task_id, agent_id, run_id, request_id,"
@@ -130,8 +139,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         " decided_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (project_id, aid, db.new_uid(), gate, title, task_id, agent_id, run_id, request_id, db.dumps(payload),
          decision.configured_mode, "human" if decision.mode == "human" else decision.mode,
-         "approved" if auto else "open", "moshpit" if auto else None, "auto" if auto else None,
-         "automatic by gate policy" if auto else None, ts, ts if auto else None, expires_at))
+         "approved" if auto else "open", by if auto else None, kind if auto else None,
+         note if auto else None, ts, ts if auto else None, expires_at))
     audit.record(conn, project_id, "raised approval", "approval", aid,
                  {"gate": gate, "title": title, "configured_mode": decision.configured_mode,
                   "mode": decision.mode, "level": decision.level, "action": action}, **who)
@@ -140,13 +149,31 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     a = get(conn, project_id, aid)
     if auto:
         audit.record(conn, project_id, "approved approval", "approval", aid,
-                     {"decider_kind": "auto"}, actor_type="moshpit", actor_id="moshpit")
+                     {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
+                     actor_type="moshpit", actor_id="moshpit")
         _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
     conn.commit()
     _publish(bus, "created", a)
     if auto:
         _publish(bus, "decided", get(conn, project_id, aid))
     return GateResult("approved" if auto else "pending", get(conn, project_id, aid), decision)
+
+
+def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str | None, payload: dict):
+    """The recorded PO decision that covers this gate, if any (gates/cover.py)."""
+    from moshpit.flow import po
+    from moshpit.gates import cover
+
+    if gate not in cover.COVERABLE:
+        return None
+    row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
+    if not row or not row["repo_path"]:
+        return None
+    try:
+        decisions = po.list_decisions(row["repo_path"])
+    except OSError:
+        return None
+    return cover.covering_decision(decisions, gate, action=action, task_id=task_id, item_id=payload.get("item_id"))
 
 
 # ---- side effects of a decision ----

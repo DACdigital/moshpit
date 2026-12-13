@@ -4,6 +4,8 @@ import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
 
+from moshpit.shellwords import command_strings
+
 # Stricter first: deny > human > lead > reviewer > auto.
 STRICTNESS = {"deny": 4, "human": 3, "lead": 2, "reviewer": 1, "auto": 0}
 
@@ -61,6 +63,15 @@ def match_action(pattern: str, action: str | None) -> bool:
         return _tool(action) == pattern
     pat = pattern.replace(":*", "*")
     regex = ".*".join(re.escape(part) for part in pat.split("*"))
+    if _tool(pattern) == "Bash" and _tool(action) == "Bash" and action.endswith(")"):
+        # MOSH-62, L-30: match each simple command, not the whole text, so a heredoc body or a quoted message
+        # cannot trigger a rule, and `cd x && git push` still meets the `git push` rule.
+        inner = pattern[len("Bash("):-1].replace(":*", "*")
+        inner_re = ".*".join(re.escape(part) for part in inner.split("*"))
+        if any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(action[len("Bash("):-1])):
+            return True
+        if not any(sep in inner for sep in ("&&", "||", ";", "|")):
+            return False  # only a pattern that names a chain is matched against the whole text
     return re.fullmatch(regex, action, re.DOTALL) is not None
 
 
