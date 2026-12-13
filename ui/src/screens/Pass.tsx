@@ -136,7 +136,7 @@ export function suggestCovers(a: Approval): string {
   return id ? `${a.gate} ${id}` : ''
 }
 
-/** the scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */
+/** The scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */
 function ScenarioList({ a, pid }: { a: Approval; pid: string }) {
   const p = a.payload || {}
   const sc: any[] = Array.isArray(p.scenarios) ? p.scenarios : []

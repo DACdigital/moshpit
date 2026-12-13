@@ -6,7 +6,7 @@ import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, useAction } from '../ui'
 
-/** every open spec gate with its diff on one page. Each spec is still its own decision. */
+/** Every open spec gate with its diff on one page. Each spec is still its own decision. */
 export default function SpecReview() {
   const { pid, tick } = useProject()
   const q = useAsync(() => api.specReview(pid!), [pid], tick)

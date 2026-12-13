@@ -42,7 +42,7 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 # Baseline: these rules have existing hits. Remove one from this list and fix
-# its hits to turn it on. Counts at baseline are in the MOSH-108 commit report.
+# its hits to turn it on.
 ignore = [
     "E501",    # line too long (5034 hits, the code was never wrapped; needs a format pass)
     "I001",    # unsorted imports (35 files)

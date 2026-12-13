@@ -11,7 +11,7 @@ are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
 
-the run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
+The run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
 desktop]`) and MOSHPIT_VIEWPORT_SIZES ("phone=390x844,tablet=820x1180,desktop=1440x900"). Tests parametrize over them
 (the test id has the viewport, e.g. test_s1_adds[phone]); a scenario fails when any viewport fails, and the message names
 the viewport. Evidence whose path names a viewport is kept as <viewport>--<file> and shown grouped by viewport.

@@ -14,7 +14,7 @@ repos:
         pass_filenames: false
       - id: no-tracker-ids
         name: no tracker ids in code
-        entry: bash -c '! grep -rnE "(MOSH|MOCK)-[0-9]+" src tests ui/src --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=__pycache__'
+        entry: scripts/check-tracker-ids.sh
         language: system
         pass_filenames: false
         always_run: true
