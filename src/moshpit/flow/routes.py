@@ -129,6 +129,13 @@ async def ask_advisor(pid: str, body: AskAdvisor, request: Request):
     return await _flow(request).run_advisor(pid, body.note.strip() or None)
 
 
+@router.get("/spec-review")
+def spec_review(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """MOSH-62: all open spec gates with their diffs, to decide in one sitting (each still its own decision)."""
+    p = _proj(request, c, pid)
+    return {"items": plan.spec_review(c, pid, p["repo_path"])}
+
+
 @router.get("/decisions")
 def decisions(pid: str, request: Request, c: sqlite3.Connection = Conn):
     p = _proj(request, c, pid)

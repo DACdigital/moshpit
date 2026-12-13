@@ -10,7 +10,6 @@ import fnmatch
 import json
 import os
 import re
-import shlex
 import shutil
 import tempfile
 import uuid
@@ -35,6 +34,7 @@ from claude_agent_sdk import (
 )
 
 from moshpit.db import now
+from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
 from moshpit.workers.readonly import read_only_bash
@@ -180,7 +180,6 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
 REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
                    "current; to bring your branch up to date, rebase it on the project's main branch in your worktree "
                    "(usually `git rebase main`).")
-_SEGMENT = re.compile(r"&&|\|\||[;|\n]")
 _GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 
 
@@ -206,19 +205,12 @@ def _remote_git_args(args: list[str]) -> bool:
 def bash_uses_remote(command: str) -> bool:
     """True when a Bash command fetches, pulls or otherwise reaches a git remote, anywhere in a chain
     (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count."""
-    for seg in _SEGMENT.split(command or ""):
-        try:
-            words = shlex.split(seg)
-        except ValueError:
-            words = seg.split()
+    for words in simple_commands(command):
         for i, w in enumerate(words):
-            if w in ("sh", "bash", "zsh") and i + 2 < len(words) and words[i + 1] == "-c":
-                if bash_uses_remote(words[i + 2]):
-                    return True
             if w == "git" or w.endswith("/git"):
                 if _remote_git_args(words[i + 1:]):
                     return True
-                break  # the rest of the segment are git's own args
+                break  # the rest are git's own args
     return False
 
 

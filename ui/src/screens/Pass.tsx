@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { ErrorBox, NoteDialog, ago, useAction } from '../ui'
@@ -44,6 +45,11 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
   const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
   const waitingLead = open && a.mode !== 'human'
+  // MOSH-62: approve once and remember it for the same narrow kind of gate
+  const [remember, setRemember] = useState(false)
+  const [covers, setCovers] = useState(() => suggestCovers(a))
+  const canRemember = ['risky', 'spec', 'merge'].includes(a.gate) && !(a.gate === 'spec' && a.payload?.changed) && !!suggestCovers(a)
+  const coveredBy: string | undefined = a.payload?.covered_by
 
   return (
     <article className={`pass ${open ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${a.title}`}>
@@ -66,6 +72,11 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}
               {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer)}` : '. No reason given.'}
             </span>
+            {coveredBy && (
+              <Link className="chip" to={`/p/${pid}/inbox`} title={`Answered from decision ${coveredBy}. To stop this, replace that decision in the inbox.`}>
+                <Icon name="check" />Answered by {coveredBy}
+              </Link>
+            )}
             {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && (
               <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
@@ -82,9 +93,15 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             <div className="acts">
               {a.gate === 'stuck'
                 ? <button className="btn btn-go" disabled={act.busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-                : <button className="btn btn-go" disabled={act.busy} onClick={() => go(() => api.decide(pid, a.id, 'approve'))}><Icon name="check" />Approve</button>}
+                : <button className="btn btn-go" disabled={act.busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
               <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
             </div>
+            {canRemember && (
+              <div className="remember">
+                <label><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember: answer matching gates the same way</label>
+                {remember && <input value={covers} onChange={(e) => setCovers(e.target.value)} aria-label="Covers" title="One command or one spec, e.g. risky Bash(npm install*) or spec T-3" />}
+              </div>
+            )}
           </>
         )}
         {waitingLead && !readOnly && (
@@ -99,4 +116,19 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
       {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text="The decision is undone and the approval opens again if it is still possible." ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>
   )
+}
+
+/** A narrow Covers line for this gate: one command (first two words) or one task. Empty when none fits. */
+export function suggestCovers(a: Approval): string {
+  if (a.gate === 'risky') {
+    const m = /Allow (\w+)\((.*)\)/s.exec(a.title || '')
+    if (!m) return ''
+    if (m[1] !== 'Bash') return `risky ${m[1]}(${m[2]})`
+    if (/&&|\|\||[;|`]|\$\(|\n/.test(m[2])) return ''  // a chain: no one-command cover fits
+    const words = m[2].trim().split(/\s+/)
+    if (words.length < 2 || words[1].startsWith('-')) return words.length === 1 ? `risky Bash(${words[0]})` : ''
+    return `risky Bash(${words.slice(0, 2).join(' ')}*)`
+  }
+  const id = a.task_id || a.payload?.item_id
+  return id ? `${a.gate} ${id}` : ''
 }

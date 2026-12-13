@@ -48,6 +48,10 @@ Main settings, all optional:
 
 **Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
 
+Gate rules on Bash commands match each simple command in the text: `Bash(git push*)` also matches `cd web && git push`. A heredoc body or a quoted argument, such as a commit message, does not count.
+
+When you approve a risky call, a spec, a merge or a budget gate, you can tick "Remember". This writes a decision with a `Covers:` line, for example `risky Bash(npm install*)` or `spec T-35`. From then on, a gate it covers is approved at once, and the approval says "Answered by D-n". To stop that, replace the decision in the inbox. A cover must be narrow: one command (with its subcommand) or one task or spec, never a wider wildcard. Decisions made by the lead agent never cover gates, and gates that are always the human's (proposals, new dependencies, blocking questions) are never covered. When several specs wait, "Review specs" shows all of them with their diffs on one page.
+
 **Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal.
 
 **Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.

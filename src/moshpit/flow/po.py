@@ -23,10 +23,11 @@ from moshpit.gates.errors import GateError
 
 FILE = ".moshpit/decisions.md"
 HEAD = "# Decisions\n\nAnswers of the product owner. Newest first. Agents: do not ask these again.\n"
-KINDS = ("question", "proposal accepted", "proposal rejected")
+KINDS = ("question", "proposal accepted", "proposal rejected", "gate")
 ENTRY_RE = re.compile(r"^### (D-\d+): (.*)$", re.M)
 FIELDS = {"Answer": "answer", "Kind": "kind", "Asked by": "asked_by", "Answered by": "by", "Approval": "approval_id",
-          "Context": "context", "Replaced by": "replaced_by", "Replaces": "replaces", "Note": "note"}
+          "Context": "context", "Replaced by": "replaced_by", "Replaces": "replaces", "Note": "note",
+          "Covers": "covers"}
 MAX_PROMPT = 50
 MAX_QUESTION = 500
 MAX_CONTEXT = 2000
@@ -52,7 +53,7 @@ def parse(text: str) -> list[dict]:
     for i, m in enumerate(marks):
         body = text[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(text)]
         d = {"id": m.group(1), "question": m.group(2).strip(), "answer": "", "kind": "question", "asked_by": "",
-             "by": "", "approval_id": None, "context": "", "replaced_by": None, "replaces": None, "note": ""}
+             "by": "", "approval_id": None, "context": "", "replaced_by": None, "replaces": None, "note": "", "covers": ""}
         for line in body.splitlines():
             key, sep, val = line.removeprefix("- ").partition(": ")
             if line.startswith("- ") and sep and key in FIELDS:
@@ -93,10 +94,13 @@ def _write(repo: Path | str, items: list[dict], message: str) -> None:
 
 def add(conn, project: dict, question: str, answer: str, *, kind: str = "question", by: str,
         asked_by: str = "", approval_id: str | None = None, context: str = "", note: str = "",
-        replaces: str | None = None) -> dict:
+        replaces: str | None = None, covers: str = "") -> dict:
     """Write a new decision at the top. `by` says who answered: "human", "lead (autonomous)"."""
     if kind not in KINDS:
         raise ValueError(f"unknown decision kind {kind}")
+    if covers:  # MOSH-62: narrow covers only; raises CoverError (a ValueError) otherwise
+        from moshpit.gates import cover
+        covers = "; ".join(f"{g} {sel}" for g, sel in cover.parse(covers))
     repo = project["repo_path"]
     items = list_decisions(repo)
     n = db.next_id(conn, project["id"], "decision")
@@ -106,7 +110,8 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
         conn.execute("UPDATE counter SET value = ? WHERE project_id = ? AND name = 'decision'", (n, project["id"]))
     did = f"D-{n}"
     d = {"id": did, "question": question, "answer": answer, "kind": kind, "asked_by": asked_by,
-         "by": f"{by}, {db.now()}", "approval_id": approval_id, "context": context, "note": note, "replaces": replaces}
+         "by": f"{by}, {db.now()}", "approval_id": approval_id, "context": context, "note": note, "replaces": replaces,
+         "covers": covers}
     if replaces:
         for old in items:
             if old["id"] == replaces:
@@ -127,7 +132,8 @@ def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
     items = [d for d in list_decisions(repo) if not d["replaced_by"]][:limit]
     if not items:
         return ""
-    lines = [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}" for d in items]
+    lines = [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}"
+             + (f" [covers: {d['covers']}]" if d.get("covers") else "") for d in items]
     return ("Decisions already made by the PO; do not ask these again. Follow them; if one blocks you, ask the PO "
             "with moshpit_ask_po and say which decision it conflicts with.\n" + "\n".join(lines))
 

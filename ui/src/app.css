@@ -303,3 +303,11 @@ a.chip { text-decoration: none; }
 .md ul, .md ol { margin: 0 0 .5em; padding-left: 1.3em; }
 .md li { margin: .15em 0; }
 .md code { font-family: var(--mono, monospace); font-size: .92em; padding: 0 .25em; border-radius: 3px; background: rgba(255,255,255,.07); }
+
+/* MOSH-62: remember a decision, batch spec review */
+.remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }
+.remember label { display: flex; gap: 6px; align-items: center; min-height: 44px; }
+.remember input[type="text"], .remember input:not([type]) { flex: 1 1 220px; min-width: 0; min-height: 36px; }
+.spec-review pre.diff { margin: 8px 0; padding: 8px; max-height: 420px; overflow: auto; white-space: pre; background: var(--card-2); border-radius: 4px; font-size: 0.85em; }
+.spec-review pre.diff .add { color: var(--acid); }
+.spec-review pre.diff .del { color: var(--danger); }

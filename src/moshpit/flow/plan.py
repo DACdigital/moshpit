@@ -394,3 +394,42 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     audit.record(conn, pid, "set hold", kind, target, {"after": after, "commit": commit}, actor_type="human", actor_id=actor_id)
     conn.commit()
     return {"kind": kind, "id": target, "after": after, "commit": commit}
+
+
+def spec_diff(repo: Path | str, rel: str, max_chars: int = 20000) -> str:
+    """MOSH-62, L-45: what changed in a spec, for the batch review. Uncommitted change: HEAD against the file.
+    Committed: the last two versions of the file. A new file shows in full."""
+    from moshpit.flow.gitio import git
+
+    if git(repo, "status", "--porcelain", "--", rel, check=False).stdout.strip():
+        out = git(repo, "diff", "--no-color", "HEAD", "--", rel, check=False).stdout
+        if not out:  # not tracked yet
+            f = Path(repo) / rel
+            out = "".join("+" + line for line in f.read_text().splitlines(keepends=True)) if f.is_file() else ""
+    else:
+        shas = git(repo, "log", "-n", "2", "--format=%H", "--", rel, check=False).stdout.split()
+        if len(shas) == 2:
+            out = git(repo, "diff", "--no-color", shas[1], shas[0], "--", rel, check=False).stdout
+        elif shas:
+            out = git(repo, "show", "--no-color", "--format=", shas[0], "--", rel, check=False).stdout
+        else:
+            out = ""
+    return out[:max_chars] + ("\n... (cut)" if len(out) > max_chars else "")
+
+
+def spec_review(conn: sqlite3.Connection, pid: str, repo: Path | str) -> list[dict]:
+    """Every open spec gate with its spec diff, oldest first, to decide in one sitting."""
+    out = []
+    for a in conn.execute("SELECT id, title, task_id, payload, created_at FROM approval WHERE project_id = ? AND"
+                          " gate = 'spec' AND status = 'open' ORDER BY rowid", (pid,)).fetchall():
+        p = json.loads(a["payload"] or "{}")
+        item = p.get("item_id")
+        if not item and a["task_id"]:
+            row = conn.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, a["task_id"])).fetchone()
+            item = row["item_id"] if row else None
+        rel = p.get("spec_path") or (f".moshpit/specs/{item}.md" if item else None)
+        out.append({"approval_id": a["id"], "title": a["title"], "task_id": a["task_id"], "item_id": item,
+                    "changed": bool(p.get("changed")), "held_tasks": p.get("held_tasks") or [],
+                    "spec_path": rel, "created_at": a["created_at"],
+                    "diff": spec_diff(repo, rel) if rel else ""})
+    return out

@@ -1291,6 +1291,19 @@ class FlowService:
                         f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
         return d
 
+    def record_cover(self, c, a: dict, covers: str, *, by: str) -> dict:
+        """MOSH-62: the PO approved a gate and asked to remember it. Write a decision whose Covers line answers the
+        same narrow kind of gate from now on, so it does not come back to the PO one by one (L-29)."""
+        p = self.project(c, a["project_id"])
+        answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
+        d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
+                               asked_by=a.get("agent_id") or "moshpit", covers=covers)
+        audit.record(c, p["id"], "recorded decision", "decision", d["id"],
+                     {"approval": a["id"], "by": by, "covers": d["covers"]}, actor_type="human" if by == "human" else "mcp",
+                     actor_id=by)
+        c.commit()
+        return d
+
     def _add_decision(self, c, p: dict, *args, **kw) -> dict:
         """po.add, and remember to tell the live runs (not the asker) once the caller has committed."""
         d = po.add(c, p, *args, **kw)
