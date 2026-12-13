@@ -26,6 +26,25 @@ PAGES = {
     "/small-button": GOOD.replace("<p>", "<button style='width:20px;height:20px'>x</button><p>"),
     "/tiny-text": GOOD.replace("<p>", "<p style='font-size:9px'>tiny</p><p>"),
     "/no-meta": GOOD.replace(META, ""),
+    "/drawer": GOOD.replace("<p>", "<nav style='position:fixed;top:0;left:0;width:300px;height:100%;"
+                            "transform:translateX(100vw)'><a href='#' style='display:block;width:300px;height:50px'>Menu</a>"
+                            "</nav><p>"),
+    "/table": GOOD.replace("<p>", "<div style='overflow-x:auto;width:100%'><table style='width:900px'><tr><td>a</td>"
+                           "<td>b</td></tr></table></div><p>"),
+    "/carousel": GOOD.replace("<p>", "<div style='overflow:hidden;width:100%'><div style='display:flex;width:1500px'>"
+                              "<div style='width:500px'>one</div><div style='width:500px'>two</div></div></div><p>"),
+    "/inline": GOOD.replace("<p>Hello there</p>", "<p>Read the <a href='#'>terms</a> and the <a href='#'>policy</a>"
+                            " before you go on.</p>"),
+    "/footer": GOOD.replace("</body>", "<footer style='display:flex;gap:30px;margin-top:80px'><a href='#' style='display:block;"
+                            "min-width:60px;height:28px'>About</a><a href='#' style='display:block;min-width:60px;"
+                            "height:28px'>Help</a></footer></body>"),
+    "/icon": GOOD.replace("<p>", "<button style='width:20px;height:20px'>x</button><p>"),
+    "/checkbox": GOOD.replace("<p>", "<label style='display:block;height:48px;width:200px'><input type=checkbox "
+                              "style='width:16px;height:16px'> Remember me</label><p>"),
+    "/empty": f"<!doctype html><html><head>{META}</head><body><div id=root></div></body></html>",
+    "/script-error": GOOD.replace("</body>", "<script>throw new Error('boom')</script></body>"),
+    "/hidden": GOOD.replace("<p>", "<a href='#' style='position:absolute;left:-9999px'>skip</a>"
+                            "<button style='opacity:0;width:10px;height:10px'>x</button><p>"),
     "/clipped": GOOD.replace("<p>", "<div style='width:50px;overflow:hidden;white-space:nowrap'>a very long clipped line</div><p>"),
 }
 
@@ -63,6 +82,31 @@ def test_a_good_page_has_no_findings(site):
                                        ("no-meta", "no-meta-viewport"), ("clipped", "clipped-text")])
 def test_a_bad_page_is_found(site, name, kind):
     assert kind in kinds(check(site, name))
+
+
+@pytest.mark.parametrize("name", ["drawer", "table", "carousel", "inline", "footer", "checkbox", "hidden"])
+def test_good_patterns_do_not_fail(site, name):
+    assert check(site, name)["findings"] == []
+
+
+def test_a_lone_small_icon_button_still_fails(site):
+    assert "small-touch-target" in kinds(check(site, "icon"))
+
+
+def test_the_touch_rules_do_not_run_at_desktop_width(site):
+    pytest.importorskip("playwright")
+    if not find_chrome():
+        pytest.skip("no browser")
+    assert mobilecheck.check_pages([site("small-button")], "desktop")["findings"] == []
+
+
+def test_load_problems_are_findings_not_skips(site):
+    r = check(site, "missing")                       # 404
+    assert [f["kind"] for f in r["findings"]] == ["page-load-failed"] and "HTTP 404" in r["findings"][0]["detail"]
+    assert "page-load-failed" in kinds(check(site, "script-error"))
+    assert "empty-page" in kinds(check(site, "empty"))
+    down = mobilecheck.check_pages(["http://127.0.0.1:1/"], "phone")
+    assert down["findings"][0]["kind"] == "page-load-failed" and "page did not load" in down["findings"][0]["detail"]
 
 
 def test_the_script_prints_json(site, capsys):
@@ -207,3 +251,54 @@ def test_opt_out_needs_a_decision_about_mobile_that_is_not_replaced(tmp_path, co
     assert mobilecheck.opted_out(conn, project, data) is True
     assert mobilecheck.opted_out(conn, project, {"mobile": {"required": True}}) is False
     assert len([e for e in audit.list_events(conn, "p")[0] if e["action"] == "mobile opt-out ignored"]) == 2
+
+
+# review fixes ------------------------------------------------------------------------------------
+
+def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch):
+    import os
+    import subprocess
+    import time
+    monkeypatch.setattr(mobilecheck, "STOP_GRACE_S", 0.5)
+    code = "import signal,time;signal.signal(signal.SIGTERM, signal.SIG_IGN);time.sleep(60)"
+    proc = subprocess.Popen(f"python3 -c '{code}'", shell=True, start_new_session=True)
+    time.sleep(0.5)
+    mobilecheck._stop(proc)
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.killpg(proc.pid, 0)
+
+
+def test_the_start_failure_keeps_the_app_output_and_has_its_own_hint(monkeypatch, tmp_path):
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    spec = {"config": {"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"},
+            "viewports": ["phone"]}
+    r = mobilecheck.run_project(spec, tmp_path)
+    assert r["status"] == "fail" and r["start_failed"] and "no node_modules here" in r["message"]
+    from moshpit.flow.service import merge_check_message
+    msg = merge_check_message({"reason": "mobile_fail", "start_failed": True, "message": r["message"]}, "main")
+    assert "could not start the app" in msg and "fix the layout" not in msg.lower()
+
+
+def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    for cfg in ({"url": "http://example.org:{port}/"}, {"url": "http://127.0.0.1:{port}/", "paths": ["http://x.test/"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": ["//x.test/"]}):
+        r = mobilecheck.run_project({"config": {"start_command": "true", **cfg}, "viewports": ["phone"]}, tmp_path)
+        assert r["status"] == "fail" and "mobile_check" in r["message"]
+
+
+def test_the_opt_out_decision_must_say_so_in_words(tmp_path, conn):
+    repo = tmp_path / "pr"
+    (repo / ".moshpit").mkdir(parents=True)
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', ?, 't')", (str(repo),))
+    conn.commit()
+    project, data = {"id": "p", "repo_path": str(repo)}, {"mobile": {"required": False, "decision": "D-9"}}
+
+    def decide(q, a):
+        (repo / ".moshpit" / "decisions.md").write_text(po.HEAD + f"\n### D-9: {q}\n- Answer: {a}\n- Kind: question\n")
+        return mobilecheck.opted_out(conn, project, data)
+    assert decide("Cars?", "Yes, automobile parts, desktop only.") is False        # not the word mobile
+    assert decide("Mobile first?", "Yes, mobile first.") is False                   # mentions mobile, no opt-out
+    assert decide("Mobile support?", "Not required, desktop only.") is True
+    assert decide("Mobile?", "We opt-out of mobile.") is True

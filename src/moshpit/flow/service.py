@@ -50,6 +50,9 @@ def merge_check_message(m: dict, main: str) -> str:
         return (f"the acceptance scenarios fail when the branch is merged with the current {main} ({bad}). The tests "
                 "are in tests/acceptance/ and you must not change them; fix the feature. Rebase on the local "
                 f"{main} (`git rebase {main}`; never fetch or pull) if main changed.")
+    if m["reason"] == "mobile_fail" and m.get("start_failed"):
+        return ("the mobile check could not start the app: " + m.get("message", "") + "\nCheck `mobile_check.start_command` "
+                "in project.yaml and that the app starts in a fresh worktree (dependencies installed).")
     if m["reason"] == "mobile_fail":
         return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "

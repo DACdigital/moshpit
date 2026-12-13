@@ -34,7 +34,7 @@ def keep_branches(conn, project: dict, actor_type: str, actor_id: str) -> bool:
     except (OSError, ValueError, yaml.YAMLError, AttributeError):
         return False
     # the decision must be live and about branches, not any decision id (review of #17)
-    live = po.live_decision(project["repo_path"], did, "branch")
+    live = po.live_decision(project["repo_path"], did, r"\bbranch")
     if live:
         return True
     audit.record(conn, project["id"], "branch opt-out ignored", "project", project["id"],

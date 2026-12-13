@@ -608,3 +608,14 @@ def test_acceptance_env_has_the_default_and_the_configured_viewports(tmp_path):
     acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
     assert (tmp_path / "env.txt").read_text() == "phone,tablet|phone=390x844,tablet=820x1180"
     assert acceptance.viewport_of("a/b-chromium-phone/x.png") == "phone" and acceptance.viewport_of("desktopless.png") is None
+
+
+def test_evidence_viewport_comes_from_the_file_and_its_folder_and_unlabelled_files_are_other(tmp_path):
+    root = tmp_path / "evidence" / "p" / "R-1" / "S1" / "run1"
+    root.mkdir(parents=True)
+    for n in ("phone--a.png", "b.png"):
+        (root / n).write_bytes(b"x")
+    (root / "result.json").write_text(json.dumps({"outcome": "pass", "message": "", "task_id": "T-1", "ran_at": "t"}))
+    v = acceptance.scenario_view(tmp_path, "p", "R-1", {"id": "S1"})
+    assert sorted(v["by_viewport"]) == ["other", "phone"]
+    assert acceptance.viewport_of("tests-x-chromium-phone/video.webm") == "phone"

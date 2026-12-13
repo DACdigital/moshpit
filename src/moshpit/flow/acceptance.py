@@ -473,7 +473,7 @@ def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, 
         for p in files:
             if not matches(f["id"], str(p.relative_to(tmp / "out"))):
                 continue
-            vp = viewport_of(str(p.relative_to(tmp / "out")))
+            vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
             while (dest / name).exists():
                 n += 1
@@ -535,8 +535,10 @@ def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | 
                 url = f"/v1/projects/{pid}/evidence/{item}/{scenario['id']}/{last['run']}/{quote(f, safe='')}"
                 ev[k].append(url)
                 vp = f.split("--", 1)[0] if "--" in f else None
-                if vp in VIEWPORT_SIZES:
-                    by_vp.setdefault(vp, {"screenshot": [], "video": [], "trace": []})[k].append(url)
+                group = vp if vp in VIEWPORT_SIZES else "other"
+                by_vp.setdefault(group, {"screenshot": [], "video": [], "trace": []})[k].append(url)
+        if set(by_vp) == {"other"}:  # no file names a viewport: nothing to group
+            by_vp = {}
     return {**scenario, "status": last["outcome"] if last else "not-run", "run": last["run"] if last else None,
             "ran_at": last["ran_at"] if last else None, "message": last["message"] if last else "",
             "task_id": last["task_id"] if last else None, "evidence": ev, "by_viewport": by_vp}

@@ -115,7 +115,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
             m = mobilecheck.run_project(mobile_spec, wt, timeout=timeout)
             if m["status"] == "fail":
                 return {"ok": False, "reason": "mobile_fail", "findings": m["findings"], "message": m["message"],
-                        "log_tail": ""}
+                        "start_failed": bool(m.get("start_failed")), "log_tail": ""}
             if m["status"] == "skipped":
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}

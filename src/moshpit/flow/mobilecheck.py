@@ -11,7 +11,7 @@ No browser (or no Playwright) is a warning ("skipped"), not a failure. Findings 
 
 The page script runs in a browser at one viewport (python -m moshpit.flow.mobilecheck --viewport phone URL...) and prints
 JSON: {viewport, size, findings: [{url, kind, where, detail}]} or {skipped: why}. Checks: horizontal scroll, elements past
-the right edge, text clipped by overflow hidden, touch targets under 44px, text under 12px, missing meta viewport.
+the right edge (not inside a clipping or scrolling box or an off-canvas drawer), text clipped by overflow hidden, touch targets under 44px, text under 12px, missing meta viewport.
 """
 
 import argparse
@@ -21,10 +21,11 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import yaml
 
@@ -37,8 +38,12 @@ FRONTEND_ROLES = ("frontend-dev", "designer")
 UI_DIRS = ("ui/", "web/")
 MIN_TARGET, MIN_FONT, MAX_PER_KIND = 44, 12, 8
 START_WAIT_S = 60
+STOP_GRACE_S = 5
+LOG_LINES = 40
+OPT_OUT_WORDS = ("not required", "desktop only", "desktop-only", "opt out", "opt-out")
+LOOPBACK = ("127.0.0.1", "localhost")
 
-PAGE_JS = """([minTarget, minFont, maxPer]) => {
+PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
   const vw = document.documentElement.clientWidth, out = [], counts = {};
   const add = (kind, el, detail) => {
     counts[kind] = (counts[kind] || 0) + 1;
@@ -51,26 +56,74 @@ PAGE_JS = """([minTarget, minFont, maxPer]) => {
     out.push({kind: 'no-meta-viewport', where: 'head', detail: 'add <meta name="viewport" content="width=device-width, initial-scale=1">'});
   if (document.documentElement.scrollWidth > vw + 1)
     out.push({kind: 'horizontal-scroll', where: 'html', detail: `page is ${document.documentElement.scrollWidth}px wide, viewport ${vw}px`});
-  const touch = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button]';
-  for (const el of document.body.querySelectorAll('*')) {
+  const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX);
+  const offCanvas = (el) => {  // a fixed or sticky box parked outside the screen (a drawer)
+    const r = el.getBoundingClientRect();
+    return ['fixed', 'sticky'].includes(getComputedStyle(el).position) && (r.left >= vw || r.right <= 0);
+  };
+  const hiddenTree = (el) => {
+    if (el.closest('[aria-hidden=true],[inert]')) return true;
+    for (let a = el; a && a !== document.documentElement; a = a.parentElement)
+      if (getComputedStyle(a).opacity === '0') return true;
+    return false;
+  };
+  const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside an off-canvas box
+    for (let a = el; a && a !== document.body; a = a.parentElement) {
+      if (offCanvas(a)) return true;
+      if (a !== el && clipX(getComputedStyle(a))) return true;
+    }
+    return false;
+  };
+  const all = [...document.body.querySelectorAll('*')].filter((el) => {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
-    if (cs.display === 'none' || cs.visibility === 'hidden' || r.width <= 1 || r.height <= 1) continue;
-    if (r.right > vw + 1) add('past-right-edge', el, `right edge ${Math.round(r.right)}px, viewport ${vw}px`);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 1 && r.height > 1
+      && r.right > 0 && r.bottom > 0 && !hiddenTree(el);
+  });
+  const touch = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button]';
+  const rectOf = (el) => {
+    const l = el.matches('input[type=checkbox],input[type=radio]') && el.labels && el.labels[0];
+    return (l || el).getBoundingClientRect();  // the label is the target of a checkbox or radio
+  };
+  const targets = all.filter((el) => el.matches(touch));
+  const dist = (r, q) => Math.hypot(Math.max(q.left - r.x, 0, r.x - q.right), Math.max(q.top - r.y, 0, r.y - q.bottom));
+  const inText = (el) => {  // an inline link inside a block that has more text (WCAG 2.5.8 inline exception)
+    if (el.tagName !== 'A' || getComputedStyle(el).display !== 'inline') return false;
+    let b = el.parentElement;
+    while (b && getComputedStyle(b).display === 'inline') b = b.parentElement;
+    return !!b && b.textContent.trim().length > el.textContent.trim().length;
+  };
+  for (const el of all) {
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    if (r.right > vw + 1 && !clipped(el)) add('past-right-edge', el, `right edge ${Math.round(r.right)}px, viewport ${vw}px`);
+    if (!narrow) continue;
     const ownText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
     if (ownText && parseFloat(cs.fontSize) < minFont) add('small-text', el, `font-size ${cs.fontSize}`);
     if (ownText && /hidden|clip/.test(cs.overflowX) && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1)
       add('clipped-text', el, `content ${el.scrollWidth}px in a ${el.clientWidth}px box`);
-    if (el.matches(touch) && (r.width < minTarget || r.height < minTarget))
-      add('small-touch-target', el, `${Math.round(r.width)}x${Math.round(r.height)}px, at least ${minTarget}px needed`);
+    if (!targets.includes(el) || offCanvas(el) || inText(el)) continue;
+    const t = rectOf(el);
+    if (t.width >= minTarget && t.height >= minTarget) continue;
+    const c = {x: t.left + t.width / 2, y: t.top + t.height / 2};
+    const lonely = !targets.some((o) => o !== el && !o.contains(el) && !el.contains(o) && dist(c, rectOf(o)) < 24);
+    if (t.width >= 24 && t.height >= 24 && lonely) continue;  // WCAG 2.5.8 spacing exception
+    add('small-touch-target', el, `${Math.round(t.width)}x${Math.round(t.height)}px, at least ${minTarget}px needed`);
   }
+  const shown = all.some((el) => (el.matches('img,svg,canvas,video,input,button,iframe,select,textarea')
+    || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())));
+  if (!shown) out.push({kind: 'empty-page', where: 'body', detail: 'nothing is visible: an empty page or an unrendered app shell'});
   return out;
 }"""
+
+
+def _load_failure(url: str, why: str) -> dict:
+    return {"url": url, "kind": "page-load-failed", "where": "page", "detail": f"page did not load: {why}"[:300]}
 
 
 # the page script ---------------------------------------------------------------------------------
 
 def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None) -> dict:
-    """Open each URL at the viewport and return {viewport, size, findings} or {skipped: why}."""
+    """Open each URL at the viewport and return {viewport, size, findings} or {skipped: why}. Only a browser that
+    cannot start is a skip; a page that fails to load, answers 4xx/5xx or throws a script error is a finding."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -81,16 +134,34 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
     w, h = VIEWPORTS[viewport]
     findings = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        try:
+            browser = pw.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        except Exception as e:
+            return {"skipped": f"the browser did not start: {type(e).__name__}"}
         try:
             ctx = browser.new_context(viewport={"width": w, "height": h}, is_mobile=viewport != "desktop",
                                       has_touch=viewport != "desktop")
             for url in urls:
                 page = ctx.new_page()
-                page.goto(url, wait_until="load", timeout=30000)
-                for f in page.evaluate(PAGE_JS, [MIN_TARGET, MIN_FONT, MAX_PER_KIND]):
-                    findings.append({"url": url, **f})
-                page.close()
+                errors = []
+                page.on("pageerror", lambda e, errors=errors: errors.append(str(e)[:200]))
+                try:
+                    resp = page.goto(url, wait_until="load", timeout=30000)
+                    if resp is not None and resp.status >= 400:
+                        findings.append(_load_failure(url, f"HTTP {resp.status}"))
+                        continue
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=5000)
+                    except Exception:
+                        page.wait_for_timeout(1000)
+                    for e in errors:
+                        findings.append(_load_failure(url, f"script error: {e}"))
+                    for f in page.evaluate(PAGE_JS, [MIN_TARGET, MIN_FONT, MAX_PER_KIND, w < 1024]):
+                        findings.append({"url": url, **f})
+                except Exception as e:
+                    findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"))
+                finally:
+                    page.close()
         finally:
             browser.close()
     return {"viewport": viewport, "size": [w, h], "findings": findings}
@@ -104,8 +175,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         res = check_pages(a.urls, a.viewport, a.chrome)
-    except Exception as e:  # a browser that will not start is a skip, not a failure of the product
-        res = {"skipped": f"browser error: {type(e).__name__}: {e}"[:300]}
+    except Exception as e:  # the check itself broke after the browser started: a failure, not a skip
+        res = {"viewport": a.viewport, "findings": [_load_failure(a.urls[0], f"{type(e).__name__}: {e}")]}
     print(json.dumps(res))
     return 0
 
@@ -137,7 +208,7 @@ def opted_out(conn, project: dict, data: dict, actor_id: str = "moshpit") -> boo
     if not isinstance(cfg, dict) or cfg.get("required") is not False:
         return False
     did = str(cfg.get("decision") or "")
-    if po.live_decision(project["repo_path"], did, "mobile"):
+    if po.live_decision(project["repo_path"], did, r"\bmobile\b", OPT_OUT_WORDS):
         return True
     audit.record(conn, project["id"], "mobile opt-out ignored", "project", project["id"],
                  {"decision": did or None, "reason": "mobile.required=false needs a live decision id that mentions mobile"},
@@ -178,43 +249,86 @@ def _wait_for(url: str, proc: subprocess.Popen, seconds: int) -> bool:
     return False
 
 
+def _urls(cfg: dict, port: int) -> tuple[str, list[str]]:
+    base = str(cfg["url"]).replace("{port}", str(port))
+    if urlparse(base).hostname not in LOOPBACK:
+        raise ValueError("mobile_check url must be on 127.0.0.1 or localhost")
+    paths = [str(p) for p in (cfg.get("paths") or ["/"])]
+    if any("://" in p or p.startswith("//") for p in paths):
+        raise ValueError("mobile_check paths must be paths, not absolute URLs")
+    return base, [urljoin(base, p) for p in paths]
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """SIGTERM the process group, wait up to STOP_GRACE_S, then SIGKILL the group and reap the child."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    end = time.time() + STOP_GRACE_S
+    while time.time() < end:
+        proc.poll()  # reaps the shell, so the group probe below sees only live members
+        try:
+            os.killpg(proc.pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+
+
+def _tail(path: Path) -> str:
+    try:
+        return "\n".join(path.read_text(errors="replace").splitlines()[-LOG_LINES:])[-3000:]
+    except OSError:
+        return ""
+
+
 def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict:
     """Start the app in `worktree`, check every path at every viewport. Returns {status, message, findings} with
-    status pass, fail or skipped. Blocking."""
+    status pass, fail or skipped (and start_failed: True when the app did not start). A 4xx at `url` counts as "did
+    not answer". Blocking."""
     cfg = spec["config"]
     chrome = find_chrome()
     if not chrome:
         return {"status": "skipped", "message": "mobile check skipped: no browser", "findings": []}
     port = _free_port()
-    base = str(cfg["url"]).replace("{port}", str(port))
-    urls = [urljoin(base, str(p)) for p in (cfg.get("paths") or ["/"])]
-    proc = subprocess.Popen(str(cfg["start_command"]).replace("{port}", str(port)), shell=True, cwd=worktree,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
-        if not _wait_for(base, proc, START_WAIT_S):
-            return {"status": "fail", "message": f"the app did not answer at {base} within {START_WAIT_S}s",
-                    "findings": []}
-        findings = []
-        for vp in spec["viewports"]:
-            r = subprocess.run([sys.executable, "-m", "moshpit.flow.mobilecheck", "--viewport", vp, "--chrome", chrome,
-                                *urls], capture_output=True, text=True, timeout=timeout)
-            try:
-                res = json.loads(r.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                return {"status": "fail", "message": f"the mobile check script failed: {r.stderr[-300:]}", "findings": []}
-            if res.get("skipped"):
-                return {"status": "skipped", "message": f"mobile check skipped: {res['skipped']}", "findings": []}
-            findings += [{**f, "viewport": vp} for f in res["findings"]]
-        if findings:
-            return {"status": "fail", "message": f"{len(findings)} mobile finding(s)", "findings": findings}
-        return {"status": "pass", "message": "", "findings": []}
-    except subprocess.TimeoutExpired:
-        return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
-    finally:
+        base, urls = _urls(cfg, port)
+    except ValueError as e:
+        return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
+    with tempfile.TemporaryDirectory(prefix="moshpit-mobile-") as tmp:
+        log = Path(tmp) / "app.log"
+        with log.open("wb") as out:
+            proc = subprocess.Popen(str(cfg["start_command"]).replace("{port}", str(port)), shell=True, cwd=worktree,
+                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except (OSError, ProcessLookupError):
-            pass
+            if not _wait_for(base, proc, START_WAIT_S):
+                why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
+                return {"status": "fail", "start_failed": True, "findings": [],
+                        "message": f"the app {why} at {base}. Last output of the start command:\n{_tail(log)}"}
+            findings = []
+            for vp in spec["viewports"]:
+                r = subprocess.run([sys.executable, "-m", "moshpit.flow.mobilecheck", "--viewport", vp, "--chrome",
+                                    chrome, *urls], capture_output=True, text=True, timeout=timeout)
+                try:
+                    res = json.loads(r.stdout.strip().splitlines()[-1])
+                except (ValueError, IndexError):
+                    return {"status": "fail", "message": f"the mobile check script failed: {r.stderr[-300:]}",
+                            "findings": []}
+                if res.get("skipped"):
+                    return {"status": "skipped", "message": f"mobile check skipped: {res['skipped']}", "findings": []}
+                findings += [{**f, "viewport": vp} for f in res["findings"]]
+            if findings:
+                return {"status": "fail", "message": f"{len(findings)} mobile finding(s)", "findings": findings}
+            return {"status": "pass", "message": "", "findings": []}
+        except subprocess.TimeoutExpired:
+            return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
+        finally:
+            _stop(proc)
 
 
 def summary(findings: list[dict], limit: int = 6) -> str:
