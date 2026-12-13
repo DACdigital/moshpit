@@ -80,6 +80,8 @@ class FlowService:
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time (MOSH-79)
         self._po_restarts: dict[tuple[str, str], int] = {}
+        self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
+        self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
     # helpers ---------------------------------------------------------------------------------
 
@@ -1181,7 +1183,8 @@ class FlowService:
             if not acceptance.settings(p)["on"]:
                 return
             items = acceptance.items_to_start(c, pid)
-            stalled = [] if self._po_busy(c, pid) else acceptance.stalled(c, pid)
+            stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
+                                                         if (pid, i) not in self._po_sending]
         for item in items:
             with self.conn() as c:
                 if acceptance.has_roles(c, pid, "po-agent"):
@@ -1216,8 +1219,11 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             body = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()["body"]
-            prev = (Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md").is_file()
-        text = acceptance.prompt(p, item, body)
+            f = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
+            prev = f.is_file()
+        note = self._po_notes.get((pid, item))
+        # a restart after a reject keeps the PO's note and the file to revise
+        text = acceptance.prompt(p, item, body, note=note, previous=f.read_text() if note is not None and prev else None)
         try:
             await self._start(pid, "po-agent", text)
             return True
@@ -1251,6 +1257,7 @@ class FlowService:
                 return {"gate": self._gate_out(c, res), "payload": payload}
         out = await asyncio.to_thread(work)
         self._po_restarts.pop((pid, item), None)
+        self._po_notes.pop((pid, item), None)
         pl = out["payload"]
         if pl["no_criteria"]:
             return "ok. The PO sees that the spec has no acceptance criteria. Stop now."
@@ -1267,6 +1274,8 @@ class FlowService:
         c.commit()
         self._po_restarts.pop((pid, item), None)
         note = (a["decision_note"] or "").strip()
+        self._po_notes[(pid, item)] = note
+        self._po_sending.add((pid, item))
         self._later(self._to_po_agent, pid, item, note)
         return {"sent_to_po_agent": item}
 
@@ -1277,16 +1286,19 @@ class FlowService:
         old = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
         prev = old.read_text() if old.is_file() else None
         text = acceptance.prompt(p, item, row["body"] if row else "", note=note or "", previous=prev)
-        for _ in range(self.max_tries):
-            try:
-                await self._start(pid, "po-agent", text)
-                return
-            except GateError as e:
-                if e.code not in ("AGENT_BUSY", "NO_AGENT"):
-                    raise
-                if e.code == "NO_AGENT":
+        try:
+            for _ in range(self.max_tries):
+                try:
+                    await self._start(pid, "po-agent", text)
                     return
-                await asyncio.sleep(self.poll_s)
+                except GateError as e:
+                    if e.code not in ("AGENT_BUSY", "NO_AGENT"):
+                        raise
+                    if e.code == "NO_AGENT":
+                        return
+                    await asyncio.sleep(self.poll_s)
+        finally:
+            self._po_sending.discard((pid, item))  # from here a stalled set is restarted by the dispatch pass
 
     def release_waiting_builders(self, c, pid: str, item: str | None) -> None:
         """What a builder task of the item waits for may have changed (tests merged, no tests needed, waived): the ones
@@ -1313,6 +1325,16 @@ class FlowService:
         cur = acceptance.get_set(c, pid, item)
         if cur and cur["status"] == "waived":
             raise GateError(409, "ALREADY_WAIVED", f"the acceptance of {item} is waived already")
+        if cur and cur["status"] == "review":  # its open scenarios gate has nothing left to decide
+            for r in c.execute("SELECT id, payload FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'",
+                               (pid,)).fetchall():
+                pl = json.loads(r["payload"] or "{}")
+                if pl.get("kind") == "scenarios" and pl.get("item_id") == item:
+                    c.execute("UPDATE approval SET status = 'expired', decided_at = ?, decided_by = 'moshpit',"
+                              " decision_note = ? WHERE id = ? AND project_id = ?",
+                              (db.now(), f"acceptance waived: {note}", r["id"], pid))
+                    audit.record(c, pid, "closed scenarios gate", "approval", r["id"], {"reason": "waived"},
+                                 actor_type="moshpit", actor_id="moshpit")
         if cur:
             acceptance._save(c, pid, item, status="waived")
         else:

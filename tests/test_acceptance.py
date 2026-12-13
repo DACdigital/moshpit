@@ -515,3 +515,49 @@ def test_evidence_urls_are_encoded_by_the_api(tmp_path):
     (d / "my shot#1.png").write_bytes(b"p")
     v = acceptance.scenario_view(tmp_path, "demo", "R-1", {"id": "S1"})
     assert v["evidence"]["screenshot"] == ["/v1/projects/demo/evidence/R-1/S1/run1/my%20shot%231.png"]
+
+
+def test_a_restart_after_a_reject_keeps_the_note_and_no_second_run_starts_while_sending(acc):
+    f = acc
+    runs = []
+
+    async def po(client, text, tools):
+        runs.append(text)
+        if len(runs) == 1 or len(runs) >= 3:
+            await tools.scenarios_write("R-1", f.scenarios, None)
+        else:
+            await tools.done("ran out of time", [])   # the run after the reject ends without writing
+    f.script.on["po-agent"] = po
+    f.plan_and_approve_specs()
+    gate = f.until(lambda: scenario_gates(f), "first gate")[0]
+    flow = f.c.app.state.flow
+    flow._po_sending.add(("demo", "R-1"))            # a hand-back still waiting for a busy agent
+    with flow.conn() as c:
+        from moshpit.flow import acceptance as acc_mod
+        acc_mod._save(c, "demo", "R-1", status="writing")
+        c.commit()
+    f.c.portal.call(flow.acceptance_step, "demo")
+    assert len(runs) == 1                             # not stalled while sending
+    flow._po_sending.discard(("demo", "R-1"))
+    with flow.conn() as c:
+        acc_mod._save(c, "demo", "R-1", status="review")
+        c.commit()
+    f.ok(f.decide(gate["id"], "reject", note="Use a negative sum in S2"))
+    f.until(lambda: len(runs) == 2, "run after the reject")
+
+    def idle():
+        with flow.conn() as c:
+            return not flow._po_busy(c, "demo") and ("demo", "R-1") not in flow._po_sending
+    f.until(idle, "run ended")
+    f.c.portal.call(flow.acceptance_step, "demo")
+    f.until(lambda: len(runs) == 3, "restart")
+    assert "Use a negative sum in S2" in runs[2] and "## S1: Add two numbers" in runs[2]
+
+
+def test_waive_closes_the_open_scenarios_gate(acc):
+    f = acc
+    gate = to_scenario_gate(f)
+    f.ok(f.post("/acceptance/items/R-1/waive", {"note": "a desktop tool, tests come later"}), 201)
+    closed = [a for a in f.get("/approvals").json()["items"] if a["id"] == gate["id"]][0]
+    assert closed["status"] == "expired" and "waived" in closed["decision_note"]
+    assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
