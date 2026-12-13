@@ -1,4 +1,4 @@
-"""L-23: plain read commands pass without a gate; anything that may write still goes to the gate."""
+"""Plain read commands pass without a gate; anything that may write still goes to the gate."""
 
 import pytest
 

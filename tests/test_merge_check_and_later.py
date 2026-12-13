@@ -1,4 +1,4 @@
-"""MOSH-67 (merge check collisions) and MOSH-73 (background work starts after the commit)."""
+"""Merge check collisions, and background work that starts after the commit."""
 
 import asyncio
 import sqlite3
@@ -17,7 +17,7 @@ from tests.flow_env import GOOD_ADD
 from tests.test_flow import manual  # noqa: F401  (fixture)
 
 
-# MOSH-67 ------------------------------------------------------------------------------------
+# Merge check collisions ---------------------------------------------------------------------
 
 def _task_in_review(f):
     ids = f.plan_and_approve_specs()
@@ -111,7 +111,7 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
     assert not stale.exists() and not any(wts.iterdir())
 
 
-# MOSH-73 ------------------------------------------------------------------------------------
+# Background work after the commit -----------------------------------------------------------
 
 @pytest.fixture
 def later_env(tmp_path):

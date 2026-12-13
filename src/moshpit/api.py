@@ -225,11 +225,11 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     db.init_db(path)
     app = FastAPI(title="moshpit", version="0.1.0")
     app.state.bus = EventBus()
-    # the human actor's label in records and repo files: never the OS user name (L-21)
+    # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
     sandbox = sandbox_status()
-    if not sandbox["ok"]:  # MOSH-53: say it at start, not at the first run
+    if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])
     install_gate_routes(app)
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine

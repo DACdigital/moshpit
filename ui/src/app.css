@@ -304,7 +304,7 @@ a.chip { text-decoration: none; }
 .md li { margin: .15em 0; }
 .md code { font-family: var(--mono, monospace); font-size: .92em; padding: 0 .25em; border-radius: 3px; background: rgba(255,255,255,.07); }
 
-/* MOSH-62: remember a decision, batch spec review */
+/* remember a decision, batch spec review */
 .remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }
 .remember label { display: flex; gap: 6px; align-items: center; min-height: 44px; }
 .remember input[type="text"], .remember input:not([type]) { flex: 1 1 220px; min-width: 0; min-height: 36px; }
@@ -312,7 +312,7 @@ a.chip { text-decoration: none; }
 .spec-review pre.diff .add { color: var(--acid); }
 .spec-review pre.diff .del { color: var(--danger); }
 
-/* ---------- phone and tablet (MOSH-84) ----------
+/* ---------- phone and tablet ----------
    Under 900px the sidebar is a drawer (menu button or "More"), a bottom bar holds the four
    links used most, tables scroll inside their own box and touch targets are at least 44px.
    Desktop (above 900px) is unchanged: these parts are hidden there. */
@@ -396,7 +396,7 @@ a.chip { text-decoration: none; }
   .meter { flex-wrap: wrap; }
 }
 
-/* MOSH-79: outcomes and scenarios, phone first */
+/* outcomes and scenarios, phone first */
 .outcome-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; min-height: 44px; text-decoration: none; color: inherit; }
 .outcome-row .t { margin: 0; }
 .totals { display: inline-flex; gap: 4px; }

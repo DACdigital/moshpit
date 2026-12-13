@@ -1,4 +1,4 @@
-"""MOSH-68 acceptance: a gate approved with an exception (scope, spec or hours) gets the next D-number in
+"""Acceptance: a gate approved with an exception (scope, spec or hours) gets the next D-number in
 .moshpit/decisions.md, citing the approval id, who decided (human or PO agent) and under which authority.
 
 Signals: an approved merge gate whose payload has `outside_owns` is a scope exception; a decision note that

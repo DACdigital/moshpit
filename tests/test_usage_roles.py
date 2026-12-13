@@ -1,4 +1,4 @@
-"""MOSH-93: per call usage recording, usage by role, the lead flags, and no review by the lead."""
+"""Per call usage recording, usage by role, the lead flags, and no review by the lead."""
 
 import asyncio
 

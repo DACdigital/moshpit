@@ -1,4 +1,4 @@
-"""Mobile by default (MOSH-85): a cheap automatic mobile check for frontend tasks, run in the merge check.
+"""Mobile by default: a cheap automatic mobile check for frontend tasks, run in the merge check.
 
 project.yaml:
   mobile_check: {start_command: "npm run dev -- --port {port}", url: "http://127.0.0.1:{port}/", paths: ["/", "/about"],

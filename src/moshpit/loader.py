@@ -56,7 +56,7 @@ class Limits(Strict):
 
 
 class LeadSettings(Strict):
-    avg_context_max: int = Field(150_000, gt=0)  # MOSH-93: done-check for the lead's average context per call
+    avg_context_max: int = Field(150_000, gt=0)  # done-check for the lead's average context per call
 
 
 ProjectType = Literal["generic", "ai", "llm", "integration", "mobile", "small"]
@@ -92,7 +92,7 @@ class ProjectDef(Strict):
     worktree_dir: str = ".worktrees"
     setup_command: str | None = None
     test_command: str | None = None
-    # MOSH-79: outcome review. On by default; TODO: switching it off should need a PO decision (not enforced yet).
+    # outcome review. On by default; TODO: switching it off should need a PO decision (not enforced yet).
     acceptance: bool = True
     acceptance_command: str | None = None
     # Hosts that sandboxed agent Bash may reach. None: moshpit default (package registries and GitHub).

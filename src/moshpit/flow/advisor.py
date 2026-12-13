@@ -22,7 +22,7 @@ from moshpit.flow import discovery, po
 
 KINDS = ("change", "add", "cut", "pivot")
 CONFIDENCE = ("low", "medium", "high")
-# The fixed checklist (L-15). The advisor answers every item in moshpit_advisor_report, for an internal tool of a
+# The fixed checklist. The advisor answers every item in moshpit_advisor_report, for an internal tool of a
 # company that is accountable for what it ships.
 CHECKLIST = {"value": "business value vs cost", "users": "what users will actually do",
              "accountability": "risks to accountability", "simpler": "simpler alternatives",

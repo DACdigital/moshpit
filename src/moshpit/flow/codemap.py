@@ -1,4 +1,4 @@
-"""A short map of a branch for prompts: tracked files, and the public classes and functions of Python files (L-41).
+"""A short map of a branch for prompts: tracked files, and the public classes and functions of Python files.
 A reviewer sees a task branch alone; the map shows what main already has, so the review can flag duplicates."""
 
 import ast

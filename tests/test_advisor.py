@@ -246,7 +246,7 @@ def test_task_events_start_the_advisor_or_tell_the_live_one(build):
 
 
 def test_phase_runs_get_the_po_decisions(build):
-    """L-22: the planner wrote the plan without the PO decisions (a checkpoint and design picks were missing)."""
+    """The planner wrote the plan without the PO decisions (a checkpoint and design picks were missing)."""
     f = build
     flow = f.c.app.state.flow
     with flow.conn() as c:

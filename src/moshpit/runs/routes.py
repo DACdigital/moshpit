@@ -55,11 +55,11 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
     return {"items": ([] if status and status != "queued" else queued) + items}
 
 
-LEAD_CONTEXT_MAX = 150_000  # MOSH-93: default for the lead's average context per call
+LEAD_CONTEXT_MAX = 150_000  # default for the lead's average context per call
 
 
 def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
-    """Tokens per role from usage_record (MOSH-93). Context per call is input + cache read + cache write.
+    """Tokens per role from usage_record. Context per call is input + cache read + cache write.
     share is the role's part of all tokens. The lead flags are the done-check: the lead uses less than the workers
     and its average context per call stays under `lead.avg_context_max` of project.yaml (default 150000)."""
     since_ts = None

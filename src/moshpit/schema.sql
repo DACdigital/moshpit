@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS task (
   budget_usd_micro INTEGER,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  owns TEXT,  -- JSON list of the files and folders the task changes (L-41)
+  owns TEXT,  -- JSON list of the files and folders the task changes
   PRIMARY KEY (project_id, id)
 );
 
@@ -325,11 +325,11 @@ CREATE TABLE IF NOT EXISTS roadmap_item (
   position INTEGER NOT NULL,
   spec_path TEXT NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this item starts (schema 7)
-  human_done INTEGER NOT NULL DEFAULT 0,  -- 1: done only when a human marks it (item_mark), not when its tasks are (L-60)
+  human_done INTEGER NOT NULL DEFAULT 0,  -- 1: done only when a human marks it (item_mark), not when its tasks are
   PRIMARY KEY (project_id, id)
 );
 
--- A human marked an item done (L-60). Kept apart from roadmap_item, which a replan rebuilds.
+-- A human marked an item done. Kept apart from roadmap_item, which a replan rebuilds.
 CREATE TABLE IF NOT EXISTS item_mark (
   project_id TEXT NOT NULL REFERENCES project(id),
   item_id TEXT NOT NULL,
@@ -395,7 +395,7 @@ CREATE TABLE IF NOT EXISTS plane_link (
   PRIMARY KEY (project_id, kind, local_id)
 );
 
--- The dispatcher's human controls (L-63). Pausing is the off switch; no row means on.
+-- The dispatcher's human controls. Pausing is the off switch; no row means on.
 CREATE TABLE IF NOT EXISTS dispatch_state (
   project_id TEXT PRIMARY KEY REFERENCES project(id),
   paused_by TEXT,
@@ -403,7 +403,7 @@ CREATE TABLE IF NOT EXISTS dispatch_state (
   paused_at TEXT
 );
 
--- A task a human keeps out of dispatch, with the reason (L-63).
+-- A task a human keeps out of dispatch, with the reason.
 CREATE TABLE IF NOT EXISTS dispatch_hold (
   project_id TEXT NOT NULL REFERENCES project(id),
   task_id TEXT NOT NULL,
@@ -413,7 +413,7 @@ CREATE TABLE IF NOT EXISTS dispatch_hold (
   PRIMARY KEY (project_id, task_id)
 );
 
--- MOSH-79: acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
+-- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),
   item_id TEXT NOT NULL,

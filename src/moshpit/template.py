@@ -71,7 +71,7 @@ def _set_options(project_yaml: Path, project_type: str | None, share: float | No
 
 def ensure_identity(repo: Path | str, project_id: str) -> bool:
     """Give the repo a neutral local git identity if it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output (L-21). True when it was set."""
+    agent, so a person's name there reaches the crew and its output. True when it was set."""
     if git(repo, "config", "--local", "--get", "user.name", check=False).stdout.strip():
         return False
     git(repo, "config", "--local", "user.name", f"{project_id}-po")

@@ -1,4 +1,4 @@
-"""MOSH-62: decisions answer the gates they cover, gate patterns see command words only, changed specs in one view."""
+"""Decisions answer the gates they cover, gate patterns see command words only, changed specs in one view."""
 import pytest
 
 from tests.flow_env import make_api
@@ -37,13 +37,13 @@ def test_command_strings_also_give_the_unwrapped_form():
     assert command_strings("X=1 sudo rm -rf /tmp/x") == ["X=1 sudo rm -rf /tmp/x", "rm -rf /tmp/x"]
 
 
-# ---- gate patterns (L-30) ----
+# ---- gate patterns ----
 
 @pytest.mark.parametrize("pattern,action,hit", [
     ("Bash(git push*)", "Bash(cd x && git push origin)", True),  # a chain no longer slips past the rule
     ("Bash(git push*)", "Bash(git push)", True),
     ("Bash(git push*)", 'Bash(git commit -m "git push later")', False),
-    ("Bash(*claude *)", "Bash(cat > n.md <<EOF\nrun claude now\nEOF)", False),  # L-30
+    ("Bash(*claude *)", "Bash(cat > n.md <<EOF\nrun claude now\nEOF)", False),
     ("Bash(*claude *)", "Bash(claude -p hi)", True),
     ("Bash(rm -rf*)", "Bash(X=1 rm -rf /tmp/x)", True),
     ("Bash(sudo*)", "Bash(sudo ls)", True),
@@ -58,7 +58,7 @@ def test_match_action_on_command_words(pattern, action, hit):
 
 def test_deny_rules_never_match_less_than_before():
     note = "Bash(cat > n.md <<EOF\nrm -rf /tmp/x\nEOF)"
-    assert not match_action("Bash(*rm -rf*)", note)  # a human rule: the note body is not a command (L-30)
+    assert not match_action("Bash(*rm -rf*)", note)  # a human rule: the note body is not a command
     assert match_action("Bash(*rm -rf*)", note, whole_text=True)  # a deny rule also checks the whole text
 
 
@@ -207,4 +207,4 @@ def test_a_changed_spec_is_never_covered(conn, proj):
     assert fresh.outcome == "approved"
     changed = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve changed spec I-1",
                                    payload={"item_id": "I-1", "changed": True, "held_tasks": []})
-    assert changed.outcome == "pending"  # L-45: a replan's change is reviewed again
+    assert changed.outcome == "pending"  # a replan's change is reviewed again

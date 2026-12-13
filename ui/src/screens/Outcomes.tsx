@@ -5,7 +5,7 @@ import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead } from '../ui'
 
-/** MOSH-79: outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
+/** outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
 export default function Outcomes() {
   const { pid, tick } = useProject()

@@ -1,4 +1,4 @@
-"""Phone and tablet checks for the UI (MOSH-84): no sideways page scroll, big touch targets, a usable menu.
+"""Phone and tablet checks for the UI: no sideways page scroll, big touch targets, a usable menu.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 

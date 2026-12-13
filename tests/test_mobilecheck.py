@@ -1,4 +1,4 @@
-"""MOSH-85: mobile by default. The findings logic runs in a real browser (skipped when there is none); the flow tests
+"""Mobile by default. The findings logic runs in a real browser (skipped when there is none); the flow tests
 fake the browser check."""
 
 import functools

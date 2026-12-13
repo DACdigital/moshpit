@@ -455,7 +455,7 @@ def test_last_phase_gate_just_finishes(conn, bus, pid):
     assert phases  # module imported
 
 
-# ---- MOSH-70: withdraw ----
+# ---- withdraw ----
 
 def _changed_gate(conn, bus, pid, repo, *, now="new text\n"):
     """An item with an approved spec, then a changed spec gate that holds a task."""

@@ -1,4 +1,4 @@
-"""A seat reading that is too old is unknown: nothing new starts on the seat (L-65)."""
+"""A seat reading that is too old is unknown: nothing new starts on the seat."""
 
 import asyncio
 

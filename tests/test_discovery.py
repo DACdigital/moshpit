@@ -397,7 +397,7 @@ def test_next_design_review_and_planning(flow):
     n = f.until(lambda: next_of(f)["action"]["kind"] == "review_design" and next_of(f), "review_design")
     assert n["action"]["title"] == "Review design v1"
     # the architect's feasibility check starts shortly after the last screen: wait for it, or "idle" can be seen
-    # in the gap before it starts and the next step reads "wait" (L-12)
+    # in the gap before it starts and the next step reads "wait"
     f.until(lambda: any(r == "architect" and t.startswith("Design feasibility") for r, t in f.script.calls), "feasibility")
     f.until(lambda: not [r for r in f.sql("SELECT status FROM agent WHERE status IN ('starting', 'running')")], "agents idle")
     f.ok(f.decide(f.ok(f.post("/design/approve"), 201)["approval"]["id"]))
@@ -457,7 +457,7 @@ def test_tools_refuse_the_wrong_role_and_the_wrong_stage(flow):
 
 
 def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
-    """L-6, L-7: a Discovery answer goes to the decisions file and the other role hears it."""
+    """A Discovery answer goes to the decisions file and the other role hears it."""
     from moshpit.flow import po
     f = flow
 
@@ -476,14 +476,14 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     d = f.until(lambda: po.list_decisions(f.repo) and po.list_decisions(f.repo)[0], "decision")
     assert d["question"] == "Who signs off releases?" and d["answer"] == "The team lead"
     assert "analyst" in d["asked_by"]
-    # queued messages (the FYI and the new-decision note, MOSH-58) can reach a busy run as one message
+    # queued messages (the FYI and the new-decision note) can reach a busy run as one message
     f.until(lambda: any(r == "architect" and "FYI: the PO answered" in t and "The team lead" in t
                         for r, t in f.script.calls), "FYI to the architect")
     assert not any(r == "analyst" and "FYI" in t for r, t in f.script.calls)
 
 
 def test_sign_note_becomes_a_decision(flow):
-    """L-17: the PO's picks at the sign go to the decisions file, so the advisor and Build see them."""
+    """The PO's picks at the sign go to the decisions file, so the advisor and Build see them."""
     from moshpit.flow import po
     f = flow
     scripted(f)
@@ -497,7 +497,7 @@ def test_sign_note_becomes_a_decision(flow):
 
 
 def test_next_shows_a_blocked_agent_first(flow):
-    """L-23: an agent stopped on a tool gate comes before every other card, with how long it waits."""
+    """An agent stopped on a tool gate comes before every other card, with how long it waits."""
     from moshpit.gates import approvals
     f = flow
     flow_svc = f.c.app.state.flow

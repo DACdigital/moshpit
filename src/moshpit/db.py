@@ -38,7 +38,7 @@ _stamp = 0
 
 
 class Connection(sqlite3.Connection):
-    """A connection that can run callbacks after its transaction commits (MOSH-73).
+    """A connection that can run callbacks after its transaction commits.
     A callback queued while a write is open must not start before the commit: it may need the DB lock."""
 
     def __init__(self, *args, **kw):
@@ -139,9 +139,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     """Bring older databases up to the current tables. v2 added three columns; v3 adds project.share,
     design_version.feasibility, and brief_section.doc (the section check is gone, so it is rebuilt).
     v5 adds project.mcp_can_decide and approval.draft_answer. v7 adds after_items to milestone and roadmap_item.
-    v8 adds project.sandbox_hosts. v9 adds task.owns (L-41). v10 adds roadmap_item.human_done and item_mark (L-60).
-    v11 adds dispatch_state and dispatch_hold (L-63, new tables only). v12 adds run.model and the local run
-    metering columns (MOSH-46)."""
+    v8 adds project.sandbox_hosts. v9 adds task.owns. v10 adds roadmap_item.human_done and item_mark.
+    v11 adds dispatch_state and dispatch_hold (new tables only). v12 adds run.model and the local run
+    metering columns."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -155,7 +155,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("run", "wall_seconds", "REAL"), ("run", "tokens_per_s", "REAL"),
                                 ("scenario_set", "exempt", "TEXT NOT NULL DEFAULT '[]'"),
                                 ("usage_record", "calls", "INTEGER"), ("usage_record", "context_sum", "INTEGER"),
-                                ("usage_record", "context_max", "INTEGER")):  # v15: per call context (MOSH-93)
+                                ("usage_record", "context_max", "INTEGER")):  # v15: per call context
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     if "doc" not in cols("brief_section"):
@@ -180,7 +180,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     """SQLite cannot change a CHECK, so a table is rebuilt from schema.sql when its CHECK lacks a marker. Rows are kept.
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
-    (approval, audit_event). v8 adds the gate type dependency (D-29). v16 adds the approval status withdrawn (MOSH-70). The audit triggers are created again by the caller (schema.sql)."""
+    (approval, audit_event). v8 adds the gate type dependency (D-29). v16 adds the approval status withdrawn. The audit triggers are created again by the caller (schema.sql)."""
     wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'"), "gate_rule": ("'question'", "'dependency'"),
               "audit_event": ("'mcp'",), "scenario_set": ("'waived'",)}
     for table, markers in wanted.items():

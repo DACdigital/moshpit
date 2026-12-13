@@ -133,7 +133,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     aid = f"AP-{db.next_id(conn, project_id, 'approval')}"
     auto = decision.mode == "auto" or covered is not None
     by, kind, note = ("moshpit", "auto", "automatic by gate policy")
-    if covered:  # MOSH-62: the lead answers it from a recorded PO decision and says which one
+    if covered:  # the lead answers it from a recorded PO decision and says which one
         d, entry = covered
         by, kind, note = ("lead", "lead", f"covered by {d['id']} ({entry}): {d['question']} -> {d['answer']}"[:2000])
     ts = db.now()
@@ -169,7 +169,7 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
     from moshpit.gates import cover
 
     if gate not in cover.COVERABLE or (gate == "spec" and payload.get("changed")):
-        return None  # L-45: a changed spec is always reviewed again
+        return None  # a changed spec is always reviewed again
     row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
     if not row or not row["repo_path"]:
         return None
@@ -191,7 +191,7 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
 def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
     if a["gate"] == "phase":
         phases.on_approved(conn, a, actor_type, actor_id)
-    elif a["gate"] == "spec" and _payload(a).get("changed"):  # a replan changed the spec (L-38)
+    elif a["gate"] == "spec" and _payload(a).get("changed"):  # a replan changed the spec
         p = _payload(a)
         for tid in p.get("held_tasks") or []:
             if tasks.get(conn, a["project_id"], tid)["status"] == "spec":
@@ -242,7 +242,7 @@ def _check_withdraw_safe(a: dict) -> None:
 
 
 def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) -> Callable[[], None] | None:
-    """MOSH-70: a gate that should never have existed. No replan, no message to an agent. Only the state the gate
+    """A gate that should never have existed. No replan, no message to an agent. Only the state the gate
     itself changed is put back: tasks a changed spec gate held return to ready, a phase at its gate goes back to active.
     Returns a step to run after the commit (the spec file and its git commit), or None."""
     after = None

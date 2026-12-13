@@ -1,4 +1,4 @@
-"""L-69: no OS user name, personal name or home path reaches a project repo. All names are invented."""
+"""No OS user name, personal name or home path reaches a project repo. All names are invented."""
 
 import subprocess
 

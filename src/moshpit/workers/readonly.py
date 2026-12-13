@@ -1,4 +1,4 @@
-"""Bash commands that only read (L-23).
+"""Bash commands that only read.
 
 A planner waited 55 minutes on a gate for `cd specs && for f in ...; do cat $f.md; done`. Commands like that go
 through without a gate. This check is deliberately narrow: listed read commands only, no redirection, no command
@@ -113,7 +113,7 @@ class _TextOf(HTMLParser):
 
 
 def html_to_text(html: str) -> str:
-    """Visible text of an HTML page, one block per line, for agents that only need to read it (L-23)."""
+    """Visible text of an HTML page, one block per line, for agents that only need to read it."""
     p = _TextOf()
     p.feed(html)
     p.close()

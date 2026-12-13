@@ -901,7 +901,7 @@ def test_run_start_polls_when_enabled(env):
 
 
 def test_busy_database_does_not_kill_the_event_pump(env, monkeypatch):
-    """L-19: a locked database while writing an event used to end the pump; the run stayed "running" forever."""
+    """A locked database while writing an event used to end the pump; the run stayed "running" forever."""
     import sqlite3
     env.sdk.behavior = finish_behavior()
     tid = env.task()
@@ -926,7 +926,7 @@ def test_busy_database_does_not_kill_the_event_pump(env, monkeypatch):
 
 
 def test_reads_do_not_take_the_write_lock(env):
-    """L-19: an INSERT OR IGNORE in a read path held the write lock for the whole request."""
+    """An INSERT OR IGNORE in a read path held the write lock for the whole request."""
     from moshpit import db
     from moshpit.flow import discovery
     conn = db.connect(env.db_path)
@@ -941,7 +941,7 @@ def test_reads_do_not_take_the_write_lock(env):
 
 
 def test_newer_windows_keeps_the_reading_of_the_newest_window():
-    """L-46: after a reset, a session that started earlier still reports the old window. It must not overwrite the
+    """After a reset, a session that started earlier still reports the old window. It must not overwrite the
     fresh reading, or the meter flips between 56% and 0%."""
     from moshpit.runs.manager import newer_windows
     fresh = {"five_hour": {"utilization": 0.0, "resets_at": 2000.0, "status": "allowed"}}
@@ -955,7 +955,7 @@ def test_newer_windows_keeps_the_reading_of_the_newest_window():
 
 
 def test_a_stale_run_report_after_a_reset_does_not_overwrite_the_poll(env):
-    """L-46 end to end: the poll saw the new window; a run still reports the old one."""
+    """End to end: the poll saw the new window; a run still reports the old one."""
     async def behavior(client, text):
         yield init_msg()
         yield rate_limit_msg(five=0.56, seven=0.37, resets=int(env.now) - 10)   # the window that already reset
@@ -978,7 +978,7 @@ def test_a_stale_run_report_after_a_reset_does_not_overwrite_the_poll(env):
     assert meter[0]["five_hour"]["utilization"] == 0.0
 
 
-# transcript gaps (L-62) --------------------------------------------------------------------------
+# transcript gaps --------------------------------------------------------------------------
 
 def _write_transcript(root, session_id, lines):
     d = root / "-some-project"
@@ -1040,7 +1040,7 @@ def test_transcript_adds_nothing_when_the_log_is_complete(env):
     assert not [e for e in env.events("A-05.1") if e["kind"] == "tool_call"]
 
 
-# messages to running agents (MOSH-58) -----------------------------------------------------------------
+# messages to running agents -----------------------------------------------------------------
 
 def start_hanging(env):
     env.sdk.behavior = hang_behavior()

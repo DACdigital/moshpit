@@ -219,11 +219,11 @@ def test_schema_6_adds_plane_link(tmp_path):
     assert {r["name"] for r in c.execute("PRAGMA table_info(plane_link)")} >= {
         "project_id", "kind", "local_id", "plane_id", "updated_at"}
     assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
-    assert "after_items" in {r["name"] for r in c.execute("PRAGMA table_info(milestone)")}  # schema 7 (L-26)
+    assert "after_items" in {r["name"] for r in c.execute("PRAGMA table_info(milestone)")}  # schema 7
 
 
 def test_first_sync_adopts_existing_items_and_moves_them_under_their_milestone(env):
-    """L-68: a Plane project with hand-made items (milestones as parent items, no external ids) is adopted:
+    """A Plane project with hand-made items (milestones as parent items, no external ids) is adopted:
     no copies, the milestone mode follows the project, moshpit is the source of truth for names, states, parents."""
     env.sess.workitems = [{"id": "w-m1", "name": "M1 Core", "parent": None},
                           {"id": "w-r1", "name": "R-1 Add (old title)", "parent": "w-other"},
@@ -250,7 +250,7 @@ def test_first_sync_adopts_existing_items_and_moves_them_under_their_milestone(e
 
 
 def test_an_empty_state_list_stops_the_sync(env):
-    """L-68: never guess a state from ids."""
+    """Never guess a state from ids."""
     env.sess.states = []
     res = run(env.sync.sync_project("mock"))
     assert res["status"] == "failed" and "no states" in res["error"]

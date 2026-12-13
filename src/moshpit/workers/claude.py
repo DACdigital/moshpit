@@ -148,7 +148,7 @@ def sandbox_enabled() -> bool:
 
 
 def sandbox_status() -> dict:
-    """MOSH-53: can agent Bash run in the sandbox on this machine? Checked at start and shown on home, so a missing
+    """Can agent Bash run in the sandbox on this machine? Checked at start and shown on home, so a missing
     tool is seen before the first run fails, not after."""
     if not sandbox_enabled():
         return {"ok": False, "enabled": False, "missing": [],
@@ -174,7 +174,7 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
     return None
 
 
-# MOSH-71: a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
+# a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
 # A first check, like bash_reads_denied: the sandbox network allowlist is what really holds an agent offline.
 REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
                    "current; to bring your branch up to date, rebase it on the project's main branch in your worktree "
@@ -561,7 +561,7 @@ class ClaudeAdapter:
             self._on_result(sess, msg)
 
     def _note_call(self, sess: _Session, msg: AssistantMessage) -> None:
-        """One model call can arrive as several messages with the same id: count it once (MOSH-93)."""
+        """One model call can arrive as several messages with the same id: count it once."""
         u = getattr(msg, "usage", None)
         if not u or getattr(msg, "parent_tool_use_id", None):
             return
@@ -594,7 +594,7 @@ class ClaudeAdapter:
             return PermissionResultDeny(message="The source fetcher may use only moshpit and the connector read tools.")
         if sess.spec.main_checkout and (tool in EDIT_TOOLS or (
                 tool == "Bash" and not read_only_bash(str(tool_input.get("command") or "")))):
-            return PermissionResultDeny(message=MAIN_CHECKOUT_DENY)  # L-39
+            return PermissionResultDeny(message=MAIN_CHECKOUT_DENY)
         if tool in EDIT_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
             if path and not inside(sess.spec.workdir, path):
@@ -607,7 +607,7 @@ class ClaudeAdapter:
                 or tool_allowed(sess.spec.allowed_tools, tool, tool_input):
             return PermissionResultAllow()
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or "")):
-            return PermissionResultAllow()  # plain reads; the deny-read hook and the sandbox hold the paths (L-23)
+            return PermissionResultAllow()  # plain reads; the deny-read hook and the sandbox hold the paths
         if tool == "AskUserQuestion":
             kind, data = "question", {"questions": _questions(tool_input)}
         else:  # includes ExitPlanMode: the orchestrator maps it to the spec gate

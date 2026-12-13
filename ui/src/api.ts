@@ -269,7 +269,7 @@ export const api = {
   dispatcherResume: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/resume`, { reason }),
 }
 
-/** L-63: the self-dispatcher's view of the ready tasks. */
+/** the self-dispatcher's view of the ready tasks. */
 export type DispatchRow = { task_id: string; item_id: string; role: string; agent_id: string | null; reason: string | null }
 export type Dispatcher = {
   state: 'on' | 'paused' | 'idle'

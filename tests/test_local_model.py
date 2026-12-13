@@ -1,4 +1,4 @@
-"""Model per agent: the seat, or a local model `local:<endpoint>/<model>` (MOSH-46)."""
+"""Model per agent: the seat, or a local model `local:<endpoint>/<model>`."""
 
 import asyncio
 import json

@@ -1,4 +1,4 @@
-"""The dispatcher starts ready tasks by itself under the rules, with reasons and audit events (L-63)."""
+"""The dispatcher starts ready tasks by itself under the rules, with reasons and audit events."""
 
 import pytest
 
@@ -101,7 +101,7 @@ def test_pause_and_holds_survive_a_restart(ready3):
 
 
 def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(tmp_path, repo, monkeypatch):
-    """No operator call: approving the specs makes tasks ready, and the dispatcher starts them (L-63)."""
+    """No operator call: approving the specs makes tasks ready, and the dispatcher starts them."""
     client, f = make_api(tmp_path, repo, monkeypatch, dispatch_auto=True)
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
@@ -119,7 +119,7 @@ def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(tmp_path,
             f.ok(f.decide(a["id"]))
         t1, t2, t3 = ids(f)
         # t1 and t2 are both backend-dev with one free agent. Passes run between the three approvals, so which of
-        # them starts first depends on timing (MOSH-76); the frontend task t3 always starts.
+        # them starts first depends on timing; the frontend task t3 always starts.
         def dispatched():  # the audit rows, which are committed after the history entry
             return [a["object_id"] for a in f.get("/audit").json()["items"] if a["action"] == "dispatched"]
 

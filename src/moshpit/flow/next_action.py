@@ -12,7 +12,7 @@ from moshpit.flow import design, discovery, plan
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 WORKING = ("starting", "running")
-STALL_S = 15 * 60  # L-47: a task with no change for this long while no agent works is listed as stalled
+STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
 
 
 def _now() -> float:
@@ -51,7 +51,7 @@ def _progress(c: sqlite3.Connection, project: dict, phase: str) -> dict:
 
 
 def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
-    """L-47: tasks in building, review or stuck with no change for STALL_S while no agent works and no gate waits for
+    """Tasks in building, review or stuck with no change for STALL_S while no agent works and no gate waits for
     them. Two approved tasks once waited 35 minutes for a merge request that nobody made, and nothing showed it."""
     if busy:
         return []
@@ -101,7 +101,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     queued = sum(1 for e in mgr.queue if e.project_id == pid) if mgr is not None else 0
     flow = getattr(mgr, "flow", None) if mgr is not None else None
     checking = sorted((t, k) for (p_, t), k in dict(getattr(flow, "checking", None) or {}).items() if p_ == pid)
-    busy = running + queued + len(checking)  # L-56: moshpit running tests or a merge check is work in progress
+    busy = running + queued + len(checking)  # moshpit running tests or a merge check is work in progress
     st = discovery.state(conn, p)
     versions = design.current_version(conn, pid)
 
@@ -113,7 +113,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
 
     def pick():
         # An agent stopped mid-work on a tool or stuck gate comes first: a planner once waited 55 minutes on a
-        # read command while the card said "check 22 passes" (L-23).
+        # read command while the card said "check 22 passes".
         blocking = [a for a in open_ap if a["gate"] == "risky" or (a["gate"] == "stuck" and not a["payload"].get("question"))]
         if blocking:
             a = blocking[0]
@@ -166,7 +166,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
                        "Ready tasks have no agent yet.", "home", "Send", ready)
         human = plan.waiting_for_human(conn, pid)
-        if human:  # L-60: the next step is a person's (a measurement), and work waits for it
+        if human:  # the next step is a person's (a measurement), and work waits for it
             h = human[0]
             a, w = act("human_done", f"{h['id']} waits for a human",
                        f"{h['title']}. Do it, then mark it done with the result or a written waiver.", "home", "Mark done")

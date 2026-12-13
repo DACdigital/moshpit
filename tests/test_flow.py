@@ -419,7 +419,7 @@ def test_review_and_test_result(build_flow):
     # the reviewer ran on the task branch, with the task prompt, and its report is stored
     assert seen["cwd"] == t["worktree_path"] and f"git diff main...task/{ids[0]}" in seen["prompt"]
     assert "tests: pass" in seen["prompt"] and "R-1.md" in seen["prompt"]
-    assert "small context" in seen["prompt"]  # MOSH-93: a fresh reviewer run on the diff, not the lead
+    assert "small context" in seen["prompt"]  # a fresh reviewer run on the diff, not the lead
     assert res["reviews"][0]["verdict"] == "approve" and res["reviews"][0]["findings"][0]["severity"] == "advisory"
     assert f.task(ids[0])["status"] == "review" and f.task(ids[0])["agent_id"] == "A-05"  # builder stays the task's agent
     reviewer_runs = [r for r in f.sdk.clients if "reviewer" in r.options.system_prompt["append"]]
@@ -523,7 +523,7 @@ def test_merge_gate_then_local_merge(build_flow):
     assert f.git("log", "--merges", "--format=%s").startswith(f"Merge task/{tid}")
     assert f.git("rev-parse", "--abbrev-ref", "HEAD") == "main" and f.git("remote") == ""
     assert not __import__("pathlib").Path(wt).exists()
-    assert not f.git("branch", "--list", f"task/{tid}")              # MOSH-89: a merged branch is deleted
+    assert not f.git("branch", "--list", f"task/{tid}")              # a merged branch is deleted
     assert f.get("/roadmap").json()["milestones"][0]["status"] == "done"
     acts = [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
     assert "merged task" in acts
@@ -644,7 +644,7 @@ def test_flow_events_reach_the_event_stream(flow):
 
 
 def test_a_later_milestone_waits_for_its_gate_item(build_flow):
-    """L-26: tasks of a milestone with `after` stay held until the named item is done; dispatch skips them."""
+    """Tasks of a milestone with `after` stay held until the named item is done; dispatch skips them."""
     f = build_flow
     plan = {"milestones": [
         {"id": "M0", "name": "Proof", "items": [
@@ -684,7 +684,7 @@ def test_plan_after_must_name_plan_items(build_flow):
 
 
 def test_a_rejected_merge_goes_back_to_the_builder(build_flow):
-    """L-35: the human's note on a rejected merge becomes the builder's next prompt; the task goes back to building."""
+    """The human's note on a rejected merge becomes the builder's next prompt; the task goes back to building."""
     f = build_flow
 
     async def reviewer(client, text, tools):
@@ -709,7 +709,7 @@ def test_a_rejected_merge_goes_back_to_the_builder(build_flow):
 
 
 def test_merge_request_refuses_attribution(build_flow, tmp_path, monkeypatch):
-    """D-30, MOSH-88: with the rule switched on, a branch with an AI attribution trailer never gets a merge gate;
+    """D-30, with the rule switched on, a branch with an AI attribution trailer never gets a merge gate;
     the reviewer prompt names the rule only then."""
     f = build_flow
     cfg = tmp_path / "user.yaml"
@@ -734,7 +734,7 @@ def test_merge_request_refuses_attribution(build_flow, tmp_path, monkeypatch):
 
 
 def test_attribution_is_not_checked_by_default(build_flow):
-    """MOSH-88: rule off: no attribution wording in the reviewer prompt and the trailer does not block."""
+    """Rule off: no attribution wording in the reviewer prompt and the trailer does not block."""
     f = build_flow
     prompts = []
 
@@ -753,7 +753,7 @@ def test_attribution_is_not_checked_by_default(build_flow):
 
 
 def test_a_replan_that_changes_a_spec_opens_a_gate_and_holds_its_tasks(build_flow):
-    """L-38: a changed approved spec goes back to a gate; its ready tasks wait until the gate is approved."""
+    """A changed approved spec goes back to a gate; its ready tasks wait until the gate is approved."""
     import asyncio
     import threading
     f = build_flow
@@ -784,7 +784,7 @@ def test_a_replan_that_changes_a_spec_opens_a_gate_and_holds_its_tasks(build_flo
 
 
 def test_a_review_waits_for_a_busy_reviewer_and_starts_when_it_is_free(build_flow):
-    """L-31: when every reviewer is busy, the review queues and starts by itself once one is free."""
+    """When every reviewer is busy, the review queues and starts by itself once one is free."""
     import threading
     from moshpit.gates.errors import GateError
     f = build_flow
@@ -812,7 +812,7 @@ def test_a_review_waits_for_a_busy_reviewer_and_starts_when_it_is_free(build_flo
 
 
 def test_merge_request_checks_the_branch_merged_with_the_current_main(manual):
-    """L-41: a branch that clashes with what main got since it started never reaches the merge gate."""
+    """A branch that clashes with what main got since it started never reaches the merge gate."""
     f = manual
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
         {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"]}, {"title": "Add two", "owns": ["add_two.py"]}]}]}]}
@@ -845,7 +845,7 @@ def test_merge_request_checks_the_branch_merged_with_the_current_main(manual):
 
 
 def test_plan_owners_must_not_clash_across_unordered_items(build_flow):
-    """L-41: two items whose tasks own the same files must be ordered with after; a folder covers its files."""
+    """Two items whose tasks own the same files must be ordered with after; a folder covers its files."""
     import pytest as _pytest
     from moshpit.flow.plan import _check_owners, overlaps
     from moshpit.gates.errors import GateError
@@ -870,7 +870,7 @@ def test_plan_owners_must_not_clash_across_unordered_items(build_flow):
 
 
 def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):
-    """L-41: a later task of the same item that owns some of the same files waits until the earlier one is done."""
+    """A later task of the same item that owns some of the same files waits until the earlier one is done."""
     f = build_flow
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [{"id": "R-1", "title": "Store", "spec": "1. works.",
             "tasks": [{"title": "Store base", "owns": ["app/store.py"]},
@@ -887,7 +887,7 @@ def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):
 
 
 def test_the_reviewer_judges_only_the_task_part_of_a_shared_spec(build_flow):
-    """L-42: with several tasks per item, the reviewer gets this task's scope and the sibling tasks, so it does not
+    """With several tasks per item, the reviewer gets this task's scope and the sibling tasks, so it does not
     send the task back for criteria another task owns."""
     f = build_flow
     seen = []
@@ -910,7 +910,7 @@ def test_the_reviewer_judges_only_the_task_part_of_a_shared_spec(build_flow):
 
 
 def test_an_approving_review_requests_the_merge_by_itself(build_flow):
-    """L-47: after an approving review the merge gate opens without a person asking; the human still decides."""
+    """After an approving review the merge gate opens without a person asking; the human still decides."""
     f = build_flow
     f.c.app.state.flow.auto_merge_request = True
 
@@ -925,7 +925,7 @@ def test_an_approving_review_requests_the_merge_by_itself(build_flow):
 
 
 def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual):
-    """L-47: the auto merge request keeps the merge check; a clash goes back to the builder, no gate opens."""
+    """The auto merge request keeps the merge check; a clash goes back to the builder, no gate opens."""
     f = manual
     f.c.app.state.flow.auto_merge_request = True
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
@@ -964,7 +964,7 @@ def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual
 
 
 def test_home_lists_tasks_stalled_while_no_agent_works(build_flow, monkeypatch):
-    """L-47: an approved task nobody moves for over 15 min shows in the stalled list; a gate or a busy crew hides it."""
+    """An approved task nobody moves for over 15 min shows in the stalled list; a gate or a busy crew hides it."""
     from moshpit.flow import next_action
     f = build_flow
 
@@ -985,7 +985,7 @@ def test_home_lists_tasks_stalled_while_no_agent_works(build_flow, monkeypatch):
 
 
 def test_a_finding_keeps_its_text_under_another_key(build_flow):
-    """L-50: reviewers wrote the finding under message or summary; the text was lost. A finding with no text is
+    """Reviewers wrote the finding under message or summary; the text was lost. A finding with no text is
     refused."""
     f = build_flow
     refused = []
@@ -1007,7 +1007,7 @@ def test_a_finding_keeps_its_text_under_another_key(build_flow):
 
 
 def test_request_changes_waits_for_the_designer_turn_to_end(design_flow):
-    """L-51: the screens are saved before the designer's turn ends. Asking for changes in that gap waited for nothing
+    """The screens are saved before the designer's turn ends. Asking for changes in that gap waited for nothing
     and failed with 409 TURN_RUNNING; it now waits for the turn and sends the changes."""
     import asyncio as _asyncio
     f = design_flow
@@ -1027,7 +1027,7 @@ def test_request_changes_waits_for_the_designer_turn_to_end(design_flow):
 
 
 def test_a_rejected_changed_spec_goes_to_the_planner_and_its_resubmit_releases_the_task(build_flow):
-    """L-52: the rejection note reaches the planner. L-53: the resubmitted spec holds the task the rejected gate left in
+    """The rejection note reaches the planner. the resubmitted spec holds the task the rejected gate left in
     spec, and approving it makes the task ready again."""
     import asyncio
     import threading
@@ -1065,7 +1065,7 @@ def test_a_rejected_changed_spec_goes_to_the_planner_and_its_resubmit_releases_t
 
 
 def test_the_merge_gate_names_files_outside_the_task_owns(build_flow):
-    """L-54: the reviewer missed a file the task does not own; the merge gate now shows such files itself."""
+    """The reviewer missed a file the task does not own; the merge gate now shows such files itself."""
     f = build_flow
 
     prompts = []
@@ -1074,7 +1074,7 @@ def test_the_merge_gate_names_files_outside_the_task_owns(build_flow):
         prompts.append(text)
         try:
             await tools.review_report("approve", "ok", [])
-        except ValueError as e:                               # L-61: refused, extra.py has no verdict
+        except ValueError as e:                               # refused, extra.py has no verdict
             prompts.append(str(e))
         await tools.review_report("approve", "ok", [{"severity": "advisory", "file": "extra.py",
                                                      "text": "a helper add.py needs; it belongs here"}])
@@ -1089,7 +1089,7 @@ def test_the_merge_gate_names_files_outside_the_task_owns(build_flow):
 
 
 def test_home_counts_a_running_merge_check_as_busy(build_flow):
-    """L-56: while moshpit ran the merge check, home said "All quiet". A running check is work in progress."""
+    """While moshpit ran the merge check, home said "All quiet". A running check is work in progress."""
     f = build_flow
     flow = f.c.app.state.flow
     flow.checking[("demo", "T-1")] = "merge check"
@@ -1104,7 +1104,7 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
 
 
 def test_a_human_done_item_holds_its_milestone_until_a_human_marks_it(build_flow):
-    """L-60: the prep task of a human-run item merged, so the item counted as done and the next milestone opened while
+    """The prep task of a human-run item merged, so the item counted as done and the next milestone opened while
     the measurement was still not run. A human_done item is done only when a human marks it, with a note."""
     f = build_flow
     plan = {"milestones": [
@@ -1141,7 +1141,7 @@ def test_a_human_done_item_holds_its_milestone_until_a_human_marks_it(build_flow
 
 
 def test_marking_an_item_done_is_not_an_mcp_tool():
-    """L-60: only a person, over HTTP. Neither the worker tools nor the outside control server can mark an item done."""
+    """Only a person, over HTTP. Neither the worker tools nor the outside control server can mark an item done."""
     import inspect
     from moshpit import control_mcp
     from moshpit.workers import mcp
@@ -1149,7 +1149,7 @@ def test_marking_an_item_done_is_not_an_mcp_tool():
 
 
 def test_a_replan_with_a_note_gets_the_full_task_list(build_flow):
-    """L-57: hand-started replans gave the planner only a note; it saw a stale roadmap.yaml. Every planner start now
+    """Hand-started replans gave the planner only a note; it saw a stale roadmap.yaml. Every planner start now
     goes through start_planning, with every current task (id, role, owns) and the PO's note."""
     f = build_flow
 
@@ -1174,7 +1174,7 @@ def test_a_replan_with_a_note_gets_the_full_task_list(build_flow):
 
 
 def test_a_run_takes_a_task_only_with_its_own_role_and_not_while_held(build_flow):
-    """L-58: a planner run started with a task took it over (ready -> building -> review) and skipped the M4 hold."""
+    """A planner run started with a task took it over (ready -> building -> review) and skipped the M4 hold."""
     f = build_flow
     plan = {"milestones": [
         {"id": "M1", "name": "A", "items": [{"id": "R-1", "title": "A", "spec": "1. a.",
@@ -1193,7 +1193,7 @@ def test_a_run_takes_a_task_only_with_its_own_role_and_not_while_held(build_flow
 
 
 def test_the_reviewer_judges_against_the_spec_on_main(build_flow):
-    """L-59: a spec change approved after the branch was cut never reached the review; the reviewer read the branch's
+    """A spec change approved after the branch was cut never reached the review; the reviewer read the branch's
     older copy. The prompt now carries main's copy and says when the branch copy differs."""
     from tests.flow_env import commit_in
     f = build_flow
@@ -1219,7 +1219,7 @@ def test_the_reviewer_judges_against_the_spec_on_main(build_flow):
 
 
 def test_a_plan_that_leaves_out_existing_items_is_refused(build_flow):
-    """L-67: a planner sent only the item it changed; write_plan replaced the whole roadmap with it."""
+    """A planner sent only the item it changed; write_plan replaced the whole roadmap with it."""
     f = build_flow
     two = {"milestones": [{"id": "M1", "name": "Core", "items": [
         PLAN["milestones"][0]["items"][0],
@@ -1248,7 +1248,7 @@ def test_a_plan_that_leaves_out_existing_items_is_refused(build_flow):
 
 
 def test_usage_roles_endpoint_and_a_review_run_by_the_reviewer_role(build_flow):
-    """MOSH-93: the review ran as a reviewer run; the endpoint lists it by role."""
+    """The review ran as a reviewer run; the endpoint lists it by role."""
     f = build_flow
 
     async def reviewer(client, text, tools):

@@ -1,7 +1,7 @@
-"""Merge hygiene (D-30, L-33): what a branch must not bring into main, whatever the reviewer saw.
+"""Merge hygiene (D-30): what a branch must not bring into main, whatever the reviewer saw.
 
 Blockers: committed bytecode and absolute home paths in added lines. AI attribution in commit messages is a blocker
-only when the user or the project switches it on (MOSH-88); it is off by default.
+only when the user or the project switches it on; it is off by default.
 Dependency files are not blockers; they make the merge a human-only decision (D-29).
 """
 
@@ -41,7 +41,7 @@ def attribution_rule_on(project: dict) -> bool:
 def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False) -> dict:
     """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks.
     attribution: also block AI attribution in commit messages (see attribution_rule_on).
-    guard_acceptance (MOSH-79): block a branch that touches .moshpit/scenarios/ or tests/acceptance/; only the
+    guard_acceptance: block a branch that touches .moshpit/scenarios/ or tests/acceptance/; only the
     po-agent and the test-agent may, so the caller sets it for every other role."""
     blockers: list[str] = []
     for block in _git(repo, "log", "--format=%h%x00%B%x01", f"{base}..{branch}").split("\x01"):
@@ -74,7 +74,7 @@ __all__ = ["scan", "message", "Path"]
 
 
 def outside_owns(repo: str, base: str, branch: str, owns: list[str]) -> list[str]:
-    """L-54: files the branch changes that the task does not own (a file, or a file inside an owned folder). Empty
+    """Files the branch changes that the task does not own (a file, or a file inside an owned folder). Empty
     when the task has no owns list (older plans)."""
     owned = [o.strip().strip("/").removeprefix("./") for o in owns if o.strip()]
     if not owned:

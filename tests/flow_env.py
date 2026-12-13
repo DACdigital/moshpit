@@ -88,7 +88,7 @@ async def noop(client, text, tools):
 def make_project(repo: Path, eval_command: str | None = None, test_command: str = "python3 check.py",
                  acceptance: bool = False, acceptance_command: str | None = None) -> None:
     """The default template plus a test command, a check script and (optionally) an eval for the agentic engineer.
-    MOSH-79: the acceptance flow is off here unless asked for, so the older flow tests stay focused."""
+    the acceptance flow is off here unless asked for, so the older flow tests stay focused."""
     write_template(repo, "Demo", "demo")
     p = repo / ".moshpit" / "project.yaml"
     extra = "" if acceptance else "acceptance: false\n"
@@ -253,13 +253,13 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), EngineGate(app.state.db_path, app.state.bus),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
     app.state.flow.auto_review = auto_review
-    app.state.flow.auto_merge_request = auto_merge_request  # L-47: tests ask for the merge themselves
+    app.state.flow.auto_merge_request = auto_merge_request  # tests ask for the merge themselves
     app.state.flow.feasibility_delay_s = 0.05
     app.state.flow.advisor_auto = False  # tests that need the advisor triggers turn them on
     for k, v in flow_kw.items():
         setattr(app.state.flow, k, v)
     app.state.runs.flow = app.state.flow
-    if dispatch_auto:  # L-63: the dispatcher listens to the bus; no tick in tests
+    if dispatch_auto:  # the dispatcher listens to the bus; no tick in tests
         app.state.flow.dispatcher.tick_s = 0
         app.router.on_startup.append(app.state.flow.dispatcher.start)
         app.router.on_shutdown.append(app.state.flow.dispatcher.stop)
