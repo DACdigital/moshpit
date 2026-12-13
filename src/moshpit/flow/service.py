@@ -35,9 +35,11 @@ DEFAULT_ROLE = plan.DEFAULT_ROLE
 def merge_check_message(m: dict, main: str) -> str:
     if m["reason"] == "conflict":
         return (f"the branch conflicts with the current {main} in {', '.join(m.get('files') or []) or 'some files'}. "
-                f"Rebase on {main} and fit your change into what is already there.")
+                f"Rebase on the local {main} (`git rebase {main}` in your worktree; never fetch or pull) and fit your change "
+                f"into what is already there.")
     if m["reason"] == "tests_fail":
-        return f"the tests fail when the branch is merged with the current {main}. Rebase on {main} and fix them."
+        return (f"the tests fail when the branch is merged with the current {main}. Rebase on the local {main} "
+                f"(`git rebase {main}` in your worktree; never fetch or pull) and fix them.")
     return f"the merge check with {main} could not run"
 
 

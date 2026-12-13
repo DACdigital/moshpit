@@ -367,6 +367,11 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
 
     assert bash(f"pytest -q; cat {other}/README.md")["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert bash("pytest -q tests/") == {"continue_": True}
+    # MOSH-71: no fetch or pull, anywhere in a chain; the reason says to rebase on the local main
+    for cmd in ("git fetch origin", "cd sub && git fetch", "git -C . pull --rebase", "git remote add up x"):
+        out = bash(cmd)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny" and "git rebase main" in out["permissionDecisionReason"], cmd
+    assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")
     assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == data
@@ -426,3 +431,26 @@ def test_main_checkout_runs_only_read(tmp_path):
     assert isinstance(out["git status"], PermissionResultAllow) and isinstance(out["cat brief.md"], PermissionResultAllow)
     for k in ("python3 - <<'E'\nopen('x','w')\nE", "pytest -q", "Write"):
         assert isinstance(out[k], PermissionResultDeny) and "main checkout" in out[k].message
+
+
+@pytest.mark.parametrize("cmd,hit", [
+    ("git fetch origin", True), ("cd wt && git fetch", True), ("git -C . pull --rebase", True),
+    ("git -c a=b fetch", True), ("git remote add up x", True), ("git remote set-url origin x", True),
+    ("git ls-remote origin", True), ("git  fetch", True), ("/usr/bin/git fetch", True), ("env X=1 git fetch", True),
+    ("sh -c 'git pull'", True), ("git --git-dir=x fetch", True), ("git --no-pager fetch", True),
+    ('git -C "a b" fetch', True), ("git remote update", True), ("git submodule update --remote", True),
+    ("git clone https://example.org/x.git", True), ("pytest -q\ngit pull", True),
+    ("git rebase main", False), ("git log --oneline", False), ("echo fetch the data", False),
+    ("git remote -v", False), ("git merge main", False), ('git commit -m "fix git fetch bug"', False),
+    ('grep "git pull" README.md', False), ("git clone ../local-copy x", False), ("git submodule update", False),
+])
+def test_bash_uses_remote(cmd, hit):
+    from moshpit.workers.claude import bash_uses_remote
+    assert bash_uses_remote(cmd) is hit
+
+
+def test_merge_check_send_back_says_rebase_on_local_main():
+    from moshpit.flow.service import merge_check_message
+    for reason in ("conflict", "tests_fail"):
+        text = merge_check_message({"reason": reason, "files": ["a.py"]}, "main")
+        assert "git rebase main" in text and "never fetch or pull" in text
