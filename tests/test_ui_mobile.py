@@ -1,0 +1,156 @@
+"""Phone and tablet checks for the UI (MOSH-84): no sideways page scroll, big touch targets, a usable menu.
+
+Skipped when playwright, a browser or ui/dist is missing."""
+
+import shutil
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.ui_demo import DEMO_ID, seed_demo
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+PHONE = {"width": 390, "height": 844}
+TABLET = {"width": 820, "height": 1180}
+PAGES = ["", "/new", f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/inbox", f"/p/{DEMO_ID}/discovery",
+         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/runs",
+         f"/p/{DEMO_ID}/gates", f"/p/{DEMO_ID}/audit"]
+
+
+@pytest.fixture(scope="module")
+def base_url(tmp_path_factory):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("mobile")
+    seed_demo(tmp / "m.db", tmp / "repo")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.skip("test server did not start")
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    t.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            if not chrome:
+                pytest.skip("no browser for playwright")
+            try:
+                b = p.chromium.launch(executable_path=chrome)
+            except Exception as e:
+                pytest.skip(f"cannot start a browser: {e}")
+        yield b
+        b.close()
+
+
+def open_page(browser, base_url, path, viewport):
+    ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    page.goto(f"{base_url}/#{path}")
+    page.wait_for_selector("main.content *")
+    page.wait_for_timeout(400)
+    return ctx, page
+
+
+@pytest.mark.parametrize("viewport", [PHONE, TABLET], ids=["phone", "tablet"])
+@pytest.mark.parametrize("path", PAGES)
+def test_no_sideways_scroll(browser, base_url, path, viewport):
+    ctx, page = open_page(browser, base_url, path, viewport)
+    try:
+        w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
+        assert w[0] <= w[1], f"{path or '/'} scrolls sideways: {w[0]} > {w[1]}"
+    finally:
+        ctx.close()
+
+
+def test_approval_buttons_are_big_enough(browser, base_url):
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/approvals", PHONE)
+    try:
+        boxes = [page.get_by_role("button", name=n).nth(i).bounding_box() for n in ("Approve", "Reject") for i in range(3)]
+        assert len(boxes) == 6
+        for b in boxes:
+            assert b["height"] >= 44 and b["width"] >= 44
+    finally:
+        ctx.close()
+
+
+def test_touch_targets_on_main_pages(browser, base_url):
+    for path in (f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/gates"):
+        ctx, page = open_page(browser, base_url, path, PHONE)
+        try:
+            small = page.evaluate("""() => [...document.querySelectorAll('main button, header button, nav button, nav a, select')]
+              .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.height < 44 || r.width < 44) })
+              .map(e => e.tagName + ' ' + (e.textContent || e.getAttribute('aria-label') || '').trim().slice(0, 20))""")
+            assert small == [], f"{path}: small touch targets {small}"
+        finally:
+            ctx.close()
+
+
+def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}", PHONE)
+    try:
+        bar = page.get_by_role("navigation", name="Quick links")
+        assert bar.is_visible()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer is closed
+        page.get_by_role("button", name="Menu").click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        page.wait_for_timeout(250)  # the slide-in
+        audit = page.get_by_role("link", name="Audit")
+        assert 0 <= audit.bounding_box()["x"] < 390
+        audit.click()
+        page.wait_for_url("**/audit")
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer closed again
+        bar.get_by_role("link", name="Passes").click()
+        page.wait_for_url("**/approvals")
+        # closed drawer links are out of the tab order; Escape closes it and focus goes back to the button
+        assert page.evaluate("getComputedStyle(document.getElementById('side')).visibility") == "hidden"
+        menu = page.get_by_role("button", name="Menu")
+        menu.click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        assert menu.get_attribute("aria-expanded") == "true"
+        assert page.evaluate("document.getElementById('side').contains(document.activeElement)")
+        page.keyboard.press("Escape")
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")
+        assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Menu"
+        # tapping the link of the page you are on also closes it
+        menu.click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        page.locator("#side").get_by_role("link", name="Approvals").first.click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")
+    finally:
+        ctx.close()
+
+
+def test_desktop_keeps_the_sidebar(browser, base_url):
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
+        page.wait_for_selector("main.content *")
+        assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] >= 0
+        assert not page.get_by_role("navigation", name="Quick links").is_visible()
+        assert not page.get_by_role("button", name="Menu").is_visible()
+    finally:
+        ctx.close()
