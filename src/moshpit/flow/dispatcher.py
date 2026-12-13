@@ -275,6 +275,10 @@ class Dispatcher:
         """Start every ready task that passes the rules. One pass per project at a time."""
         st = self.state(pid)
         async with st.lock:
+            try:
+                await self.flow.acceptance_step(pid)  # MOSH-79: scenarios for items whose spec was just approved
+            except Exception:
+                log.exception("dispatcher: acceptance step for %s failed", pid)
             await self._refresh_health(pid)
             await self._refresh_readings(pid)
             with self.flow.conn() as c:

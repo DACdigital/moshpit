@@ -36,6 +36,7 @@ class RunTools(Protocol):
     async def feasibility_write(self, version: int, verdict: str, notes: str) -> str: ...
     async def design_write(self, screen: str, html: str, title: str | None) -> str: ...
     async def plan_write(self, plan: dict) -> str: ...
+    async def scenarios_write(self, item_id: str, scenarios: list[dict], note: str | None) -> str: ...
     async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str: ...
     async def source_save(self, source_id: str, title: str, content: str) -> str: ...
     async def source_failed(self, source_id: str, reason: str) -> str: ...
@@ -51,19 +52,19 @@ def _text(text: str, is_error: bool = False) -> dict[str, Any]:
 
 
 # Roles that write code in a task worktree: they may ask for a new dependency (D-29).
-BUILDERS = ("backend-dev", "frontend-dev", "agentic-engineer", "qa", "devops", "docs-writer")
+BUILDERS = ("backend-dev", "frontend-dev", "agentic-engineer", "qa", "devops", "docs-writer", "test-agent")
 
 # Flow tools, only for the role that needs them (the project flow: Discovery, Design, Build).
 ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               "architect": ["architecture_update", "estimate_write", "discovery_ready", "challenge_write",
                             "feasibility_write"],
-              "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"],
+              "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"], "po-agent": ["scenarios_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
-             "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "review_report",
+             "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel"]
 
 
@@ -324,6 +325,25 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.plan_write, args["plan"])
 
         all_tools.append(plan_write)
+
+    if "scenarios_write" in wanted:
+        @tool("moshpit_scenarios_write",
+              "po-agent only: save the acceptance scenarios of one roadmap item. scenarios = [{id (S1, S2, ...), title, "
+              "covers (the numbers of the spec's acceptance criteria it covers), given, when, then}]. Cover every "
+              "criterion; the ones you leave out are flagged for the PO. If the spec has no acceptance criteria, send "
+              "an empty list and say so in note. At most 40 scenarios; title up to 200 characters, given, when and then up to 2000 each. Call again only after the PO rejects the set.",
+              {"type": "object", "properties": {
+                  "item_id": {"type": "string"}, "note": {"type": "string"},
+                  "scenarios": {"type": "array", "items": {"type": "object", "properties": {
+                      "id": {"type": "string"}, "title": {"type": "string"},
+                      "covers": {"type": "array", "items": {"type": "integer"}},
+                      "given": {"type": "string"}, "when": {"type": "string"}, "then": {"type": "string"}},
+                      "required": ["id", "title", "covers", "given", "when", "then"]}}},
+               "required": ["item_id", "scenarios"]})
+        async def scenarios_write(args):
+            return await guarded(tools.scenarios_write, args["item_id"], args.get("scenarios") or [], args.get("note"))
+
+        all_tools.append(scenarios_write)
 
     if "review_report" in wanted:
         @tool("moshpit_review_report",

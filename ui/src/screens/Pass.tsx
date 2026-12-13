@@ -65,6 +65,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
+        {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : 'check'} />{a.status}</span>
@@ -131,4 +132,25 @@ export function suggestCovers(a: Approval): string {
   }
   const id = a.task_id || a.payload?.item_id
   return id ? `${a.gate} ${id}` : ''
+}
+
+/** MOSH-79: the scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */
+function ScenarioList({ a, pid }: { a: Approval; pid: string }) {
+  const p = a.payload || {}
+  const sc: any[] = Array.isArray(p.scenarios) ? p.scenarios : []
+  const unc: number[] = Array.isArray(p.uncovered) ? p.uncovered : []
+  return (
+    <div className="stack" style={{ gap: 8, marginBottom: 8 }}>
+      {p.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so the PO agent wrote no scenarios. {String(p.note || '')}</div>}
+      {unc.length > 0 && <div className="note warn-note">No scenario covers criteria {unc.join(', ')} of the spec.</div>}
+      {sc.map((s) => (
+        <details key={s.id} className="scn">
+          <summary><b>{s.id}</b> {s.title}{Array.isArray(s.covers) && s.covers.length ? ` (criteria ${s.covers.join(', ')})` : ''}</summary>
+          <dl className="gwt"><dt>Given</dt><dd>{s.given}</dd><dt>When</dt><dd>{s.when}</dd><dt>Then</dt><dd>{s.then}</dd></dl>
+        </details>
+      ))}
+      {p.item_id && <Link className="detail" to={`/p/${pid}/outcomes/${encodeURIComponent(String(p.item_id))}`}>Open the outcome page for {String(p.item_id)}</Link>}
+      {a.status === 'open' && <p className="detail">Reject with a note to send them back to the PO agent; it revises the same file.</p>}
+    </div>
+  )
 }

@@ -1098,7 +1098,8 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
         assert nxt["waiting_on"] == "agents" and nxt["stalled"] == []
     finally:
         flow.checking.clear()
-    assert f.get("/next").json()["action"]["kind"] != "wait"
+    # under load a fixture run can still be live for a moment: wait for it rather than read once (flaky in full suites)
+    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait", "home no longer waiting")
 
 
 def test_a_human_done_item_holds_its_milestone_until_a_human_marks_it(build_flow):

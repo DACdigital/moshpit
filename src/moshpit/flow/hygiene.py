@@ -38,9 +38,11 @@ def attribution_rule_on(project: dict) -> bool:
     return userconfig.no_ai_attribution()
 
 
-def scan(repo: str, base: str, branch: str, attribution: bool = False) -> dict:
+def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False) -> dict:
     """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks.
-    attribution: also block AI attribution in commit messages (see attribution_rule_on)."""
+    attribution: also block AI attribution in commit messages (see attribution_rule_on).
+    guard_acceptance (MOSH-79): block a branch that touches .moshpit/scenarios/ or tests/acceptance/; only the
+    po-agent and the test-agent may, so the caller sets it for every other role."""
     blockers: list[str] = []
     for block in _git(repo, "log", "--format=%h%x00%B%x01", f"{base}..{branch}").split("\x01"):
         if "\x00" not in block:
@@ -51,6 +53,9 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False) -> dict:
             blockers.append(f"commit {sha} has AI attribution: {m.group(0).strip()[:120]}")
     files = [f for f in _git(repo, "diff", "--name-only", "--diff-filter=AMR", f"{base}...{branch}").splitlines() if f]
     blockers += [f"build output committed: {f}" for f in files if BYTECODE.search(f)]
+    if guard_acceptance:
+        from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
+        blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
     path = None
     for line in _git(repo, "diff", "-U0", "--no-color", f"{base}...{branch}").splitlines():
         if line.startswith("+++ "):

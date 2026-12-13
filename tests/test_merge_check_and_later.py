@@ -48,7 +48,7 @@ def test_two_concurrent_merge_requests_run_one_check_and_one_gets_409(manual, mo
     flow = f.c.app.state.flow
     calls, started, release = [], threading.Event(), threading.Event()
 
-    def slow(project, task, *, timeout):
+    def slow(project, task, *, timeout, **kw):
         calls.append(task["id"])
         started.set()
         assert release.wait(10)

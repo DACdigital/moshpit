@@ -46,7 +46,7 @@ HANDOFF_PROMPT = (
     "Keep it under 1,000 words. Do not do other work."
 )
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
-TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor")
+TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent")
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
 
 
@@ -1708,6 +1708,14 @@ class _Tools:
 
     async def plan_write(self, plan: dict) -> str:
         return await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+
+    async def scenarios_write(self, item_id: str, scenarios: list[dict], note: str | None) -> str:
+        if self.lv.role_id != "po-agent":
+            raise PermissionError("only the po-agent writes acceptance scenarios")
+        out = await self._flow().scenarios_write(self.lv.project_id, self.lv.agent_id, item_id, scenarios, note)
+        self.lv.done = True  # the scenarios are its whole job
+        self.m.watch_done(self.lv)
+        return out
 
     async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str:
         out = await self._flow().review_report(self.lv.project_id, self.lv.agent_id, self.lv.run_id,

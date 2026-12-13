@@ -60,6 +60,26 @@ When you approve a risky call, a spec, a merge or a budget gate, you can tick "R
 
 **Merged branches.** After a merge, moshpit deletes the task branch locally with `git branch -d`, which refuses an unmerged branch. When push is on and the push of main worked, it also deletes the branch on the remote, with the same remote check, key, a timeout and no prompts. A missing remote branch is fine, and a failed delete is audited and never undoes the merge. A project can keep its branches only with a recorded PO decision. In `.moshpit/project.yaml` set `branches: {delete_merged: false, decision: D-12}`. The setting counts only if `D-12` exists in `.moshpit/decisions.md` and is not replaced. Without that, the setting is ignored and a warning goes to the audit log.
 
+## Acceptance scenarios
+
+You review outcomes, not code. For every roadmap item, after its spec is approved:
+
+1. The `po-agent` writes Given/When/Then scenarios in `.moshpit/scenarios/<item>.md`. Each scenario names the spec criteria it covers. Criteria with no scenario are flagged. A spec gate (`kind: scenarios`) asks you to approve them. A rejection note goes back to the po-agent, not to the planner.
+2. On approval moshpit creates a task for the `test-agent`. It owns `tests/acceptance/<item>/` and writes one test per scenario, named after the scenario id (`test_s1_...`), with Playwright or, where there is no UI, httpx.
+3. A builder task of the item cannot be merged until those tests exist. Its merge check then runs them, and a failing scenario fails the check. Builders may not change scenarios or acceptance tests (a merge blocker).
+4. Traces, screenshots and videos are kept per scenario in `<data dir>/evidence/<project>/<item>/<scenario>/<run>/`: the newest run and every failing run.
+
+Read the result with `GET /v1/projects/{pid}/acceptance`, `.../acceptance/items/{item}` and `.../acceptance/tasks/{task}`.
+
+In `.moshpit/project.yaml`:
+
+```yaml
+acceptance: true            # default; false switches the flow off
+acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}
+```
+
+Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
+
 ## Integrations
 
 `<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off.

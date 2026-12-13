@@ -88,6 +88,9 @@ class ProjectDef(Strict):
     worktree_dir: str = ".worktrees"
     setup_command: str | None = None
     test_command: str | None = None
+    # MOSH-79: outcome review. On by default; TODO: switching it off should need a PO decision (not enforced yet).
+    acceptance: bool = True
+    acceptance_command: str | None = None
     # Hosts that sandboxed agent Bash may reach. None: moshpit default (package registries and GitHub).
     # [] means no network; approved dependencies are then installed by moshpit (D-29).
     sandbox_hosts: list[str] | None = None
