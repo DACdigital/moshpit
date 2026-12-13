@@ -8,6 +8,7 @@ from moshpit import audit
 from moshpit.gates import approvals
 from moshpit.flow.gitio import identity_args
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_env
 
 MODES = ("supervised", "autonomous")
 
@@ -23,9 +24,9 @@ def _commit_gates_file(repo: Path, autonomy: str) -> str | None:
         if new != text:
             f.write_text(new)
         git = ["git", "-C", str(repo), *identity_args(repo)]
-        subprocess.run([*git, "add", ".moshpit/gates.yaml"], check=True, capture_output=True)
+        subprocess.run([*git, "add", ".moshpit/gates.yaml"], check=True, capture_output=True, env=git_env())
         subprocess.run([*git, "commit", "-q", "-m", f"moshpit: set autonomy to {autonomy}",
-                        "--", ".moshpit/gates.yaml"], check=True, capture_output=True)
+                        "--", ".moshpit/gates.yaml"], check=True, capture_output=True, env=git_env())
         return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
                               text=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):

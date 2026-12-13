@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.privacy import git_identity_args, scrub_paths
+from moshpit.privacy import git_env, git_identity_args, scrub_paths
 
 
 # Writes to the project repo (commits, merges) take turns: two git processes on one index would fail.
@@ -13,7 +13,7 @@ REPO_LOCK = threading.RLock()
 
 
 def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=git_env())
     if check and r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r

@@ -5,6 +5,7 @@ A project repo is shared. The OS user name, an email, a personal name or a home 
 
 import getpass
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -36,10 +37,21 @@ def git_identity_args(local_name: str | None, local_email: str | None) -> list[s
     """Git `-c` args for a moshpit commit. A neutral identity set in the repo itself is kept; anything else
     (none set, so git would use the global user, or a personal one) is replaced by the neutral identity."""
     email = (local_email or "").strip().lower()
-    neutral_email = email.endswith(".invalid") or email.endswith("@localhost") or "noreply" in email
+    # Only addresses that reach no person: a noreply address of a forge can carry a personal handle (MOSH-75).
+    neutral_email = email.endswith(".invalid") or email.endswith("@localhost")
     if is_personal(local_name) or not neutral_email:
         return list(NEUTRAL_GIT)
     return []
+
+
+GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL")
+
+
+def git_env(base: dict | None = None) -> dict:
+    """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*` (MOSH-75)."""
+    src = os.environ if base is None else base
+    # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
+    return {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
 
 
 def neutral_actor(value: str | None) -> str:

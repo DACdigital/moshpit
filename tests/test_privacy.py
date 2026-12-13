@@ -168,10 +168,93 @@ def test_find_answer_matches_a_question_with_a_home_path(me, tmp_path, repo, mon
 @pytest.mark.parametrize("name,email,keep", [
     ("demo-po", "demo-po@noreply.invalid", True),
     ("bot", "bot@localhost", True),
-    ("bot", "bot@users.noreply.example.org", True),
+    ("bot", "bot@users.noreply.example.org", False),
+    ("bot", "1234+alex@users.noreply.github.com", False),
     ("bot", "bot@example.com", False),
     ("demo-po", "", False),
     ("Alex Smith", "x@noreply.invalid", False),
 ])
 def test_local_identity_is_kept_only_when_neutral(me, name, email, keep):
     assert (privacy.git_identity_args(name, email) == []) is keep
+
+
+def test_git_env_drops_identity_variables():
+    env = privacy.git_env({"PATH": "/usr/bin", "GIT_AUTHOR_NAME": "Alex Smith", "GIT_AUTHOR_EMAIL": "alex@example.com",
+                           "GIT_COMMITTER_NAME": "Alex Smith", "GIT_COMMITTER_EMAIL": "alex@example.com",
+                           "EMAIL": "alex@example.com", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email",
+                           "GIT_CONFIG_VALUE_0": "alex@example.com", "GIT_CONFIG_PARAMETERS": "'user.name'='Alex Smith'"})
+    assert env == {"PATH": "/usr/bin"}
+
+
+def test_identity_env_in_moshpit_process_does_not_reach_commits(me, tmp_path, monkeypatch):
+    from moshpit.flow import gitio
+    repo = tmp_path / "envrepo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(k, "Alex Smith")
+    for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(k, "alex@example.com")
+    (repo / "a.txt").write_text("x")
+    assert gitio.commit_paths(repo, ["a.txt"], "add a")
+    log = subprocess.run(["git", "-C", str(repo), "log", "--format=%an %ae %cn %ce"], capture_output=True, text=True,
+                         env=privacy.git_env()).stdout
+    assert "Alex" not in log and "alex@example.com" not in log
+
+
+def _personal_env(monkeypatch):
+    for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(k, "Alex Smith")
+    for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(k, "alex@example.com")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.email")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "alex@example.com")
+
+
+def _log(repo):
+    return subprocess.run(["git", "-C", str(repo), "log", "--all", "--format=%an %ae %cn %ce"], capture_output=True,
+                          text=True, env=privacy.git_env()).stdout
+
+
+def test_git_init_and_gates_commit_ignore_identity_env(me, tmp_path, monkeypatch):
+    from moshpit import template
+    from moshpit.gates import autonomy
+    _personal_env(monkeypatch)
+    repo = tmp_path / "initrepo"
+    template.git_init(repo, "demo")
+    (repo / ".moshpit").mkdir()
+    (repo / ".moshpit" / "gates.yaml").write_text("autonomy: manual\n")
+    assert autonomy._commit_gates_file(repo, "lead")
+    log = _log(repo)
+    assert log.strip() and "Alex" not in log and "alex@example.com" not in log
+
+
+def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
+    from moshpit import template
+    from moshpit.flow import checks
+    repo = tmp_path / "mrepo"
+    template.git_init(repo, "demo")
+    wts = tmp_path / "wts"
+    wts.mkdir()
+    wt = wts / "T-1"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "task/T-1", str(wt)], check=True,
+                   env=privacy.git_env())
+    (wt / "f.txt").write_text("x")
+    subprocess.run(["git", "-C", str(wt), "add", "f.txt"], check=True, env=privacy.git_env())
+    subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "f"],
+                   check=True, env=privacy.git_env())
+    _personal_env(monkeypatch)
+    seen = {}
+    real_run = subprocess.run
+
+    def spy(cmd, *a, **kw):
+        if isinstance(cmd, list) and "merge" in cmd:
+            seen["env"] = kw.get("env")
+        return real_run(cmd, *a, **kw)
+    monkeypatch.setattr(checks.subprocess, "run", spy)
+    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": ""},
+                                  {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
+    assert out["ok"], out
+    env = seen["env"]
+    assert env is not None and not any(k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "GIT_CONFIG_")) for k in env)

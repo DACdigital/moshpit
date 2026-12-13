@@ -6,7 +6,7 @@ import subprocess
 from importlib import resources
 from pathlib import Path
 
-from moshpit.privacy import git_identity_args
+from moshpit.privacy import git_env, git_identity_args
 
 
 class TemplateError(Exception):
@@ -21,7 +21,7 @@ def slugify(name: str) -> str:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check)
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check, env=git_env())
 
 
 def identity_args(repo: Path) -> list[str]:
@@ -82,7 +82,7 @@ def ensure_identity(repo: Path | str, project_id: str) -> bool:
 def git_init(repo: Path, project_id: str | None = None) -> None:
     """Make `repo` a git repository on main with an empty first commit (local identity only if none is set)."""
     repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], capture_output=True, text=True, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], capture_output=True, text=True, check=True, env=git_env())
     if project_id:
         ensure_identity(repo, project_id)
     git(repo, *identity_args(repo), "commit", "-q", "--allow-empty", "-m", "Initial commit")

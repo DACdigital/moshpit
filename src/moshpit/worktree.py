@@ -4,6 +4,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from moshpit.privacy import git_env
+
 
 class WorktreeError(Exception):
     pass
@@ -17,7 +19,7 @@ class Worktree:
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=git_env())
     if r.returncode != 0:
         raise WorktreeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout.strip()
