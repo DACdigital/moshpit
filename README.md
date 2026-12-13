@@ -24,7 +24,7 @@ Main settings, all optional:
 | `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects (default 30) |
 | `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
 | `MOSHPIT_METER_POLL_S` | Seconds between polls of each seat's usage (default 300) |
-| `MOSHPIT_METER_STALE_S` | A reading older than this is stale (default 900, three missed polls). Nothing new starts on a seat with a stale or missing reading, and the panel says why. Running agents are not touched. Local models are exempt. |
+| `MOSHPIT_METER_STALE_S` | A reading older than this is stale (default 900, three missed polls). Nothing new starts on a seat with a stale or missing reading, and the panel says why. Running agents are not touched. Local models are exempt. `0` turns the stale rule off. If it is not above the poll interval, moshpit uses 3 times the poll interval. |
 | `MOSHPIT_DENY_READ` | Extra paths agents may not read, split by `:` |
 | `MOSHPIT_CHROME` | Chrome binary for rendering design screens |
 

@@ -31,8 +31,17 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
   }
   const five = pick('five_hour'), week = pick('seven_day')
   const f = pct(five.u), w = pct(week.u)
-  const stale = (seats || []).filter((s) => s.stale)
-  const ages = (seats || []).map((s) => s.age_s).filter((a): a is number => typeof a === 'number')
+  // the age grows between two refreshes: server age plus the time since we got it
+  const [fetched, setFetched] = useState(() => Date.now())
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => { setFetched(Date.now()); setNow(Date.now()) }, [seats])
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(t) }, [])
+  const grow = Math.max(0, (now - fetched) / 1000)
+  const on = (seats || []).filter((s) => s.metering !== false)
+  const ageOf = (s: MeterSeat) => (typeof s.age_s === 'number' ? s.age_s + grow : null)
+  const isStale = (s: MeterSeat) => s.stale === true || (s.stale_after_s ? (ageOf(s) ?? 0) > s.stale_after_s && s.stale_after_s > 0 : false)
+  const stale = on.filter(isStale)
+  const ages = on.map(ageOf).filter((a): a is number => a !== null)
   const oldest = ages.length ? Math.max(...ages) : null
   const err = stale.map((s) => s.poll_error).find(Boolean)
   const staleText = stale.length ? (oldest === null || stale.some((s) => s.age_s == null) ? 'stale' : `stale ${ago(oldest)}`) : null

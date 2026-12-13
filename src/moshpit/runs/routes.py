@@ -156,6 +156,8 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
 
     app.router.on_startup.append(lead.start)
     if meter_poll_s:
+        mgr.align_stale(meter_poll_s)
+
         async def start_meter() -> None:
             app.state.meter_task = asyncio.create_task(app.state.runs.meter_loop(meter_poll_s))
 
