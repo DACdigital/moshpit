@@ -75,6 +75,12 @@ class HygieneSettings(Strict):
     no_ai_attribution: bool | None = None  # None: follow the user config
 
 
+class BranchSettings(Strict):
+    """Merged task branches are deleted. `delete_merged: false` counts only with a live decision named in `decision`."""
+    delete_merged: bool = True
+    decision: str | None = None
+
+
 class ProjectDef(Strict):
     id: str = Field(pattern=SLUG)
     name: str
@@ -91,6 +97,7 @@ class ProjectDef(Strict):
     limits: Limits = Limits()
     discovery: Discovery | None = None
     hygiene: HygieneSettings | None = None
+    branches: BranchSettings | None = None
 
 
 class AvatarFamily(Strict):

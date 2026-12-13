@@ -1,8 +1,12 @@
 """Merge a reviewed task branch into main, then a guarded push if configured. Conflicts park the task as stuck."""
 
 import sqlite3
+from pathlib import Path
+
+import yaml
 
 from moshpit import audit
+from moshpit.flow import po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, git, head
 from moshpit.gates import tasks
@@ -16,6 +20,46 @@ class MergeConflict(GateError):
     def __init__(self, task_id: str, files: list[str]):
         super().__init__(409, "MERGE_CONFLICT", f"task {task_id} conflicts with main in {len(files)} file(s); it is now stuck")
         self.files = files
+
+
+def keep_branches(conn, project: dict, actor_type: str, actor_id: str) -> bool:
+    """True when the project turned off branch deletion AND names a live decision that allows it. Otherwise the
+    setting is ignored and a warning goes to the audit log."""
+    try:
+        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        cfg = data.get("branches") or {}
+        if not isinstance(cfg, dict) or cfg.get("delete_merged") is not False:
+            return False
+        did = str(cfg.get("decision") or "")
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return False
+    try:
+        d = po.get(project["repo_path"], did) if did else None
+        # the decision must be live and about branches, not any decision id (review of #17)
+        live = bool(d) and not d["replaced_by"] and "branch" in f"{d['question']} {d['answer']}".lower()
+    except GateError:
+        live = False
+    if live:
+        return True
+    audit.record(conn, project["id"], "branch opt-out ignored", "project", project["id"],
+                 {"decision": did or None, "reason": "branches.delete_merged=false needs a live decision id in `decision`"},
+                 actor_type=actor_type, actor_id=actor_id)
+    return False
+
+
+def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_id) -> dict:
+    """Delete the merged task branch locally (`git branch -d` only, never -D), then on the remote if main was pushed."""
+    repo, branch, pid = project["repo_path"], task["branch"], project["id"]
+    if keep:
+        return {"local": "kept", "remote": "kept"}
+    if not str(branch or "").startswith("task/"):
+        return {"local": "skipped"}
+    r = git(repo, "branch", "-d", branch, check=False)
+    local = "deleted" if r.returncode == 0 else "failed"
+    audit.record(conn, pid, "branch deleted" if local == "deleted" else "branch delete failed", "branch", branch,
+                 {"output": (r.stderr or r.stdout).strip()[-300:]} if local == "failed" else {},
+                 actor_type=actor_type, actor_id=actor_id)
+    return {"local": local}
 
 
 def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
@@ -36,6 +80,11 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur}', not '{main}'; check out {main} first")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
+    # Read the opt-out from main BEFORE the merge, so a task cannot switch it on for itself (review of #17).
+    try:
+        keep = keep_branches(conn, project, actor_type, actor_id)
+    except Exception:
+        keep = False
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             task["branch"], check=False)
@@ -66,5 +115,21 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     conn.commit()
     tasks.publish_task(bus, pid, out)
     publish(bus, pid, "merge", task_id=tid, outcome="merged", commit=merge_commit)
+    # Only a removed worktree frees the branch for deletion; a leftover one keeps it checked out.
+    try:  # the merge is done: nothing below may fail it
+        branches = _delete_branches(conn, bus, project, task, keep=keep, actor_type=actor_type,
+                                    actor_id=actor_id) if removed else {"local": "skipped"}
+    except Exception as e:
+        branches = {"local": "failed", "error": f"{type(e).__name__}: {e}"[:300]}
     pushed = push.push_after_merge(conn, bus, project, merge_commit, actor_type=actor_type, actor_id=actor_id)
-    return {"task": tasks.get(conn, pid, tid), "merge_commit": merge_commit, "worktree_removed": removed, "push": pushed}
+    if branches["local"] == "deleted" and pushed.get("outcome") == "pushed":
+        try:
+            branches["remote"] = push.delete_remote_branch(conn, project, task["branch"], actor_type=actor_type,
+                                                           actor_id=actor_id)["outcome"]
+        except Exception as e:
+            branches["remote"] = "failed"
+            branches["error"] = f"{type(e).__name__}: {e}"[:300]
+    conn.commit()
+    # MOSH-43: when merges go through a forge pull request, pass delete-branch there.
+    return {"task": tasks.get(conn, pid, tid), "merge_commit": merge_commit, "worktree_removed": removed, "push": pushed,
+            "branches": branches}

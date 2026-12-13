@@ -58,6 +58,8 @@ When you approve a risky call, a spec, a merge or a budget gate, you can tick "R
 
 **Plane and git push.** moshpit can sync the roadmap one way to Plane, and push merged branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
 
+**Merged branches.** After a merge, moshpit deletes the task branch locally with `git branch -d`, which refuses an unmerged branch. When push is on and the push of main worked, it also deletes the branch on the remote, with the same remote check, key, a timeout and no prompts. A missing remote branch is fine, and a failed delete is audited and never undoes the merge. A project can keep its branches only with a recorded PO decision. In `.moshpit/project.yaml` set `branches: {delete_merged: false, decision: D-12}`. The setting counts only if `D-12` exists in `.moshpit/decisions.md` and is not replaced. Without that, the setting is ignored and a warning goes to the audit log.
+
 ## Integrations
 
 `<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off.

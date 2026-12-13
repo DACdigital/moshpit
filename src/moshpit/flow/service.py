@@ -1625,7 +1625,7 @@ class FlowService:
         elif a["gate"] == "merge" and a["task_id"]:
             try:
                 r = self.merge(c, pid, a["task_id"])
-                fx["merge"] = {"outcome": "merged", "commit": r["merge_commit"]}
+                fx["merge"] = {"outcome": "merged", "commit": r["merge_commit"], "branches": r["branches"]}
             except merge.MergeConflict as e:
                 fx["merge"] = {"outcome": "conflict", "files": e.files}
             except GateError as e:
