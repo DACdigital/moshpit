@@ -225,6 +225,22 @@ def _head(repo: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def _check_withdraw_safe(a: dict) -> None:
+    """Refuse a withdraw that cannot be undone cleanly. The gate stays open."""
+    if a["gate"] != "spec":
+        return
+    p = _payload(a)
+    if p.get("kind") == "scenarios":
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "scenarios cannot be withdrawn: reject them so they are written "
+                        "again, or waive them")
+    if not p.get("changed"):
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "a spec with no approved text yet cannot be withdrawn: reject the "
+                        "gate so the planner fixes the spec")
+    if not p.get("previous"):
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "there is no approved text to go back to: reject the gate so the "
+                        "planner fixes the spec")
+
+
 def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) -> Callable[[], None] | None:
     """MOSH-70: a gate that should never have existed. No replan, no message to an agent. Only the state the gate
     itself changed is put back: tasks a changed spec gate held return to ready, a phase at its gate goes back to active.
@@ -239,7 +255,7 @@ def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) 
                            (pid, p["item_id"])).fetchone()
         # Restore only while the spec is still this gate's text. If it changed again, a newer gate owns it.
         own = row and row["status"] == "draft" and ("changed_body" not in p or row["body"] == p["changed_body"])
-        if prev and own:  # the item keeps its last approved spec: database row and file
+        if own:  # the item keeps its last approved spec: database row and file
             conn.execute("UPDATE spec SET body = ?, status = 'approved', approved_commit = ? WHERE project_id = ?"
                          " AND item_id = ?", (prev["body"], prev["approved_commit"], pid, p["item_id"]))
             repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
@@ -252,7 +268,7 @@ def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) 
                     commit_paths(repo, [rel], f"Restore spec {p['item_id']} (changed spec withdrawn)")
                 except Exception:  # the database is already right; the file or git step can be redone by hand
                     log.exception("could not restore %s after withdrawing %s", rel, a["id"])
-        if own or not prev:
+        if own:
             for tid in p.get("held_tasks") or []:
                 if tasks.get(conn, pid, tid)["status"] == "spec":
                     out = tasks.apply_transition(conn, pid, tid, "ready", actor_type=actor_type, actor_id=actor_id,
@@ -315,6 +331,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
     if outcome == "withdraw" and decider_kind == "lead":
         raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
+    if outcome == "withdraw":
+        _check_withdraw_safe(a)
     if decider_kind == "lead":
         _check_lead(conn, a, decider_id)
         if not (note or "").strip():

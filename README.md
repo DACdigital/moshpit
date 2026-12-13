@@ -194,7 +194,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 |---|---|
 | `POST /projects`, `GET /projects/{id}` | Create a project from the template; read it |
 | `GET /projects/{id}/next` | The next human action and the phase bar |
-| `GET /projects/{id}/approvals`, `POST .../approvals/{aid}/decide` | Open gates; approve, reject, answer or withdraw (a gate raised by mistake) |
+| `GET /projects/{id}/approvals`, `POST .../approvals/{aid}/decide` | Open gates; approve, reject, answer or withdraw (a gate raised by mistake; refused where it cannot be undone cleanly) |
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
