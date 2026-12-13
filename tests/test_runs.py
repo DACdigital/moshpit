@@ -467,6 +467,9 @@ def test_utilization_from_rate_limit_events_queues_new_runs(env):
         yield result_msg()
 
     env.sdk.behavior = behavior
+    # Only queue_at (0.85) is under test. With pause_at at 0.9 the reading would pause the seat, and the resume
+    # (fake sleep, no clock change) clears the windows a few loop ticks later, so the wait below could miss 0.9.
+    env.mgr.pause_at = 0.95
     t1, t2 = env.task("a"), env.task("b")
 
     async def go():
