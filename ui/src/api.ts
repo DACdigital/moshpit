@@ -181,6 +181,11 @@ export interface CreateProjectBody {
 
 // ---- endpoints -----------------------------------------------------------------------------
 
+export type RoleUsage = {
+  since: string | null; lead_avg_context: number | null; lead_avg_context_max: number; lead_share_ok: boolean; lead_avg_context_ok: boolean
+  roles: { role: string; models: string[]; runs: number; calls: number; input: number; output: number; cache_read: number; cache_write: number; avg_context: number; max_context: number; share: number }[]
+}
+
 export const api = {
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
@@ -220,6 +225,7 @@ export const api = {
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
+  usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),
   runs: (pid: string, status?: string) => get<{ items: RunSummary[] }>(`${P(pid)}/runs${q({ status })}`),
   run: (pid: string, rid: string, afterSeq = 0) => get<RunDetail>(`${P(pid)}/runs/${encodeURIComponent(rid)}${q({ after_seq: afterSeq || undefined })}`),
   runMessage: (pid: string, rid: string, text: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/messages`, { text }),

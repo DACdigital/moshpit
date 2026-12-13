@@ -1245,3 +1245,18 @@ def test_a_plan_that_leaves_out_existing_items_is_refused(build_flow):
     assert out[4].startswith("ok")
     items = [i["id"] for m in f.get("/roadmap").json()["milestones"] for i in m["items"]]
     assert items == ["R-2"]
+
+
+def test_usage_roles_endpoint_and_a_review_run_by_the_reviewer_role(build_flow):
+    """MOSH-93: the review ran as a reviewer run; the endpoint lists it by role."""
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review")
+    body = f.ok(f.get("/usage/roles"))
+    assert "reviewer" in [r["role"] for r in body["roles"]]
+    assert f.get("/usage/roles", params={"since": "nope"}).status_code == 422
