@@ -25,6 +25,7 @@ Main settings, all optional:
 | `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
 | `MOSHPIT_DENY_READ` | Extra paths agents may not read, split by `:` |
 | `MOSHPIT_CHROME` | Chrome binary for rendering design screens |
+| `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 
 ## Main concepts
 

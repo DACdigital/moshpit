@@ -6,6 +6,7 @@ from moshpit import audit
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, git, head
 from moshpit.gates import tasks
+from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.integrations import push
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -35,7 +36,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur}', not '{main}'; check out {main} first")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
-    msg = f"Merge {task['branch']}: {task['title']}"
+    msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             task["branch"], check=False)
     if r.returncode != 0:

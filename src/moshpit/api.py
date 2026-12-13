@@ -22,6 +22,7 @@ from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import neutral_actor, scrub_paths
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
@@ -220,7 +221,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app = FastAPI(title="moshpit", version="0.1.0")
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name (L-21)
-    app.state.actor = os.environ.get("MOSHPIT_ACTOR") or "po"
+    app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
     install_gate_routes(app)
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine
@@ -323,7 +324,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                 "setup": {"model": body.model} if body.model else {}, "avatar": {"seed": seed}}
         text = "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True) + "---\n"
         if body.prompt_additions.strip():
-            text += body.prompt_additions.strip() + "\n"
+            text += scrub_paths(body.prompt_additions.strip()) + "\n"
         agents_dir.mkdir(parents=True, exist_ok=True)
         f = agents_dir / f"{aid}.md"
         f.write_text(text)

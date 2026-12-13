@@ -6,6 +6,7 @@ from pathlib import Path
 
 from moshpit import audit
 from moshpit.gates import approvals
+from moshpit.flow.gitio import identity_args
 from moshpit.gates.errors import GateError
 
 MODES = ("supervised", "autonomous")
@@ -21,9 +22,7 @@ def _commit_gates_file(repo: Path, autonomy: str) -> str | None:
             new = f"autonomy: {autonomy}\n{text}"
         if new != text:
             f.write_text(new)
-        git = ["git", "-C", str(repo)]
-        if subprocess.run([*git, "config", "user.email"], capture_output=True).returncode != 0:
-            git += ["-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost"]  # no identity set
+        git = ["git", "-C", str(repo), *identity_args(repo)]
         subprocess.run([*git, "add", ".moshpit/gates.yaml"], check=True, capture_output=True)
         subprocess.run([*git, "commit", "-q", "-m", f"moshpit: set autonomy to {autonomy}",
                         "--", ".moshpit/gates.yaml"], check=True, capture_output=True)

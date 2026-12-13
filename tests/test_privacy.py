@@ -1,0 +1,177 @@
+"""L-69: no OS user name, personal name or home path reaches a project repo. All names are invented."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from moshpit import db, privacy
+from moshpit.flow import po
+from moshpit.flow.gitio import commit_paths
+from tests.flow_env import make_api
+
+USER = "alex"
+
+
+@pytest.fixture
+def me(tmp_path, monkeypatch):
+    """The invented OS user "alex" with a home dir and a global git identity of their own."""
+    home = tmp_path / "home" / USER
+    home.mkdir(parents=True)
+    gitcfg = tmp_path / "gitconfig"
+    gitcfg.write_text(f"[user]\n\tname = {USER}\n\temail = {USER}@example.com\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitcfg))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(privacy.getpass, "getuser", lambda: USER)
+    privacy._warned.clear()
+    return home
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", "alex", "ALEX", "Alex", "alex@example.com", "Alex Smith", "a b"])
+def test_personal_actors_become_po(me, value):
+    assert privacy.neutral_actor(value) == "po"
+
+
+@pytest.mark.parametrize("value", ["po", "team-lead", "qa1"])
+def test_neutral_actors_are_kept(me, value):
+    assert privacy.neutral_actor(value) == value
+
+
+def test_warns_once(me, caplog):
+    with caplog.at_level("WARNING"):
+        privacy.neutral_actor("alex")
+        privacy.neutral_actor("alex")
+    assert len(caplog.records) == 1 and "alex" not in caplog.text
+
+
+def test_scrub_paths(me):
+    assert privacy.scrub_paths(f"see {me}/docs/a.md and {me}") == "see ~/docs/a.md and ~"
+    assert privacy.scrub_paths("/home/alex/x /Users/alex/y") == "~/x ~/y"
+    assert privacy.scrub_paths("/home/alexa/x /opt/alex/y") == "/home/alexa/x /opt/alex/y"
+    assert privacy.scrub_paths("") == "" and privacy.scrub_paths(None) == ""
+
+
+def test_commit_never_uses_the_global_git_user(me, tmp_path):
+    repo = tmp_path / "bare"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "a.txt").write_text("x\n")
+    commit_paths(repo, ["a.txt"], f"note {me}/a.txt")
+    log = subprocess.run(["git", "-C", str(repo), "log", "--format=%an %ae %cn %ce %s"], capture_output=True,
+                         text=True, check=True).stdout
+    assert USER not in log and str(me) not in log and "moshpit" in log
+
+
+def test_repo_files_and_git_log_carry_no_user_name_or_home_path(me, tmp_path, repo, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_ACTOR", USER)  # the old default: the OS user name
+    local = me / "notes" / "brief.md"
+    local.parent.mkdir()
+    local.write_text("a brief\n")
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        assert client.app.state.actor == "po"
+        f.ok(f.post("/discovery/sources", {"kind": "link", "ref": str(local), "note": f"from {me}/notes",
+                                           "fetch": False}), 201)
+        conn = db.connect(client.app.state.db_path)
+        try:
+            po.add(conn, {"id": "demo", "repo_path": str(repo)}, "Which format?", "CSV", by="human",
+                   context=f"the file {me}/notes/brief.md")
+            conn.commit()
+        finally:
+            conn.close()
+    seen = []
+    for p in repo.rglob("*"):
+        if p.is_file() and ".git" not in p.relative_to(repo).parts:
+            seen.append(p.read_text(errors="ignore"))
+    text = "\n".join(seen)
+    assert "added_by: po" in text and "~/notes/brief.md" in text
+    log = subprocess.run(["git", "-C", str(repo), "log", "--all", "--format=%an|%ae|%cn|%ce|%s%n%b"],
+                         capture_output=True, text=True, check=True).stdout
+    # the fixture's own first commits are authored "t"; every moshpit commit is neutral
+    for blob in (text, log):
+        assert USER not in blob.lower() and str(me) not in blob
+
+
+def test_scrub_needs_a_path_start(me):
+    assert privacy.scrub_paths("/mnt/home/alex/x") == "/mnt/home/alex/x"
+    assert privacy.scrub_paths("/srv/home/alex") == "/srv/home/alex"
+    assert privacy.scrub_paths(f"/mnt{me}/x") == f"/mnt{me}/x"
+    assert privacy.scrub_paths(f'open "{me}/a" (/home/alex/b) p=/home/alex:/x') == 'open "~/a" (~/b) p=~:/x'
+    assert privacy.scrub_paths("file:///home/alex/a.md") == "file://~/a.md"
+
+
+def test_yaml_with_the_home_dir_as_a_value_never_reads_back_as_null(me):
+    import yaml
+    doc = {"owns": [str(me), f"{me}/a"], "title": str(me), "n": 3}
+    back = yaml.safe_load(yaml.safe_dump(privacy.scrub_data(doc), sort_keys=False))
+    assert back == {"owns": ["~", "~/a"], "title": "~", "n": 3}
+
+
+def test_roadmap_and_estimate_files_keep_a_home_value_as_a_string(me, tmp_path, repo, monkeypatch):
+    import yaml
+    from moshpit.flow import discovery
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        conn = db.connect(client.app.state.db_path)
+        try:
+            p = {"id": "demo", "repo_path": str(repo)}
+            est = {"epics": [{"id": "E1", "title": str(me), "tasks": []}]}
+            monkeypatch.setattr(discovery, "normalize_estimate", lambda raw: raw)
+            monkeypatch.setattr(discovery, "estimate_view", lambda c, pr: {})
+            monkeypatch.setattr(discovery, "set_state", lambda *a, **k: None)
+            monkeypatch.setattr(discovery, "publish", lambda *a, **k: None)
+            try:
+                discovery.write_estimate(conn, client.app.state.bus, p, est, actor_type="agent", actor_id="x")
+            except Exception:
+                pass  # only the file write matters here
+        finally:
+            conn.close()
+    path = discovery.estimate_path(repo)
+    assert yaml.safe_load(path.read_text())["epics"][0]["title"] == "~"
+
+
+def test_a_local_ref_is_expanded_again_for_the_fetcher(me, tmp_path, repo, monkeypatch):
+    from moshpit.flow import sources
+    local = me / "brief.md"
+    local.write_text("a brief\n")
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.ok(f.post("/discovery/sources", {"kind": "link", "ref": str(local), "fetch": False}), 201)
+        flow = client.app.state.flow
+        items = sources.pending(repo)
+        assert items[0]["ref"] == "~/brief.md"  # stored scrubbed
+        assert str(local) in flow.fetch_prompt({"name": "Demo", "repo_path": str(repo)}, items)
+        assert str(local) in sources.prompt_block(repo)
+    assert privacy.expand_home("https://x.org/a") == "https://x.org/a"
+
+
+def test_find_answer_matches_a_question_with_a_home_path(me, tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        conn = db.connect(client.app.state.db_path)
+        try:
+            q = f"Is {me}/data the source?"
+            po.add(conn, {"id": "demo", "repo_path": str(repo)}, q, "Yes", by="human")
+            conn.commit()
+        finally:
+            conn.close()
+    assert po.find_answer(repo, q)["answer"] == "Yes"
+
+
+@pytest.mark.parametrize("name,email,keep", [
+    ("demo-po", "demo-po@noreply.invalid", True),
+    ("bot", "bot@localhost", True),
+    ("bot", "bot@users.noreply.example.org", True),
+    ("bot", "bot@example.com", False),
+    ("demo-po", "", False),
+    ("Alex Smith", "x@noreply.invalid", False),
+])
+def test_local_identity_is_kept_only_when_neutral(me, name, email, keep):
+    assert (privacy.git_identity_args(name, email) == []) is keep

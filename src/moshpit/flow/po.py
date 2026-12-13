@@ -18,6 +18,7 @@ from pathlib import Path
 
 from moshpit import db
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 
 FILE = ".moshpit/decisions.md"
@@ -33,7 +34,7 @@ MAX_OPTIONS = 6
 
 
 def _one_line(text: str | None, limit: int = 2000) -> str:
-    return " ".join(str(text or "").split())[:limit]
+    return scrub_paths(" ".join(str(text or "").split()))[:limit]
 
 
 def norm(question: str) -> str:

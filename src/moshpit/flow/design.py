@@ -16,6 +16,7 @@ from moshpit import audit, db
 from moshpit.flow import render
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
@@ -80,7 +81,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     conn.commit()  # never hold the write lock while rendering and committing to git (L-19)
     d = vdir(repo, version)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{screen}.html").write_text(html)
+    (d / f"{screen}.html").write_text(scrub_paths(html))
     warning = None
     try:
         render.render_png(d / f"{screen}.html", d / f"{screen}.png", render.DESKTOP)
