@@ -227,6 +227,15 @@ class Dispatcher:
                  if (s := self._health_seen.get(e.url)) is None or now - s[0] >= self.health_ttl_s]
         await asyncio.gather(*(asyncio.to_thread(self._check, u) for u in stale))
 
+    async def _refresh_readings(self, pid: str) -> None:
+        """Poll the seats of the project's agents whose reading is old, so a stale one does not block the pass."""
+        mgr = self.flow.get_mgr()
+        with self.flow.conn() as c:
+            keys = {r["seat_user_id"] or "default" for r in c.execute(
+                "SELECT seat_user_id FROM agent WHERE project_id = ? AND def_status = 'active'", (pid,))}
+        for key in sorted(keys):
+            await mgr.refresh_reading(key)
+
     @staticmethod
     def _seat_block(c, mgr, pid: str, agent: str) -> str | None:
         """The seat the agent would run on: paused, or at the project's queue point, starts nothing new. The run
@@ -237,6 +246,9 @@ class Dispatcher:
         limit = p["queue_at"] if p and p["queue_at"] is not None else mgr.pause_at
         if mgr.seat_paused(key):
             return f"seat {key} is paused"
+        stale = mgr.stale_block(key)
+        if stale:
+            return stale
         u = mgr.utilization(key)
         if u >= limit:
             return f"seat {key} at its queue point ({limit:.0%})"
@@ -264,6 +276,7 @@ class Dispatcher:
         st = self.state(pid)
         async with st.lock:
             await self._refresh_health(pid)
+            await self._refresh_readings(pid)
             with self.flow.conn() as c:
                 plan_ = self.evaluate(c, pid)
                 for row in plan_:

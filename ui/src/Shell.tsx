@@ -22,6 +22,8 @@ const resetText = (r?: number | string | null) => {
   return Number.isNaN(d.getTime()) ? String(r) : d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
+const ago = (sec: number): string => (sec < 90 ? `${Math.round(sec)}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${Math.round(sec / 3600)}h`)
+
 function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const pick = (k: 'five_hour' | 'seven_day') => {
     const all = (seats || []).map((s) => win(s[k])).filter((w) => w.u !== null)
@@ -29,9 +31,16 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
   }
   const five = pick('five_hour'), week = pick('seven_day')
   const f = pct(five.u), w = pct(week.u)
-  const label = seats === null ? 'Plan usage not available' : `Plan usage: ${f ?? 'no data'} percent of the 5-hour window, ${w ?? 'no data'} percent of the week`
+  const stale = (seats || []).filter((s) => s.stale)
+  const ages = (seats || []).map((s) => s.age_s).filter((a): a is number => typeof a === 'number')
+  const oldest = ages.length ? Math.max(...ages) : null
+  const err = stale.map((s) => s.poll_error).find(Boolean)
+  const staleText = stale.length ? (oldest === null || stale.some((s) => s.age_s == null) ? 'stale' : `stale ${ago(oldest)}`) : null
+  const staleNote = staleText ? `Reading is stale${err ? ` (${err})` : ''}. Nothing new starts until it is fresh.` : null
+  const base = seats === null ? 'Plan usage not available' : `Plan usage: ${f ?? 'no data'} percent of the 5-hour window, ${w ?? 'no data'} percent of the week`
+  const label = staleNote ? `${base}. ${staleNote}` : base
   return (
-    <div className="meter" tabIndex={0} aria-label={label}>
+    <div className={`meter${staleText ? ' stale' : ''}`} tabIndex={0} aria-label={label}>
       <svg width="40" height="40" viewBox="0 0 56 56" aria-hidden="true">
         <path d="M11.4 44.6 A23 23 0 1 1 44.6 44.6" fill="none" stroke="#0e1016" strokeWidth="6" strokeLinecap="round" />
         <path d="M11.4 44.6 A23 23 0 1 1 44.6 44.6" fill="none" stroke={(f ?? 0) > 85 ? '#FF5A45' : '#E8B84A'} strokeWidth="4" strokeLinecap="round" pathLength="100" strokeDasharray={`${f ?? 0} 100`} />
@@ -42,7 +51,10 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
         <div><small><span>5 h</span><span>{f === null ? 'n/a' : `${f}%`}</span></small><div className="bar"><i className={(f ?? 0) > 85 ? 'hot' : ''} style={{ width: `${f ?? 0}%` }} /></div></div>
         <div><small><span>Week</span><span>{w === null ? 'n/a' : `${w}%`}</span></small><div className="bar"><i className={(w ?? 0) > 85 ? 'hot' : ''} style={{ width: `${w ?? 0}%` }} /></div></div>
       </div>
+      {staleText ? <span className="age stale" title={staleNote ?? undefined}>{staleText}</span>
+        : oldest !== null ? <span className="age">{ago(oldest)} ago</span> : null}
       <span className="hc" role="tooltip"><b>Amp volume</b> (plan usage)
+        {staleNote ? <div className="stale-note">{staleNote}</div> : null}
         <dl><dt>5-hour</dt><dd>{f === null ? 'no data yet' : `${f}%`}</dd><dt>Resets</dt><dd>{resetText(five.reset)}</dd><dt>This week</dt><dd>{w === null ? 'no data yet' : `${w}%`}</dd><dt>Resets</dt><dd>{resetText(week.reset)}</dd></dl>
       </span>
     </div>
