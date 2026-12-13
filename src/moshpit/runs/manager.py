@@ -279,6 +279,7 @@ class _Live:
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
+    local_calls: list = field(default_factory=list)  # parsed llama.cpp responses (MOSH-95)
 
     @property
     def run_id(self) -> str:
@@ -920,8 +921,20 @@ class RunManager:
                           " FROM usage_record WHERE project_id = ? AND run_id = ?",
                           (live.project_id, live.run_id)).fetchone()
         wall = max(0.0, self._clock() - live.t0)
+        timed = [c for c in live.local_calls if c.get("predicted_n") is not None and c.get("predicted_ms")]
+        ms = sum(c["predicted_ms"] for c in timed)
+        if timed and ms > 0:
+            tps = round(sum(c["predicted_n"] for c in timed) / (ms / 1000), 2)
+        else:
+            tps = round(u["o"] / wall, 2) if wall > 0 else None
         self._set_run(live.project_id, live.run_id, tokens_in=u["i"], tokens_out=u["o"], wall_seconds=round(wall, 2),
-                      tokens_per_s=round(u["o"] / wall, 2) if wall > 0 else None)
+                      tokens_per_s=tps)
+
+    def note_local_call(self, project_id: str, run_id: str, call: dict | None) -> None:
+        """Keep one parsed llama.cpp response (models.local_call_usage) on the live run."""
+        live = self.live.get((project_id, run_id))
+        if live is not None and call:
+            live.local_calls.append(call)
 
     async def _on_rate_limit(self, live: _Live, d: dict) -> None:
         seat = self.seats.setdefault(live.seat_key, {"windows": {}})
@@ -1223,6 +1236,7 @@ class RunManager:
                 (live.project_id, live.run_id))}
             u = dict(c.execute(
                 "SELECT COALESCE(SUM(tokens_in), 0) AS i, COALESCE(SUM(tokens_out), 0) AS o,"
+                " COALESCE(SUM(calls), 0) AS n, COALESCE(SUM(context_sum), 0) AS cs,"
                 " COALESCE(SUM(tokens_cache_read), 0) AS r, COALESCE(SUM(tokens_cache_write), 0) AS w"
                 " FROM usage_record WHERE project_id = ? AND run_id = ?", (live.project_id, live.run_id)).fetchone())
         for call in t.tool_calls:
@@ -1231,7 +1245,8 @@ class RunManager:
         if t.tokens_out > u["o"]:
             d = {"tokens_in": max(0, t.tokens_in - u["i"]), "tokens_out": t.tokens_out - u["o"],
                  "cache_read": max(0, t.cache_read - u["r"]), "cache_write": max(0, t.cache_write - u["w"]),
-                 "cost_estimate": 0.0, "source": "transcript"}
+                 "calls": max(0, t.calls - u["n"]), "context_sum": max(0, t.context_sum - u["cs"]),
+                 "context_max": t.context_max, "cost_estimate": 0.0, "source": "transcript"}
             self._event(live, None, "usage", d)
             self._record_usage(live, d)
 

@@ -11,6 +11,7 @@ The token is read from the env var named in `token_env`. It is never stored in t
 put in a prompt or a log.
 """
 
+import json
 import logging
 import os
 import urllib.request
@@ -113,3 +114,46 @@ def health_ok(url: str, timeout_s: float = 2.0) -> bool:
 
 
 HealthCheck = Callable[[str], bool]
+
+
+def local_call_usage(body: str | bytes) -> dict | None:
+    """Usage of one llama.cpp /v1/messages response body: SSE text (stream) or one JSON message.
+
+    None for an error body, a body without usage, or text that does not parse."""
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", errors="replace")
+    text = body.strip()
+    events: list[dict] = []
+    try:
+        whole = json.loads(text)
+        events = [whole] if isinstance(whole, dict) else []
+    except ValueError:
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    e = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+                if isinstance(e, dict):
+                    events.append(e)
+    usage: dict = {}
+    timings = None
+    for e in events:
+        if e.get("type") == "error":
+            return None
+        u = (e.get("message") or {}).get("usage") if e.get("type") == "message_start" else e.get("usage")
+        if isinstance(u, dict):
+            usage.update({k: v for k, v in u.items() if v is not None})
+        if isinstance(e.get("timings"), dict):
+            timings = e["timings"]
+    if "input_tokens" not in usage and "output_tokens" not in usage:
+        return None
+    tin = int(usage.get("input_tokens") or 0)
+    cread = int(usage.get("cache_read_input_tokens") or 0)
+    cwrite = int(usage.get("cache_creation_input_tokens") or 0)
+    t = timings or {}
+    tps = t.get("predicted_per_second")
+    return {"tokens_in": tin, "cache_read": cread, "tokens_out": int(usage.get("output_tokens") or 0),
+            "context": tin + cread + cwrite,
+            "tok_s": round(float(tps), 2) if tps is not None else None,
+            "predicted_n": t.get("predicted_n"), "predicted_ms": t.get("predicted_ms")}

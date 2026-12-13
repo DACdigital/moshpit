@@ -46,12 +46,24 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
                "position": q["position"]} for q in mgr.queued() if q.get("project_id", pid) == pid]
     with mgr._db() as c:
-        sql, args = ("SELECT id, agent_id, mode, status, context_used, started_at, ended_at, exit_reason"
+        sql, args = ("SELECT id, agent_id, mode, status, context_used, started_at, ended_at, exit_reason, tokens_per_s"
                      " FROM run WHERE project_id = ?"), [pid]
         if status:
             sql, args = sql + " AND status = ?", [*args, status]
         rows = c.execute(sql + " ORDER BY started_at DESC, rowid DESC LIMIT ?", [*args, max(1, min(limit, 500))])
-        items = [{**dict(r), "state": mgr.run_state(pid, r["id"]) or r["status"]} for r in rows]
+        rows = [dict(r) for r in rows]
+        use = {u["run_id"]: u for u in c.execute(
+            "SELECT run_id, COALESCE(SUM(calls), 0) AS calls, COALESCE(SUM(tokens_in), 0) AS tin,"
+            " COALESCE(SUM(tokens_out), 0) AS tout, COALESCE(SUM(context_sum), 0) AS csum,"
+            " COALESCE(MAX(context_max), 0) AS cmax FROM usage_record WHERE project_id = ? GROUP BY run_id", (pid,))}
+        items = []
+        for r in rows:
+            u = use.get(r["id"])
+            calls = u["calls"] if u else 0
+            items.append({**r, "state": mgr.run_state(pid, r["id"]) or r["status"], "calls": calls,
+                          "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
+                          "avg_context": round(u["csum"] / calls) if calls else 0,
+                          "max_context": u["cmax"] if u else 0})
     return {"items": ([] if status and status != "queued" else queued) + items}
 
 

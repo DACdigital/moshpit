@@ -18,6 +18,9 @@ class TranscriptSummary:
     cache_read: int = 0
     cache_write: int = 0
     tool_calls: list[dict] = field(default_factory=list)  # {"id", "name"} in order
+    calls: int = 0  # unique main-thread message ids
+    context_sum: int = 0  # per call: input + cache read + cache write
+    context_max: int = 0
 
 
 def projects_root(config_dir: str | None = None) -> Path:
@@ -60,4 +63,8 @@ def summarize(path: Path) -> TranscriptSummary:
         s.tokens_out += u.get("output_tokens") or 0
         s.cache_read += u.get("cache_read_input_tokens") or 0
         s.cache_write += u.get("cache_creation_input_tokens") or 0
+        ctx = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+        s.calls += 1
+        s.context_sum += ctx
+        s.context_max = max(s.context_max, ctx)
     return s
