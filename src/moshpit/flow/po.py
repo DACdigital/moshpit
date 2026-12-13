@@ -23,9 +23,10 @@ from moshpit.gates.errors import GateError
 
 FILE = ".moshpit/decisions.md"
 HEAD = "# Decisions\n\nAnswers of the product owner. Newest first. Agents: do not ask these again.\n"
-KINDS = ("question", "proposal accepted", "proposal rejected", "gate")
+KINDS = ("question", "proposal accepted", "proposal rejected", "gate", "exception")
 ENTRY_RE = re.compile(r"^### (D-\d+): (.*)$", re.M)
 FIELDS = {"Answer": "answer", "Kind": "kind", "Asked by": "asked_by", "Answered by": "by", "Approval": "approval_id",
+          "Authority": "authority", "Exception": "exception",
           "Context": "context", "Replaced by": "replaced_by", "Replaces": "replaces", "Note": "note",
           "Covers": "covers"}
 MAX_PROMPT = 50
@@ -53,7 +54,8 @@ def parse(text: str) -> list[dict]:
     for i, m in enumerate(marks):
         body = text[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(text)]
         d = {"id": m.group(1), "question": m.group(2).strip(), "answer": "", "kind": "question", "asked_by": "",
-             "by": "", "approval_id": None, "context": "", "replaced_by": None, "replaces": None, "note": "", "covers": ""}
+             "by": "", "approval_id": None, "authority": "", "exception": "", "context": "", "replaced_by": None,
+             "replaces": None, "note": "", "covers": ""}
         for line in body.splitlines():
             key, sep, val = line.removeprefix("- ").partition(": ")
             if line.startswith("- ") and sep and key in FIELDS:
@@ -94,7 +96,7 @@ def _write(repo: Path | str, items: list[dict], message: str) -> None:
 
 def add(conn, project: dict, question: str, answer: str, *, kind: str = "question", by: str,
         asked_by: str = "", approval_id: str | None = None, context: str = "", note: str = "",
-        replaces: str | None = None, covers: str = "") -> dict:
+        replaces: str | None = None, covers: str = "", authority: str = "", exception: str = "") -> dict:
     """Write a new decision at the top. `by` says who answered: "human", "lead (autonomous)"."""
     if kind not in KINDS:
         raise ValueError(f"unknown decision kind {kind}")
@@ -111,7 +113,7 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
     did = f"D-{n}"
     d = {"id": did, "question": question, "answer": answer, "kind": kind, "asked_by": asked_by,
          "by": f"{by}, {db.now()}", "approval_id": approval_id, "context": context, "note": note, "replaces": replaces,
-         "covers": covers}
+         "covers": covers, "authority": authority, "exception": exception}
     if replaces:
         for old in items:
             if old["id"] == replaces:
