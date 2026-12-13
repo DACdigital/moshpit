@@ -143,10 +143,15 @@ def sandbox_missing() -> list[str]:
     return [t for t in ("bwrap", "socat") if not shutil.which(t, path=path)]
 
 
+def sandbox_enabled() -> bool:
+    """False only when the operator turned the Bash sandbox off with MOSHPIT_BASH_SANDBOX=0."""
+    return os.environ.get("MOSHPIT_BASH_SANDBOX", "1") != "0"
+
+
 def sandbox_status() -> dict:
     """MOSH-53: can agent Bash run in the sandbox on this machine? Checked at start and shown on home, so a missing
     tool is seen before the first run fails, not after."""
-    if os.environ.get("MOSHPIT_BASH_SANDBOX", "1") == "0":
+    if not sandbox_enabled():
         return {"ok": False, "enabled": False, "missing": [],
                 "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation."}
     missing = sandbox_missing()
@@ -226,7 +231,7 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts."""
     rules = [f"Read(/{p.rstrip('/')}/**)" for p in deny_read if p.startswith("/")]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
-    if os.environ.get("MOSHPIT_BASH_SANDBOX", "1") == "0":
+    if not sandbox_enabled():
         return None, settings
     missing = sandbox_missing()
     if missing:

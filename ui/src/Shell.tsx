@@ -182,10 +182,10 @@ export default function Shell() {
               <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
               <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
             </div>
+            {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
+              <div className={`sandbox-warn ${overview.sandbox.enabled ? 'missing' : 'off'}`} role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
+            )}
           </header>
-          {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
-            <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
-          )}
           <main className="content"><Outlet /></main>
         </div>
       </div>

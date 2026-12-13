@@ -167,7 +167,7 @@ export interface CreateProjectBody {
 // ---- endpoints -----------------------------------------------------------------------------
 
 export const api = {
-  health: () => get<{ status: string }>('/v1/health'),
+  health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),

@@ -7,6 +7,16 @@ from moshpit.api import create_app
 from moshpit.workers import claude
 
 
+def test_sandbox_enabled_helper(monkeypatch):
+    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
+    assert claude.sandbox_enabled() is True
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "1")
+    assert claude.sandbox_enabled() is True
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    assert claude.sandbox_enabled() is False
+    assert claude.sandbox_settings(())[0] is None
+
+
 def test_status_ok_when_the_tools_are_there(monkeypatch):
     monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     monkeypatch.setattr(claude, "sandbox_missing", lambda: [])

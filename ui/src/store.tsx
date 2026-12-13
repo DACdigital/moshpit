@@ -43,7 +43,9 @@ async function overviewFallback(): Promise<Overview> {
       }
     }),
   )
-  return { projects }
+  // /v1/health carries the sandbox status; best effort, the banner is simply absent if it fails
+  const sandbox = await api.health().then((h) => h.sandbox).catch(() => undefined)
+  return { projects, sandbox }
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
