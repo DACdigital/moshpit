@@ -24,7 +24,7 @@ def test_template_writes_valid_definition_and_commits(repo):
     assert d.project.limits.max_parallel_agents == 30
     assert d.project.limits.queue_at == 0.85
     assert set(d.roles) == ROLES
-    assert set(d.rule_sets) == {"process", "security"}
+    assert set(d.rule_sets) == {"process", "security", "mobile"}
     assert run_git(repo, "log", "-1", "--format=%s") == "Add moshpit project definition"
     assert run_git(repo, "status", "--porcelain") == ""
 

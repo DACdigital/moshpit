@@ -18,7 +18,7 @@ def test_sync_fills_tables(conn, repo):
     assert p["autonomy"] == "supervised" and p["lead_role"] == "lead"
     assert p["current_phase"] == "discovery"
     assert count(conn, "phase") == 3 and count(conn, "role") == 16
-    assert count(conn, "agent") == 16 and count(conn, "rule_set") == 2 and count(conn, "gate_rule") > 5
+    assert count(conn, "agent") == 16 and count(conn, "rule_set") == 3 and count(conn, "gate_rule") > 5
     phases = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM phase")}
     assert phases == {"discovery": "active", "design": "pending", "build": "pending"}
     assert conn.execute("SELECT mcp_servers FROM role WHERE id='qa'").fetchone()[0] == "[]"

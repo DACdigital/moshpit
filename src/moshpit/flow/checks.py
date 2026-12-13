@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from moshpit import audit, db
-from moshpit.flow import acceptance
+from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import head
 from moshpit.gates.errors import GateError
@@ -64,12 +64,14 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
 
 
 def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
-                     data_dir: Path | None = None) -> dict:
+                     data_dir: Path | None = None, mobile_spec: dict | None = None) -> dict:
     """L-41: merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same.
     MOSH-79: with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
-    when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result."""
+    when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
+    MOSH-85: with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
+    "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo, main, branch = project["repo_path"], project["main_branch"], task["branch"]
     base = Path(task["worktree_path"]).parent
     wt = base / f"_merge-{task['id']}-{secrets.token_hex(4)}"  # one path per call: two checks never share a worktree
@@ -108,16 +110,26 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         if acceptance_spec and data_dir and not (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():
             return {"ok": False, "reason": "acceptance_missing", "item": acceptance_spec["item"],
                     "log_tail": f"tests/acceptance/{acceptance_spec['item']}/ is missing in the merged tree"}
+        warnings = list((mobile_spec or {}).get("warnings") or [])
+        if mobile_spec and mobile_spec.get("config"):
+            m = mobilecheck.run_project(mobile_spec, wt, timeout=timeout)
+            if m["status"] == "fail":
+                return {"ok": False, "reason": "mobile_fail", "findings": m["findings"], "message": m["message"],
+                        "start_failed": bool(m.get("start_failed")), "log_tail": ""}
+            if m["status"] == "skipped":
+                warnings.append(m["message"])
+        extra = {"warnings": warnings} if warnings else {}
         if acceptance_spec and data_dir:
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=head(wt),
                                timeout=timeout)
             if not a["ok"]:
                 return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
-                        "log_tail": a["log_tail"][-LOG_TAIL:]}
-            return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:]}
+                        "log_tail": a["log_tail"][-LOG_TAIL:], **extra}
+            return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:],
+                    **extra}
         if not project.get("test_command"):
-            return {"ok": True, "reason": "merged"}
-        return {"ok": True, "reason": "tests_pass", "log_tail": text[-LOG_TAIL:]}
+            return {"ok": True, "reason": "merged", **extra}
+        return {"ok": True, "reason": "tests_pass", "log_tail": text[-LOG_TAIL:], **extra}
     finally:
         git("worktree", "remove", "--force", str(wt))
 

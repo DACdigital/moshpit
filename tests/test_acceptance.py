@@ -313,7 +313,7 @@ def test_settings_default_on_and_off_by_project(tmp_path):
     proj = {"repo_path": str(tmp_path)}
     assert acceptance.settings(proj)["on"] is True and "{item}" in acceptance.settings(proj)["command"]
     (tmp_path / ".moshpit" / "project.yaml").write_text("acceptance: false\nacceptance_command: x {item}\n")
-    assert acceptance.settings(proj) == {"on": False, "command": "x {item}"}
+    assert acceptance.settings(proj) == {"on": False, "command": "x {item}", "viewports": ["phone", "desktop"]}
 
 
 # MOSH-79 review ---------------------------------------------------------------------------------
@@ -561,3 +561,61 @@ def test_waive_closes_the_open_scenarios_gate(acc):
     closed = [a for a in f.get("/approvals").json()["items"] if a["id"] == gate["id"]][0]
     assert closed["status"] == "expired" and "waived" in closed["decision_note"]
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
+
+
+
+# MOSH-85: viewports -------------------------------------------------------------------------------
+
+VP_RUNNER = '''import json, os, pathlib, sys
+item, results, evidence = sys.argv[1:4]
+cases, rc = [], 0
+for vp in os.environ["MOSHPIT_VIEWPORTS"].split(","):
+    d = pathlib.Path(evidence) / f"tests-acceptance-{item}-test-s1-chromium-{vp}"
+    d.mkdir(parents=True)
+    (d / "test-finished-1.png").write_bytes(vp.encode())
+    (d / "video.webm").write_bytes(b"webm")
+    if vp == "phone":
+        rc = 1
+        cases.append(f'<testcase name="test_s1_checks[{vp}]"><failure message="button cut off"/></testcase>')
+    else:
+        cases.append(f'<testcase name="test_s1_checks[{vp}]"/>')
+pathlib.Path(results).write_text("<testsuite>" + "".join(cases) + "</testsuite>")
+sys.exit(rc)
+'''
+
+
+def test_the_acceptance_run_sets_the_viewports_and_groups_evidence_by_viewport(acc):
+    f = acc
+    commit_in(f.repo, {"fake_accept.py": VP_RUNNER}, "viewport runner")
+    tid = build_and_test(f, {"S1": "pass", "S2": "pass"})
+    r = f.post(f"/tasks/{tid}/merge-request")                       # the phone run fails: one result for the scenario
+    assert r.status_code == 409 and "S1: [phone] button cut off" in r.json()["error"]["message"]
+    s1 = f.get(f"/acceptance/tasks/{tid}").json()["scenarios"][0]
+    assert s1["status"] == "fail" and s1["message"] == "[phone] button cut off"
+    assert sorted(s1["by_viewport"]) == ["desktop", "phone"]
+    assert [u.rsplit("/", 1)[1] for u in s1["by_viewport"]["phone"]["screenshot"]] == ["phone--test-finished-1.png"]
+    assert len(s1["by_viewport"]["desktop"]["video"]) == 1 and len(s1["evidence"]["screenshot"]) == 2
+    assert f.c.get(s1["by_viewport"]["phone"]["screenshot"][0]).content == b"phone"
+    assert acceptance.settings({"repo_path": str(f.repo)})["viewports"] == ["phone", "desktop"]
+
+
+def test_acceptance_env_has_the_default_and_the_configured_viewports(tmp_path):
+    (tmp_path / ".moshpit").mkdir()
+    (tmp_path / ".moshpit" / "project.yaml").write_text("acceptance_viewports: [phone, tablet, bogus]\n")
+    assert acceptance.settings({"repo_path": str(tmp_path)})["viewports"] == ["phone", "tablet"]
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "viewports": ["phone", "tablet"],
+            "command": "python3 -c \"import os;open('env.txt','w').write(os.environ['MOSHPIT_VIEWPORTS']+'|'+os.environ['MOSHPIT_VIEWPORT_SIZES'])\""}
+    acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    assert (tmp_path / "env.txt").read_text() == "phone,tablet|phone=390x844,tablet=820x1180"
+    assert acceptance.viewport_of("a/b-chromium-phone/x.png") == "phone" and acceptance.viewport_of("desktopless.png") is None
+
+
+def test_evidence_viewport_comes_from_the_file_and_its_folder_and_unlabelled_files_are_other(tmp_path):
+    root = tmp_path / "evidence" / "p" / "R-1" / "S1" / "run1"
+    root.mkdir(parents=True)
+    for n in ("phone--a.png", "b.png"):
+        (root / n).write_bytes(b"x")
+    (root / "result.json").write_text(json.dumps({"outcome": "pass", "message": "", "task_id": "T-1", "ran_at": "t"}))
+    v = acceptance.scenario_view(tmp_path, "p", "R-1", {"id": "S1"})
+    assert sorted(v["by_viewport"]) == ["other", "phone"]
+    assert acceptance.viewport_of("tests-x-chromium-phone/video.webm") == "phone"

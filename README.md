@@ -80,6 +80,28 @@ acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={res
 
 Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
+## Mobile by default
+
+Projects built by moshpit must work on a phone.
+
+- **Rule:** the `mobile` rule is in the `frontend-dev` and `designer` roles: responsive, mobile first, checked at phone 390x844, tablet 820x1180 and desktop 1440x900.
+- **Acceptance runs** set `MOSHPIT_VIEWPORTS` (default `phone,desktop`) and `MOSHPIT_VIEWPORT_SIZES` (`phone=390x844,...`). The test-agent parametrizes its Playwright tests over them, so a test id looks like `test_s1_x[phone]`. A scenario fails if any viewport fails, and the message names the viewport. Evidence whose path has `phone`, `tablet` or `desktop` is kept as `<viewport>--<file>` and the item view groups it by viewport (`by_viewport`). Change the list with `acceptance_viewports: [phone, tablet, desktop]`.
+- **Mobile check:** the merge check of every frontend task starts the app and checks each page at the phone size (`python -m moshpit.flow.mobilecheck --viewport phone URL...` prints JSON). It looks for sideways scroll, elements past the right edge, text clipped by `overflow: hidden`, touch targets under 44px, text under 12px and a missing meta viewport. Findings fail the merge check. A frontend task is one with the role `frontend-dev` or `designer`, or that owns files under `ui/` or `web/`.
+- **No browser** (Chrome, Chromium or Playwright's; set `MOSHPIT_CHROME`), or no Playwright: the check is skipped with a warning on the merge gate, not a failure. No `mobile_check` config on a frontend task: the same, with "not configured".
+
+```yaml
+mobile_check:
+  start_command: npm run dev -- --port {port}
+  url: http://127.0.0.1:{port}/
+  paths: ["/", "/settings"]
+  viewports: [phone]                  # optional, default [phone]
+mobile:                               # opt-out, for example a desktop-only internal tool
+  required: false
+  decision: D-4                       # must be a live decision whose question or answer mentions mobile
+```
+
+An opt-out without such a decision is ignored and the audit log gets a "mobile opt-out ignored" warning.
+
 ## Integrations
 
 `<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off.

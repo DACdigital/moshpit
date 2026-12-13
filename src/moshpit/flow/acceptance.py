@@ -11,6 +11,11 @@ are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
 
+MOSH-85: the run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
+desktop]`) and MOSHPIT_VIEWPORT_SIZES ("phone=390x844,tablet=820x1180,desktop=1440x900"). Tests parametrize over them
+(the test id has the viewport, e.g. test_s1_adds[phone]); a scenario fails when any viewport fails, and the message names
+the viewport. Evidence whose path names a viewport is kept as <viewport>--<file> and shown grouped by viewport.
+
 Evidence layout: <data_dir>/evidence/<project>/<item>/<scenario>/<run>/{result.json, files}. Only the newest run
 of a scenario is kept, plus every failing run.
 """
@@ -47,6 +52,9 @@ NAME_RE = re.compile(r"^[^/\\\x00]{1,200}$")
 MAX_SCENARIOS, MAX_TITLE, MAX_TEXT, MAX_NOTE = 40, 200, 2000, 4000
 KEEP_FAILED = 5          # failing runs kept per scenario, besides the newest run
 YOUNG_S = 600            # a run folder without result.json younger than this is a run in progress
+VIEWPORT_SIZES = {"phone": "390x844", "tablet": "820x1180", "desktop": "1440x900"}
+DEFAULT_VIEWPORTS = ["phone", "desktop"]
+VIEWPORT_RE = re.compile(r"(?<![a-z0-9])(phone|tablet|desktop)(?![a-z0-9])")
 
 
 # settings ---------------------------------------------------------------------------------------
@@ -59,8 +67,17 @@ def settings(project: dict) -> dict:
         data = {}
     on = data.get("acceptance")
     cmd = data.get("acceptance_command")
+    vps = data.get("acceptance_viewports")
+    vps = [v for v in vps if v in VIEWPORT_SIZES] if isinstance(vps, list) else []
     return {"on": on if isinstance(on, bool) else True,
-            "command": cmd.strip() if isinstance(cmd, str) and cmd.strip() else DEFAULT_COMMAND}
+            "command": cmd.strip() if isinstance(cmd, str) and cmd.strip() else DEFAULT_COMMAND,
+            "viewports": vps or DEFAULT_VIEWPORTS}
+
+
+def viewport_of(text: str) -> str | None:
+    """The viewport a test id or an evidence path names (phone, tablet, desktop), or None."""
+    m = VIEWPORT_RE.search(norm(text).replace("_", " "))
+    return m.group(1) if m else None
 
 
 def criteria(spec_body: str) -> list[int]:
@@ -265,7 +282,9 @@ def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshp
             f".moshpit/specs/{item}.md.\n\nPut them in tests/acceptance/{item}/ and nowhere else. One test per scenario "
             f"({ids}), named after the scenario id: test_{norm(s['scenarios'][0]['id'])}_<what it checks>. Use Playwright "
             "(Python) for a user interface, or httpx/requests where the product has no UI. Test through the user "
-            "interface or the public API only. The tests fail until the feature is built; that is expected.")
+            "interface or the public API only. For a UI, run every test at each viewport in the env var MOSHPIT_VIEWPORTS "
+            "(for example phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, like phone=390x844): parametrize with a "
+            "fixture so the test id has the viewport, e.g. test_s1_adds[phone]. The tests fail until the feature is built; that is expected.")
     conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, role_id, branch,"
                  " created_by, created_at, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                  (pid, tid, db.new_uid(), item, "build", f"Acceptance tests for {item}", desc, "test-agent",
@@ -349,7 +368,8 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
         return None
     extra = [conn.execute("SELECT branch FROM task WHERE project_id = ? AND id = ?", (pid, r["id"])).fetchone()["branch"]
              for r in others]
-    return {"item": item, "command": st["command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra}
+    return {"item": item, "command": st["command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra,
+            "viewports": st["viewports"]}
 
 
 # running ----------------------------------------------------------------------------------------
@@ -385,7 +405,10 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
            .replace("{evidence}", shlex.quote(str(out_dir))))
-    env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir)}
+    vps = spec.get("viewports") or DEFAULT_VIEWPORTS
+    env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
+           "MOSHPIT_VIEWPORTS": ",".join(vps),
+           "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
     code, text = _run_group(cmd, worktree, env, timeout)
     cases = _read_junit(results)
     found = []
@@ -396,6 +419,8 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
             skipped = all(c["outcome"] == "skip" for c in mine)
             outcome = "fail" if bad else ("not-run" if skipped else "pass")
             msg = bad["message"] if bad else ""
+            if bad and viewport_of(bad["name"]):
+                msg = f"[{viewport_of(bad['name'])}] {msg}"
         elif cases:
             outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
         elif code == 0:
@@ -448,10 +473,11 @@ def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, 
         for p in files:
             if not matches(f["id"], str(p.relative_to(tmp / "out"))):
                 continue
-            name, n = p.name, 1
+            vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
+            name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
             while (dest / name).exists():
                 n += 1
-                name = f"{p.stem}-{n}{p.suffix}"
+                name = f"{Path(name).stem}-{n}{p.suffix}"
             shutil.copy2(p, dest / name)
         (dest / "result.json").write_text(json.dumps({
             "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
@@ -501,14 +527,21 @@ def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | 
         runs = [r for r in runs if r.get("task_id") == task_id]
     last = runs[-1] if runs else None
     ev: dict[str, list[str]] = {"screenshot": [], "video": [], "trace": []}
+    by_vp: dict[str, dict[str, list[str]]] = {}
     if last:
         for f in last["files"]:
             k = _kind(f)
             if k:
-                ev[k].append(f"/v1/projects/{pid}/evidence/{item}/{scenario['id']}/{last['run']}/{quote(f, safe='')}")
+                url = f"/v1/projects/{pid}/evidence/{item}/{scenario['id']}/{last['run']}/{quote(f, safe='')}"
+                ev[k].append(url)
+                vp = f.split("--", 1)[0] if "--" in f else None
+                group = vp if vp in VIEWPORT_SIZES else "other"
+                by_vp.setdefault(group, {"screenshot": [], "video": [], "trace": []})[k].append(url)
+        if set(by_vp) == {"other"}:  # no file names a viewport: nothing to group
+            by_vp = {}
     return {**scenario, "status": last["outcome"] if last else "not-run", "run": last["run"] if last else None,
             "ran_at": last["ran_at"] if last else None, "message": last["message"] if last else "",
-            "task_id": last["task_id"] if last else None, "evidence": ev}
+            "task_id": last["task_id"] if last else None, "evidence": ev, "by_viewport": by_vp}
 
 
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:

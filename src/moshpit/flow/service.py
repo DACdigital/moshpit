@@ -18,7 +18,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, plan, po, sources
+from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, sources
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths, git
 from moshpit.privacy import expand_home, neutral_actor
@@ -50,6 +50,13 @@ def merge_check_message(m: dict, main: str) -> str:
         return (f"the acceptance scenarios fail when the branch is merged with the current {main} ({bad}). The tests "
                 "are in tests/acceptance/ and you must not change them; fix the feature. Rebase on the local "
                 f"{main} (`git rebase {main}`; never fetch or pull) if main changed.")
+    if m["reason"] == "mobile_fail" and m.get("start_failed"):
+        return ("the mobile check could not start the app: " + m.get("message", "") + "\nCheck `mobile_check.start_command` "
+                "in project.yaml and that the app starts in a fresh worktree (dependencies installed).")
+    if m["reason"] == "mobile_fail":
+        return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
+                + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
+                "44px or more, text of 12px or more, a meta viewport. Fix the layout.")
     return f"the merge check with {main} could not run"
 
 
@@ -1142,7 +1149,8 @@ class FlowService:
                     return {"outcome": "pending", "approval": open_gate}
                 merged = checks.merged_with_main(p, t, timeout=self.check_timeout,
                                                  acceptance_spec=acc_spec,
-                                                 data_dir=self.get_mgr().data_dir)
+                                                 data_dir=self.get_mgr().data_dir,
+                                                 mobile_spec=mobilecheck.plan(c, p, t))
                 if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
                     audit.record(c, pid, "merge check failed", "task", tid,
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
@@ -1152,6 +1160,10 @@ class FlowService:
                                     + merged.get("log_tail", "")[-800:])
             payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
+            if claimed and merged.get("warnings"):  # MOSH-85: not configured, or no browser: shown, not blocking
+                payload["warnings"] = merged["warnings"]
+                audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
+                             actor_type="moshpit", actor_id="moshpit")
             outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
             if outside:  # L-54: the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside

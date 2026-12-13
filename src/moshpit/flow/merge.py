@@ -33,12 +33,8 @@ def keep_branches(conn, project: dict, actor_type: str, actor_id: str) -> bool:
         did = str(cfg.get("decision") or "")
     except (OSError, ValueError, yaml.YAMLError, AttributeError):
         return False
-    try:
-        d = po.get(project["repo_path"], did) if did else None
-        # the decision must be live and about branches, not any decision id (review of #17)
-        live = bool(d) and not d["replaced_by"] and "branch" in f"{d['question']} {d['answer']}".lower()
-    except GateError:
-        live = False
+    # the decision must be live and about branches, not any decision id (review of #17)
+    live = po.live_decision(project["repo_path"], did, r"\bbranch")
     if live:
         return True
     audit.record(conn, project["id"], "branch opt-out ignored", "project", project["id"],

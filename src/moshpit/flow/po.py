@@ -127,6 +127,19 @@ def get(repo: Path | str, did: str) -> dict:
     raise GateError(404, "DECISION_NOT_FOUND", f"no decision {did}")
 
 
+def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...] = ()) -> bool:
+    """True when `did` is a decision that is not replaced, whose question or answer matches the regex `pattern`
+    (case-insensitive) and, when `also` is given, contains one of those phrases."""
+    try:
+        d = get(repo, did) if did else None
+    except GateError:
+        return False
+    if not d or d["replaced_by"]:
+        return False
+    text = f"{d['question']} {d['answer']}".lower()
+    return bool(re.search(pattern, text)) and (not also or any(x in text for x in also))
+
+
 def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
     """Live answers to questions, newest first, for task prompts and the lead digest."""
     items = [d for d in list_decisions(repo) if not d["replaced_by"]][:limit]
