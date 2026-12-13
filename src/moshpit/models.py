@@ -29,7 +29,8 @@ CLAUDE_WINDOW = 400_000  # the window of the dogfood runs: every turn_end of tho
 # four peaks (0.22 to 0.24); the other roles averaged 0.09 to 0.22, so 0.22 is used as their upper bound. The
 # designer has no data. The study gives no better rule (no per-role peaks beyond those four), so the bound is kept.
 ROLE_PEAK = {"docs-writer": 96_000, "planner": 92_000, "architect": 88_000, "backend-dev": 88_000,
-             "reviewer": 88_000, "frontend-dev": 88_000, "qa": 88_000, "agentic-engineer": 88_000, "advisor": 88_000}
+             "reviewer": 88_000, "frontend-dev": 88_000, "qa": 88_000, "agentic-engineer": 88_000, "advisor": 88_000,
+             "test-agent": 88_000, "po-agent": 88_000}
 
 
 @dataclass(frozen=True)

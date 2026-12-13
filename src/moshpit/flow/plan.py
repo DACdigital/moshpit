@@ -18,7 +18,7 @@ from moshpit.worktree import WorktreeManager
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
 DEFAULT_ROLE = "backend-dev"
-NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer")
+NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent")
 MAX_ITEMS = 100
 
 

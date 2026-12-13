@@ -17,7 +17,7 @@ phases:
     exit_gate: phase
   - id: build
     name: Build
-    roles: [planner, backend-dev, frontend-dev, agentic-engineer, reviewer, qa, devops, docs-writer, advisor, lead]
+    roles: [planner, po-agent, test-agent, backend-dev, frontend-dev, agentic-engineer, reviewer, qa, devops, docs-writer, advisor, lead]
     outputs: [roadmap, code]
     exit_gate: none
 current_phase: discovery
