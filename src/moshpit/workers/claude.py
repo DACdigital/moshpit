@@ -567,7 +567,7 @@ class ClaudeAdapter:
         if not u or getattr(msg, "parent_tool_use_id", None):
             return
         ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        sess.calls[msg.message_id or f"n{len(sess.calls)}"] = ctx
+        sess.calls[msg.message_id or msg.uuid or f"n{len(sess.calls)}"] = ctx
 
     def _on_result(self, sess: _Session, msg: ResultMessage) -> None:
         u = msg.usage or {}

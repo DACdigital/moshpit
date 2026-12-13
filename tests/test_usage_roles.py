@@ -118,3 +118,25 @@ def test_the_lead_cannot_file_a_review(env):
 
     asyncio.run(go())
     assert "delegates reviews" in seen[0]
+
+
+def test_lead_is_found_by_the_projects_lead_role_not_by_the_name(env):
+    a = {r["role_id"]: r["id"] for r in env.q("SELECT id, role_id FROM agent WHERE project_id='demo'")}
+    seed(env, "L.1", a["lead"], "2026-12-01T10:00:00+00:00", 100, 0, 0, 0, 2, 400_000, 300_000)
+    seed(env, "D.1", a["backend-dev"], "2026-12-01T10:00:00+00:00", 900, 0, 0, 0, 2, 10, 10)
+    assert usage_by_role(env.mgr, "demo")["lead_avg_context_ok"] is False  # the default lead is "lead"
+    env.conn.execute("UPDATE project SET lead_role = 'backend-dev' WHERE id = 'demo'")
+    env.conn.commit()
+    s = usage_by_role(env.mgr, "demo")
+    assert s["lead_avg_context"] == 5 and s["lead_avg_context_ok"] is True and s["lead_share_ok"] is False
+
+
+def test_since_with_offset_and_z_is_compared_in_utc(env):
+    a = {r["role_id"]: r["id"] for r in env.q("SELECT id, role_id FROM agent WHERE project_id='demo'")}
+    seed(env, "D.1", a["backend-dev"], "2026-12-01T10:30:00+00:00", 5, 0, 0, 0, 1, 5, 5)
+    names = lambda since: [r["role"] for r in usage_by_role(env.mgr, "demo", since=since)["roles"]]  # noqa: E731
+    assert names("2026-12-01T10:00:00Z") == ["backend-dev"]
+    assert names("2026-12-01T11:00:00Z") == []
+    assert names("2026-12-01T12:00:00+02:00") == ["backend-dev"]  # 10:00 UTC
+    assert names("2026-12-01T13:00:00+02:00") == []  # 11:00 UTC
+    assert usage_by_role(env.mgr, "demo", since="2026-12-01T12:00:00+02:00")["since"] == "2026-12-01T10:00:00+00:00"

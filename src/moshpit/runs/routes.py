@@ -1,16 +1,15 @@
 """Run API under /v1. Handlers are async so they run in the same loop as the run manager."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-
-import yaml
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit.lead import LeadAgent
+from moshpit.loader import LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.workers.base import UnwiredGate
 from moshpit.workers.claude import ClaudeAdapter
@@ -63,15 +62,16 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
     """Tokens per role from usage_record (MOSH-93). Context per call is input + cache read + cache write.
     share is the role's part of all tokens. The lead flags are the done-check: the lead uses less than the workers
     and its average context per call stays under `lead.avg_context_max` of project.yaml (default 150000)."""
+    since_ts = None
     if since:
-        since = since.replace(" ", "+")  # a "+" in a query string arrives as a space
-        try:
-            datetime.fromisoformat(since)
+        try:  # a "+" in a query string arrives as a space; ts is stored as UTC seconds
+            dt = datetime.fromisoformat(since.strip().replace(" ", "+").replace("Z", "+00:00"))
         except ValueError:
             raise RunError(422, "BAD_SINCE", "since must be an ISO date or time")
+        since_ts = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
     with mgr._db() as c:
-        repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()
-        if repo is None:
+        proj = c.execute("SELECT repo_path, lead_role FROM project WHERE id = ?", (pid,)).fetchone()
+        if proj is None:
             raise RunError(404, "NO_PROJECT", f"project {pid} not found")
         rows = c.execute(
             "SELECT a.role_id AS role, COUNT(DISTINCT u.run_id) AS runs, COALESCE(SUM(u.calls), 0) AS calls,"
@@ -81,14 +81,11 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
             " FROM usage_record u JOIN run r ON r.project_id = u.project_id AND r.id = u.run_id"
             " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
             " WHERE u.project_id = ? AND (? IS NULL OR u.ts >= ?) GROUP BY a.role_id ORDER BY a.role_id",
-            (pid, since, since)).fetchall()
+            (pid, since_ts, since_ts)).fetchall()
     limit = LEAD_CONTEXT_MAX
     try:
-        data = yaml.safe_load((Path(repo["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
-        v = (data.get("lead") or {}).get("avg_context_max")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            limit = int(v)
-    except (OSError, ValueError, yaml.YAMLError, AttributeError, TypeError):
+        limit = load_definition(proj["repo_path"]).project.lead.avg_context_max
+    except (LoadError, OSError):
         pass
     total = sum(r["input"] + r["output"] + r["cache_read"] + r["cache_write"] for r in rows)
     roles = []
@@ -99,9 +96,9 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
                       "cache_read": r["cache_read"], "cache_write": r["cache_write"],
                       "avg_context": round(r["csum"] / r["calls"]) if r["calls"] else 0,
                       "max_context": r["max_context"], "share": round(tokens / total, 4) if total else 0.0})
-    lead = next((r for r in roles if r["role"] == "lead"), None)
+    lead = next((r for r in roles if r["role"] == proj["lead_role"]), None)
     lead_share = lead["share"] if lead else 0.0
-    return {"since": since, "roles": roles, "lead_avg_context_max": limit,
+    return {"since": since_ts, "roles": roles, "lead_avg_context_max": limit,
             "lead_avg_context": lead["avg_context"] if lead else None,
             "lead_share_ok": lead_share < 1 - lead_share if lead else True,
             "lead_avg_context_ok": lead["avg_context"] < limit if lead and lead["calls"] else True}
