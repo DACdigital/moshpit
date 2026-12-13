@@ -10,7 +10,6 @@ import contextlib
 import json
 import logging
 import re
-import sqlite3
 import threading
 from pathlib import Path
 from typing import Callable
@@ -22,7 +21,7 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import commit_paths, git
+from moshpit.flow.gitio import git
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks

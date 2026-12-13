@@ -9,7 +9,6 @@ import contextlib
 import fnmatch
 import json
 import os
-import re
 import shutil
 import tempfile
 import uuid

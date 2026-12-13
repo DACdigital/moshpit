@@ -10,7 +10,7 @@ import logging
 import sqlite3
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Callable
 
@@ -479,13 +479,13 @@ async def wait_for_decision(bus, connect: Callable[[], sqlite3.Connection], proj
         while a["status"] == "open":
             wait = None if deadline is None else deadline - loop.time()
             if wait is not None and wait <= 0:
-                raise asyncio.TimeoutError()
+                raise TimeoutError()
             if a["expires_at"]:
-                left = (datetime.fromisoformat(a["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
+                left = (datetime.fromisoformat(a["expires_at"]) - datetime.now(UTC)).total_seconds()
                 wait = left + 0.05 if wait is None else min(wait, left + 0.05)
             try:
                 await asyncio.wait_for(q.get(), timeout=max(wait, 0) if wait is not None else None)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if deadline is not None and loop.time() >= deadline:
                     raise
             a = read()

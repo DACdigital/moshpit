@@ -1503,7 +1503,7 @@ class _Tools:
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:
             d: Decision = await asyncio.wait_for(asyncio.shield(task), self.m.ask_wait_s)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             if not getattr(task, "late_hook", False):  # an answer after this goes to the agent as a message
                 task.late_hook = True
                 task.add_done_callback(lambda t, q=question: self._late_answer(q, t))

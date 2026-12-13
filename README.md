@@ -229,6 +229,16 @@ Code layout:
 
 Work on one branch per change, `feat/...` or `fix/...`, in its own worktree. Push it and open a pull request to `main`. A change merges after review on the pull request and a green test run.
 
+Checks:
+
+```
+uv run ruff check .
+uv run mypy src
+uv run pre-commit install
+```
+
+`pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet.
+
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
 
 ```

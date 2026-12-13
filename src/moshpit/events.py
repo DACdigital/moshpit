@@ -82,7 +82,7 @@ async def event_stream(bus: EventBus, project_id: str, run_id: str | None = None
         while True:
             try:
                 ev = await asyncio.wait_for(q.get(), timeout=keepalive)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 yield ": keepalive\n\n"
                 continue
             if ev["project_id"] == project_id and (run_id is None or ev.get("run_id") == run_id):

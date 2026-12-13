@@ -9,7 +9,6 @@ with "Discovery for project", challenge prompts with "Challenge round", the lead
 import json
 import os
 import re
-import subprocess
 import time
 from pathlib import Path
 

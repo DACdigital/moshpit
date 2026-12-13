@@ -30,7 +30,7 @@ import signal
 import subprocess
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import quote
 
@@ -375,7 +375,7 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
 # running ----------------------------------------------------------------------------------------
 
 def _stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + secrets.token_hex(2)
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f") + secrets.token_hex(2)
 
 
 def _read_junit(path: Path) -> list[dict]:

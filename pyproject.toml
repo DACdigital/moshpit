@@ -25,9 +25,68 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "mypy>=2.4.1",
     "playwright>=1.66.0",
+    "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "ruff>=0.17.7",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# Baseline: these rules have existing hits. Remove one from this list and fix
+# its hits to turn it on. Counts at baseline are in the MOSH-108 commit report.
+ignore = [
+    "E501",    # line too long (5034 hits, the code was never wrapped; needs a format pass)
+    "I001",    # unsorted imports (35 files)
+    "F811",    # redefined while unused (29, mostly test fixtures)
+    "B904",    # raise without from inside except (18)
+    "UP035",   # deprecated import (13)
+    "B023",    # function uses loop variable (7)
+    "F841",    # unused variable (6)
+    "B007",    # unused loop control variable (2)
+    "B017",    # assert raises Exception (1)
+    "B008",    # function call in default (1)
+    "UP031",   # printf-style formatting (1)
+]
+
+# ruff format is not enforced yet: 114 of 163 files would be reformatted.
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+
+# Baseline: 87 errors in these modules. Remove a module from the list once fixed.
+[[tool.mypy.overrides]]
+module = [
+    "moshpit.control_mcp",
+    "moshpit.db",
+    "moshpit.flow.advisor",
+    "moshpit.flow.codemap",
+    "moshpit.flow.design",
+    "moshpit.flow.discovery",
+    "moshpit.flow.merge",
+    "moshpit.flow.mobilecheck",
+    "moshpit.flow.plan",
+    "moshpit.flow.po",
+    "moshpit.flow.service",
+    "moshpit.flow.sources",
+    "moshpit.gates.approvals",
+    "moshpit.gates.client",
+    "moshpit.gates.routes",
+    "moshpit.integrations.plane",
+    "moshpit.loader",
+    "moshpit.privacy",
+    "moshpit.runs.manager",
+    "moshpit.runs.transcript",
+    "moshpit.template",
+    "moshpit.workers.claude",
+]
+ignore_errors = true

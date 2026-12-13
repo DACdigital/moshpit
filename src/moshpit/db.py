@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 import weakref
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from importlib import resources
 from pathlib import Path
 
@@ -18,7 +18,7 @@ _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def new_uid() -> str:

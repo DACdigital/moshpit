@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import db
 from moshpit.flow import acceptance
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in, make_api

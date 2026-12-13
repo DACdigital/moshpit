@@ -20,6 +20,10 @@ jobs:
         run: uv python install
       - name: Install dependencies
         run: uv sync --frozen
+      - name: Ruff
+        run: uv run ruff check .
+      - name: Mypy
+        run: uv run mypy src
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
       - name: Git identity for tests that commit

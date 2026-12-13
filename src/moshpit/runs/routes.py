@@ -1,7 +1,7 @@
 """Run API under /v1. Handlers are async so they run in the same loop as the run manager."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, Request
@@ -68,7 +68,7 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
             dt = datetime.fromisoformat(since.strip().replace(" ", "+").replace("Z", "+00:00"))
         except ValueError:
             raise RunError(422, "BAD_SINCE", "since must be an ISO date or time")
-        since_ts = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+        since_ts = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC).isoformat(timespec="seconds")
     with mgr._db() as c:
         proj = c.execute("SELECT repo_path, lead_role FROM project WHERE id = ?", (pid,)).fetchone()
         if proj is None:
