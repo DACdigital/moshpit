@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from moshpit import audit, db
+from moshpit.flow import acceptance
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import head
 from moshpit.gates.errors import GateError
@@ -62,10 +63,13 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     return out
 
 
-def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S) -> dict:
+def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
+                     data_dir: Path | None = None) -> dict:
     """L-41: merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
-    The scratch worktree sits next to the task worktrees, so a relative test command works the same."""
+    The scratch worktree sits next to the task worktrees, so a relative test command works the same.
+    MOSH-79: with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
+    when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result."""
     repo, main, branch = project["repo_path"], project["main_branch"], task["branch"]
     base = Path(task["worktree_path"]).parent
     wt = base / f"_merge-{task['id']}-{secrets.token_hex(4)}"  # one path per call: two checks never share a worktree
@@ -84,15 +88,26 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S) -> 
             files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+        text = ""
+        if project.get("test_command"):
+            try:
+                t = subprocess.run(project["test_command"], shell=True, cwd=wt, capture_output=True, text=True,
+                                   timeout=timeout)
+                ok, text = t.returncode == 0, t.stdout + t.stderr
+            except subprocess.TimeoutExpired:
+                ok, text = False, f"timed out after {timeout}s"
+            if not ok:
+                return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
+        if acceptance_spec and data_dir and (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():
+            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=head(wt),
+                               timeout=timeout)
+            if not a["ok"]:
+                return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
+                        "log_tail": a["log_tail"][-LOG_TAIL:]}
+            return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:]}
         if not project.get("test_command"):
             return {"ok": True, "reason": "merged"}
-        try:
-            t = subprocess.run(project["test_command"], shell=True, cwd=wt, capture_output=True, text=True,
-                               timeout=timeout)
-            ok, text = t.returncode == 0, t.stdout + t.stderr
-        except subprocess.TimeoutExpired:
-            ok, text = False, f"timed out after {timeout}s"
-        return {"ok": ok, "reason": "tests_pass" if ok else "tests_fail", "log_tail": text[-LOG_TAIL:]}
+        return {"ok": True, "reason": "tests_pass", "log_tail": text[-LOG_TAIL:]}
     finally:
         git("worktree", "remove", "--force", str(wt))
 

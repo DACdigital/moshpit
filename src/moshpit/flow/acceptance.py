@@ -1,0 +1,482 @@
+"""Outcome review (MOSH-79): acceptance scenarios first, test evidence as the demo.
+
+Flow per roadmap item, after its spec is approved: the po-agent writes Given/When/Then scenarios
+(moshpit_scenarios_write) -> a `spec` gate with payload {kind: "scenarios", item_id, path, uncovered, ...}
+-> on approval a test task for the test-agent (owns tests/acceptance/<item>) -> the merge check of the item's
+builder tasks runs the acceptance tests and keeps evidence per scenario.
+
+project.yaml: `acceptance: false` switches the flow off; `acceptance_command` sets the command. Placeholders:
+{item}, {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
+are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
+`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
+(png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
+
+Evidence layout: <data_dir>/evidence/<project>/<item>/<scenario>/<run>/{result.json, files}. Only the newest run
+of a scenario is kept, plus every failing run.
+"""
+
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+from moshpit import audit, db
+from moshpit.flow.gitio import commit_paths
+from moshpit.gates.errors import GateError
+
+DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
+PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
+WRITERS = ("po-agent", "test-agent")
+ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
+CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
+KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
+LOG_TAIL = 4000
+
+
+# settings ---------------------------------------------------------------------------------------
+
+def settings(project: dict) -> dict:
+    """{on, command} from .moshpit/project.yaml. Unreadable file: on, default command."""
+    try:
+        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+    except (OSError, ValueError, yaml.YAMLError):
+        data = {}
+    on = data.get("acceptance")
+    cmd = data.get("acceptance_command")
+    return {"on": on if isinstance(on, bool) else True,
+            "command": cmd.strip() if isinstance(cmd, str) and cmd.strip() else DEFAULT_COMMAND}
+
+
+def criteria(spec_body: str) -> list[int]:
+    return sorted({int(m.group(1)) for m in CRITERION_RE.finditer(spec_body or "")})
+
+
+def evidence_root(data_dir: Path | str, pid: str, item: str) -> Path:
+    return Path(data_dir) / "evidence" / pid / item
+
+
+def norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def matches(scenario_id: str, text: str) -> bool:
+    """True when `text` (a test name or a path) names the scenario: test_<id> or the id as a whole word."""
+    sid = norm(scenario_id)
+    return bool(re.search(rf"(?<![a-z0-9]){sid}(?![a-z0-9])", norm(text)))
+
+
+# scenario sets ----------------------------------------------------------------------------------
+
+def get_set(conn, pid: str, item: str) -> dict | None:
+    row = conn.execute("SELECT * FROM scenario_set WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["scenarios"], d["uncovered"], d["no_criteria"] = json.loads(d["scenarios"]), json.loads(d["uncovered"]), bool(d["no_criteria"])
+    return d
+
+
+def _save(conn, pid: str, item: str, **fields) -> None:
+    for k in ("scenarios", "uncovered"):
+        if k in fields:
+            fields[k] = json.dumps(fields[k])
+    if "no_criteria" in fields:
+        fields["no_criteria"] = int(fields["no_criteria"])
+    fields["updated_at"] = db.now()
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    conn.execute(f"UPDATE scenario_set SET {cols} WHERE project_id = ? AND item_id = ?", (*fields.values(), pid, item))
+
+
+def claim(conn, pid: str, item: str, status: str = "writing", note: str | None = None) -> bool:
+    """Take the item for the po-agent. False when it is taken already (one start per item)."""
+    cur = conn.execute("INSERT OR IGNORE INTO scenario_set (project_id, item_id, status, note, updated_at)"
+                       " VALUES (?,?,?,?,?)", (pid, item, status, note, db.now()))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def release(conn, pid: str, item: str) -> None:
+    conn.execute("DELETE FROM scenario_set WHERE project_id = ? AND item_id = ? AND status = 'writing'", (pid, item))
+    conn.commit()
+
+
+def items_to_start(conn, pid: str) -> list[str]:
+    """Items whose spec is approved and that have no scenario set yet."""
+    return [r["item_id"] for r in conn.execute(
+        "SELECT s.item_id FROM spec s WHERE s.project_id = ? AND s.status = 'approved' AND NOT EXISTS"
+        " (SELECT 1 FROM scenario_set x WHERE x.project_id = s.project_id AND x.item_id = s.item_id)"
+        " ORDER BY s.item_id", (pid,))]
+
+
+def has_roles(conn, pid: str, *roles: str) -> list[str]:
+    """The roles of `roles` the project lacks (older projects copied their roles before these existed)."""
+    have = {r["id"] for r in conn.execute("SELECT id FROM role WHERE project_id = ? AND status = 'active'", (pid,))}
+    return [r for r in roles if r not in have]
+
+
+def prompt(project: dict, item: str, spec_body: str, note: str | None = None, previous: str | None = None) -> str:
+    head = [f"Acceptance scenarios for item {item} of project '{project['name']}'. You are the po-agent.",
+            "", f"The approved spec of {item} (.moshpit/specs/{item}.md):", "", spec_body.strip(), ""]
+    if note is not None:
+        head += ["The PO rejected your scenarios. Revise the same file with moshpit_scenarios_write (send the whole "
+                 "set again). The note:", "", note.strip() or "No note given. Ask the PO with moshpit_ask.", ""]
+        if previous:
+            head += ["Your last version:", "", previous.strip(), ""]
+    head += [f"Write the scenarios with moshpit_scenarios_write (item_id {item}). Each scenario has an id (S1, S2, ...), "
+             "a title, the numbers of the acceptance criteria it covers, and given, when, then. Describe what a user "
+             "sees and does, not code. Cover every criterion. If the spec has no acceptance criteria, call the tool "
+             "with an empty scenarios list and a note that says so; do not invent scenarios."]
+    return "\n".join(head)
+
+
+def render(item: str, title: str, scenarios: list[dict], uncovered: list[int], note: str | None) -> str:
+    out = [f"# Acceptance scenarios for {item}: {title}", ""]
+    if note:
+        out += [note.strip(), ""]
+    for s in scenarios:
+        out += [f"## {s['id']}: {s['title']}", "", f"Covers criteria: {', '.join(map(str, s['covers'])) or 'none'}", "",
+                f"- Given {s['given']}", f"- When {s['when']}", f"- Then {s['then']}", ""]
+    if uncovered:
+        out += [f"Criteria with no scenario: {', '.join(map(str, uncovered))}", ""]
+    return "\n".join(out)
+
+
+def clean_scenarios(raw, allowed: list[int]) -> list[dict]:
+    if not isinstance(raw, list):
+        raise GateError(422, "BAD_SCENARIOS", "scenarios must be a list")
+    out, seen = [], set()
+    for s in raw:
+        if not isinstance(s, dict):
+            raise GateError(422, "BAD_SCENARIOS", "each scenario is an object {id, title, covers, given, when, then}")
+        sid = str(s.get("id", ""))
+        if not ID_RE.match(sid) or norm(sid) in seen:
+            raise GateError(422, "BAD_SCENARIOS", f"scenario id '{sid}': a unique id like S1 (letters, digits, -)")
+        seen.add(norm(sid))
+        for k in ("title", "given", "when", "then"):
+            if not str(s.get(k, "")).strip():
+                raise GateError(422, "BAD_SCENARIOS", f"scenario {sid} needs {k}")
+        covers = s.get("covers")
+        if not isinstance(covers, list) or not covers or not all(isinstance(x, int) and not isinstance(x, bool) for x in covers):
+            raise GateError(422, "BAD_SCENARIOS", f"scenario {sid}: covers is a list of criterion numbers from the spec")
+        bad = [x for x in covers if x not in allowed]
+        if bad:
+            raise GateError(422, "BAD_SCENARIOS", f"scenario {sid} covers criteria {bad} that the spec does not have "
+                            f"(it has {allowed})")
+        out.append({"id": sid, "title": str(s["title"]).strip(), "covers": sorted(set(covers)),
+                    **{k: str(s[k]).strip() for k in ("given", "when", "then")}})
+    return out
+
+
+def write_scenarios(conn, bus, project: dict, item: str, raw, note: str | None, *, agent_id: str):
+    """Save the scenarios of an item, commit the file, and return (stored set, gate payload)."""
+    pid, repo = project["id"], Path(project["repo_path"])
+    cur = get_set(conn, pid, item)
+    spec = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+    if not cur or not spec:
+        raise GateError(404, "NO_SCENARIO_WORK", f"item {item} has no approved spec waiting for scenarios")
+    if cur["status"] in ("review", "approved", "skipped"):
+        raise GateError(409, "SCENARIOS_LOCKED", f"the scenarios of {item} are {cur['status']}; "
+                        "they can be revised only after the PO rejects them")
+    allowed = criteria(spec["body"])
+    scenarios = clean_scenarios(raw, allowed)
+    no_criteria = not allowed
+    if no_criteria and scenarios:
+        raise GateError(422, "BAD_SCENARIOS", "the spec has no acceptance criteria: send no scenarios and say so in note")
+    if no_criteria and not (note or "").strip():
+        raise GateError(422, "BAD_SCENARIOS", "the spec has no acceptance criteria: say so in note")
+    if allowed and not scenarios:
+        raise GateError(422, "BAD_SCENARIOS", f"write scenarios for criteria {allowed}")
+    uncovered = sorted(set(allowed) - {c for s in scenarios for c in s["covers"]})
+    title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()
+    rel = f".moshpit/scenarios/{item}.md"
+    (repo / ".moshpit" / "scenarios").mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_text(render(item, title["title"] if title else item, scenarios, uncovered, note))
+    commit = commit_paths(repo, [rel], f"Write acceptance scenarios for {item}")
+    _save(conn, pid, item, status="review", scenarios=scenarios, uncovered=uncovered, no_criteria=no_criteria,
+          note=(note or "").strip() or None, path=rel)
+    audit.record(conn, pid, "wrote scenarios", "scenarios", item,
+                 {"count": len(scenarios), "uncovered": uncovered, "commit": commit}, actor_type="agent", actor_id=agent_id)
+    conn.commit()
+    return {"kind": "scenarios", "item_id": item, "path": rel, "uncovered": uncovered, "no_criteria": no_criteria,
+            "note": (note or "").strip(), "scenarios": [{"id": s["id"], "title": s["title"], "covers": s["covers"]}
+                                                          for s in scenarios]}
+
+
+def is_scenarios_gate(a: dict) -> bool:
+    p = a.get("payload")
+    p = json.loads(p) if isinstance(p, str) else (p or {})
+    return a.get("gate") == "spec" and p.get("kind") == "scenarios"
+
+
+def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshpit") -> str | None:
+    """The test task of an approved scenario set: role test-agent, owns tests/acceptance/<item>. None when the project
+    has no test-agent role or the set has no scenarios."""
+    from moshpit.gates import tasks
+    from moshpit.worktree import WorktreeManager
+    pid = project["id"]
+    s = get_set(conn, pid, item)
+    if not s or not s["scenarios"]:
+        return None
+    if has_roles(conn, pid, "test-agent"):
+        audit.record(conn, pid, "acceptance tests not started", "scenarios", item, {"reason": "no test-agent role"},
+                     actor_type="moshpit", actor_id="moshpit")
+        return None
+    tid = f"T-{db.next_id(conn, pid, 'task')}"
+    ids = ", ".join(x["id"] for x in s["scenarios"])
+    desc = (f"Write the acceptance tests of item {item}. Scenarios: {s['path']} (read it first). Spec: "
+            f".moshpit/specs/{item}.md.\n\nPut them in tests/acceptance/{item}/ and nowhere else. One test per scenario "
+            f"({ids}), named after the scenario id: test_{norm(s['scenarios'][0]['id'])}_<what it checks>. Use Playwright "
+            "(Python) for a user interface, or httpx/requests where the product has no UI. Test through the user "
+            "interface or the public API only. The tests fail until the feature is built; that is expected.")
+    conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, role_id, branch,"
+                 " created_by, created_at, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (pid, tid, db.new_uid(), item, "build", f"Acceptance tests for {item}", desc, "test-agent",
+                  WorktreeManager.branch_for(tid), actor_id, db.now(), json.dumps([f"tests/acceptance/{item}"])))
+    audit.record(conn, pid, "created task", "task", tid, {"title": f"Acceptance tests for {item}", "item": item,
+                 "role": "test-agent"}, actor_type="moshpit", actor_id=actor_id)
+    tasks.apply_transition(conn, pid, tid, "spec", actor_type="moshpit", actor_id=actor_id,
+                           note="scenarios approved", via="acceptance")
+    out = tasks.apply_transition(conn, pid, tid, "ready", actor_type="moshpit", actor_id=actor_id,
+                                 note="scenarios approved", via="gate")
+    _save(conn, pid, item, test_task_id=tid)
+    conn.commit()
+    tasks.publish_task(bus, pid, out)
+    return tid
+
+
+def approved(conn, bus, project: dict, a: dict) -> dict:
+    pid = project["id"]
+    p = a["payload"] if isinstance(a["payload"], dict) else json.loads(a["payload"] or "{}")
+    item = p["item_id"]
+    _save(conn, pid, item, status="approved", approval_id=a["id"])
+    conn.commit()
+    tid = create_test_task(conn, bus, project, item)
+    return {"scenarios": "approved", "test_task": tid}
+
+
+# the merge wait and the scope guard -------------------------------------------------------------
+
+def is_builder(task: dict) -> bool:
+    return (task.get("role_id") or "backend-dev") not in WRITERS
+
+
+def merge_wait(conn, project: dict, task: dict) -> str | None:
+    """Why a builder task cannot be merged yet, or None."""
+    item = task.get("item_id")
+    if not item or not is_builder(task) or not settings(project)["on"]:
+        return None
+    s = get_set(conn, project["id"], item)
+    if not s or s["status"] == "skipped":
+        return None
+    if s["status"] in ("writing", "review"):
+        return f"the acceptance scenarios of {item} are not approved yet"
+    if s["test_task_id"]:
+        row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
+                           (project["id"], s["test_task_id"])).fetchone()
+        if row and row["status"] != "done":
+            return f"acceptance tests not written yet (task {s['test_task_id']} is {row['status']})"
+    return None
+
+
+def protected_files(repo: str, base: str, branch: str) -> list[str]:
+    out = subprocess.run(["git", "-C", repo, "diff", "--name-only", f"{base}...{branch}"], capture_output=True,
+                         text=True, check=True).stdout.splitlines()
+    return [f for f in out if f.startswith(PROTECTED)]
+
+
+def should_run(conn, project: dict, task: dict) -> dict | None:
+    """What the merge check of this task runs: {item, command, scenarios, pid}, or None. Runs for builder tasks when
+    the item has approved scenarios, tests exist, and no other builder task of the item is still open (an earlier
+    task of a multi-task item cannot pass what a later one builds)."""
+    item, pid = task.get("item_id"), project["id"]
+    st = settings(project)
+    if not item or not st["on"] or not is_builder(task):
+        return None
+    s = get_set(conn, pid, item)
+    if not s or s["status"] != "approved" or not s["scenarios"]:
+        return None
+    open_others = conn.execute(
+        "SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND id != ? AND status NOT IN ('done','cancelled')"
+        " AND COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')", (pid, item, task["id"])).fetchone()
+    if open_others:
+        return None
+    return {"item": item, "command": st["command"], "scenarios": s["scenarios"], "pid": pid}
+
+
+# running ----------------------------------------------------------------------------------------
+
+def _stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + secrets.token_hex(2)
+
+
+def _read_junit(path: Path) -> list[dict]:
+    """[{name, outcome}] with outcome pass, fail or skip."""
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    out = []
+    for tc in root.iter("testcase"):
+        kids = {k.tag for k in tc}
+        outcome = "fail" if kids & {"failure", "error"} else ("skip" if "skipped" in kids else "pass")
+        msg = next((k.get("message") or (k.text or "") for k in tc if k.tag in ("failure", "error")), "")
+        out.append({"name": tc.get("name", ""), "outcome": outcome, "message": msg[:500]})
+    return out
+
+
+def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *, task_id: str, commit: str | None,
+        timeout: int) -> dict:
+    """Run the acceptance command in `worktree`, store per-scenario results and evidence, prune old runs.
+    Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking."""
+    item, pid = spec["item"], spec["pid"]
+    root = evidence_root(data_dir, pid, item)
+    stamp = _stamp()
+    tmp = root / f"_run-{stamp}"
+    out_dir, results = tmp / "out", tmp / "results.xml"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = (spec["command"].replace("{item}", item).replace("{results}", str(results)).replace("{evidence}", str(out_dir)))
+    env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir)}
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=worktree, capture_output=True, text=True, timeout=timeout, env=env)
+        code, text = r.returncode, r.stdout + r.stderr
+    except subprocess.TimeoutExpired:
+        code, text = None, f"timed out after {timeout}s"
+    cases = _read_junit(results)
+    found = []
+    for sc in spec["scenarios"]:
+        mine = [c for c in cases if matches(sc["id"], c["name"])]
+        if mine:
+            bad = next((c for c in mine if c["outcome"] == "fail"), None)
+            skipped = all(c["outcome"] == "skip" for c in mine)
+            outcome = "fail" if bad else ("not-run" if skipped else "pass")
+            msg = bad["message"] if bad else ""
+        elif cases:
+            outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
+        elif code == 0:
+            outcome, msg = "pass", ""
+        else:
+            outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
+        found.append({"id": sc["id"], "outcome": outcome, "message": msg})
+    ok = code == 0 and all(f["outcome"] == "pass" for f in found)
+    _ingest(root, tmp, found, stamp, task_id, commit)
+    shutil.rmtree(tmp, ignore_errors=True)
+    for f in found:
+        prune(root / f["id"])
+    return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
+
+
+def _kind(name: str) -> str | None:
+    low = name.lower()
+    if low.endswith(".zip") and "trace" in low:
+        return "trace"
+    return next((k for k, ext in KINDS.items() if low.endswith(ext)), None)
+
+
+def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, commit: str | None) -> None:
+    files = [p for p in (tmp / "out").rglob("*") if p.is_file() and _kind(p.name)]
+    for f in found:
+        if f["outcome"] == "not-run":
+            continue
+        dest = root / f["id"] / stamp
+        dest.mkdir(parents=True, exist_ok=True)
+        for p in files:
+            if not matches(f["id"], str(p.relative_to(tmp / "out"))):
+                continue
+            name, n = p.name, 1
+            while (dest / name).exists():
+                n += 1
+                name = f"{p.stem}-{n}{p.suffix}"
+            shutil.copy2(p, dest / name)
+        (dest / "result.json").write_text(json.dumps({
+            "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
+            "ran_at": db.now(), "run": stamp}))
+
+
+def prune(scenario_dir: Path) -> None:
+    """Keep the newest run and every failing run; delete the other runs."""
+    runs = sorted((p for p in scenario_dir.iterdir() if p.is_dir()), key=lambda p: p.name) if scenario_dir.is_dir() else []
+    for old in runs[:-1]:
+        try:
+            outcome = json.loads((old / "result.json").read_text()).get("outcome")
+        except (OSError, ValueError):
+            outcome = None
+        if outcome != "fail":
+            shutil.rmtree(old, ignore_errors=True)
+
+
+# views ------------------------------------------------------------------------------------------
+
+def _runs(root: Path, scenario: str) -> list[dict]:
+    d = root / scenario
+    out = []
+    for p in sorted((x for x in d.iterdir() if x.is_dir()), key=lambda x: x.name) if d.is_dir() else []:
+        try:
+            r = json.loads((p / "result.json").read_text())
+        except (OSError, ValueError):
+            continue
+        r["run"] = p.name
+        r["files"] = sorted(f.name for f in p.iterdir() if f.is_file() and f.name != "result.json")
+        out.append(r)
+    return out
+
+
+def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | None = None) -> dict:
+    runs = _runs(evidence_root(data_dir, pid, item), scenario["id"])
+    if task_id:
+        runs = [r for r in runs if r.get("task_id") == task_id]
+    last = runs[-1] if runs else None
+    ev: dict[str, list[str]] = {"screenshot": [], "video": [], "trace": []}
+    if last:
+        for f in last["files"]:
+            k = _kind(f)
+            if k:
+                ev[k].append(f"/v1/projects/{pid}/evidence/{item}/{scenario['id']}/{last['run']}/{f}")
+    return {**scenario, "status": last["outcome"] if last else "not-run", "run": last["run"] if last else None,
+            "ran_at": last["ran_at"] if last else None, "message": last["message"] if last else "",
+            "task_id": last["task_id"] if last else None, "evidence": ev}
+
+
+def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
+    s = get_set(conn, pid, item)
+    if not s:
+        return {"item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
+                "note": None, "test_task_id": None, "test_task_status": None, "scenarios": [], "totals": _totals([])}
+    ts = None
+    if s["test_task_id"]:
+        row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, s["test_task_id"])).fetchone()
+        ts = row["status"] if row else None
+    views = [scenario_view(data_dir, pid, item, sc, task_id) for sc in s["scenarios"]]
+    return {"item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
+            "no_criteria": s["no_criteria"], "note": s["note"], "approval_id": s["approval_id"],
+            "test_task_id": s["test_task_id"], "test_task_status": ts, "scenarios": views, "totals": _totals(views)}
+
+
+def _totals(views: list[dict]) -> dict:
+    return {"pass": sum(v["status"] == "pass" for v in views), "fail": sum(v["status"] == "fail" for v in views),
+            "not_run": sum(v["status"] == "not-run" for v in views)}
+
+
+def done_summary(conn, pid: str, tid: str) -> str | None:
+    """The builder's summary from its last moshpit_done (kept in the audit note of the move to review, 200 characters)."""
+    for r in conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                          " AND action = 'changed task status' ORDER BY id DESC", (pid, tid)):
+        d = json.loads(r["detail"] or "{}")
+        if d.get("to") == "review" and d.get("note"):
+            return d["note"]
+    return None
+
+
+def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: str) -> Path:
+    base = evidence_root(data_dir, pid, item).resolve()
+    path = (base / scenario / run / name).resolve()
+    if base not in path.parents or not path.is_file() or name == "result.json":
+        raise GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")
+    return path
+
