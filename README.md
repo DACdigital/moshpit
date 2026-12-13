@@ -27,6 +27,7 @@ Main settings, all optional:
 | `MOSHPIT_METER_STALE_S` | A reading older than this is stale (default 900, three missed polls). Nothing new starts on a seat with a stale or missing reading, and the panel says why. Running agents are not touched. Local models are exempt. `0` turns the stale rule off. If it is not above the poll interval, moshpit uses 3 times the poll interval. |
 | `MOSHPIT_DENY_READ` | Extra paths agents may not read, split by `:` |
 | `MOSHPIT_CHROME` | Chrome binary for rendering design screens |
+| `MOSHPIT_CONFIG` | User config file outside any repo (default `~/.moshpit/config.yaml`). `hygiene: {no_ai_attribution: true}` makes the merge check and the reviewer block AI attribution in commit messages. Off by default. A project can set the same key in `.moshpit/project.yaml`, and the project value wins. Build output, home paths and OS user names are always blocked |
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
 | `MOSHPIT_BASH_SANDBOX` | `0` runs agent Bash without the sandbox. moshpit checks the sandbox tools at start: if one is missing or the sandbox is off, the log and a banner on every page say so. While a tool is missing, no run starts |

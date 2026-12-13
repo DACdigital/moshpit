@@ -13,6 +13,12 @@ def run_git(repo, *args):
     ).stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def _no_user_config(tmp_path, monkeypatch):
+    """MOSH-88: tests never read the real ~/.moshpit/config.yaml."""
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
+
+
 @pytest.fixture
 def repo(tmp_path):
     """A temp git repo on branch main with one commit."""

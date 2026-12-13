@@ -989,9 +989,10 @@ class FlowService:
                       "give one finding with that file and a one-line verdict: does the change belong in this task "
                       "(advisory) or not (blocking)? A report without them is refused (L-61).\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
-                  "blocking findings: AI "
-                  f"attribution in commit messages (`git log {p['main_branch']}..{t['branch']}`: Co-Authored-By, "
-                  "\"Generated with\"), committed build output (__pycache__, .pyc, .venv, caches), absolute home paths "
+                  "blocking findings: "
+                  + (f"AI attribution in commit messages (`git log {p['main_branch']}..{t['branch']}`: Co-Authored-By, "
+                     "\"Generated with\"), " if hygiene.attribution_rule_on(p) else "")
+                  + "committed build output (__pycache__, .pyc, .venv, caches), absolute home paths "
                   "or real names in committed files, and new or changed dependency files (pyproject.toml, lockfiles, "
                   "package.json). Also blocking: code that repeats what main already has (a second store, queue, "
                   "runner or the same function under a new name) instead of using or extending it, and new files that "
@@ -1099,8 +1100,8 @@ class FlowService:
         rev = self.review_of(c, pid, tid)
         if rev and rev[-1]["verdict"] == "changes":
             raise GateError(409, "REVIEW_CHANGES", f"task {tid}: the latest review asked for changes")
-        found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"])
-        if found["blockers"]:  # D-30: attribution, build output, home paths never reach main
+        found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"], hygiene.attribution_rule_on(p))
+        if found["blockers"]:  # D-30 (attribution only when switched on, MOSH-88): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")

@@ -707,11 +707,17 @@ def test_a_rejected_merge_goes_back_to_the_builder(build_flow):
     assert f.task(tid)["status"] == "building" and f.task(tid)["agent_id"] == builder
 
 
-def test_merge_request_refuses_attribution(build_flow):
-    """D-30: a branch with an AI attribution trailer never gets a merge gate."""
+def test_merge_request_refuses_attribution(build_flow, tmp_path, monkeypatch):
+    """D-30, MOSH-88: with the rule switched on, a branch with an AI attribution trailer never gets a merge gate;
+    the reviewer prompt names the rule only then."""
     f = build_flow
+    cfg = tmp_path / "user.yaml"
+    cfg.write_text("hygiene:\n  no_ai_attribution: true\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+    prompts = []
 
     async def reviewer(client, text, tools):
+        prompts.append(text)
         await tools.review_report("approve", "ok", [])
 
     f.script.on["reviewer"] = reviewer
@@ -723,6 +729,26 @@ def test_merge_request_refuses_attribution(build_flow):
     r = f.post(f"/tasks/{tid}/merge-request")
     assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_HYGIENE"
     assert "AI attribution" in r.json()["error"]["message"]
+    assert "AI attribution" in prompts[0]
+
+
+def test_attribution_is_not_checked_by_default(build_flow):
+    """MOSH-88: rule off: no attribution wording in the reviewer prompt and the trailer does not block."""
+    f = build_flow
+    prompts = []
+
+    async def reviewer(client, text, tools):
+        prompts.append(text)
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    assert "attribution" not in prompts[0].lower() and "Co-Authored" not in prompts[0]
+    wt = f.task(tid)["worktree_path"]
+    commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+    f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    assert f.post(f"/tasks/{tid}/merge-request").status_code != 409
 
 
 def test_a_replan_that_changes_a_spec_opens_a_gate_and_holds_its_tasks(build_flow):

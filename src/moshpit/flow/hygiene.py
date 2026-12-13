@@ -1,6 +1,7 @@
 """Merge hygiene (D-30, L-33): what a branch must not bring into main, whatever the reviewer saw.
 
-Blockers: AI attribution in commit messages, committed bytecode, and absolute home paths in added lines.
+Blockers: committed bytecode and absolute home paths in added lines. AI attribution in commit messages is a blocker
+only when the user or the project switches it on (MOSH-88); it is off by default.
 Dependency files are not blockers; they make the merge a human-only decision (D-29).
 """
 
@@ -8,6 +9,9 @@ import re
 import subprocess
 from pathlib import Path
 
+import yaml
+
+from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
 
 ATTRIBUTION = re.compile(
@@ -21,14 +25,28 @@ def _git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
 
 
-def scan(repo: str, base: str, branch: str) -> dict:
-    """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks."""
+def attribution_rule_on(project: dict) -> bool:
+    """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
+    user config, else off."""
+    try:
+        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        value = (data.get("hygiene") or {}).get("no_ai_attribution")
+    except (OSError, ValueError, yaml.YAMLError, AttributeError, KeyError, TypeError):  # ValueError: not UTF-8
+        value = None
+    if isinstance(value, bool):
+        return value
+    return userconfig.no_ai_attribution()
+
+
+def scan(repo: str, base: str, branch: str, attribution: bool = False) -> dict:
+    """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks.
+    attribution: also block AI attribution in commit messages (see attribution_rule_on)."""
     blockers: list[str] = []
     for block in _git(repo, "log", "--format=%h%x00%B%x01", f"{base}..{branch}").split("\x01"):
         if "\x00" not in block:
             continue
         sha, body = block.strip().split("\x00", 1)
-        m = ATTRIBUTION.search(body)
+        m = ATTRIBUTION.search(body) if attribution else None
         if m:
             blockers.append(f"commit {sha} has AI attribution: {m.group(0).strip()[:120]}")
     files = [f for f in _git(repo, "diff", "--name-only", "--diff-filter=AMR", f"{base}...{branch}").splitlines() if f]

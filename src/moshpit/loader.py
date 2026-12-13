@@ -71,6 +71,10 @@ class Discovery(Strict):
     max_task_hours: float = Field(40, gt=0, le=200)
 
 
+class HygieneSettings(Strict):
+    no_ai_attribution: bool | None = None  # None: follow the user config
+
+
 class ProjectDef(Strict):
     id: str = Field(pattern=SLUG)
     name: str
@@ -86,6 +90,7 @@ class ProjectDef(Strict):
     current_phase: str | None = None
     limits: Limits = Limits()
     discovery: Discovery | None = None
+    hygiene: HygieneSettings | None = None
 
 
 class AvatarFamily(Strict):
