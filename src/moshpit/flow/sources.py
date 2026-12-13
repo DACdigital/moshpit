@@ -18,7 +18,7 @@ import yaml
 from moshpit import db
 from moshpit.flow.discovery import ddir, rel
 from moshpit.flow.gitio import commit_paths
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import expand_home, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.workers import connectors
 
@@ -205,6 +205,7 @@ def _sha(body: str) -> str:
 
 
 def _clip(content: str) -> str:
+    # scrubbed before hashing on purpose: the sha256 is of the text as stored
     content = scrub_paths(content.replace("\r\n", "\n"))
     return content if len(content) <= MAX_CONTENT else content[:MAX_CONTENT] + "\n\n[cut: the source is longer]\n"
 
@@ -287,7 +288,7 @@ def prompt_block(repo: Path | str) -> str:
         return ""
     lines = []
     for s in items:
-        label = s.get("title") or s.get("ref") or s.get("note") or s["kind"]
+        label = s.get("title") or expand_home(s.get("ref")) or s.get("note") or s["kind"]
         state = {"fetched": f"{s['path']}", "pending": "not fetched yet", "failed": f"could not be read: {s.get('error')}"}
         lines.append(f"- [{s['id']}] {s['kind']}: {label} ({state.get(s.get('status'), s.get('status'))})")
     return ("Sources the human pointed at. Read every fetched file first, then ask only about gaps. Cite them as "

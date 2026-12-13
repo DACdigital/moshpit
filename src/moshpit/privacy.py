@@ -35,8 +35,9 @@ NEUTRAL_GIT = ["-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost"]
 def git_identity_args(local_name: str | None, local_email: str | None) -> list[str]:
     """Git `-c` args for a moshpit commit. A neutral identity set in the repo itself is kept; anything else
     (none set, so git would use the global user, or a personal one) is replaced by the neutral identity."""
-    email_user = (local_email or "").strip().split("@")[0].lower()
-    if is_personal(local_name) or not email_user or email_user == os_user().lower():
+    email = (local_email or "").strip().lower()
+    neutral_email = email.endswith(".invalid") or email.endswith("@localhost") or "noreply" in email
+    if is_personal(local_name) or not neutral_email:
         return list(NEUTRAL_GIT)
     return []
 
@@ -60,5 +61,24 @@ def scrub_paths(text: str | None) -> str:
     if user:
         prefixes |= {f"/home/{user}", f"/Users/{user}"}
     for p in sorted((p for p in prefixes if len(p) > 1), key=len, reverse=True):
-        text = re.sub(re.escape(p) + r"(?![\w.-])", "~", text)
+        # only at a path start: not after a path character, so /mnt/home/alex/x stays as it is
+        text = re.sub(r"(?:(?<![\w./-])|(?<=file://))" + re.escape(p) + r"(?![\w.-])", "~", text)
     return text
+
+
+def scrub_data(value):
+    """scrub_paths over every string in nested dicts and lists. Do this before a YAML dump, not after:
+    a bare ~ in YAML text reads back as null."""
+    if isinstance(value, str):
+        return scrub_paths(value)
+    if isinstance(value, dict):
+        return {k: scrub_data(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub_data(v) for v in value]
+    return value
+
+
+def expand_home(ref: str | None) -> str:
+    """Undo scrub_paths for a local ref that is about to be read: ~/x becomes the real path."""
+    ref = (ref or "").strip()
+    return str(Path(ref).expanduser()) if ref == "~" or ref.startswith("~/") else ref

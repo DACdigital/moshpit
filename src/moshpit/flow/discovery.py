@@ -14,7 +14,7 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
 
@@ -320,7 +320,7 @@ def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_t
     est = normalize_estimate(raw)
     repo = Path(project["repo_path"])
     ddir(repo).mkdir(parents=True, exist_ok=True)
-    estimate_path(repo).write_text(scrub_paths(yaml.safe_dump(est, sort_keys=False, allow_unicode=True)))
+    estimate_path(repo).write_text(yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
     commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
     view = estimate_view(conn, project)
     audit.record(conn, project["id"], "wrote estimate", "estimate", "estimate",

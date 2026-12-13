@@ -21,7 +21,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import advisor, checks, codemap, deps, design, discovery, hygiene, merge, plan, po, sources
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths, git
-from moshpit.privacy import neutral_actor
+from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
@@ -235,7 +235,7 @@ class FlowService:
                      "fits or it needs a login you do not have, call moshpit_source_failed and say what is missing.")
         lines += ["", "Sources:"]
         for s_ in items:
-            lines.append(f"- {s_['id']} ({s_['kind']}): {s_.get('ref')}" + (f" (note: {s_['note']})" if s_.get("note") else ""))
+            lines.append(f"- {s_['id']} ({s_['kind']}): {expand_home(s_.get('ref'))}" + (f" (note: {s_['note']})" if s_.get("note") else ""))
         return "\n".join(lines)
 
     async def fetch_sources(self, pid: str) -> dict:

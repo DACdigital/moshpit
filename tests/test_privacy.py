@@ -94,3 +94,84 @@ def test_repo_files_and_git_log_carry_no_user_name_or_home_path(me, tmp_path, re
     # the fixture's own first commits are authored "t"; every moshpit commit is neutral
     for blob in (text, log):
         assert USER not in blob.lower() and str(me) not in blob
+
+
+def test_scrub_needs_a_path_start(me):
+    assert privacy.scrub_paths("/mnt/home/alex/x") == "/mnt/home/alex/x"
+    assert privacy.scrub_paths("/srv/home/alex") == "/srv/home/alex"
+    assert privacy.scrub_paths(f"/mnt{me}/x") == f"/mnt{me}/x"
+    assert privacy.scrub_paths(f'open "{me}/a" (/home/alex/b) p=/home/alex:/x') == 'open "~/a" (~/b) p=~:/x'
+    assert privacy.scrub_paths("file:///home/alex/a.md") == "file://~/a.md"
+
+
+def test_yaml_with_the_home_dir_as_a_value_never_reads_back_as_null(me):
+    import yaml
+    doc = {"owns": [str(me), f"{me}/a"], "title": str(me), "n": 3}
+    back = yaml.safe_load(yaml.safe_dump(privacy.scrub_data(doc), sort_keys=False))
+    assert back == {"owns": ["~", "~/a"], "title": "~", "n": 3}
+
+
+def test_roadmap_and_estimate_files_keep_a_home_value_as_a_string(me, tmp_path, repo, monkeypatch):
+    import yaml
+    from moshpit.flow import discovery
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        conn = db.connect(client.app.state.db_path)
+        try:
+            p = {"id": "demo", "repo_path": str(repo)}
+            est = {"epics": [{"id": "E1", "title": str(me), "tasks": []}]}
+            monkeypatch.setattr(discovery, "normalize_estimate", lambda raw: raw)
+            monkeypatch.setattr(discovery, "estimate_view", lambda c, pr: {})
+            monkeypatch.setattr(discovery, "set_state", lambda *a, **k: None)
+            monkeypatch.setattr(discovery, "publish", lambda *a, **k: None)
+            try:
+                discovery.write_estimate(conn, client.app.state.bus, p, est, actor_type="agent", actor_id="x")
+            except Exception:
+                pass  # only the file write matters here
+        finally:
+            conn.close()
+    path = discovery.estimate_path(repo)
+    assert yaml.safe_load(path.read_text())["epics"][0]["title"] == "~"
+
+
+def test_a_local_ref_is_expanded_again_for_the_fetcher(me, tmp_path, repo, monkeypatch):
+    from moshpit.flow import sources
+    local = me / "brief.md"
+    local.write_text("a brief\n")
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.ok(f.post("/discovery/sources", {"kind": "link", "ref": str(local), "fetch": False}), 201)
+        flow = client.app.state.flow
+        items = sources.pending(repo)
+        assert items[0]["ref"] == "~/brief.md"  # stored scrubbed
+        assert str(local) in flow.fetch_prompt({"name": "Demo", "repo_path": str(repo)}, items)
+        assert str(local) in sources.prompt_block(repo)
+    assert privacy.expand_home("https://x.org/a") == "https://x.org/a"
+
+
+def test_find_answer_matches_a_question_with_a_home_path(me, tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        conn = db.connect(client.app.state.db_path)
+        try:
+            q = f"Is {me}/data the source?"
+            po.add(conn, {"id": "demo", "repo_path": str(repo)}, q, "Yes", by="human")
+            conn.commit()
+        finally:
+            conn.close()
+    assert po.find_answer(repo, q)["answer"] == "Yes"
+
+
+@pytest.mark.parametrize("name,email,keep", [
+    ("demo-po", "demo-po@noreply.invalid", True),
+    ("bot", "bot@localhost", True),
+    ("bot", "bot@users.noreply.example.org", True),
+    ("bot", "bot@example.com", False),
+    ("demo-po", "", False),
+    ("Alex Smith", "x@noreply.invalid", False),
+])
+def test_local_identity_is_kept_only_when_neutral(me, name, email, keep):
+    assert (privacy.git_identity_args(name, email) == []) is keep
