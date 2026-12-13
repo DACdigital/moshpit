@@ -237,7 +237,7 @@ uv run mypy src
 uv run pre-commit install
 ```
 
-`pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet.
+`pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
 

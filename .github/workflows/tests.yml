@@ -20,6 +20,8 @@ jobs:
         run: uv python install
       - name: Install dependencies
         run: uv sync --frozen
+      - name: No tracker ids in code
+        run: '! grep -rnE "(MOSH|MOCK)-[0-9]+" src tests ui/src --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=__pycache__'
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy
