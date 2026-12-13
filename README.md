@@ -28,6 +28,8 @@ Main settings, all optional:
 | `MOSHPIT_DENY_READ` | Extra paths agents may not read, split by `:` |
 | `MOSHPIT_CHROME` | Chrome binary for rendering design screens |
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
+| `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
+| `MOSHPIT_BASH_SANDBOX` | `0` runs agent Bash without the sandbox. moshpit checks the sandbox tools at start: if one is missing or the sandbox is off, the log and a banner on every page say so. While a tool is missing, no run starts |
 
 ## Main concepts
 

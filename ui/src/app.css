@@ -37,6 +37,7 @@
 .chip.gold { background: var(--gold); color: var(--ink); }
 .chip.live { color: var(--cyan); }
 .chip.danger { color: var(--danger); }
+.sandbox-warn { display: flex; gap: 8px; align-items: center; margin: 8px 16px 0; padding: 8px 12px; color: var(--danger); border: 1.5px solid var(--danger); border-radius: 4px; }
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
 .meter { display: flex; align-items: center; gap: 10px; }

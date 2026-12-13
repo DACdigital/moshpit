@@ -16,7 +16,7 @@ def test_ui_served_with_spa_fallback_and_api_intact(tmp_path):
         assert "<title>moshpit</title>" in c.get("/").text
         assert c.get("/assets/app.js").text == "console.log(1)"
         assert "<title>moshpit</title>" in c.get("/projects/demo/discovery").text  # SPA route
-        assert c.get("/v1/health").json() == {"status": "ok"}
+        assert c.get("/v1/health").json()["status"] == "ok"
         assert c.get("/v1/projects").json() == {"items": []}
         r = c.get("/v1/nope")
         assert r.status_code == 404 and "<title>" not in r.text  # API 404s stay JSON-ish, never index.html

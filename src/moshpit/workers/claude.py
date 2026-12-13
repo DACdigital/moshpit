@@ -143,6 +143,21 @@ def sandbox_missing() -> list[str]:
     return [t for t in ("bwrap", "socat") if not shutil.which(t, path=path)]
 
 
+def sandbox_status() -> dict:
+    """MOSH-53: can agent Bash run in the sandbox on this machine? Checked at start and shown on home, so a missing
+    tool is seen before the first run fails, not after."""
+    if os.environ.get("MOSHPIT_BASH_SANDBOX", "1") == "0":
+        return {"ok": False, "enabled": False, "missing": [],
+                "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation."}
+    missing = sandbox_missing()
+    if missing:
+        return {"ok": False, "enabled": True, "missing": missing,
+                "message": f"The Bash sandbox cannot run: {' and '.join(missing)} not found. No agent run starts "
+                           "until it can. Install them (apt install bubblewrap socat), point MOSHPIT_EXTRA_PATH at "
+                           "them, or set MOSHPIT_BASH_SANDBOX=0 to run Bash without isolation."}
+    return {"ok": True, "enabled": True, "missing": [], "message": None}
+
+
 def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
     """A denied path named in a Bash command, after expanding ~ and $HOME. Only a first check: the sandbox is
     what really holds Bash to the workdir, since a command can build a path the text does not show."""
