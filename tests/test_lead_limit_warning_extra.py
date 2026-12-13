@@ -1,4 +1,4 @@
-"""MOSH-94: the load warning repeats in every response but is logged once per project."""
+"""The load warning repeats in every response but is logged once per project."""
 
 import logging
 

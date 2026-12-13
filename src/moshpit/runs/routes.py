@@ -70,14 +70,14 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
 
 LEAD_CONTEXT_MAX = 150_000  # default for the lead's average context per call
 log = logging.getLogger("moshpit.runs")
-_load_warned: set[tuple[str, str]] = set()  # MOSH-94: (project id, message) pairs already logged, so the poll does not spam the log
+_load_warned: set[tuple[str, str]] = set()  # (project id, message) pairs already logged, so the poll does not spam the log
 
 
 def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
     """Tokens per role from usage_record. Context per call is input + cache read + cache write.
     share is the role's part of all tokens. The lead flags are the done-check: the lead uses less than the workers
     and its average context per call stays under `lead.avg_context_max` of project.yaml (default 150000).
-    MOSH-94: `warnings` lists a project.yaml load failure (the default limit is used) and a lead role without usage."""
+    `warnings` lists a project.yaml load failure (the default limit is used) and a lead role without usage."""
     since_ts = None
     if since:
         try:  # a "+" in a query string arrives as a space; ts is stored as UTC seconds
@@ -98,7 +98,7 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
             " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
             " WHERE u.project_id = ? AND (? IS NULL OR u.ts >= ?) GROUP BY a.role_id ORDER BY a.role_id",
             (pid, since_ts, since_ts)).fetchall()
-    warnings: list[str] = []  # MOSH-94: things the caller should see, plain strings
+    warnings: list[str] = []  # things the caller should see, plain strings
     limit = LEAD_CONTEXT_MAX
     try:
         limit = load_definition(proj["repo_path"]).project.lead.avg_context_max
@@ -119,7 +119,7 @@ def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
                       "avg_context": round(r["csum"] / r["calls"]) if r["calls"] else 0,
                       "max_context": r["max_context"], "share": round(tokens / total, 4) if total else 0.0})
     lead = next((r for r in roles if r["role"] == proj["lead_role"]), None)
-    if lead is None and roles:  # MOSH-94: other roles used tokens but the lead did not
+    if lead is None and roles:  # other roles used tokens but the lead did not
         warnings.append(f"lead role '{proj['lead_role']}' has no usage although other roles do")
     lead_share = lead["share"] if lead else 0.0
     return {"since": since_ts, "roles": roles, "lead_avg_context_max": limit,
