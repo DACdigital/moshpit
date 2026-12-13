@@ -48,7 +48,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   // MOSH-62: approve once and remember it for the same narrow kind of gate
   const [remember, setRemember] = useState(false)
   const [covers, setCovers] = useState(() => suggestCovers(a))
-  const canRemember = ['risky', 'spec', 'merge', 'budget'].includes(a.gate) && !!suggestCovers(a)
+  const canRemember = ['risky', 'spec', 'merge'].includes(a.gate) && !(a.gate === 'spec' && a.payload?.changed) && !!suggestCovers(a)
   const coveredBy: string | undefined = a.payload?.covered_by
 
   return (
@@ -123,8 +123,11 @@ export function suggestCovers(a: Approval): string {
   if (a.gate === 'risky') {
     const m = /Allow (\w+)\((.*)\)/s.exec(a.title || '')
     if (!m) return ''
-    const words = m[2].trim().split(/\s+/).slice(0, 2)
-    return m[1] === 'Bash' ? (words.length === 2 ? `risky Bash(${words.join(' ')}*)` : `risky Bash(${words[0]})`) : `risky ${m[1]}(${m[2]})`
+    if (m[1] !== 'Bash') return `risky ${m[1]}(${m[2]})`
+    if (/&&|\|\||[;|`]|\$\(|\n/.test(m[2])) return ''  // a chain: no one-command cover fits
+    const words = m[2].trim().split(/\s+/)
+    if (words.length < 2 || words[1].startsWith('-')) return words.length === 1 ? `risky Bash(${words[0]})` : ''
+    return `risky Bash(${words.slice(0, 2).join(' ')}*)`
   }
   const id = a.task_id || a.payload?.item_id
   return id ? `${a.gate} ${id}` : ''

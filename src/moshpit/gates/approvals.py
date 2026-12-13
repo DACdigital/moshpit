@@ -164,8 +164,8 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
     from moshpit.flow import po
     from moshpit.gates import cover
 
-    if gate not in cover.COVERABLE:
-        return None
+    if gate not in cover.COVERABLE or (gate == "spec" and payload.get("changed")):
+        return None  # L-45: a changed spec is always reviewed again
     row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
     if not row or not row["repo_path"]:
         return None
@@ -173,6 +173,12 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
         decisions = po.list_decisions(row["repo_path"])
     except OSError:
         return None
+    # Only covers recorded through decide count; a Covers line written into the file by hand or by a merged
+    # branch has no audit row and covers nothing.
+    real = {(r["object_id"], json.loads(r["detail"] or "{}").get("covers")) for r in conn.execute(
+        "SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
+        " AND object_type = 'decision'", (project_id,))}
+    decisions = [d for d in decisions if (d["id"], d.get("covers")) in real]
     return cover.covering_decision(decisions, gate, action=action, task_id=task_id, item_id=payload.get("item_id"))
 
 

@@ -8,12 +8,13 @@ Covers must be narrow (PO, 2026-12-13): one command or one spec, never a wildcar
 
 import re
 
-from moshpit.gates.engine import match_action
+from moshpit.gates.engine import match_every_command
+from moshpit.shellwords import INTERPRETERS
 
 # Gates a decision may cover, and what selects the gate. Human-only gates (proposal, dependency, blocking
 # question, merge with new dependencies) are never covered: the caller checks approvals.human_only first.
 BY_ACTION = ("risky",)
-BY_ID = ("spec", "merge", "budget")
+BY_ID = ("spec", "merge")  # never budget: a cover must not skip the budget cap
 COVERABLE = BY_ACTION + BY_ID
 _ID = re.compile(r"^[A-Za-z][A-Za-z0-9]*-\d+$|^[A-Za-z][A-Za-z0-9._-]*$")
 _SEPS = ("&&", "||", ";", "|", "\n", "`", "$(")
@@ -37,8 +38,14 @@ def check_pattern(pattern: str) -> str:
     words = inner.rstrip("*").split()
     if not words:
         raise CoverError(f"'{p}' is too wide: name the command")
-    if m.group(1) == "Bash" and inner.endswith("*") and len(words) < 2:
-        # `Bash(git*)` would also cover git push and every other git command
+    if m.group(1) != "Bash":
+        if "*" in inner:
+            raise CoverError(f"'{p}': a {m.group(1)} cover names one exact target, no *")
+        return p
+    if words[0].rsplit("/", 1)[-1] in INTERPRETERS or words[0].rsplit("/", 1)[-1] in ("curl", "wget"):
+        raise CoverError(f"'{p}': {words[0]} runs or fetches anything; it cannot be covered")
+    if inner.endswith("*") and (len(words) < 2 or words[1].startswith("-")):
+        # `Bash(git*)` or `Bash(git -C*)` would also cover git push and every other git command
         raise CoverError(f"'{p}' is too wide: name the command and its subcommand, e.g. Bash(git status*)")
     return p
 
@@ -95,7 +102,7 @@ def covering_decision(decisions: list[dict], gate: str, *, action: str | None = 
         for g, sel in entries:
             if g != gate:
                 continue
-            if g in BY_ACTION and action and match_action(sel, action):
+            if g in BY_ACTION and action and match_every_command(sel, action):
                 return d, f"{g} {sel}"
             if g in BY_ID and sel in {task_id, item_id} - {None}:
                 return d, f"{g} {sel}"

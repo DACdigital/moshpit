@@ -110,7 +110,10 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
     flow = getattr(request.app.state, "flow", None)
     fx = flow.after_decision(conn, a) if flow else {}  # project flow: accept design, write vision, merge
     if covers and flow:
-        fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
+        try:
+            fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
+        except Exception as e:  # the gate is decided; say the cover was not saved instead of a 500
+            fx = {**(fx or {}), "decision_error": f"approved, but the decision was not saved: {e}"[:300]}
     return {**a, "effects": fx} if fx else a
 
 

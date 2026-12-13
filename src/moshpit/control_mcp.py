@@ -292,7 +292,10 @@ def install(app: FastAPI) -> MCPServer:
                                  decider_id=caller_of(ctx), note=note, answer=answer, reason=reason)
             fx = flow().after_decision(c, a)
             if cov:
-                fx = {**(fx or {}), "decision": flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")}
+                try:
+                    fx = {**(fx or {}), "decision": flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")}
+                except Exception as e:  # the gate is decided; say the cover was not saved
+                    fx = {**(fx or {}), "decision_error": f"approved, but the decision was not saved: {e}"[:300]}
         record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                answer=answer)
         return {**a, "effects": fx} if fx else a
