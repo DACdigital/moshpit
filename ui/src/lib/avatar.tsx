@@ -12,6 +12,7 @@ export interface AvatarSpec {
 
 // extra line icons (Lucide style, 2px stroke) not in the original sheet
 Object.assign(BS.I, {
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
