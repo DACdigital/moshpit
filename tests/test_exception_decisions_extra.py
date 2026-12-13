@@ -1,0 +1,96 @@
+"""MOSH-68, more checks: the lead path, a gate approved at once by policy, a failed write, and a hand-written entry.
+
+Each test checks the text of the decisions.md entry. The audit row is checked where the actor matters.
+"""
+
+import asyncio
+
+from moshpit.flow import po
+from moshpit.gates import approvals
+from tests.conftest import run_git
+from tests.test_exception_decisions import citing, entry, env, field, raise_gate, text  # noqa: F401 (env is a fixture)
+
+OUTSIDE = {"branch": "feat/widget", "outside_owns": ["src/shared/util.py"]}
+
+
+def audit_actor(f, did: str) -> str:
+    rows = f.sql("SELECT actor_type FROM audit_event WHERE action = 'recorded decision' AND object_id = ?", did)
+    assert len(rows) == 1, rows
+    return rows[0]["actor_type"]
+
+
+def set_policy(f, *, autonomy="supervised", merge_mode=None):
+    with f.c.app.state.flow.conn() as c:
+        if merge_mode:
+            # The template already has a merge rule at level 4 (human); on a tie the stricter mode wins, so change it.
+            c.execute("UPDATE gate_rule SET mode = ? WHERE project_id = 'demo' AND gate = 'merge' AND role_id IS NULL"
+                      " AND action_pattern IS NULL", (merge_mode,))
+        c.execute("UPDATE project SET autonomy = ? WHERE id = 'demo'", (autonomy,))
+        c.commit()
+
+
+def test_lead_path_is_written_as_the_lead_by_gate_policy(env):
+    f = env
+    set_policy(f, autonomy="autonomous")
+    a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
+    gate = f.c.app.state.gate_client
+    done = asyncio.run(gate.decide(a["id"], "approve", "small and safe", "A-01", project_id="demo"))
+    assert done["status"] == "approved" and done["decider_kind"] == "lead"
+    did = done["effects"]["exception_decision"]
+    assert did == "D-3"
+    e = entry(f, did)
+    assert e[0] == f"### D-3: Exception (scope) at merge gate {a['id']}: Merge feat/widget: list widgets"
+    assert field(e, "Answered by").startswith("lead (autonomous), ")
+    assert field(e, "Authority") == "lead mode by gate policy"
+    assert field(e, "Approval") == a["id"]
+    assert audit_actor(f, did) == "agent"
+
+
+def test_gate_approved_at_once_by_policy_is_written_as_moshpit(env):
+    f = env
+    set_policy(f, merge_mode="auto")
+    flow = f.c.app.state.flow
+    with flow.conn() as c:  # the way the flow raises its merge gate (request_merge): raise, then _gate_out
+        res = approvals.raise_gate(c, flow.bus, "demo", "merge", "Merge feat/widget: list widgets", payload=OUTSIDE)
+        r = flow._gate_out(c, res)
+    a = r["approval"]
+    assert a["status"] == "approved" and a["decider_kind"] == "auto"
+    did = r["effects"]["exception_decision"]
+    assert did == "D-3"
+    e = entry(f, did)
+    assert field(e, "Answered by").startswith("moshpit (automatic by gate policy), ")
+    assert field(e, "Authority") == "gate policy"
+    assert "lead" not in field(e, "Answered by")
+    assert audit_actor(f, did) == "moshpit"
+
+
+def test_a_failed_write_still_returns_the_decision(env, monkeypatch):
+    f = env
+
+    def boom(*args, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(po, "add", boom)
+    a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
+    done = f.ok(f.decide(a["id"]))
+    assert done["status"] == "approved"
+    assert "disk full" in done["effects"]["exception_decision_error"]
+    assert "exception_decision" not in done["effects"]
+    assert citing(f, a["id"]) == []
+    assert "### D-3: " not in text(f)
+
+
+def test_a_hand_written_entry_citing_the_approval_does_not_block_the_real_one(env):
+    f = env
+    a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
+    hand = (f"### D-3: Exception (scope) at merge gate {a['id']}: written by hand\n- Answer: Approved\n"
+            f"- Kind: exception\n- Exception: scope\n- Approval: {a['id']}\n- Answered by: human, 2026-12-02T10:00:00+00:00\n\n")
+    (f.repo / ".moshpit" / "decisions.md").write_text(text(f).replace("### D-2: ", hand + "### D-2: ", 1))
+    run_git(f.repo, "add", ".moshpit/decisions.md")
+    run_git(f.repo, "commit", "-q", "-m", "a hand-written entry")
+    done = f.ok(f.decide(a["id"]))
+    assert done["effects"]["exception_decision"] == "D-4"
+    e = entry(f, "D-4")
+    assert e[0] == f"### D-4: Exception (scope) at merge gate {a['id']}: Merge feat/widget: list widgets"
+    assert field(e, "Authority") == "product owner"
+    assert audit_actor(f, "D-4") == "human"

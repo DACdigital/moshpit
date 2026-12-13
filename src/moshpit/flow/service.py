@@ -8,6 +8,7 @@ publishes a bus event (kinds discovery, design, plan, tests, review, merge, task
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -29,6 +30,7 @@ from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 
+log = logging.getLogger(__name__)
 MAX_TEST_FAILURES = 3
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -1544,16 +1546,23 @@ class FlowService:
         if not kinds or a.get("gate") in ("question", "proposal"):
             return None
         p = self.project(c, a["project_id"])
-        for d in po.list_decisions(p["repo_path"]):  # already recorded: this is a replay
-            if d["kind"] == "exception" and d["approval_id"] == a["id"]:
-                return d["id"]
+        # Already recorded: this is a replay. Only an entry moshpit wrote counts (it has an audit row), so a line
+        # written by hand or by a merged branch that cites this approval does not block the real entry.
+        for r in c.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
+                           " AND object_type = 'decision'", (p["id"],)):
+            det = json.loads(r["detail"] or "{}")
+            if det.get("approval") == a["id"] and det.get("exceptions"):
+                return r["object_id"]
         pl = a.get("payload")
         pl = json.loads(pl) if isinstance(pl, str) else (pl or {})
         note = (a.get("decision_note") or "").strip()
         who = a.get("decider_kind")
-        by = {"human": "human", "mcp": f"po agent {a.get('decided_by') or 'moshpit'}"}.get(who, "lead (autonomous)")
-        authority = {"human": "product owner",
-                     "mcp": "mcp_can_decide (turned on by a human for this project)"}.get(who, "lead mode by gate policy")
+        by = {"human": "human", "mcp": f"po agent {a.get('decided_by') or 'moshpit'}",
+              "auto": "moshpit (automatic by gate policy)"}.get(who, "lead (autonomous)")
+        authority = {"human": "product owner", "mcp": "mcp_can_decide (turned on by a human for this project)",
+                     "auto": "gate policy"}.get(who, "lead mode by gate policy")
+        if pl.get("covered_by"):
+            authority = f"covered by {pl['covered_by']}"
         outside = pl.get("outside_owns") or []
         d = self._add_decision(c, p, f"Exception ({', '.join(kinds)}) at {a['gate']} gate {a['id']}: {a.get('title') or ''}",
                                "Approved" + (f": {note}" if note else ""), kind="exception", by=by,
@@ -1561,7 +1570,8 @@ class FlowService:
                                exception=", ".join(kinds), note=note,
                                context=("files outside owns: " + ", ".join(outside)) if outside else "")
         audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "exceptions": kinds},
-                     actor_type={"lead": "agent", "mcp": "mcp"}.get(who, "human"), actor_id=a.get("decided_by") or self.actor)
+                     actor_type={"lead": "agent", "mcp": "mcp", "auto": "moshpit"}.get(who, "human"),
+                     actor_id=a.get("decided_by") or self.actor)
         c.commit()
         return d["id"]
 
@@ -1841,13 +1851,18 @@ class FlowService:
         return out
 
     def after_decision(self, c, a: dict) -> dict:
-        """Called after an approval was approved over HTTP (or by auto): do what the flow needs next, and record an
-        exception the decision granted as a decision of its own (MOSH-68)."""
+        """Called after an approval was approved, rejected or answered (over HTTP, by the lead or an agent, or at once
+        by gate policy): do what the flow needs next, and record an exception an approval granted as a decision of
+        its own (MOSH-68)."""
         fx = self._gate_effects(c, a) or {}
         if a.get("status") == "approved":
-            did = self._exception_decision(c, a)
-            if did:
-                fx["exception_decision"] = did
+            try:
+                did = self._exception_decision(c, a)
+                if did:
+                    fx["exception_decision"] = did
+            except Exception as e:  # the gate is decided; say the entry was not saved instead of failing the decide
+                log.exception("MOSH-68: exception decision for %s not saved", a.get("id"))
+                fx["exception_decision_error"] = f"approved, but the exception decision was not saved: {e}"[:300]
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
