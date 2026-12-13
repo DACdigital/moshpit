@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -152,7 +152,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("project", "sandbox_hosts", "TEXT"), ("task", "owns", "TEXT"),
                                 ("roadmap_item", "human_done", "INTEGER NOT NULL DEFAULT 0"),
                                 ("run", "model", "TEXT"), ("run", "tokens_in", "INTEGER"), ("run", "tokens_out", "INTEGER"),
-                                ("run", "wall_seconds", "REAL"), ("run", "tokens_per_s", "REAL")):
+                                ("run", "wall_seconds", "REAL"), ("run", "tokens_per_s", "REAL"),
+                                ("scenario_set", "exempt", "TEXT NOT NULL DEFAULT '[]'")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     if "doc" not in cols("brief_section"):
@@ -179,7 +180,7 @@ def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
     (approval, audit_event). v8 adds the gate type dependency (D-29). The audit triggers are created again by the caller (schema.sql)."""
     wanted = {"approval": ("'question'", "'mcp'", "'dependency'"), "gate_rule": ("'question'", "'dependency'"),
-              "audit_event": ("'mcp'",)}
+              "audit_event": ("'mcp'",), "scenario_set": ("'waived'",)}
     for table, markers in wanted.items():
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()[0]
         if all(m in sql for m in markers):

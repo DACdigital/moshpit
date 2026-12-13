@@ -88,6 +88,13 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
             files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+        for extra in (acceptance_spec or {}).get("extra") or []:  # finished tasks of the same item: one whole feature
+            r = git("-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "--no-edit",
+                    extra, cwd=wt)
+            if r.returncode != 0:
+                files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
+                git("merge", "--abort", cwd=wt)
+                return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
         text = ""
         if project.get("test_command"):
             try:
@@ -98,7 +105,10 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                 ok, text = False, f"timed out after {timeout}s"
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
-        if acceptance_spec and data_dir and (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():
+        if acceptance_spec and data_dir and not (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():
+            return {"ok": False, "reason": "acceptance_missing", "item": acceptance_spec["item"],
+                    "log_tail": f"tests/acceptance/{acceptance_spec['item']}/ is missing in the merged tree"}
+        if acceptance_spec and data_dir:
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=head(wt),
                                timeout=timeout)
             if not a["ok"]:

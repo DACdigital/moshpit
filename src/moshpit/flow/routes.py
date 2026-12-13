@@ -508,6 +508,19 @@ def acceptance_task(pid: str, tid: str, request: Request, c: sqlite3.Connection 
             "done_summary": acceptance.done_summary(c, pid, tid), **view}
 
 
+class Waive(BaseModel):
+    note: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/acceptance/items/{item}/waive", status_code=201)
+def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqlite3.Connection = Conn):
+    """The PO waives the acceptance check of an item, with a note (required). Sets the set to `waived`, records a PO
+    decision "Acceptance waived for <item>: <note>" and lets the builder tasks waiting for the tests go on.
+    Returns {item_id, status: "waived", decision}."""
+    _proj(request, c, pid)
+    return _flow(request).waive_acceptance(c, pid, item, body.note)
+
+
 @router.get("/evidence/{item}/{scenario}/{run}/{name}")
 def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, request: Request,
                   c: sqlite3.Connection = Conn):

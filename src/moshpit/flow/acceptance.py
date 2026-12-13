@@ -19,11 +19,15 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import signal
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import yaml
 
@@ -38,6 +42,11 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
 LOG_TAIL = 4000
+SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")  # item, scenario and run in an evidence url
+NAME_RE = re.compile(r"^[^/\\\x00]{1,200}$")
+MAX_SCENARIOS, MAX_TITLE, MAX_TEXT, MAX_NOTE = 40, 200, 2000, 4000
+KEEP_FAILED = 5          # failing runs kept per scenario, besides the newest run
+YOUNG_S = 600            # a run folder without result.json younger than this is a run in progress
 
 
 # settings ---------------------------------------------------------------------------------------
@@ -67,9 +76,9 @@ def norm(text: str) -> str:
 
 
 def matches(scenario_id: str, text: str) -> bool:
-    """True when `text` (a test name or a path) names the scenario: test_<id> or the id as a whole word."""
-    sid = norm(scenario_id)
-    return bool(re.search(rf"(?<![a-z0-9]){sid}(?![a-z0-9])", norm(text)))
+    """True when `text` (a test name or a path) names the scenario with the whole token test_<id>
+    (test_s1, test_s1_adds, test_s1[chromium]; not test_s10)."""
+    return bool(re.search(rf"(?<![a-z0-9])test_{re.escape(norm(scenario_id))}(?![a-z0-9])", norm(text)))
 
 
 # scenario sets ----------------------------------------------------------------------------------
@@ -80,6 +89,7 @@ def get_set(conn, pid: str, item: str) -> dict | None:
         return None
     d = dict(row)
     d["scenarios"], d["uncovered"], d["no_criteria"] = json.loads(d["scenarios"]), json.loads(d["uncovered"]), bool(d["no_criteria"])
+    d["exempt"] = json.loads(d.get("exempt") or "[]")
     return d
 
 
@@ -94,10 +104,16 @@ def _save(conn, pid: str, item: str, **fields) -> None:
     conn.execute(f"UPDATE scenario_set SET {cols} WHERE project_id = ? AND item_id = ?", (*fields.values(), pid, item))
 
 
+OPEN_BUILDER = ("SELECT id, status FROM task WHERE project_id = ? AND item_id = ? AND status NOT IN ('done','cancelled')"
+                " AND COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')")
+
+
 def claim(conn, pid: str, item: str, status: str = "writing", note: str | None = None) -> bool:
-    """Take the item for the po-agent. False when it is taken already (one start per item)."""
-    cur = conn.execute("INSERT OR IGNORE INTO scenario_set (project_id, item_id, status, note, updated_at)"
-                       " VALUES (?,?,?,?,?)", (pid, item, status, note, db.now()))
+    """Take the item for the po-agent. False when it is taken already (one start per item). Builder tasks already
+    in review are exempt from the merge wait: they were finished before the set existed."""
+    exempt = [r["id"] for r in conn.execute(OPEN_BUILDER, (pid, item)) if r["status"] == "review"]
+    cur = conn.execute("INSERT OR IGNORE INTO scenario_set (project_id, item_id, status, note, exempt, updated_at)"
+                       " VALUES (?,?,?,?,?,?)", (pid, item, status, note, json.dumps(exempt), db.now()))
     conn.commit()
     return cur.rowcount == 1
 
@@ -108,11 +124,20 @@ def release(conn, pid: str, item: str) -> None:
 
 
 def items_to_start(conn, pid: str) -> list[str]:
-    """Items whose spec is approved and that have no scenario set yet."""
+    """Items whose spec is approved, that have no scenario set yet and still have a builder task that is not done
+    or cancelled (an older project does not get scenarios for finished work)."""
     return [r["item_id"] for r in conn.execute(
         "SELECT s.item_id FROM spec s WHERE s.project_id = ? AND s.status = 'approved' AND NOT EXISTS"
         " (SELECT 1 FROM scenario_set x WHERE x.project_id = s.project_id AND x.item_id = s.item_id)"
+        " AND EXISTS (SELECT 1 FROM task t WHERE t.project_id = s.project_id AND t.item_id = s.item_id"
+        " AND t.status NOT IN ('done','cancelled') AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent','test-agent'))"
         " ORDER BY s.item_id", (pid,))]
+
+
+def stalled(conn, pid: str) -> list[str]:
+    """Items whose scenarios the po-agent has not written (status writing)."""
+    return [r["item_id"] for r in conn.execute(
+        "SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'writing' ORDER BY item_id", (pid,))]
 
 
 def has_roles(conn, pid: str, *roles: str) -> list[str]:
@@ -151,6 +176,8 @@ def render(item: str, title: str, scenarios: list[dict], uncovered: list[int], n
 def clean_scenarios(raw, allowed: list[int]) -> list[dict]:
     if not isinstance(raw, list):
         raise GateError(422, "BAD_SCENARIOS", "scenarios must be a list")
+    if len(raw) > MAX_SCENARIOS:
+        raise GateError(422, "BAD_SCENARIOS", f"at most {MAX_SCENARIOS} scenarios per item")
     out, seen = [], set()
     for s in raw:
         if not isinstance(s, dict):
@@ -162,6 +189,9 @@ def clean_scenarios(raw, allowed: list[int]) -> list[dict]:
         for k in ("title", "given", "when", "then"):
             if not str(s.get(k, "")).strip():
                 raise GateError(422, "BAD_SCENARIOS", f"scenario {sid} needs {k}")
+            limit = MAX_TITLE if k == "title" else MAX_TEXT
+            if len(str(s[k])) > limit:
+                raise GateError(422, "BAD_SCENARIOS", f"scenario {sid}: {k} is longer than {limit} characters")
         covers = s.get("covers")
         if not isinstance(covers, list) or not covers or not all(isinstance(x, int) and not isinstance(x, bool) for x in covers):
             raise GateError(422, "BAD_SCENARIOS", f"scenario {sid}: covers is a list of criterion numbers from the spec")
@@ -181,7 +211,9 @@ def write_scenarios(conn, bus, project: dict, item: str, raw, note: str | None, 
     spec = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
     if not cur or not spec:
         raise GateError(404, "NO_SCENARIO_WORK", f"item {item} has no approved spec waiting for scenarios")
-    if cur["status"] in ("review", "approved", "skipped"):
+    if len(note or "") > MAX_NOTE:
+        raise GateError(422, "BAD_SCENARIOS", f"note is longer than {MAX_NOTE} characters")
+    if cur["status"] in ("review", "approved", "skipped", "waived"):
         raise GateError(409, "SCENARIOS_LOCKED", f"the scenarios of {item} are {cur['status']}; "
                         "they can be revised only after the PO rejects them")
     allowed = criteria(spec["body"])
@@ -205,8 +237,7 @@ def write_scenarios(conn, bus, project: dict, item: str, raw, note: str | None, 
                  {"count": len(scenarios), "uncovered": uncovered, "commit": commit}, actor_type="agent", actor_id=agent_id)
     conn.commit()
     return {"kind": "scenarios", "item_id": item, "path": rel, "uncovered": uncovered, "no_criteria": no_criteria,
-            "note": (note or "").strip(), "scenarios": [{"id": s["id"], "title": s["title"], "covers": s["covers"]}
-                                                          for s in scenarios]}
+            "note": (note or "").strip(), "scenarios": scenarios}
 
 
 def is_scenarios_gate(a: dict) -> bool:
@@ -255,6 +286,9 @@ def approved(conn, bus, project: dict, a: dict) -> dict:
     pid = project["id"]
     p = a["payload"] if isinstance(a["payload"], dict) else json.loads(a["payload"] or "{}")
     item = p["item_id"]
+    cur = get_set(conn, pid, item)
+    if not cur or cur["status"] != "review":  # waived, or an old gate: nothing to do
+        return {"scenarios": "ignored"}
     _save(conn, pid, item, status="approved", approval_id=a["id"])
     conn.commit()
     tid = create_test_task(conn, bus, project, item)
@@ -273,41 +307,49 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
     if not item or not is_builder(task) or not settings(project)["on"]:
         return None
     s = get_set(conn, project["id"], item)
-    if not s or s["status"] == "skipped":
+    if not s or s["status"] in ("skipped", "waived") or task["id"] in s["exempt"]:
         return None
     if s["status"] in ("writing", "review"):
         return f"the acceptance scenarios of {item} are not approved yet"
     if s["test_task_id"]:
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
                            (project["id"], s["test_task_id"])).fetchone()
+        if row and row["status"] == "cancelled":
+            return (f"the test task {s['test_task_id']} of {item} was cancelled, so the acceptance tests will not be "
+                    f"written. Waive the acceptance of {item} (POST /v1/projects/{project['id']}/acceptance/items/"
+                    f"{item}/waive with a note) or ask for new tests")
         if row and row["status"] != "done":
             return f"acceptance tests not written yet (task {s['test_task_id']} is {row['status']})"
     return None
 
 
 def protected_files(repo: str, base: str, branch: str) -> list[str]:
-    out = subprocess.run(["git", "-C", repo, "diff", "--name-only", f"{base}...{branch}"], capture_output=True,
-                         text=True, check=True).stdout.splitlines()
+    """Files the branch changes under a protected folder. -z keeps odd names whole; --no-renames lists both sides of
+    a rename, so moving a file out of tests/acceptance is seen."""
+    out = subprocess.run(["git", "-C", repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}"],
+                         capture_output=True, check=True).stdout.decode("utf-8", "replace").split("\0")
     return [f for f in out if f.startswith(PROTECTED)]
 
 
 def should_run(conn, project: dict, task: dict) -> dict | None:
-    """What the merge check of this task runs: {item, command, scenarios, pid}, or None. Runs for builder tasks when
-    the item has approved scenarios, tests exist, and no other builder task of the item is still open (an earlier
-    task of a multi-task item cannot pass what a later one builds)."""
+    """What the merge check of this task runs: {item, command, scenarios, pid, extra}, or None. Call it while holding
+    the flow's merge lock. It runs for a builder task when the item has approved scenarios and a test task, unless
+    another builder task of the item is still unfinished (spec, ready, building or stuck): that one runs it later.
+    Other tasks of the item that are finished (in review) are merged into the scratch tree too, so two finished
+    tasks checked together both see the whole feature. `extra` lists their branches."""
     item, pid = task.get("item_id"), project["id"]
     st = settings(project)
     if not item or not st["on"] or not is_builder(task):
         return None
     s = get_set(conn, pid, item)
-    if not s or s["status"] != "approved" or not s["scenarios"]:
+    if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
         return None
-    open_others = conn.execute(
-        "SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND id != ? AND status NOT IN ('done','cancelled')"
-        " AND COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')", (pid, item, task["id"])).fetchone()
-    if open_others:
+    others = [r for r in conn.execute(OPEN_BUILDER + " AND id != ?", (pid, item, task["id"]))]
+    if any(r["status"] != "review" for r in others):
         return None
-    return {"item": item, "command": st["command"], "scenarios": s["scenarios"], "pid": pid}
+    extra = [conn.execute("SELECT branch FROM task WHERE project_id = ? AND id = ?", (pid, r["id"])).fetchone()["branch"]
+             for r in others]
+    return {"item": item, "command": st["command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra}
 
 
 # running ----------------------------------------------------------------------------------------
@@ -341,13 +383,10 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     tmp = root / f"_run-{stamp}"
     out_dir, results = tmp / "out", tmp / "results.xml"
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = (spec["command"].replace("{item}", item).replace("{results}", str(results)).replace("{evidence}", str(out_dir)))
+    cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
+           .replace("{evidence}", shlex.quote(str(out_dir))))
     env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir)}
-    try:
-        r = subprocess.run(cmd, shell=True, cwd=worktree, capture_output=True, text=True, timeout=timeout, env=env)
-        code, text = r.returncode, r.stdout + r.stderr
-    except subprocess.TimeoutExpired:
-        code, text = None, f"timed out after {timeout}s"
+    code, text = _run_group(cmd, worktree, env, timeout)
     cases = _read_junit(results)
     found = []
     for sc in spec["scenarios"]:
@@ -372,6 +411,26 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
+def _run_group(cmd: str, cwd, env: dict, timeout: int) -> tuple[int | None, str]:
+    """Run a shell command in its own process group. On timeout the whole group is killed and the pipes are not
+    waited for (a child can keep them open)."""
+    proc = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, out or ""
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            out, _ = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            out = ""
+        return None, f"timed out after {timeout}s\n{out or ''}"
+
+
 def _kind(name: str) -> str | None:
     low = name.lower()
     if low.endswith(".zip") and "trace" in low:
@@ -380,7 +439,7 @@ def _kind(name: str) -> str | None:
 
 
 def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, commit: str | None) -> None:
-    files = [p for p in (tmp / "out").rglob("*") if p.is_file() and _kind(p.name)]
+    files = [p for p in (tmp / "out").rglob("*") if p.is_file() and not p.is_symlink() and _kind(p.name)]
     for f in found:
         if f["outcome"] == "not-run":
             continue
@@ -399,16 +458,25 @@ def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, 
             "ran_at": db.now(), "run": stamp}))
 
 
-def prune(scenario_dir: Path) -> None:
-    """Keep the newest run and every failing run; delete the other runs."""
-    runs = sorted((p for p in scenario_dir.iterdir() if p.is_dir()), key=lambda p: p.name) if scenario_dir.is_dir() else []
-    for old in runs[:-1]:
+def prune(scenario_dir: Path, now: float | None = None) -> None:
+    """Keep the newest run and the KEEP_FAILED newest failing runs; delete the rest. A run folder without a result
+    younger than YOUNG_S is a run in progress and stays."""
+    now = time.time() if now is None else now
+    done = []
+    for p in sorted((x for x in scenario_dir.iterdir() if x.is_dir()), key=lambda x: x.name) if scenario_dir.is_dir() else []:
         try:
-            outcome = json.loads((old / "result.json").read_text()).get("outcome")
+            outcome = json.loads((p / "result.json").read_text()).get("outcome")
         except (OSError, ValueError):
+            if now - p.stat().st_mtime < YOUNG_S:
+                continue
             outcome = None
-        if outcome != "fail":
-            shutil.rmtree(old, ignore_errors=True)
+        done.append((p, outcome))
+    keep = {done[-1][0]} if done else set()
+    failing = [p for p, o in done[:-1] if o == "fail"]
+    keep |= set(failing[-KEEP_FAILED:])
+    for p, _ in done:
+        if p not in keep:
+            shutil.rmtree(p, ignore_errors=True)
 
 
 # views ------------------------------------------------------------------------------------------
@@ -437,7 +505,7 @@ def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | 
         for f in last["files"]:
             k = _kind(f)
             if k:
-                ev[k].append(f"/v1/projects/{pid}/evidence/{item}/{scenario['id']}/{last['run']}/{f}")
+                ev[k].append(f"/v1/projects/{pid}/evidence/{item}/{scenario['id']}/{last['run']}/{quote(f, safe='')}")
     return {**scenario, "status": last["outcome"] if last else "not-run", "run": last["run"] if last else None,
             "ran_at": last["ran_at"] if last else None, "message": last["message"] if last else "",
             "task_id": last["task_id"] if last else None, "evidence": ev}
@@ -446,14 +514,21 @@ def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | 
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
     s = get_set(conn, pid, item)
     if not s:
-        return {"item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
+        return {"warning": None, "item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
                 "note": None, "test_task_id": None, "test_task_status": None, "scenarios": [], "totals": _totals([])}
     ts = None
     if s["test_task_id"]:
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, s["test_task_id"])).fetchone()
         ts = row["status"] if row else None
     views = [scenario_view(data_dir, pid, item, sc, task_id) for sc in s["scenarios"]]
-    return {"item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
+    warning = None
+    if s["status"] == "approved" and s["test_task_id"] and views and all(v["status"] == "not-run" for v in views) and \
+            not conn.execute(OPEN_BUILDER, (pid, item)).fetchone() and ts == "done" and \
+            conn.execute("SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND status = 'done' AND"
+                         " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent','test-agent')", (pid, item)).fetchone():
+        warning = (f"The acceptance tests of {item} never ran: the builder tasks ended before they could. "
+                   f"Waive the acceptance of {item} or add a task for the item.")
+    return {"warning": warning, "item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
             "no_criteria": s["no_criteria"], "note": s["note"], "approval_id": s["approval_id"],
             "test_task_id": s["test_task_id"], "test_task_status": ts, "scenarios": views, "totals": _totals(views)}
 
@@ -474,9 +549,14 @@ def done_summary(conn, pid: str, tid: str) -> str | None:
 
 
 def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: str) -> Path:
+    """The path of one evidence file. Every segment is checked; the resolved path must lie inside the evidence root
+    (a symlink that leads outside is refused)."""
+    bad = GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")
+    if not all(SEG_RE.match(x or "") for x in (item, scenario, run)) or not NAME_RE.match(name or "") \
+            or name in (".", "..", "result.json"):
+        raise bad
     base = evidence_root(data_dir, pid, item).resolve()
     path = (base / scenario / run / name).resolve()
-    if base not in path.parents or not path.is_file() or name == "result.json":
-        raise GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")
+    if base not in path.parents or not path.is_file():
+        raise bad
     return path
-

@@ -410,11 +410,11 @@ CREATE TABLE IF NOT EXISTS dispatch_hold (
   PRIMARY KEY (project_id, task_id)
 );
 
--- MOSH-79: acceptance scenarios per roadmap item (schema 13).
+-- MOSH-79: acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),
   item_id TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('writing','review','approved','skipped')),
+  status TEXT NOT NULL CHECK (status IN ('writing','review','approved','skipped','waived')),
   scenarios TEXT NOT NULL DEFAULT '[]',
   uncovered TEXT NOT NULL DEFAULT '[]',
   no_criteria INTEGER NOT NULL DEFAULT 0,
@@ -422,6 +422,7 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   path TEXT,
   approval_id TEXT,
   test_task_id TEXT,
+  exempt TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project_id, item_id)
 );

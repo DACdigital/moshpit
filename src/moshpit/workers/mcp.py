@@ -331,7 +331,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
               "po-agent only: save the acceptance scenarios of one roadmap item. scenarios = [{id (S1, S2, ...), title, "
               "covers (the numbers of the spec's acceptance criteria it covers), given, when, then}]. Cover every "
               "criterion; the ones you leave out are flagged for the PO. If the spec has no acceptance criteria, send "
-              "an empty list and say so in note. Call again only after the PO rejects the set.",
+              "an empty list and say so in note. At most 40 scenarios; title up to 200 characters, given, when and then up to 2000 each. Call again only after the PO rejects the set.",
               {"type": "object", "properties": {
                   "item_id": {"type": "string"}, "note": {"type": "string"},
                   "scenarios": {"type": "array", "items": {"type": "object", "properties": {
