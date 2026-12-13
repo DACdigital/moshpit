@@ -62,7 +62,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             calls = u["calls"] if u else 0
             items.append({**r, "state": mgr.run_state(pid, r["id"]) or r["status"], "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
-                          "avg_context": round(u["csum"] / calls) if calls else 0,
+                          "avg_context": round(u["csum"] / calls) if u and calls else 0,
                           "max_context": u["cmax"] if u else 0})
     return {"items": ([] if status and status != "queued" else queued) + items}
 
