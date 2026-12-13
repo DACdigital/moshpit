@@ -137,6 +137,7 @@ The lead coordinates; fresh agents do the hands-on work.
 - The reviewer model is `model:` in the reviewer role file (default opus). Change it in the project's `.moshpit/roles/reviewer.md`.
 - The lead role prompt says: delegate investigation, test runs, conflict resolution and fix loops; compact at milestones (about 150k tokens, soft); keep needed state in files.
 - Each model call is recorded: tokens, cache tokens and context size (input + cache read + cache write). `GET /v1/projects/{pid}/usage/roles?since=<iso>` gives per role runs, calls, tokens, avg and max context and share. It also gives `lead_share_ok` (lead share below the workers') and `lead_avg_context_ok` (lead average context per call below `lead: {avg_context_max: 150000}` in project.yaml). The Runs page shows it as "Usage by role". Subagent calls are not counted in calls or context. The Runs table shows calls, tokens, context and tok/s per run. For local runs, tok/s is output tokens over wall time today. llama.cpp timings will be used once a later change feeds `note_local_call`.
+- The response also carries `warnings`. They say when project.yaml cannot be read and `lead.avg_context_max` falls back to the default 150000, and when the lead role has no usage while other roles do. The Runs page shows them next to the table.
 
 ## Local models
 
