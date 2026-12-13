@@ -1,0 +1,257 @@
+"""MOSH-67 (merge check collisions) and MOSH-73 (background work starts after the commit)."""
+
+import asyncio
+import sqlite3
+import threading
+import time
+
+import anyio
+import pytest
+
+from moshpit import db
+from moshpit.flow import checks
+from moshpit.flow.service import FlowService
+from moshpit.gates.errors import GateError
+from tests.conftest import run_git
+from tests.flow_env import GOOD_ADD
+from tests.test_flow import manual  # noqa: F401  (fixture)
+
+
+# MOSH-67 ------------------------------------------------------------------------------------
+
+def _task_in_review(f):
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post(f"/tasks/{ids[0]}/assign"), 201)
+    f.wait_task(ids[0], "review")
+    f.ok(f.post(f"/tasks/{ids[0]}/checks/run"))
+    return ids[0]
+
+
+def _builder(f):
+    from tests.flow_env import builder
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+
+
+def _request(flow, pid, tid, out):
+    try:
+        with flow.conn() as c:
+            out.append(("ok", flow.request_merge(c, pid, tid)))
+    except GateError as e:
+        out.append(("err", e))
+
+
+def test_two_concurrent_merge_requests_run_one_check_and_one_gets_409(manual, monkeypatch):
+    f = manual
+    _builder(f)
+    tid = _task_in_review(f)
+    flow = f.c.app.state.flow
+    calls, started, release = [], threading.Event(), threading.Event()
+
+    def slow(project, task, *, timeout):
+        calls.append(task["id"])
+        started.set()
+        assert release.wait(10)
+        return {"ok": True, "reason": "tests_pass"}
+
+    monkeypatch.setattr(checks, "merged_with_main", slow)
+    out: list = []
+    first = threading.Thread(target=_request, args=(flow, "demo", tid, out))
+    first.start()
+    assert started.wait(10)
+    _request(flow, "demo", tid, out)  # second request while the first check runs
+    release.set()
+    first.join(10)
+    kinds = sorted(k for k, _ in out)
+    assert kinds == ["err", "ok"] and len(calls) == 1
+    err = next(v for k, v in out if k == "err")
+    assert err.status == 409 and err.code == "MERGE_CHECK_RUNNING"
+    assert ("demo", tid) not in flow.checking  # the guard is released
+
+
+def test_a_request_with_an_open_merge_gate_returns_that_gate(manual, monkeypatch):
+    f = manual
+    _builder(f)
+    tid = _task_in_review(f)
+    flow = f.c.app.state.flow
+    calls = []
+    real = checks.merged_with_main
+    monkeypatch.setattr(checks, "merged_with_main", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    first = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    second = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    assert second["approval"]["id"] == first["approval"]["id"] and len(calls) == 1
+    assert len(f.approvals("merge")) == 1
+
+
+def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path):
+    run_git(repo, "checkout", "-q", "-b", "task-x")
+    (repo / "x.txt").write_text("x\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "x")
+    run_git(repo, "checkout", "-q", "main")
+    wts = tmp_path / "wts"
+    wts.mkdir()
+    task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
+    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "sleep 1"}
+    stale = wts / "_merge-T-1-dead"
+    stale.mkdir()
+    old = time.time() - 10_000
+    import os
+    os.utime(stale, (old, old))
+    res, seen = [], []
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    for t in ts:
+        t.start()
+    time.sleep(0.6)
+    seen = [p.name for p in wts.iterdir() if p.name.startswith("_merge-T-1-")]
+    for t in ts:
+        t.join(30)
+    assert [r["ok"] for r in res] == [True, True]
+    assert len(seen) == 2 and len(set(seen)) == 2 and "_merge-T-1-dead" not in seen
+    assert not stale.exists() and not any(wts.iterdir())
+
+
+# MOSH-73 ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def later_env(tmp_path):
+    path = tmp_path / "l.db"
+    db.init_db(path)
+    c = db.connect(path)
+    c.execute("CREATE TABLE IF NOT EXISTS scratch (n INTEGER)")
+    c.commit()
+    flow = FlowService(path, None, lambda: None)
+    yield flow, c, path
+    c.close()
+
+
+def _in_worker(fn):
+    return anyio.to_thread.run_sync(fn)
+
+
+def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env):
+    flow, c, path = later_env
+    log = []
+
+    async def touch_db():
+        t0 = time.monotonic()
+        other = sqlite3.connect(str(path), timeout=1)  # a stuck lock would show as an error here
+        other.execute("INSERT INTO scratch VALUES (2)")
+        other.commit()
+        other.close()
+        log.append(("coro", time.monotonic() - t0))
+
+    def worker():
+        c.execute("INSERT INTO scratch VALUES (1)")  # write transaction stays open
+        flow._later(touch_db)
+        time.sleep(0.3)
+        log.append(("before commit", len(flow.background)))
+        c.commit()
+        log.append(("committed", None))
+
+    async def main():
+        await _in_worker(worker)
+        await asyncio.wait_for(asyncio.gather(*list(flow.background)), 5)
+
+    asyncio.run(main())
+    assert [k for k, _ in log] == ["before commit", "committed", "coro"]
+    assert log[0][1] == 0 and log[2][1] < 0.5
+
+
+def test_later_is_dropped_on_rollback(later_env):
+    flow, c, _ = later_env
+    ran = []
+
+    async def coro():
+        ran.append(1)
+
+    async def main():
+        def worker():
+            c.execute("INSERT INTO scratch VALUES (1)")
+            flow._later(coro)
+            c.rollback()
+            c.commit()
+        await _in_worker(worker)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(main())
+    assert ran == []
+
+
+def test_later_without_a_transaction_starts_at_once(later_env):
+    flow, c, _ = later_env
+    ran = []
+
+    async def coro():
+        ran.append(1)
+
+    async def main():
+        def worker():
+            c.execute("SELECT 1")  # a read opens no transaction
+            flow._later(coro)
+            return len(flow.background)
+        n = await _in_worker(worker)
+        assert n == 1  # spawned inside the call
+        await asyncio.gather(*list(flow.background))
+
+    asyncio.run(main())
+    assert ran == [1]
+
+
+def test_a_failing_callback_does_not_break_the_commit(later_env):
+    flow, c, path = later_env
+    order = []
+    c.execute("INSERT INTO scratch VALUES (1)")
+    assert db.after_commit(lambda: 1 / 0)
+    assert db.after_commit(lambda: order.append("second"))
+    c.commit()
+    assert order == ["second"]
+    assert db.connect(path).execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 1
+
+
+def test_a_notice_to_the_planner_waits_for_the_commit(later_env):
+    flow, c, _ = later_env
+    got = []
+
+    async def to_planner(pid, text):
+        got.append((pid, "after" if not c.in_transaction else "during"))
+
+    flow._to_planner = to_planner
+    a = {"project_id": "p", "payload": {"item_id": "R-1"}, "task_id": None, "decision_note": "fix it", "id": "AP-1"}
+
+    async def main():
+        def worker():
+            c.execute("INSERT INTO scratch VALUES (1)")
+            flow.spec_rejected(c, a)
+            assert got == [] and not flow.background
+            c.commit()
+        await _in_worker(worker)
+        await asyncio.gather(*list(flow.background))
+
+    asyncio.run(main())
+    assert got == [("p", "after")]
+
+
+def test_a_message_to_a_run_waits_for_the_commit(later_env):
+    flow, c, _ = later_env
+    got = []
+
+    class Mgr:
+        async def deliver(self, pid, run_id, text):
+            got.append((run_id, c.in_transaction))
+
+    flow.get_mgr = lambda: Mgr()
+    a = {"gate": "dependency", "status": "rejected", "run_id": "r1", "project_id": "p", "id": "AP-2",
+         "payload": {"package": "left-pad"}, "decision_note": ""}
+
+    async def main():
+        def worker():
+            c.execute("INSERT INTO scratch VALUES (1)")
+            flow.after_decision(c, a)
+            assert got == [] and not flow.background
+            c.commit()
+        await _in_worker(worker)
+        await asyncio.gather(*list(flow.background))
+
+    asyncio.run(main())
+    assert got == [("r1", False)]

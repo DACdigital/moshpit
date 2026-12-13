@@ -3,9 +3,12 @@
 import json
 import re
 import os
+import logging
 import secrets
 import sqlite3
+import threading
 import time
+import weakref
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -28,8 +31,83 @@ def default_db_path() -> Path:
     return Path(os.environ.get("MOSHPIT_DB", Path.home() / ".moshpit" / "moshpit.db"))
 
 
+log = logging.getLogger("moshpit.db")
+_live = weakref.WeakSet()  # connections of this process, to find the one a thread is writing on
+_live_lock = threading.Lock()
+_stamp = 0
+
+
+class Connection(sqlite3.Connection):
+    """A connection that can run callbacks after its transaction commits (MOSH-73).
+    A callback queued while a write is open must not start before the commit: it may need the DB lock."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.after_commit: list = []
+        self.thread_id = 0  # the thread that used this connection last
+        self.stamp = 0
+        with _live_lock:
+            _live.add(self)
+
+    def _touch(self) -> None:
+        global _stamp
+        _stamp += 1
+        self.thread_id, self.stamp = threading.get_ident(), _stamp
+
+    def execute(self, *a, **kw):
+        self._touch()
+        return super().execute(*a, **kw)
+
+    def executemany(self, *a, **kw):
+        self._touch()
+        return super().executemany(*a, **kw)
+
+    def executescript(self, *a, **kw):
+        self._touch()
+        return super().executescript(*a, **kw)
+
+    def commit(self):
+        super().commit()
+        cbs, self.after_commit = self.after_commit, []
+        for cb in cbs:  # the lock is free now; one failing callback does not stop the others or the commit
+            try:
+                cb()
+            except Exception:
+                log.exception("after-commit callback failed")
+
+    def rollback(self):
+        self._drop("rollback")
+        super().rollback()
+
+    def close(self):
+        self._drop("close")
+        super().close()
+
+    def _drop(self, why: str) -> None:
+        if self.after_commit:
+            log.info("dropped %d after-commit callback(s) on %s", len(self.after_commit), why)
+            self.after_commit = []
+
+
+def after_commit(callback) -> bool:
+    """Run callback once the calling thread's open transaction commits. Returns False when that thread has no
+    open transaction: the caller must run the callback itself, now."""
+    me = threading.get_ident()
+    with _live_lock:
+        mine = [c for c in list(_live) if c.thread_id == me]
+    for c in sorted(mine, key=lambda c: c.stamp, reverse=True):
+        try:
+            open_tx = c.in_transaction
+        except sqlite3.ProgrammingError:  # closed
+            continue
+        if open_tx:
+            c.after_commit.append(callback)
+            return True
+    return False
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(path), timeout=30, check_same_thread=False)  # one connection per request, but FastAPI may hop threads
+    conn = sqlite3.connect(str(path), timeout=30, check_same_thread=False, factory=Connection)  # one connection per request, but FastAPI may hop threads
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
