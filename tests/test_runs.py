@@ -887,14 +887,14 @@ def test_run_start_polls_when_enabled(env):
 
     async def usage(seat):
         calls.append(seat.user_id)
-        return None
+        return {"five_hour": {"utilization": 0.1, "resets_at": env.now + 100, "status": "allowed"}}  # no reading would queue the run
 
     env.mgr.adapter.usage = usage
     tid = env.task()
 
     async def go():
         r = await env.mgr.start_run("demo", "A-05", tid)
-        await env.until(lambda: env.run(r["id"])["status"] != "running")
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id = ?", r["id"]) and env.run(r["id"])["status"] != "running")
 
     run(go())
     assert calls == ["default"]

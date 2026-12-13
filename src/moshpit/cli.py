@@ -25,6 +25,16 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _env_poll_s() -> float:
+    """Seat meter poll interval: MOSHPIT_METER_POLL_S, default 300."""
+    import os
+    try:
+        v = float(os.environ.get("MOSHPIT_METER_POLL_S", "300"))
+    except ValueError:
+        return 300.0
+    return v if v > 0 else 300.0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "serve":
@@ -32,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from moshpit.api import create_app
 
-        uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=300, dispatch_auto=True), host=HOST, port=args.port)
+        uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True), host=HOST, port=args.port)
         return 0
     repo = args.repo.expanduser().resolve()
     try:

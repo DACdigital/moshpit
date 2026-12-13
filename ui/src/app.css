@@ -47,6 +47,10 @@
 .meter small { font: 700 10px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); display: flex; justify-content: space-between; margin-bottom: 1px; }
 .meter { position: relative; }
 .meter .hc { top: 48px; right: 0; width: 250px; }
+.meter .age { font: 700 10px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); white-space: nowrap; }
+.meter .age.stale { color: var(--danger); border: 1.5px solid var(--danger); border-radius: 4px; padding: 2px 5px; }
+.meter.stale .bar i { opacity: .45; }
+.meter .stale-note { color: var(--danger); margin: 4px 0; }
 .meter:hover .hc, .meter:focus .hc { opacity: 1; transform: none; }
 .btn-kill { background: var(--danger); color: var(--ink); border-color: var(--ink-hard); box-shadow: 0 2px 0 var(--ink-hard); }
 .btn-kill:hover { filter: brightness(1.1); }

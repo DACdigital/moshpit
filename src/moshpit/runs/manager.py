@@ -203,6 +203,23 @@ def build_prompt(task: dict, note: str | None = None, decisions: str = "") -> st
     return "\n\n".join(parts)
 
 
+def _env_secs(name: str, default: float) -> float:
+    try:
+        v = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return v if v > 0 else default
+
+
+def _env_stale_s() -> float:
+    """MOSHPIT_METER_STALE_S: 0 turns the stale rule off, default 900."""
+    try:
+        v = float(os.environ.get("MOSHPIT_METER_STALE_S", "900"))
+    except ValueError:
+        return 900.0
+    return v if v >= 0 else 900.0
+
+
 def _env_cap() -> int:
     """Global cap on live runs: MOSHPIT_MAX_AGENTS, default 30."""
     try:
@@ -277,17 +294,29 @@ class _Live:
 
 
 
+WINDOW_JITTER_S = 600.0  # resets_at of one window differs by a second or so between polls
+
+
+def _older_window(cur: dict | None, w: dict) -> bool:
+    """True when w belongs to an older window than cur (resets_at earlier by more than the jitter)."""
+    return bool(cur and cur.get("resets_at") and w.get("resets_at") and w["resets_at"] < cur["resets_at"] - WINDOW_JITTER_S)
+
+
 def newer_windows(old: dict, new: dict) -> dict:
     """Merge usage windows, keeping per window the reading of the newest window (L-46). A session that started before
     a window reset can still report the old window (higher use, an earlier resets_at); it must not overwrite the
-    fresh reading of the new window, or the meter flips between the two."""
+    fresh reading of the new window, or the meter flips between the two. Reset times within WINDOW_JITTER_S are
+    the same window: the new reading wins (L-65)."""
     out = dict(old)
     for name, w in new.items():
-        cur = out.get(name)
-        if cur and cur.get("resets_at") and w.get("resets_at") and w["resets_at"] < cur["resets_at"]:
-            continue  # an older window than the one already known
-        out[name] = w
+        if not _older_window(out.get(name), w):
+            out[name] = w
     return out
+
+
+def accepted_windows(old: dict, new: dict) -> bool:
+    """True when at least one window of `new` would replace the stored one."""
+    return any(not _older_window(old.get(name), w) for name, w in new.items())
 
 class RunManager:
     def __init__(self, db_path: Path | str, bus: EventBus | None, adapter: WorkerAdapter,
@@ -311,6 +340,9 @@ class RunManager:
         # until the window resets, then resume on its own (MOSHPIT_WARN_AT, MOSHPIT_PAUSE_AT).
         self.warn_at = _env_share("MOSHPIT_WARN_AT", 0.75)
         self.pause_at = _env_share("MOSHPIT_PAUSE_AT", 0.9)
+        # A seat reading older than this is unknown: nothing new starts on it (MOSHPIT_METER_STALE_S).
+        self.stale_s = _env_stale_s()  # 0: the stale rule is off
+        self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
@@ -535,11 +567,82 @@ class RunManager:
         until = self.seats.get(seat_key, {}).get("paused_until")
         return bool(until and until > self._clock())
 
+    @property
+    def metering(self) -> bool:
+        """True when the seat readings are polled and the adapter can read them. Only then a stale reading blocks."""
+        return bool(self.poll_on_start and getattr(self.adapter, "usage", None))
+
+    @property
+    def stale_rule(self) -> bool:
+        return self.metering and self.stale_s > 0
+
+    def align_stale(self, poll_s: float) -> None:
+        """A stale limit not above the poll interval would flag every seat between two polls: use 3 polls."""
+        if 0 < self.stale_s <= poll_s:
+            log.warning("MOSHPIT_METER_STALE_S (%gs) is not above MOSHPIT_METER_POLL_S (%gs); using %gs",
+                        self.stale_s, poll_s, 3 * poll_s)
+            self.stale_s = 3 * poll_s
+
+    def _resolve_seat(self, seat_key: str) -> Seat | None:
+        """The Seat to poll, resolved like a launch does. None when the seat is unknown: never poll another
+        seat with the default login."""
+        if seat_key in self.known_seats:
+            return self.known_seats[seat_key]
+        if seat_key == "default":
+            return Seat("default", None)
+        with self._db() as c:
+            row = c.execute("SELECT claude_config_dir FROM user WHERE id = ?", (seat_key,)).fetchone()
+        if not row:
+            return None
+        self.known_seats[seat_key] = seat = Seat(seat_key, row["claude_config_dir"])
+        return seat
+
+    def reading(self, seat_key: str) -> dict:
+        """Age of the last good reading of the seat (poll or run event). No reading counts as stale."""
+        at = self.seats.get(seat_key, {}).get("read_at")
+        if at is None:
+            return {"age_s": None, "stale": True}
+        age = max(0.0, self._clock() - at)
+        return {"age_s": age, "stale": age > self.stale_s}
+
+    def stale_block(self, seat_key: str) -> str | None:
+        """Why nothing new may start on the seat because its reading is old, else None. Local models are exempt."""
+        if not self.stale_rule or seat_key.startswith("local:"):
+            return None
+        r = self.reading(seat_key)
+        if not r["stale"]:
+            return None
+        if r["age_s"] is None:
+            why = f"seat {seat_key} has no usage reading yet; waiting for one"
+        else:
+            why = f"seat {seat_key} usage reading is {round(r['age_s'] / 60)} min old; waiting for a fresh reading"
+        err = self.seats.get(seat_key, {}).get("poll_error")
+        return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)"
+
+    async def refresh_reading(self, seat_key: str, timeout_s: float = 10.0) -> None:
+        """Poll the seat before a start when its reading is older than poll_min_s. A hung poll cannot block."""
+        if not self.metering or seat_key.startswith("local:"):
+            return
+        age = self.reading(seat_key)["age_s"]
+        if age is not None and age <= self.poll_min_s:
+            return
+        try:
+            await asyncio.wait_for(self.poll_usage(seat_key), timeout_s)
+        except TimeoutError:  # the stale rule then applies
+            self.seats.setdefault(seat_key, {"windows": {}})["poll_error"] = "timeout"
+        except Exception:  # noqa: BLE001
+            pass
+
     def _can_start(self, e: _Entry) -> bool:
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
         active = sum(1 for k in self.live if k[0] == e.project_id) + self._launching
+        if self.stale_block(e.seat_key):  # unknown usage: ask for a reading, the poll drains the queue
+            with contextlib.suppress(RuntimeError):
+                self._poll_soon(e.seat_key)
+                self._retry_stale(e.seat_key)
+            return False
         return (active < p["max_parallel_agents"] and len(self.live) + self._launching < self.global_cap
                 and not self.seat_paused(e.seat_key) and self.utilization(e.seat_key) < p["queue_at"])
 
@@ -823,6 +926,8 @@ class RunManager:
     async def _on_rate_limit(self, live: _Live, d: dict) -> None:
         seat = self.seats.setdefault(live.seat_key, {"windows": {}})
         if d.get("windows"):
+            if accepted_windows(seat.get("windows") or {}, d["windows"]):
+                seat["read_at"] = self._clock()
             seat["windows"] = newer_windows(seat.get("windows") or {}, d["windows"])
         seat["updated_at"] = db.now()
         seat["source"] = "run"
@@ -837,22 +942,46 @@ class RunManager:
     async def poll_usage(self, seat_key: str, force: bool = False) -> None:
         """Read the seat's windows straight from Claude Code (no tokens). Runs only report them while
         they talk to the API, so this keeps the meter fresh when the seat is idle or busy elsewhere."""
-        fn = getattr(self.adapter, "usage", None)
+        if not getattr(self.adapter, "usage", None):
+            return
+        async with self._poll_locks.setdefault(seat_key, asyncio.Lock()):  # one poll per seat at a time
+            if not await self._poll_locked(seat_key, force):
+                return
+        if not await self._check_thresholds(seat_key):
+            await self._drain()
+
+    async def _poll_locked(self, seat_key: str, force: bool) -> bool:
+        """One poll. True when a reading was accepted."""
         seat = self.seats.setdefault(seat_key, {"windows": {}})
-        if not fn or (not force and self._clock() - seat.get("polled_at", -1e12) < self.poll_min_s):
-            return
+        if not force and self._clock() - seat.get("polled_at", -1e12) < self.poll_min_s:
+            return False
         seat["polled_at"] = self._clock()
-        windows = await fn(self.known_seats.get(seat_key) or Seat(seat_key, None))
+        target = self._resolve_seat(seat_key)
+        if target is None:
+            seat["poll_error"] = "unknown seat"
+            return False
+        try:
+            windows = await self.adapter.usage(target)
+        except Exception as ex:
+            seat["poll_error"] = type(ex).__name__
+            log.warning("usage poll of seat %s failed: %s", seat_key, type(ex).__name__)
+            return False
         if not windows:
-            return
+            seat["poll_error"] = "no reading"
+            return False
         old_windows = seat.get("windows") or {}
         fresh = {name: {**w, "status": "rejected" if (old_windows.get(name) or {}).get("status") == "rejected" and
                         self.seat_paused(seat_key) else w["status"]} for name, w in windows.items()}
+        ok = accepted_windows(old_windows, fresh)
+        if ok:
+            seat["read_at"] = self._clock()
+            seat["poll_error"] = None
+        else:
+            seat["poll_error"] = "reading dropped (older window)"
         seat["windows"] = newer_windows(old_windows, fresh)
         seat["updated_at"] = db.now()
         seat["source"] = "poll"
-        if not await self._check_thresholds(seat_key):
-            await self._drain()
+        return ok
 
     async def _check_thresholds(self, seat_key: str) -> bool:
         """Warn at warn_at, pause at pause_at (per window that has not reset). True when the seat was paused."""
@@ -878,18 +1007,39 @@ class RunManager:
         if self.bus:
             self.bus.publish({"project_id": None, "run_id": None, "kind": "seat", "seat": seat_key, **note})
 
-    def _poll_soon(self, seat_key: str) -> None:
+    def _poll_soon(self, seat_key: str, force: bool = False) -> None:
         key = "poll:" + seat_key
         if key in self._timers and not self._timers[key].done():
             return
-        self._timers[key] = asyncio.create_task(self.poll_usage(seat_key))
+        self._timers[key] = asyncio.create_task(self.poll_usage(seat_key, force=force))
+
+    def _retry_stale(self, seat_key: str) -> None:
+        """Runs wait in the queue only because the reading is stale: poll again every poll_min_s (one timer per seat)."""
+        key = "retry:" + seat_key
+        if key in self._timers and not self._timers[key].done():
+            return
+        self._timers[key] = asyncio.create_task(self._retry_loop(seat_key))
+
+    async def _retry_loop(self, seat_key: str) -> None:
+        while any(e.seat_key == seat_key for e in self.queue) and self.stale_block(seat_key):
+            since = self._clock() - self.seats.get(seat_key, {}).get("polled_at", -1e12)
+            await asyncio.sleep(max(0.05, self.poll_min_s - since))
+            with contextlib.suppress(Exception):
+                await self.poll_usage(seat_key, force=True)
+
+    def _meter_seats(self) -> list[str]:
+        """Seats to poll: the known ones, the ones with queued runs and the ones of active agents."""
+        keys = set(self.known_seats) | set(self.seats) | {e.seat_key for e in self.queue}
+        with contextlib.suppress(Exception):
+            with self._db() as c:
+                keys |= {r["seat_user_id"] or "default" for r in c.execute(
+                    "SELECT DISTINCT seat_user_id FROM agent WHERE def_status = 'active'")}
+        return sorted(k for k in keys if not k.startswith("local:"))  # a local endpoint is not a seat
 
     async def meter_loop(self, interval_s: float = 300.0) -> None:
-        """Poll every known seat every few minutes. The app starts this at startup."""
+        """Poll every seat in use every few minutes. The app starts this at startup."""
         while True:
-            for key in list(self.known_seats):
-                if key.startswith("local:"):  # a local endpoint is not a seat: nothing to poll
-                    continue
+            for key in self._meter_seats():
                 with contextlib.suppress(Exception):
                     await self.poll_usage(key, force=True)
             await self._sleep(interval_s)
@@ -922,6 +1072,9 @@ class RunManager:
         await self._sleep(wait)
         seat["paused_until"] = None
         seat["windows"] = {}  # the old readings are stale after the reset
+        seat["read_at"] = None
+        if self.metering:
+            self._poll_soon(seat_key, force=True)  # do not stay stale until the next loop tick
         if (seat.get("notice") or {}).get("level") == "paused":
             seat["notice"] = {**seat["notice"], "level": "resumed", "at": db.now()}
             if self.bus:
@@ -1302,6 +1455,10 @@ class RunManager:
         out["events"] = [{k: v for k, v in ev.items() if k not in ("uid", "created_at")} for ev in events]
         return out
 
+    def _meter_reading(self, key: str) -> dict:
+        r = self.reading(key)
+        return {**r, "stale": r["stale"] and self.stale_rule}  # no stale flag when the rule is off
+
     def meter(self) -> list[dict]:
         """Latest 5-hour and weekly utilization per seat."""
         out = []
@@ -1310,7 +1467,9 @@ class RunManager:
             out.append({"seat": key, "five_hour": w.get("five_hour"), "seven_day": w.get("seven_day"),
                         "paused_until": s.get("paused_until"), "updated_at": s.get("updated_at"),
                         "source": s.get("source"), "notice": s.get("notice"),
-                        "warn_at": self.warn_at, "pause_at": self.pause_at})
+                        "warn_at": self.warn_at, "pause_at": self.pause_at,
+                        **self._meter_reading(key), "metering": self.metering, "polled_at": s.get("polled_at"),
+                        "poll_error": s.get("poll_error"), "stale_after_s": self.stale_s})
         return out
 
 
