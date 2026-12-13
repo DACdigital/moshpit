@@ -20,7 +20,7 @@ mcp_servers: []
 budget:
   usd_per_task: 10
   max_turns: 60
-rule_sets: [process, security]
+rule_sets: [process, security, mobile]
 context:
   warn_at: 0.6
   handoff_at: 0.75

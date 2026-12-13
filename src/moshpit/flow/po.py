@@ -127,6 +127,15 @@ def get(repo: Path | str, did: str) -> dict:
     raise GateError(404, "DECISION_NOT_FOUND", f"no decision {did}")
 
 
+def live_decision(repo: Path | str, did: str, word: str) -> bool:
+    """True when `did` is a decision that is not replaced and whose question or answer mentions `word`."""
+    try:
+        d = get(repo, did) if did else None
+    except GateError:
+        return False
+    return bool(d) and not d["replaced_by"] and word in f"{d['question']} {d['answer']}".lower()
+
+
 def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
     """Live answers to questions, newest first, for task prompts and the lead digest."""
     items = [d for d in list_decisions(repo) if not d["replaced_by"]][:limit]
