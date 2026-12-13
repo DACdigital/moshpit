@@ -55,7 +55,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self.background: set[asyncio.Task] = set()
-        self._pending = threading.local()  # decisions to announce after the caller commits
+        self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic (MOSH-67)
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
         self.watch_debounce_s = 0.5
         self._watch: asyncio.Task | None = None
@@ -150,7 +150,13 @@ class FlowService:
         self._spawn(run())
 
     def _later(self, coro_fn, *args) -> None:
-        """Run a coroutine in the background from sync code: an HTTP worker thread or the event loop."""
+        """Run a coroutine in the background from sync code: an HTTP worker thread or the event loop.
+        With a write transaction open on this thread it waits for the commit (MOSH-73): the coroutine often needs
+        the DB, and the loop would block on our lock while we block on the loop. A rollback drops it."""
+        if not db.after_commit(lambda: self._later_now(coro_fn, *args)):
+            self._later_now(coro_fn, *args)
+
+    def _later_now(self, coro_fn, *args) -> None:
         coro = coro_fn(*args)
         try:
             anyio.from_thread.run_sync(self._spawn, coro)
@@ -1075,6 +1081,12 @@ class FlowService:
 
     # merge -----------------------------------------------------------------------------------
 
+    @staticmethod
+    def _open_merge_gate(c, pid: str, tid: str) -> dict | None:
+        row = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'merge' AND task_id = ? AND status = 'open'"
+                        " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+        return approvals.get(c, pid, row["id"]) if row else None
+
     def request_merge(self, c, pid: str, tid: str) -> dict:
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
@@ -1090,32 +1102,47 @@ class FlowService:
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
+        claimed = False
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
-            self.checking[(pid, tid)] = "merge check"
-            try:
+            open_gate = self._open_merge_gate(c, pid, tid)
+            if open_gate:  # no second gate and no second check
+                return {"outcome": "pending", "approval": open_gate}
+            with self._merge_lock:  # request_merge runs in worker threads: check and set must be one step
+                if self.checking.get((pid, tid)) == "merge check":
+                    raise GateError(409, "MERGE_CHECK_RUNNING", f"task {tid}: a merge check is already running; "
+                                    "wait for it to end, then look at the merge gate or ask again")
+                self.checking[(pid, tid)] = "merge check"
+                claimed = True
+        try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
+            if claimed:
+                open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
+                if open_gate:
+                    return {"outcome": "pending", "approval": open_gate}
                 merged = checks.merged_with_main(p, t, timeout=self.check_timeout)
-            finally:
-                self.checking.pop((pid, tid), None)
-            if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
-                audit.record(c, pid, "merge check failed", "task", tid,
-                             {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
-                             actor_id="moshpit")
-                c.commit()
-                raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
-                                + merged.get("log_tail", "")[-800:])
-        payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
-                   "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
-        outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
-        if outside:  # L-54: the reviewer can miss these; the gate shows them
-            payload["outside_owns"] = outside
-        if found["dependency_files"]:  # D-29: a dependency change is always the human's call
-            payload["dependency_files"] = found["dependency_files"]
-        res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
-                                   + (" (changes dependencies)" if found["dependency_files"] else "")
-                                   + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
-                                   task_id=tid,
-                                   role=t["role_id"], payload=payload)
-        return self._gate_out(c, res)
+                if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
+                    audit.record(c, pid, "merge check failed", "task", tid,
+                                 {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
+                                 actor_id="moshpit")
+                    c.commit()
+                    raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
+                                    + merged.get("log_tail", "")[-800:])
+            payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
+                       "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
+            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            if outside:  # L-54: the reviewer can miss these; the gate shows them
+                payload["outside_owns"] = outside
+            if found["dependency_files"]:  # D-29: a dependency change is always the human's call
+                payload["dependency_files"] = found["dependency_files"]
+            res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
+                                       + (" (changes dependencies)" if found["dependency_files"] else "")
+                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
+                                       task_id=tid,
+                                       role=t["role_id"], payload=payload)
+            return self._gate_out(c, res)
+        finally:
+            if claimed:
+                with self._merge_lock:
+                    self.checking.pop((pid, tid), None)
 
     def spec_rejected(self, c, a: dict) -> dict:
         """L-52: a rejected spec goes back to the planner with the human's note. The planner's run had often ended, so
@@ -1201,7 +1228,6 @@ class FlowService:
         audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                      actor_type="agent" if a["decider_kind"] == "lead" else "human", actor_id=a["decided_by"] or self.actor)
         c.commit()
-        self._announce_pending()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         if a["run_id"]:
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
@@ -1231,7 +1257,6 @@ class FlowService:
                          actor_type="agent" if a["decider_kind"] == "lead" else "human",
                          actor_id=a["decided_by"] or self.actor)
         c.commit()
-        self._announce_pending()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
@@ -1256,7 +1281,6 @@ class FlowService:
                    approval_id=old["approval_id"], context=old["context"], note=note, replaces=did)
         audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
         c.commit()
-        self._announce_pending()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
         row = c.execute("SELECT run_id FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
         if row and row["run_id"]:
@@ -1274,16 +1298,8 @@ class FlowService:
         title = " ".join((d["question"] or "").split())[:120]
         skip = {row["agent_id"]} if row and row["agent_id"] else set()
         skip_runs = {row["run_id"]} if row and row["run_id"] else set()
-        if getattr(self._pending, "conn", None) is not c:  # items of another (failed) connection are dropped
-            self._pending.conn, self._pending.items = c, []
-        self._pending.items.append((p["id"], d["id"], title, skip, skip_runs))
+        self._later(self._announce_decision, p["id"], d["id"], title, skip, skip_runs)  # waits for the commit
         return d
-
-    def _announce_pending(self) -> None:
-        """Call after commit. Scheduling before it would wait on our own open write (the loop needs the lock)."""
-        items, self._pending.items, self._pending.conn = getattr(self._pending, "items", []), [], None
-        for args in items:
-            self._later(self._announce_decision, *args)
 
     async def _announce_decision(self, pid: str, did: str, title: str, skip: set[str], skip_runs: set[str]) -> None:
         await self.get_mgr().broadcast(
@@ -1450,7 +1466,6 @@ class FlowService:
                    kind="proposal accepted" if ok else "proposal rejected", by="human", asked_by="advisor",
                    approval_id=a["id"], context=pl.get("why", ""), note=a["decision_note"] or "")
         c.commit()
-        self._announce_pending()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         if ok:
             self._later(self._ask_lead, p["id"], self.apply_message(a))
@@ -1587,7 +1602,6 @@ class FlowService:
                 audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
                              actor_id=a["decided_by"] or self.actor)
                 c.commit()
-                self._announce_pending()
                 fx["decision"] = d["id"]
             self._stop_phase_runs(pid, phase)
             if self.advisor_auto:  # the advisor looks at each phase step

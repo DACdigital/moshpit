@@ -1,6 +1,9 @@
 """Run the project's test command (and the role's eval command) in a task worktree and store the results."""
 
+import secrets
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from moshpit import audit, db
@@ -64,12 +67,13 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S) -> 
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same."""
     repo, main, branch = project["repo_path"], project["main_branch"], task["branch"]
-    wt = Path(task["worktree_path"]).parent / f"_merge-{task['id']}"
+    base = Path(task["worktree_path"]).parent
+    wt = base / f"_merge-{task['id']}-{secrets.token_hex(4)}"  # one path per call: two checks never share a worktree
 
     def git(*args, cwd=None):
         return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, env=git_env())
 
-    git("worktree", "remove", "--force", str(wt))
+    _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
     r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
@@ -91,6 +95,19 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S) -> 
         return {"ok": ok, "reason": "tests_pass" if ok else "tests_fail", "log_tail": text[-LOG_TAIL:]}
     finally:
         git("worktree", "remove", "--force", str(wt))
+
+
+def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
+    """Delete scratch worktrees of this task left by a crash. A running check is younger than the timeout, so it stays."""
+    cutoff = time.time() - max_age_s
+    for old in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]:
+        try:
+            if old.is_dir() and old.stat().st_mtime < cutoff:
+                git("worktree", "remove", "--force", str(old))
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            continue
+    git("worktree", "prune")
 
 
 def latest(conn, pid: str, task_id: str) -> dict[str, dict]:
