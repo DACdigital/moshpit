@@ -33,6 +33,20 @@ def _git(repo, *args, env=None):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, timeout=TIMEOUT_S)
 
 
+def _url_problem(repo, remote) -> str | None:
+    url = _git(repo, "remote", "get-url", "--push", "--all", "origin")
+    urls = [u.strip() for u in url.stdout.splitlines() if u.strip()] if url.returncode == 0 else []
+    if not urls or any(u != remote for u in urls):
+        return f"origin pushes to '{', '.join(urls) or 'not set'}', not the configured remote"
+    return None
+
+
+def _env(cfg) -> dict:
+    """The non-interactive env: git never prompts, ssh uses only the configured key."""
+    key = str(Path(str(cfg["key"])).expanduser())
+    return {**os.environ, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
+
+
 def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit: str, *, actor_type: str,
                      actor_id: str) -> dict:
     """Push the project's main branch if integrations.yaml allows it. Never raises. Returns {outcome, ...}."""
@@ -71,18 +85,16 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     if branch not in allowed:
         return refuse(f"branch '{branch}' is not in the allow list")
     # The push URLs after pushurl and insteadOf rewrites: every one must be the configured remote.
-    url = _git(repo, "remote", "get-url", "--push", "--all", "origin")
-    urls = [u.strip() for u in url.stdout.splitlines() if u.strip()] if url.returncode == 0 else []
-    if not urls or any(u != remote for u in urls):
-        return refuse(f"origin pushes to '{', '.join(urls) or 'not set'}', not the configured remote")
+    bad = _url_problem(repo, remote)
+    if bad:
+        return refuse(bad)
     try:
         argv = build_argv(branch)
     except PushRefused as e:
         return refuse(str(e))
     old = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
     old_sha = old.stdout.strip() if old.returncode == 0 else "none"
-    key = str(Path(str(cfg["key"])).expanduser())
-    env = {**os.environ, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
+    env = _env(cfg)
     # Repo hooks never run here: this process is not sandboxed and its env names the deploy key.
     r = _git(repo, "-c", "core.hooksPath=/dev/null", *argv, env=env)
     detail = {**base, "old": old_sha, "new": merge_commit, "range": f"{old_sha[:8]}..{merge_commit[:8]}"}
@@ -91,3 +103,41 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
         return _report(conn, bus, pid, "push failed", {**detail, "output": (r.stderr or r.stdout).strip()[-500:]},
                        actor_type, actor_id)
     return _report(conn, bus, pid, "pushed", detail, actor_type, actor_id)
+
+
+def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *, actor_type: str,
+                         actor_id: str) -> dict:
+    """Delete a merged task branch on the remote, through the same guards as the push. Never raises.
+    Returns {outcome: "deleted" | "absent" | "failed" | "refused" | "off", ...}. A missing remote branch is not an error."""
+    pid, repo = project["id"], project["repo_path"]
+    detail = {"branch": branch}
+    try:
+        cfg = config.section(config.data_dir_of(conn), pid, "push")
+        if not cfg:
+            return {"outcome": "off"}
+        remote = str(cfg.get("remote") or "")
+        detail["remote"] = remote
+        problem = None
+        if not remote or not cfg.get("key"):
+            problem = "push config needs remote and key"
+        elif branch == project["main_branch"] or branch in (cfg.get("branches") or []):
+            problem = f"'{branch}' is a protected branch"
+        else:
+            problem = _url_problem(repo, remote)
+        if problem:
+            outcome, action, detail = "refused", "remote branch delete refused", {**detail, "reason": problem}
+        else:
+            r = _git(repo, "-c", "core.hooksPath=/dev/null", "push", "origin", "--delete", f"refs/heads/{branch}",
+                     env=_env(cfg))
+            err = (r.stderr or r.stdout).strip()
+            if r.returncode == 0:
+                outcome, action = "deleted", "remote branch deleted"
+            elif "remote ref does not exist" in err:
+                outcome, action = "absent", "remote branch already gone"
+            else:
+                outcome, action, detail = "failed", "remote branch delete failed", {**detail, "output": err[-500:]}
+    except Exception as e:  # incl. the timeout; the merge is done
+        outcome, action, detail = "failed", "remote branch delete failed", {**detail, "error": f"{type(e).__name__}: {e}"}
+    audit.record(conn, pid, action, "branch", branch, detail, actor_type=actor_type, actor_id=actor_id)
+    conn.commit()
+    return {"outcome": outcome, **detail}

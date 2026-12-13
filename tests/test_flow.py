@@ -522,7 +522,7 @@ def test_merge_gate_then_local_merge(build_flow):
     assert f.git("log", "--merges", "--format=%s").startswith(f"Merge task/{tid}")
     assert f.git("rev-parse", "--abbrev-ref", "HEAD") == "main" and f.git("remote") == ""
     assert not __import__("pathlib").Path(wt).exists()
-    assert f.git("branch", "--list", f"task/{tid}")                  # the branch stays for history
+    assert not f.git("branch", "--list", f"task/{tid}")              # MOSH-89: a merged branch is deleted
     assert f.get("/roadmap").json()["milestones"][0]["status"] == "done"
     acts = [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
     assert "merged task" in acts
