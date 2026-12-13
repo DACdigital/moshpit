@@ -234,6 +234,9 @@ CREATE TABLE IF NOT EXISTS usage_record (
   cost_estimate_usd_micro INTEGER NOT NULL DEFAULT 0,
   gpu_seconds INTEGER,
   plan_utilization REAL,
+  calls INTEGER,
+  context_sum INTEGER,
+  context_max INTEGER,
   created_at TEXT NOT NULL
 );
 

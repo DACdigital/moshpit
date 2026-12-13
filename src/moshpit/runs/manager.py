@@ -905,12 +905,12 @@ class RunManager:
         with self._db() as c:
             c.execute(
                 "INSERT INTO usage_record (project_id, uid, run_id, ts, model, tokens_in, tokens_out,"
-                " tokens_cache_read, tokens_cache_write, cost_estimate_usd_micro, plan_utilization, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " tokens_cache_read, tokens_cache_write, cost_estimate_usd_micro, plan_utilization, created_at,"
+                " calls, context_sum, context_max) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (live.project_id, db.new_uid(), live.run_id, db.now(), live.spec.model, d.get("tokens_in", 0),
                  d.get("tokens_out", 0), d.get("cache_read"), d.get("cache_write"),
                  0 if live.local else round(d.get("cost_estimate", 0.0) * 1e6), None if live.local else self.utilization(live.seat_key),
-                 db.now()))
+                 db.now(), d.get("calls"), d.get("context_sum"), d.get("context_max")))
             c.commit()
 
     def _meter_local(self, live: _Live) -> None:
@@ -1718,6 +1718,8 @@ class _Tools:
         return out
 
     async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str:
+        if self.lv.lead or self.lv.role_id != "reviewer":  # MOSH-93: a review is never the lead's own work
+            raise ValueError("only a reviewer agent reports a review; the lead delegates reviews")
         out = await self._flow().review_report(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
                                                self.lv.task_id, verdict, summary, findings)
         self.lv.done = True  # the review is the reviewer's whole job: the run ends at the turn end

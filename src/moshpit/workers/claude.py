@@ -294,6 +294,7 @@ class _Session:
         self.started = False
         self.closed = False
         self.last_result: Any = None
+        self.calls: dict[str, int] = {}  # model call id -> context size (input + cache read + cache write)
 
 
 class ClaudeAdapter:
@@ -542,6 +543,7 @@ class ClaudeAdapter:
                 self._emit_started(sess, f"claude {v}" if v else None)
         elif isinstance(msg, AssistantMessage):
             self._emit_started(sess)
+            self._note_call(sess, msg)
             if getattr(msg, "error", None) == "rate_limit":
                 self._emit(sess, "error", kind="rate_limited", message="rate limit")
             for b in msg.content:
@@ -559,15 +561,25 @@ class ClaudeAdapter:
         elif isinstance(msg, ResultMessage):
             self._on_result(sess, msg)
 
+    def _note_call(self, sess: _Session, msg: AssistantMessage) -> None:
+        """One model call can arrive as several messages with the same id: count it once (MOSH-93)."""
+        u = getattr(msg, "usage", None)
+        if not u or getattr(msg, "parent_tool_use_id", None):
+            return
+        ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        sess.calls[msg.message_id or f"n{len(sess.calls)}"] = ctx
+
     def _on_result(self, sess: _Session, msg: ResultMessage) -> None:
         u = msg.usage or {}
+        ctxs, sess.calls = list(sess.calls.values()), {}
         delta = 0.0
         if msg.total_cost_usd is not None:
             delta = max(0.0, msg.total_cost_usd - sess.cost_total)  # the CLI total is per session
             sess.cost_total = msg.total_cost_usd
         self._emit(sess, "usage", tokens_in=u.get("input_tokens", 0), tokens_out=u.get("output_tokens", 0),
                    cache_read=u.get("cache_read_input_tokens"), cache_write=u.get("cache_creation_input_tokens"),
-                   cost_estimate=delta, cost_total=sess.cost_total)
+                   cost_estimate=delta, cost_total=sess.cost_total, calls=len(ctxs), context_sum=sum(ctxs),
+                   context_max=max(ctxs, default=0))
         if msg.is_error and msg.api_error_status == 429:
             self._emit(sess, "error", kind="rate_limited", message=msg.result or "rate limit")
         sess.last_result = msg
