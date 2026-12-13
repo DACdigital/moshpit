@@ -116,7 +116,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
       </div>
       {dlg === 'reject' && <NoteDialog title="Reject with a note" text="The agent gets your note and can try again." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
       {dlg === 'withdraw' && <NoteDialog title="Withdraw this gate" text="Use this when the gate should never have been raised. Nothing is sent to any agent and there is no replan." ok="Withdraw" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'withdraw', n)) }} />}
-      {dlg === 'reverse' &&<NoteDialog title="Reverse this decision" text="The decision is undone and the approval opens again if it is still possible." ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
+      {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text="The decision is undone and the approval opens again if it is still possible." ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>
   )
 }

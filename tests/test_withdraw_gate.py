@@ -106,3 +106,31 @@ def test_reject_still_sends_the_spec_back_to_the_planner(build_flow):
     f.ok(f.decide(g1["id"], "reject", note="say what x is"))
     f.until(lambda: len(prompts) > 1, "note sent to the planner")
     assert "say what x is" in prompts[1]
+
+
+def test_withdrawing_a_changed_spec_gate_brings_back_the_last_approved_text(build_flow):
+    """MOSH-102: check the text, not only the status."""
+    f = build_flow
+    item = PLAN["milestones"][0]["items"][0]
+    changed = {"milestones": [{"id": "M1", "name": "Core", "items": [dict(item, spec="1. add(1, 2) returns 3.\n2. x.")]}]}
+    go = threading.Event()
+
+    async def planner(client, text, tools):
+        await tools.plan_write(PLAN)
+        while not go.is_set():
+            await asyncio.sleep(0.02)
+        await tools.plan_write(changed)
+
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    first = f.until(lambda: [a["id"] for a in f.approvals("spec")], "spec gate")
+    f.ok(f.decide(first[0]))
+    approved_text = f.get("/specs/R-1").json()["body"]
+    go.set()
+    g1 = f.until(lambda: [a for a in f.approvals("spec") if a["payload"].get("changed")], "changed spec gate")[0]
+    assert f.get("/specs/R-1").json()["body"] != approved_text
+    f.ok(f.decide(g1["id"], "withdraw", note="the change was a mistake"))
+    spec = f.get("/specs/R-1").json()
+    assert spec["status"] == "approved"
+    assert spec["body"] == approved_text
+    assert (f.repo / ".moshpit" / "specs" / "R-1.md").read_text() == approved_text

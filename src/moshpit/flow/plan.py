@@ -255,11 +255,12 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
                 (pid, t["id"])).fetchone():
             held.append(t["id"])
     conn.commit()
+    now = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
     res = approvals.raise_gate(conn, bus, pid, "spec", f"Approve changed spec {item}: {title}",
                                task_id=held[0] if held else None, agent_id=agent_id,
                                role=None if agent_id else "planner",
                                payload={"item_id": item, "spec_path": f".moshpit/specs/{item}.md", "changed": True,
-                                        "held_tasks": held, **({"previous": previous} if previous else {})})
+                                        "held_tasks": held, "changed_body": now["body"] if now else None, **({"previous": previous} if previous else {})})
     return {"task_id": held[0] if held else None, "item_id": item,
             "approval_id": res.approval["id"] if res.approval else None, "outcome": res.outcome}
 
