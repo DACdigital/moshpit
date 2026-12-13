@@ -57,3 +57,14 @@ def test_other_repo_with_same_id_is_refused(conn, repo, tmp_path):
     write_template(other, "Demo")
     with pytest.raises(ProjectExists):
         sync_project(conn, other)
+
+
+def test_lead_avg_context_max_loads_and_syncs(conn, repo):
+    write_template(repo, "Demo")
+    y = repo / ".moshpit" / "project.yaml"
+    y.write_text(y.read_text() + "lead:\n  avg_context_max: 90000\n")
+    from moshpit.loader import load_definition
+    assert load_definition(repo).project.lead.avg_context_max == 90000
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "commit", "-qam", "lead limit"], check=True)
+    sync_project(conn, repo)

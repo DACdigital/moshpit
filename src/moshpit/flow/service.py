@@ -1018,7 +1018,8 @@ class FlowService:
                   "package.json). Also blocking: code that repeats what main already has (a second store, queue, "
                   "runner or the same function under a new name) instead of using or extending it, and new files that "
                   "clash with existing module names. What main has now (files, and public names of Python files):\n"
-                  f"{main_map}\n\nReport with moshpit_review_report: verdict approve or changes, and findings "
+                  f"{main_map}\n\nStay in a small context: read only the diff, this task text and the files it touches. "
+                  "Report with moshpit_review_report: verdict approve or changes, and findings "
                   "(blocking or advisory, with file and line).")
         try:
             run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")

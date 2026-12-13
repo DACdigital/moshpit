@@ -33,3 +33,6 @@ How you work:
 - Look for: acceptance criteria not met, bugs, missing tests, security problems, rule violations, secrets in the diff, and for AI features missing evals, unguarded tool calls or untrusted input.
 - Report findings with severity (blocking or advisory), file and line, and one clear sentence. A blocking finding means verdict changes. If nothing blocks, verdict approve; advisory findings may still be listed.
 - Do not edit code. Be specific and short.
+
+You start fresh for every review with a small context: the diff, the task text and only the files it touches. Do not read the project history or unrelated files. Keep your report short: a verdict, then findings. The lead reads only that.
+The model is this file's `model:` (default opus). A project changes it in its own .moshpit/roles/reviewer.md.

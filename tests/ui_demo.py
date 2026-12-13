@@ -45,6 +45,13 @@ def seed_demo(db_path: Path, repo: Path) -> str:
                              task_id="T-2", payload={"branch": "task/T-2"})
         approvals.raise_gate(conn, bus, DEMO_ID, "risky", "Run a database migration on the product table", agent_id="A-05",
                              payload={"command": "alembic upgrade head"})
+        now = db.now()
+        for rid, ag, calls, tin in (("R-90", "A-01", 4, 900), ("R-91", "A-05", 10, 3000)):  # usage by role (MOSH-93)
+            conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, started_at, created_at)"
+                         " VALUES (?,?,?,?,'plan',?,?)", (DEMO_ID, rid, db.new_uid(), ag, now, now))
+            conn.execute("INSERT INTO usage_record (project_id, uid, run_id, ts, model, tokens_in, tokens_out,"
+                         " calls, context_sum, context_max, created_at) VALUES (?,?,?,?,'opus',?,100,?,?,?,?)",
+                         (DEMO_ID, db.new_uid(), rid, now, tin, calls, calls * 40000, 60000, now))
         conn.commit()
     finally:
         conn.close()

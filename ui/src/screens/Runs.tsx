@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { api, type RunEvent } from '../api'
+import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useProject } from '../Shell'
@@ -9,6 +9,7 @@ import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, ago, useAction } fr
 export default function Runs() {
   const { pid, detail, tick } = useProject()
   const q = useAsync(() => api.runs(pid!), [pid], tick)
+  const u = useAsync(() => api.usageRoles(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
   const items = q.data?.items ?? []
   return (
@@ -42,7 +43,31 @@ export default function Runs() {
           </div>
         )}
       </Guard>
+      <UsageByRole u={u.data} />
     </>
+  )
+}
+
+const kn = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n))
+
+function UsageByRole({ u }: { u?: RoleUsage | null }) {
+  if (!u || u.roles.length === 0) return null
+  const flag = (ok: boolean) => <span className={`pill ${ok ? 'cyan' : 'bad'}`}>{ok ? 'ok' : 'over'}</span>
+  return (
+    <div className="card" style={{ padding: 6, marginTop: 16 }}>
+      <h3 style={{ margin: '8px 10px' }}>Usage by role</h3>
+      <table className="t">
+        <thead><tr><th>Role</th><th className="num">Runs</th><th className="num">Calls</th><th className="num">In</th><th className="num">Out</th><th className="num">Cache</th><th className="num">Avg ctx</th><th className="num">Max ctx</th><th className="num">Share</th></tr></thead>
+        <tbody>
+          {u.roles.map((r) => (
+            <tr key={r.role}><td>{r.role}</td><td className="num">{r.runs}</td><td className="num">{r.calls}</td><td className="num">{kn(r.input)}</td><td className="num">{kn(r.output)}</td><td className="num">{kn(r.cache_read + r.cache_write)}</td><td className="num">{kn(r.avg_context)}</td><td className="num">{kn(r.max_context)}</td><td className="num">{Math.round(r.share * 100)}%</td></tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted" style={{ fontSize: 12.5, margin: '8px 10px' }}>
+        Lead share below workers {flag(u.lead_share_ok)} Lead avg context under {kn(u.lead_avg_context_max)}{u.lead_avg_context != null ? ` (now ${kn(u.lead_avg_context)})` : ''} {flag(u.lead_avg_context_ok)}
+      </p>
+    </div>
   )
 }
 

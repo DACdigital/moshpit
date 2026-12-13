@@ -1,6 +1,7 @@
 """Run API under /v1. Handlers are async so they run in the same loop as the run manager."""
 
 import asyncio
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, Request
@@ -8,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit.lead import LeadAgent
+from moshpit.loader import LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.workers.base import UnwiredGate
 from moshpit.workers.claude import ClaudeAdapter
@@ -51,6 +53,61 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
         rows = c.execute(sql + " ORDER BY started_at DESC, rowid DESC LIMIT ?", [*args, max(1, min(limit, 500))])
         items = [{**dict(r), "state": mgr.run_state(pid, r["id"]) or r["status"]} for r in rows]
     return {"items": ([] if status and status != "queued" else queued) + items}
+
+
+LEAD_CONTEXT_MAX = 150_000  # MOSH-93: default for the lead's average context per call
+
+
+def usage_by_role(mgr: RunManager, pid: str, since: str | None = None) -> dict:
+    """Tokens per role from usage_record (MOSH-93). Context per call is input + cache read + cache write.
+    share is the role's part of all tokens. The lead flags are the done-check: the lead uses less than the workers
+    and its average context per call stays under `lead.avg_context_max` of project.yaml (default 150000)."""
+    since_ts = None
+    if since:
+        try:  # a "+" in a query string arrives as a space; ts is stored as UTC seconds
+            dt = datetime.fromisoformat(since.strip().replace(" ", "+").replace("Z", "+00:00"))
+        except ValueError:
+            raise RunError(422, "BAD_SINCE", "since must be an ISO date or time")
+        since_ts = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+    with mgr._db() as c:
+        proj = c.execute("SELECT repo_path, lead_role FROM project WHERE id = ?", (pid,)).fetchone()
+        if proj is None:
+            raise RunError(404, "NO_PROJECT", f"project {pid} not found")
+        rows = c.execute(
+            "SELECT a.role_id AS role, COUNT(DISTINCT u.run_id) AS runs, COALESCE(SUM(u.calls), 0) AS calls,"
+            " SUM(u.tokens_in) AS input, SUM(u.tokens_out) AS output, COALESCE(SUM(u.tokens_cache_read), 0) AS cache_read,"
+            " COALESCE(SUM(u.tokens_cache_write), 0) AS cache_write, COALESCE(SUM(u.context_sum), 0) AS csum,"
+            " COALESCE(MAX(u.context_max), 0) AS max_context, GROUP_CONCAT(DISTINCT u.model) AS models"
+            " FROM usage_record u JOIN run r ON r.project_id = u.project_id AND r.id = u.run_id"
+            " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+            " WHERE u.project_id = ? AND (? IS NULL OR u.ts >= ?) GROUP BY a.role_id ORDER BY a.role_id",
+            (pid, since_ts, since_ts)).fetchall()
+    limit = LEAD_CONTEXT_MAX
+    try:
+        limit = load_definition(proj["repo_path"]).project.lead.avg_context_max
+    except (LoadError, OSError):
+        pass
+    total = sum(r["input"] + r["output"] + r["cache_read"] + r["cache_write"] for r in rows)
+    roles = []
+    for r in rows:
+        tokens = r["input"] + r["output"] + r["cache_read"] + r["cache_write"]
+        roles.append({"role": r["role"], "models": sorted((r["models"] or "").split(",")) if r["models"] else [],
+                      "runs": r["runs"], "calls": r["calls"], "input": r["input"], "output": r["output"],
+                      "cache_read": r["cache_read"], "cache_write": r["cache_write"],
+                      "avg_context": round(r["csum"] / r["calls"]) if r["calls"] else 0,
+                      "max_context": r["max_context"], "share": round(tokens / total, 4) if total else 0.0})
+    lead = next((r for r in roles if r["role"] == proj["lead_role"]), None)
+    lead_share = lead["share"] if lead else 0.0
+    return {"since": since_ts, "roles": roles, "lead_avg_context_max": limit,
+            "lead_avg_context": lead["avg_context"] if lead else None,
+            "lead_share_ok": lead_share < 1 - lead_share if lead else True,
+            "lead_avg_context_ok": lead["avg_context"] < limit if lead and lead["calls"] else True}
+
+
+@router.get("/projects/{pid}/usage/roles")
+async def usage_roles(pid: str, request: Request, since: str | None = None):
+    """Per role: runs, calls, tokens, average and max context per call, share; plus the lead done-check flags."""
+    return usage_by_role(_mgr(request), pid, since)
 
 
 @router.get("/projects/{pid}/runs")

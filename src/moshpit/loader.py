@@ -55,6 +55,10 @@ class Limits(Strict):
     share: float = Field(1.0, gt=0, le=100)  # weight in the fair share across projects
 
 
+class LeadSettings(Strict):
+    avg_context_max: int = Field(150_000, gt=0)  # MOSH-93: done-check for the lead's average context per call
+
+
 ProjectType = Literal["generic", "ai", "llm", "integration", "mobile", "small"]
 
 
@@ -101,6 +105,7 @@ class ProjectDef(Strict):
     discovery: Discovery | None = None
     hygiene: HygieneSettings | None = None
     branches: BranchSettings | None = None
+    lead: LeadSettings = LeadSettings()
 
 
 class AvatarFamily(Strict):

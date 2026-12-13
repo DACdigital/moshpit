@@ -419,6 +419,7 @@ def test_review_and_test_result(build_flow):
     # the reviewer ran on the task branch, with the task prompt, and its report is stored
     assert seen["cwd"] == t["worktree_path"] and f"git diff main...task/{ids[0]}" in seen["prompt"]
     assert "tests: pass" in seen["prompt"] and "R-1.md" in seen["prompt"]
+    assert "small context" in seen["prompt"]  # MOSH-93: a fresh reviewer run on the diff, not the lead
     assert res["reviews"][0]["verdict"] == "approve" and res["reviews"][0]["findings"][0]["severity"] == "advisory"
     assert f.task(ids[0])["status"] == "review" and f.task(ids[0])["agent_id"] == "A-05"  # builder stays the task's agent
     reviewer_runs = [r for r in f.sdk.clients if "reviewer" in r.options.system_prompt["append"]]
@@ -1244,3 +1245,18 @@ def test_a_plan_that_leaves_out_existing_items_is_refused(build_flow):
     assert out[4].startswith("ok")
     items = [i["id"] for m in f.get("/roadmap").json()["milestones"] for i in m["items"]]
     assert items == ["R-2"]
+
+
+def test_usage_roles_endpoint_and_a_review_run_by_the_reviewer_role(build_flow):
+    """MOSH-93: the review ran as a reviewer run; the endpoint lists it by role."""
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review")
+    body = f.ok(f.get("/usage/roles"))
+    assert "reviewer" in [r["role"] for r in body["roles"]]
+    assert f.get("/usage/roles", params={"since": "nope"}).status_code == 422

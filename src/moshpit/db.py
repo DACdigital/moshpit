@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -153,7 +153,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("roadmap_item", "human_done", "INTEGER NOT NULL DEFAULT 0"),
                                 ("run", "model", "TEXT"), ("run", "tokens_in", "INTEGER"), ("run", "tokens_out", "INTEGER"),
                                 ("run", "wall_seconds", "REAL"), ("run", "tokens_per_s", "REAL"),
-                                ("scenario_set", "exempt", "TEXT NOT NULL DEFAULT '[]'")):
+                                ("scenario_set", "exempt", "TEXT NOT NULL DEFAULT '[]'"),
+                                ("usage_record", "calls", "INTEGER"), ("usage_record", "context_sum", "INTEGER"),
+                                ("usage_record", "context_max", "INTEGER")):  # v15: per call context (MOSH-93)
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     if "doc" not in cols("brief_section"):
