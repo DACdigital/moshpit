@@ -73,7 +73,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S) -> 
     def git(*args, cwd=None):
         return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, env=git_env())
 
-    _remove_stale(base, task["id"], timeout + 60, git)
+    _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
     r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}

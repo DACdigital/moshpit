@@ -1102,6 +1102,7 @@ class FlowService:
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
+        claimed = False
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
             if open_gate:  # no second gate and no second check
@@ -1111,34 +1112,37 @@ class FlowService:
                     raise GateError(409, "MERGE_CHECK_RUNNING", f"task {tid}: a merge check is already running; "
                                     "wait for it to end, then look at the merge gate or ask again")
                 self.checking[(pid, tid)] = "merge check"
-            try:
+                claimed = True
+        try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
+            if claimed:
                 open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
                 if open_gate:
                     return {"outcome": "pending", "approval": open_gate}
                 merged = checks.merged_with_main(p, t, timeout=self.check_timeout)
-            finally:
+                if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
+                    audit.record(c, pid, "merge check failed", "task", tid,
+                                 {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
+                                 actor_id="moshpit")
+                    c.commit()
+                    raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
+                                    + merged.get("log_tail", "")[-800:])
+            payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
+                       "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
+            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            if outside:  # L-54: the reviewer can miss these; the gate shows them
+                payload["outside_owns"] = outside
+            if found["dependency_files"]:  # D-29: a dependency change is always the human's call
+                payload["dependency_files"] = found["dependency_files"]
+            res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
+                                       + (" (changes dependencies)" if found["dependency_files"] else "")
+                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
+                                       task_id=tid,
+                                       role=t["role_id"], payload=payload)
+            return self._gate_out(c, res)
+        finally:
+            if claimed:
                 with self._merge_lock:
                     self.checking.pop((pid, tid), None)
-            if not merged["ok"]:  # L-41: a clash with the current main never reaches a human
-                audit.record(c, pid, "merge check failed", "task", tid,
-                             {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
-                             actor_id="moshpit")
-                c.commit()
-                raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
-                                + merged.get("log_tail", "")[-800:])
-        payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
-                   "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
-        outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
-        if outside:  # L-54: the reviewer can miss these; the gate shows them
-            payload["outside_owns"] = outside
-        if found["dependency_files"]:  # D-29: a dependency change is always the human's call
-            payload["dependency_files"] = found["dependency_files"]
-        res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
-                                   + (" (changes dependencies)" if found["dependency_files"] else "")
-                                   + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
-                                   task_id=tid,
-                                   role=t["role_id"], payload=payload)
-        return self._gate_out(c, res)
 
     def spec_rejected(self, c, a: dict) -> dict:
         """L-52: a rejected spec goes back to the planner with the human's note. The planner's run had often ended, so

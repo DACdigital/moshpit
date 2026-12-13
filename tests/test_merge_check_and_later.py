@@ -189,9 +189,9 @@ def test_later_without_a_transaction_starts_at_once(later_env):
         def worker():
             c.execute("SELECT 1")  # a read opens no transaction
             flow._later(coro)
-            return len(flow.background)
+            return len(flow.background) + len(ran)  # a fast task may already be done and gone from background
         n = await _in_worker(worker)
-        assert n == 1  # spawned inside the call
+        assert n >= 1  # spawned inside the call, not deferred
         await asyncio.gather(*list(flow.background))
 
     asyncio.run(main())
