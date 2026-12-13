@@ -44,7 +44,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
         )}
         {!open && (
           <div className="row wrap">
-            <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : 'check'} />{a.status}</span>
+            <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             <span className="detail" style={{ margin: 0 }}>
               by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}
               {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer)}` : ''}
@@ -107,7 +107,7 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
         <Changes v={p.changes} />
         {!open && (
           <div className="row wrap">
-            <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : 'check'} />{a.status}</span>
+            <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             {a.status === 'approved' && applied !== undefined && <span className="rl" style={{ ['--c' as string]: applied ? 'var(--acid)' : 'var(--amber)' }}>{applied ? 'Applied' : 'Not applied yet'}</span>}
             <span className="detail" style={{ margin: 0 }}>by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decision_note ? `. Why: ${a.decision_note}` : ''}</span>
           </div>

@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from moshpit import audit, db
@@ -19,8 +20,8 @@ from moshpit.gates.errors import GateError
 
 GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
 ANSWERABLE = ("stuck", "question")
-TERMINAL = ("approved", "rejected", "answered", "expired")
-OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered"}
+TERMINAL = ("approved", "rejected", "answered", "expired", "withdrawn")
+OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
 
 
 @dataclass
@@ -221,6 +222,29 @@ def _head(repo: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
+    """MOSH-70: a gate that should never have existed. No replan, no message to an agent. Only the state the gate
+    itself changed is put back: tasks a changed spec gate held return to ready, a phase at its gate goes back to active."""
+    if a["gate"] == "phase":
+        phases.on_rejected(conn, a, actor_type, actor_id)
+    elif a["gate"] == "spec" and _payload(a).get("changed"):
+        p, pid = _payload(a), a["project_id"]
+        prev = p.get("previous")
+        if prev:  # the item keeps its last approved spec: database row and file
+            from moshpit.flow.gitio import commit_paths
+            conn.execute("UPDATE spec SET body = ?, status = 'approved', approved_commit = ? WHERE project_id = ?"
+                         " AND item_id = ?", (prev["body"], prev["approved_commit"], pid, p["item_id"]))
+            repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
+            rel = f".moshpit/specs/{p['item_id']}.md"
+            (Path(repo) / rel).write_text(prev["body"])
+            commit_paths(repo, [rel], f"Restore spec {p['item_id']} (changed spec withdrawn)")
+        for tid in p.get("held_tasks") or []:
+            if tasks.get(conn, pid, tid)["status"] == "spec":
+                out = tasks.apply_transition(conn, pid, tid, "ready", actor_type=actor_type,
+                                             actor_id=actor_id, note=f"changed spec withdrawn in {a['id']}", via="gate")
+                tasks.publish_task(bus, pid, out)
+
+
 def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> None:
     if a["gate"] == "phase":
         phases.on_rejected(conn, a, actor_type, actor_id)
@@ -257,7 +281,7 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None) -> dict:
-    """outcome: approve, reject or answer. decider_kind: human, lead (a reviewer counts as human in v0) or mcp
+    """outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
     if outcome not in OUTCOMES:
         raise GateError(422, "UNKNOWN_OUTCOME", f"outcome must be one of {', '.join(OUTCOMES)}")
@@ -273,6 +297,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         raise GateError(422, "ANSWER_OR_REJECT", "a PO question is answered or rejected, not approved")
     if outcome == "answer" and answer is None:
         raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
+    if outcome == "withdraw" and decider_kind == "lead":
+        raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
     if decider_kind == "lead":
         _check_lead(conn, a, decider_id)
         if not (note or "").strip():
@@ -294,6 +320,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         _side_effects_approved(conn, bus, a, **actor)
     elif status == "rejected":
         _side_effects_rejected(conn, a, **actor)
+    elif status == "withdrawn":
+        _side_effects_withdrawn(conn, bus, a, **actor)
     conn.commit()
     _publish(bus, "decided", a)
     return a

@@ -244,7 +244,7 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def list_approvals(project_id: str, status: str | None = None, inbox_only: bool | None = None) -> dict:
-        """Approvals, newest first. `status`: open, approved, rejected, answered, expired or reversed.
+        """Approvals, newest first. `status`: open, approved, rejected, answered, expired, reversed or withdrawn.
         `inbox_only`: true gives only PO questions and proposals, false leaves them out."""
         with conn() as c:
             need_project(c, project_id)
@@ -271,7 +271,7 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
                      note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None) -> dict:
-        """Decide an approval: outcome approve, reject or answer (questions and stuck gates). Refused unless a human
+        """Decide an approval: outcome approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
         "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards."""

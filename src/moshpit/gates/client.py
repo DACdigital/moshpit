@@ -78,6 +78,8 @@ class EngineGate:
             return Decision(True, note, updated_input={"answer": a["answer"]})
         if a["status"] == "rejected":
             return Decision(False, note or "Rejected.")
+        if a["status"] == "withdrawn":
+            return Decision(False, note or "The approval was withdrawn.")
         return Decision(False, "The approval expired.")
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
