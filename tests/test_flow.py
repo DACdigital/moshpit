@@ -419,6 +419,7 @@ def test_review_and_test_result(build_flow):
     # the reviewer ran on the task branch, with the task prompt, and its report is stored
     assert seen["cwd"] == t["worktree_path"] and f"git diff main...task/{ids[0]}" in seen["prompt"]
     assert "tests: pass" in seen["prompt"] and "R-1.md" in seen["prompt"]
+    assert "small context" in seen["prompt"]  # MOSH-93: a fresh reviewer run on the diff, not the lead
     assert res["reviews"][0]["verdict"] == "approve" and res["reviews"][0]["findings"][0]["severity"] == "advisory"
     assert f.task(ids[0])["status"] == "review" and f.task(ids[0])["agent_id"] == "A-05"  # builder stays the task's agent
     reviewer_runs = [r for r in f.sdk.clients if "reviewer" in r.options.system_prompt["append"]]
