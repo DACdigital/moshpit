@@ -41,7 +41,7 @@ class Forge(Protocol):
 
 # text ------------------------------------------------------------------------------------------------------------
 
-_HOME = re.compile(r"(?<![\w.~/-])" + HOME.pattern)
+_HOME = re.compile(r"(?<![\w.~/-])" + HOME.pattern, re.I)  # /home/Marek/ is a home path too
 
 
 def clean(text: str | None) -> str:
@@ -98,7 +98,8 @@ def review_body(review: dict, rest: list[dict] | None = None, root: str | Path |
     if rest:
         lines = []
         for f in rest:
-            path = repo_path(f.get("file"), root)
+            # a path that cannot be made repo-relative keeps only its file name: no folders of the machine
+            path = repo_path(f.get("file"), root) or re.split(r"[\\/]", str(f.get("file") or "").strip())[-1]
             where = f"`{path}{':' + str(f['line']) if _has_line(f) else ''}` " if path else ""
             lines.append(f"- {_label(f)} {where}{clean(f.get('text'))}")
         out += ["", "Other findings:"] + lines
@@ -176,7 +177,7 @@ class GitHub:
         pages = self._gh("api", endpoint, "--paginate", "--slurp")
         out: list[dict] = []
         for page in pages if isinstance(pages, list) else [pages]:
-            out += page if isinstance(page, list) else [page]
+            out += [x for x in (page if isinstance(page, list) else [page]) if isinstance(x, dict) and x]
         return out
 
     def find_pr(self, branch: str) -> int | None:
@@ -215,7 +216,7 @@ class GitHub:
             return {"review_id": rid, "comments": ids, "unknown_comments": True}
         for c in cs:  # match by file and line; two findings on one line take the posted ones in order
             for p in posted:
-                if p["id"] not in ids.values() and p.get("path") == c["path"] and p.get("line") == c["line"]:
+                if p.get("id") and p["id"] not in ids.values() and p.get("path") == c["path"] and p.get("line") == c["line"]:
                     ids[c["index"]] = p["id"]
                     break
         return {"review_id": rid, "comments": ids}
@@ -228,7 +229,7 @@ class GitHub:
         out: list[dict] = []
         after = None
         while True:
-            extra: list[str] = ["-F", f"after={after}"] if after else []
+            extra: list[str] = ["-f", f"after={after}"] if after else []  # -f: a cursor is a string, never typed
             data = self._gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"pr={pr}", *extra,
                             "-f", f"query={_THREADS}")
             conn = data["data"]["repository"]["pullRequest"]["reviewThreads"]

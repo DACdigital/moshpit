@@ -227,3 +227,40 @@ def test_listing_failure_after_the_post_still_returns_the_posted_review():
                  "pulls/5/reviews": {"id": 77}})
     posted = forge.GitHub(gh, cwd="/repo").post_review(5, REVIEW)
     assert posted["review_id"] == 77 and posted["comments"] == {} and posted["unknown_comments"] is True
+
+
+# second review round ---------------------------------------------------------------------------------------------
+
+def test_home_path_scrub_ignores_the_case_of_the_user_name():
+    out = forge.clean("see /home/Marek/p/x.py and /home/ZED/q.py")
+    assert "Marek" not in out and "ZED" not in out and "~/p/x.py" in out
+
+
+def test_thread_cursor_is_sent_as_a_string_field():
+    seen = []
+
+    def runner(argv, stdin=None, cwd=None):
+        seen.append(argv)
+        nxt = None if any(a.startswith("after=") for a in argv) else "123"  # a cursor that looks like a number
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": bool(nxt), "endCursor": nxt}, "nodes": []}}}}}), "")
+    forge.GitHub(runner).resolve_threads(5, [1])
+    second = seen[1]
+    assert second[second.index("after=123") - 1] == "-f"
+
+
+def test_body_keeps_the_file_name_when_the_path_is_not_in_the_repo():
+    review = {"verdict": "changes", "summary": "s", "findings": [
+        {"severity": "blocking", "file": "/home/zed/else/b.py", "line": 3, "text": "outside"},
+        {"severity": "blocking", "file": "C:\\Users\\bob\\proj\\c.py", "line": 4, "text": "windows"}]}
+    body = forge.review_body(review, root="/repo")
+    assert "`b.py:3`" in body and "`c.py:4`" in body
+    assert "zed" not in body and "bob" not in body
+
+
+def test_list_on_empty_output_gives_no_items():
+    def runner(argv, stdin=None, cwd=None):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    gh = forge.GitHub(runner, cwd="/repo")
+    assert gh._list("repos/{owner}/{repo}/pulls/5/files") == []
+    assert forge.diff_lines(gh._list("x")) == {}
