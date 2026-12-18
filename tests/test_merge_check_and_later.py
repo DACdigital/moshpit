@@ -106,13 +106,20 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
     ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
     for t in ts:
         t.start()
-    seen = until(lambda: len(names := [p.name for p in wts.iterdir() if p.name.startswith("_merge-T-1-")]) == 2
+    def no_failed_call():
+        """A call that returned an error (for example from `git worktree add`) fails the test at once, with git's text."""
+        bad = [(r["reason"], r.get("log_tail")) for r in list(res) if not r["ok"]]
+        assert not bad, f"merged_with_main returned ok=False: {bad}"
+        return True
+
+    seen = until(lambda: no_failed_call() and len(names := [p.name for p in wts.iterdir() if p.name.startswith("_merge-T-1-")]) == 2
                  and "_merge-T-1-dead" not in names and names, "two scratch worktrees, the stale one gone",
                  observe=lambda: ([p.name for p in wts.iterdir()], [(r["reason"], r.get("log_tail")) for r in res]))
     gate.write_text("go")
     for t in ts:
         t.join(30)
-    assert [r["ok"] for r in res] == [True, True]
+    no_failed_call()
+    assert len(res) == 2, f"both calls must have returned: {res}"
     assert len(seen) == 2 and len(set(seen)) == 2 and "_merge-T-1-dead" not in seen
     assert not stale.exists() and not any(wts.iterdir())
 
