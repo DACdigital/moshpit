@@ -13,6 +13,8 @@ from datetime import datetime, UTC
 from importlib import resources
 from pathlib import Path
 
+from moshpit.safe_read import read_text_safe
+
 SCHEMA_VERSION = 20
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -113,6 +115,15 @@ def connect(path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def begin_write(conn: sqlite3.Connection) -> None:
+    """Take the write lock now (BEGIN IMMEDIATE), so a check and the insert after it are one step.
+
+    Other writers wait up to the connection timeout. Held until the caller commits; a 4xx or any
+    error before that rolls back when the request's connection closes.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def init_db(path: Path | str) -> None:
     """Create the file if needed and apply schema.sql. Refuses a newer schema."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +135,7 @@ def init_db(path: Path | str) -> None:
         if current > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {current} is newer than this moshpit ({SCHEMA_VERSION})")
         if current < SCHEMA_VERSION:
-            schema = resources.files("moshpit").joinpath("schema.sql").read_text()
+            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
             conn.executescript(schema)
             _add_columns(conn)
             _widen_checks(conn, schema)
@@ -158,11 +169,14 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("usage_record", "context_max", "INTEGER"),  # v15: per call context
                                 ("review_post", "blocking", "TEXT NOT NULL DEFAULT '[]'"),  # v18
                                 ("review_post", "replied_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                                ("review_post", "audited", "INTEGER NOT NULL DEFAULT 0"),  # v19
                                 ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
                                 ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER"),
                                 ("run", "context_peak_window", "INTEGER")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            if column == "audited":  # rows written before the column existed were audited when they were posted
+                conn.execute("UPDATE review_post SET audited = 1 WHERE github_review_id IS NOT NULL")
     if "doc" not in cols("brief_section"):
         conn.executescript("""
             ALTER TABLE brief_section RENAME TO brief_section_v2;

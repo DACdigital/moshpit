@@ -98,6 +98,14 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
 
 # ---- raise ----
 
+def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: str, gate: str) -> None:
+    """409 when the task already has an open gate of this kind; the message names it."""
+    row = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = ?"
+                       " AND status = 'open' ORDER BY rowid LIMIT 1", (project_id, task_id, gate)).fetchone()
+    if row:
+        raise GateError(409, "DUPLICATE_GATE",
+                        f"task {task_id} already has an open {gate} gate: {row['id']}; decide it instead of raising another")
+
 def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title: str, *,
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
@@ -167,6 +175,7 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
     """The recorded PO decision that covers this gate, if any (gates/cover.py)."""
     from moshpit.flow import po
     from moshpit.gates import cover
+    from moshpit.safe_read import ReadError
 
     if gate not in cover.COVERABLE or (gate == "spec" and payload.get("changed")):
         return None  # a changed spec is always reviewed again
@@ -175,7 +184,7 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
         return None
     try:
         decisions = po.list_decisions(row["repo_path"])
-    except OSError:
+    except (OSError, ReadError):  # an unreadable decisions file covers nothing
         return None
     # Only covers recorded through decide count; a Covers line written into the file by hand or by a merged
     # branch has no audit row and covers nothing.

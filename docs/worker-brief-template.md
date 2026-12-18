@@ -13,8 +13,10 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `uv run mypy src`
   - `scripts/check-tracker-ids.sh`
   - `git push origin <your branch>` (your own branch only; never `main`; never `--force`)
-  - `gh pr create --draft`
-  - `gh pr view`
+  - `gh pr view` (not for Qwen workers)
+  - `gh pr create --draft` (not for Qwen workers; the lead runs it for them)
+  - `gh pr ready N` (not for Qwen workers; the lead runs it; see section 6)
+- Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
 - For anything else: report it to the lead. Do not work around it.
 
 ## 2. Done reports
@@ -50,8 +52,12 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 
 1. Commit.
 2. Push.
-3. Open a draft PR.
-4. Send a short `[done]` message to the lead. Include the PR link and the test output.
+3. Non-Qwen workers: if the PR is still a draft, run `gh pr ready N`. Qwen workers skip this step; the lead opens the PR.
+4. Send a short `[done]` message to the lead. Include the PR link (or, for Qwen workers, the branch name) and the test output.
+
+- **PR state, non-Qwen workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Fix rounds stay on the ready PR; never switch it back to draft. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed.
+- **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
+- **Who pushes:** every worker pushes only its own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Other workers open the PR themselves.
 
 ## 7. Tests and changes
 
@@ -61,8 +67,9 @@ Before you code: list every open decision (anything this brief leaves open). Sen
 - A bug-fix test must fail on `main` before the fix. Say so in the PR body and paste the failing output.
 - List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
 - Every new file or config read must handle missing, unreadable and non-UTF-8 input. The error text must not contain an absolute path or file content.
-- Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. Fix each hit or list it in the PR body.
+- Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
 - Review rules: [reviewer-rubric.md](reviewer-rubric.md). Expect your PR to be judged by them.
+- **No extras:** a fix round does only the items named in the review. Any extra change, even a small one called trivial, needs its own failing test first. If an extra change has no failing test, do not make it: list it in your report as left for later.
 
 ## For the lead
 

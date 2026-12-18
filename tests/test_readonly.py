@@ -1,5 +1,7 @@
 """Plain read commands pass without a gate; anything that may write still goes to the gate."""
 
+import os
+
 import pytest
 
 from moshpit.workers.readonly import html_to_text, read_only_bash
@@ -77,3 +79,29 @@ def test_html_text_tool_stays_in_the_workdir(tmp_path):
                      ("notes.md", ValueError), ("design/b.html", FileNotFoundError)):
         with pytest.raises(err):
             asyncio.run(tools.html_text(bad))
+
+
+def test_html_text_tool_replaces_bad_bytes_and_reports_an_unreadable_file_without_the_path(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from moshpit.runs.manager import _Tools
+    from moshpit.safe_read import ReadError
+
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    (wd / "a.html").write_bytes(b"<p>caf\xe9 ok</p>")  # Latin-1, not UTF-8
+    (wd / "dir.html").mkdir()
+    tools = _Tools(None, SimpleNamespace(spec=SimpleNamespace(workdir=str(wd))))
+    assert asyncio.run(tools.html_text("a.html")) == "caf\ufffd ok"
+    (wd / "dir.html").rmdir()
+    (wd / "locked.html").write_text("<p>x</p>")
+    (wd / "locked.html").chmod(0)
+    try:
+        if os.access(wd / "locked.html", os.R_OK):
+            return  # running as root: nothing is unreadable
+        with pytest.raises(ReadError) as e:
+            asyncio.run(tools.html_text("locked.html"))
+        assert str(e.value).startswith("locked.html cannot be read: PermissionError") and str(wd) not in str(e.value)
+    finally:
+        (wd / "locked.html").chmod(0o644)

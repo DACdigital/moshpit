@@ -12,6 +12,7 @@ import yaml
 from moshpit import db, models
 from moshpit.integrations.config import FILE, ConfigError
 from moshpit.privacy import scrub_paths
+from moshpit.safe_read import ReadError, read_text_safe
 
 KEY = "lead_handoff"
 NOTES_WORDS = 200
@@ -46,7 +47,9 @@ def read_config(data_dir: Path | str | None, project_id: str) -> HandoffConfig:
     if not data_dir or not (path := Path(data_dir) / FILE).exists():
         return HandoffConfig()
     try:
-        doc = yaml.safe_load(path.read_text())
+        doc = yaml.safe_load(read_text_safe(path))
+    except ReadError as e:
+        raise ConfigError(str(e)) from None
     except Exception as e:
         raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e
     proj = doc.get(project_id) if isinstance(doc, dict) else None

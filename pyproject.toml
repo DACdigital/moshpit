@@ -11,6 +11,9 @@ dependencies = [
     "claude-agent-sdk>=0.2.190",
     "mcp>=2.3.0",
     "fastapi>=0.165.2",
+    "pydantic>=2.14.4",
+    "starlette>=1.10.0",
+    "anyio>=4.16.0",
     "pyyaml>=6.0.4",
     "uvicorn>=0.56.0",
 ]
@@ -24,6 +27,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "deptry>=0.25",
     "httpx>=0.29.0",
     "mypy>=2.4.1",
     "playwright>=1.66.0",
@@ -59,6 +63,13 @@ ignore = [
 ]
 
 # ruff format is not enforced yet: 114 of 163 files would be reformatted.
+
+[tool.deptry]
+known_first_party = ["tools", "tests"]
+
+[tool.deptry.per_rule_ignores]
+# playwright is an optional import, guarded by try/except in the mobile check
+DEP004 = ["playwright"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -1,8 +1,10 @@
 """Task creation and state transitions (docs/spec/data-model.md, Task state machine)."""
 
+import json
 import sqlite3
 
 from moshpit import audit, db
+from moshpit.flow.paths import normalise_owns, normalise_stored
 from moshpit.gates.errors import GateError
 
 STATUSES = ("backlog", "spec", "ready", "building", "review", "done", "stuck", "cancelled")
@@ -28,6 +30,47 @@ def get(conn: sqlite3.Connection, project_id: str, task_id: str) -> dict:
     if not row:
         raise GateError(404, "TASK_NOT_FOUND", f"task '{task_id}' not found")
     return dict(row)
+
+
+def clean_owns(owns: list[str]) -> list[str]:
+    """Normalise a caller's owns or raise 422 INVALID_OWNS. Cheap and lock-free: call it before the write lock."""
+    try:
+        return normalise_owns(owns)
+    except ValueError as e:
+        raise GateError(422, "INVALID_OWNS", str(e))
+
+
+def check_new_task(conn: sqlite3.Connection, project_id: str, role: str | None, owns: list[str] | None) -> list[str] | None:
+    """Refuse an unusable role (422) or bad owns (422), or owns that overlap another open task (409).
+
+    Returns the normalised owns. The caller holds the write lock (db.begin_write) from before this
+    check until its insert is committed, so two callers cannot both pass.
+    """
+    from moshpit.flow.plan import NOT_BUILDERS, overlaps  # the dispatcher's rules; plan imports gates
+
+    if role:
+        row = conn.execute("SELECT status FROM role WHERE project_id = ? AND id = ?", (project_id, role)).fetchone()
+        if not row:
+            raise GateError(422, "UNKNOWN_ROLE", f"role '{role}' does not exist")
+        if row["status"] != "active":
+            raise GateError(422, "ROLE_NOT_USABLE", f"role '{role}' is {row['status']}, not active")
+        if role in NOT_BUILDERS:
+            raise GateError(422, "ROLE_NOT_USABLE", f"role '{role}' is not a builder role; a task needs one that builds")
+    if owns is None:
+        return None
+    owns = clean_owns(owns)
+    clashes = []
+    for r in conn.execute("SELECT id, owns FROM task WHERE project_id = ? AND status NOT IN ('done', 'cancelled')"
+                          " ORDER BY rowid", (project_id,)):
+        theirs = normalise_stored(json.loads(r["owns"] or "[]"))
+        mine = [x for x in owns if overlaps([x], theirs)]  # only the caller's own entries are echoed
+        if mine:
+            clashes.append((r["id"], mine))
+    if clashes:
+        raise GateError(409, "TASK_OWNS_OVERLAP",
+                        "owns overlap with open tasks: " + "; ".join(f"{t} ({', '.join(p)})" for t, p in clashes),
+                        [f"{t}: {', '.join(p)}" for t, p in clashes])
+    return owns
 
 
 def create_task(conn: sqlite3.Connection, project_id: str, title: str, *, actor_id: str,

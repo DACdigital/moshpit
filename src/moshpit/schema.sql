@@ -369,8 +369,9 @@ CREATE TABLE IF NOT EXISTS review_post (
   review_uid TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
   pr INTEGER NOT NULL,
-  github_review_id INTEGER,
+  github_review_id INTEGER,                -- the host's id of the round's review (GitLab: summary note); NULL = partial round, not posted completely
   comments TEXT NOT NULL DEFAULT '{}',  -- JSON: finding index -> comment id
+  audited INTEGER NOT NULL DEFAULT 0,      -- 1: the "posted review" audit entry is written (best effort, redone by a later call)
   blocking TEXT NOT NULL DEFAULT '[]',     -- JSON: ids of the comments for blocking findings (kept; replies use `comments`)
   replied_ids TEXT NOT NULL DEFAULT '[]',  -- JSON: comment ids that got a fix reply
   replied INTEGER NOT NULL DEFAULT 0,      -- 1: every posted comment has its reply

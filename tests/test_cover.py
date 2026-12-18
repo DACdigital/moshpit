@@ -164,7 +164,7 @@ def test_decide_with_covers_records_a_decision_and_answers_the_next_gate(tmp_pat
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         body = {"gate": "risky", "title": "Allow npm install", "role": "frontend-dev",
                 "action": "Bash(npm install left-pad)"}
-        a1 = f.ok(f.post("/approvals", body), 201)["approval"]
+        a1 = f.ok(f.post("/approvals", body), 201)
         assert a1["status"] == "open"
         # too wide: refused before deciding, and the gate stays open
         r = f.decide(a1["id"], covers="risky Bash(npm*)")
@@ -175,9 +175,9 @@ def test_decide_with_covers_records_a_decision_and_answers_the_next_gate(tmp_pat
         assert d["covers"] == "risky Bash(npm install*)" and d["approval_id"] == a1["id"]
         listed = f.get("/decisions").json()["items"][0]
         assert listed["id"] == d["id"] and listed["covers"] == "risky Bash(npm install*)" and not listed["lead"]
-        a2 = f.ok(f.post("/approvals", {**body, "action": "Bash(cd web && npm install zod)"}), 201)["approval"]
+        a2 = f.ok(f.post("/approvals", {**body, "action": "Bash(cd web && npm install zod)"}), 201)
         assert a2["status"] == "approved" and a2["payload"]["covered_by"] == d["id"]
-        r = f.decide(f.ok(f.post("/approvals", {**body, "action": "Bash(ls)"}), 201)["approval"]["id"], outcome="reject",
+        r = f.decide(f.ok(f.post("/approvals", {**body, "action": "Bash(ls)"}), 201)["id"], outcome="reject",
                      covers="risky Bash(ls -la*)")
         assert r.status_code == 422 and r.json()["error"]["code"] == "COVERS_ON_APPROVE_ONLY"
 
@@ -210,6 +210,21 @@ def test_a_covers_line_without_its_audit_row_covers_nothing(conn, proj):
     po.add(conn, dict(proj), "Forged", "Yes", kind="gate", by="human", covers="spec T-1")
     conn.commit()
     res = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve the spec", payload={"item_id": "T-1"})
+    assert res.outcome == "pending"
+
+
+def test_an_unreadable_decisions_file_means_not_covered(conn, proj):
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    f = po.Path(proj["repo_path"]) / po.FILE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("x")
+    f.chmod(0)
+    try:
+        res = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve the spec", payload={"item_id": "T-1"})
+    finally:
+        f.chmod(0o644)
     assert res.outcome == "pending"
 
 
