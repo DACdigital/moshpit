@@ -14,6 +14,7 @@ READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "r
 GIT_READ = {"log", "show", "diff", "status", "ls-files", "blame", "rev-parse"}
 FIND_WRITES = {"-exec", "-execdir", "-delete", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
 SEPARATORS = {"&&", "||", ";", "|", "\n"}
+GIT_RUNS = ("--output", "--ext-diff", "--textconv", "--exec-path")  # write a file, or run a configured program
 LOOP_WORDS = {"done", "fi"}
 
 
@@ -29,16 +30,35 @@ def _segment_ok(words: list[str]) -> bool:
     cmd = words[0]
     if "=" in cmd or "/" in cmd:  # VAR=value cmd, or a path to some program
         return False
+    args = words[1:]
     if cmd == "git":
-        sub = next((w for w in words[1:] if not w.startswith("-")), "")
-        return sub in GIT_READ and "--output" not in " ".join(words)
+        sub = next((w for w in args if not w.startswith("-")), "")
+        return sub in GIT_READ and not any(w.startswith(GIT_RUNS) for w in args)
     if cmd not in READ_COMMANDS:
         return False
-    if cmd == "find" and FIND_WRITES & set(words):
-        return False
-    if cmd == "sort" and any(w == "-o" or w.startswith("--output") for w in words):
-        return False
+    if cmd == "find":
+        return not FIND_WRITES & set(args)
+    if cmd == "uniq":  # a second file argument is the output file
+        return sum(not w.startswith("-") for w in args) <= 1
+    if cmd == "file":
+        return not any(w == "-C" or _long(w, "--compile") for w in args)
+    if cmd in ("sort", "tree"):  # -o FILE, also inside a cluster such as -ro
+        if any(_short_has(w, "o") or _long(w, "--output") for w in args):
+            return False
+        return cmd == "tree" or not any(_long(w, "--compress-program") for w in args)
+    if cmd == "rg":  # --pre and --hostname-bin run a program
+        return not any(w.split("=")[0] in ("--pre", "--hostname-bin") for w in args)
     return True
+
+
+def _short_has(word: str, letter: str) -> bool:
+    return word.startswith("-") and not word.startswith("--") and letter in word
+
+
+def _long(word: str, option: str) -> bool:
+    """True for the option or any abbreviation getopt would accept, with or without =VALUE."""
+    name = word.split("=")[0]
+    return len(name) > 2 and name.startswith("--") and option.startswith(name)
 
 
 def read_only_bash(command: str) -> bool:
@@ -48,6 +68,8 @@ def read_only_bash(command: str) -> bool:
     try:
         lex = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
+        lex.whitespace = " \t"  # as in bash: not \r or other characters
+        lex.commenters = ""  # shlex would drop everything after a "#", even a line the shell still runs
         tokens = list(lex)
     except ValueError:
         return False

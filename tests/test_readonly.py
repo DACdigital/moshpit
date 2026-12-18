@@ -41,6 +41,65 @@ WRITES = [
 ]
 
 
+ONE_WORD = [
+    "sh", "bash", "zsh", "dash", "python", "python3", "node", "perl", "ruby", "php", "env", "curl", "wget", "nc",
+    "ssh", "scp", "vim", "vi", "nano", "emacs", "pip", "npm", "uv", "make", "cargo", "rm", "mv", "cp", "touch",
+    "mkdir", "chmod", "kill", "sudo", "tee", "dd", "xargs", "exec", "nohup", "time", "command", "builtin", "eval",
+    "source", ".", "alias", "export", "set", "unset", "read", "trap", "wait", "sleep", "yes", "if", "while",
+    "case", "select", "{", "}", "(", ")", "!", "[[", "function", "script", "./script", "../script", "/bin/sh",
+    "/usr/bin/env", "~/run", "cats", "ca", "CAT", "Cat", "ls.", "git", "git-shell", "gitt", "ls\r", "x=1",
+    "FOO=1 sh", "do rm", "then sh", "done sh", "fi sh",
+]
+BYPASSES = [
+    "cat a; sh", "cat a && sh", "cat a || sh", "cat a | sh", "cat a | xargs rm", "cat a\nsh", "cat a\n\nrm b",
+    "cat a \\\nrm b", "cat a;\\\nrm b", "cat a; FOO=1 sh", "cat a | env sh", "cat a | nohup sh", "cat a && time sh",
+    "cat a && command rm b", "echo $(sh)", "echo `sh`", "echo \"$(sh)\"", "cat <(sh)", "cat a >b", "cat a 2>b",
+    "cat a &>b", "cat a >&2", "cat <b", "cat <<EOF", "cat a |& sh", "cat a & sh", "cat a ;; sh", "cat a;(sh)",
+    "cat a; { sh; }", "for f in a; do sh; done", "for f in a; do cat; done; sh", "for f in $(sh); do cat; done",
+    "if cat a; then sh; fi", "while cat a; do sh; done", "cd x && sh", "echo a; /bin/sh", "echo a; ./script",
+    # a '#' is not a comment to the checker, so the text after it is still checked
+    "echo a#b; rm x", "echo a#b\nrm x", "cat a # note\nrm b", "cat a #x\nsh", "echo a #; rm b", "echo a\\#b; rm x",
+    "echo '#'; rm x", 'echo "#"; rm x',
+]
+OPTION_WRITES = [
+    "rg --pre sh x", "rg --pre=sh x", "rg -n --pre ./filter x .", "rg --hostname-bin sh x",
+    "rg --hostname-bin=sh x", "sort -ox in", "sort -rox in", "sort a -ox", "sort -o x a", "sort --o=x a",
+    "sort --ou x a", "sort --output=x a", "sort --compress-program=sh a", "sort --compress-program sh a",
+    "sort --compr=sh a", "uniq in out", "uniq -c in out", "tree -o x", "tree -ao x", "tree --output x",
+    "tree --output=x", "file -C", "file --compile", "git diff --ext-diff", "git log -p --ext-diff",
+    "git show --ext-diff x", "git diff --textconv", "git diff --output=x", "git diff --output x",
+    "git -c core.pager=sh log", "git -c diff.external=sh diff --ext-diff", "git --exec-path=x log",
+    "find . -fprintf x y", "find . -execdir rm {} +", "find . -ok rm {} \\;", "find . -okdir rm {} \\;",
+    "find . -fls x", "find . -fprint0 x",
+]
+STILL_READS = [
+    "echo a#b", "cat a # note", "sort -r a", "sort -n -k2 a", "sort -t o a", "sort -u a", "uniq a", "uniq -c a",
+    "uniq", "tree -a", "tree -L 2", "file a", "file -b a", "rg x src", "rg -n -i x src", "git diff --stat",
+    "git log -p", "git show HEAD", "find . -name x -print", "do cat a", "then ls",
+    "done", "fi",
+]
+
+
+@pytest.mark.parametrize("cmd", STILL_READS)
+def test_reads_next_to_the_tightened_rules_still_pass(cmd):
+    assert read_only_bash(cmd)
+
+
+@pytest.mark.parametrize("cmd", ONE_WORD)
+def test_a_single_word_that_is_not_listed_goes_to_the_gate(cmd):
+    assert not read_only_bash(cmd)
+
+
+@pytest.mark.parametrize("cmd", BYPASSES)
+def test_chaining_substitution_redirection_and_comments_do_not_hide_a_write(cmd):
+    assert not read_only_bash(cmd)
+
+
+@pytest.mark.parametrize("cmd", OPTION_WRITES)
+def test_options_that_write_or_run_a_program_go_to_the_gate(cmd):
+    assert not read_only_bash(cmd)
+
+
 @pytest.mark.parametrize("cmd", READS)
 def test_plain_reads_pass(cmd):
     assert read_only_bash(cmd)
