@@ -260,6 +260,13 @@ uv run pytest tests/test_flow_e2e.py # one project from Discovery to a merged ta
 MOSHPIT_LIVE=1 uv run pytest tests/test_live_smoke.py -s   # one tiny real session (uses the seat)
 ```
 
+Dependency and secret checks:
+
+- `uv run deptry src tools` fails on imports that are not declared in `pyproject.toml` and on declared packages nobody imports. It runs as a hook and in CI. Declare a new direct import; do not rely on a package that arrives through another one.
+- `.github/workflows/audit.yml` runs on every pull request and every Monday, apart from the tests: `uv sync --locked`, `uv audit`, `npm audit --audit-level=high` in `ui/`, and `zizmor` on the workflows.
+- Pin every GitHub Action to a full commit SHA with the version in a trailing comment.
+- Hooks `gitleaks`, `check-added-large-files` (600 KB) and `check-merge-conflict` run before each commit.
+
 The design docs, lessons and decisions are in the separate docs repo: `docs/concept.md`, `docs/spec/` and `docs/m5/`.
 
 Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/worker-brief-template.md). Review rules: [docs/reviewer-rubric.md](docs/reviewer-rubric.md).
