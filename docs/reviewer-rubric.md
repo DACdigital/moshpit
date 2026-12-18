@@ -7,6 +7,10 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 - The first line is `Verdict: approve` or `Verdict: changes requested`. In `moshpit_review_report`, the value for changes requested is `changes`.
 - Any blocking finding means `Verdict: changes requested`.
 
+## Before you start
+
+- Check that the PR is ready, not draft. In a delta review, check that the round changed nothing outside the review's items.
+
 ## Severity words
 
 Use only these words:
