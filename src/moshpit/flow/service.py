@@ -105,7 +105,7 @@ class FlowService:
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
-        self._post_locks: dict[tuple[str, str], asyncio.Lock] = {}  # review posts and fix replies of a task, in order
+        self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -910,9 +910,22 @@ class FlowService:
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 
-    def _post_lock(self, pid: str, tid: str) -> asyncio.Lock:
-        """A round is on the pull request before the reply to it, and before the next round: one at a time per task."""
-        return self._post_locks.setdefault((pid, tid), asyncio.Lock())
+    @contextlib.asynccontextmanager
+    async def _post_lock(self, pid: str, tid: str):
+        """A round is on the pull request before the reply to it, and before the next round: one at a time per task.
+        The entry is dropped when the last user leaves, so the dict does not keep a lock for every task forever."""
+        key = (pid, tid)
+        entry = self._post_locks.get(key)
+        if entry is None:
+            entry = self._post_locks[key] = [asyncio.Lock(), 0]  # the lock and how many hold or await it
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0 and not entry[0].locked():
+                self._post_locks.pop(key, None)
 
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
         try:
