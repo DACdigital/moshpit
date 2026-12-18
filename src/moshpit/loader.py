@@ -99,6 +99,7 @@ class ProjectDef(Strict):
     # [] means no network; approved dependencies are then installed by moshpit (D-29).
     sandbox_hosts: list[str] | None = None
     template: str = "default"
+    seat_owner: str | None = None  # user id whose Claude seat every agent of the project runs on (see seat.py)
     phases: list[Phase] = Field(min_length=1)
     current_phase: str | None = None
     limits: Limits = Limits()

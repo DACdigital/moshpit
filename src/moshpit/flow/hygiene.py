@@ -19,6 +19,24 @@ ATTRIBUTION = re.compile(
     r"|.*generated (with|by) .*(claude|ai\b|copilot|chatgpt)|.*claude\.ai/code)", re.I | re.M)
 BYTECODE = re.compile(r"(^|/)__pycache__/|\.py[co]$|\.class$")
 HOME = re.compile(r"(/home/[a-z_][a-z0-9_.-]*/|/Users/[A-Za-z][A-Za-z0-9_.-]*/|[A-Z]:\\Users\\[^\\]+\\)")
+# Seat credentials belong to the build-time agents' owner, never to the product. Built from parts so this
+# file does not trip its own check.
+SEAT_TOKEN_ENV = re.compile("CLAUDE_CODE_" + "OAUTH_TOKEN")
+SEAT_TOKEN_VALUE = re.compile("sk-ant-" + r"(oat|sid)\d*-")
+SEAT_CRED_FILE = re.compile(r"(^|[/\\\s'\"=:~])\.credentials\.json\b")
+
+
+def seat_credential_hits(text: str) -> list[str]:
+    """Names of the seat credential patterns in text: the seat token env var, a seat token or session token
+    value, a reference to a Claude credentials file. Never the matched text."""
+    out = []
+    if SEAT_TOKEN_ENV.search(text):
+        out.append("seat token variable")
+    if SEAT_TOKEN_VALUE.search(text):
+        out.append("seat token value")
+    if SEAT_CRED_FILE.search(text):
+        out.append("credentials file reference")
+    return out
 
 
 def _git(repo: str, *args: str) -> str:
@@ -56,12 +74,15 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
     if guard_acceptance:
         from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
         blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
+    blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
     path = None
     for line in _git(repo, "diff", "-U0", "--no-color", f"{base}...{branch}").splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("+") and path and HOME.search(line):
             blockers.append(f"absolute home path in {path}: {line[1:].strip()[:120]}")
+        if line.startswith("+") and not line.startswith("+++") and path:
+            blockers += [f"seat credential in {path}: {hit}" for hit in seat_credential_hits(line[1:])]
     return {"blockers": blockers[:50], "dependency_files": [f for f in files if is_dep_file(f)]}
 
 

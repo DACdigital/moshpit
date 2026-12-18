@@ -1,7 +1,9 @@
 """Run API under /v1. Handlers are async so they run in the same loop as the run manager."""
 
 import asyncio
+from contextlib import closing
 import logging
+import sqlite3
 from datetime import datetime, UTC
 from pathlib import Path
 
@@ -9,6 +11,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from moshpit import seat
 from moshpit.lead import LeadAgent
 from moshpit.loader import LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
@@ -38,6 +41,10 @@ def _mgr(request: Request) -> RunManager:
 
 @router.post("/projects/{pid}/runs", status_code=201)
 async def start_run(pid: str, body: StartRun, request: Request):
+    with closing(sqlite3.connect(request.app.state.db_path)) as conn:
+        wrong = seat.mismatch(conn, pid, body.agent_id)
+    if wrong:
+        raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
     return await _mgr(request).start_run(pid, body.agent_id, body.task_id, body.prompt,
                                          actor_id=request.app.state.actor)
 

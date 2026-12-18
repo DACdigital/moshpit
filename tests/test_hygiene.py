@@ -1,6 +1,7 @@
 """D-29 and D-30: merge hygiene, dependency requests, and the dependency gate."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -127,3 +128,59 @@ def test_non_utf8_or_non_dict_config_means_defaults(repo, tmp_path, monkeypatch)
     (repo / ".moshpit").mkdir(exist_ok=True)
     (repo / ".moshpit" / "project.yaml").write_bytes(b"name: \xff\n")
     assert not hygiene.attribution_rule_on(p)  # a project file that is not UTF-8 falls back, no error
+
+
+# Seat credentials stay out of the product ----------------------------------------------------------
+# Test values are joined from parts so this file does not trip the check it tests.
+
+OAUTH_ENV = "CLAUDE_CODE_" + "OAUTH_TOKEN"
+OAUTH_VALUE = "sk-ant-" + "oat01-" + "A" * 24
+SESSION_VALUE = "sk-ant-" + "sid01-" + "B" * 24
+CRED_FILE = ".claude/" + ".credentials.json"
+
+
+def _seat_blockers(repo):
+    return [b for b in hygiene.scan(str(repo), "main", "task/T-1")["blockers"] if "seat credential" in b]
+
+
+def test_seat_token_env_var_blocks(repo):
+    commit(repo, {"app.env": f"{OAUTH_ENV}=abc\n"})
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and "app.env" in found[0]
+
+
+def test_seat_oauth_token_value_blocks_and_is_not_echoed(repo):
+    commit(repo, {"cfg.yaml": f"key: {OAUTH_VALUE}\n"})
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and "cfg.yaml" in found[0] and OAUTH_VALUE not in found[0]
+
+
+def test_seat_session_token_blocks(repo):
+    commit(repo, {"cfg.yaml": f"cookie: {SESSION_VALUE}\n"})
+    assert len(_seat_blockers(repo)) == 1
+
+
+def test_claude_credentials_file_reference_blocks(repo):
+    commit(repo, {"run.sh": f"cp ~/{CRED_FILE} /app/\n"})
+    assert len(_seat_blockers(repo)) == 1
+
+
+def test_committed_credentials_file_blocks(repo):
+    commit(repo, {CRED_FILE: "{}\n"})
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and CRED_FILE in found[0]
+
+
+def test_api_key_by_env_name_and_normal_claude_files_pass(repo):
+    commit(repo, {"cfg.yaml": "auth: {mode: api_key, key_env: PRODUCT_API_KEY}\n",
+                  ".claude/settings.json": "{}\n", "docs.md": "Builders run on the owner's seat.\n"})
+    assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
+
+
+def test_template_files_carry_no_seat_credentials():
+    from moshpit import template
+    root = Path(template.__file__).parent / "template"
+    files = [p for p in root.rglob("*") if p.is_file()]
+    assert files
+    for p in files:
+        assert hygiene.seat_credential_hits(p.read_bytes().decode("utf-8", errors="replace")) == [], p.name

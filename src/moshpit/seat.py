@@ -1,0 +1,52 @@
+"""The seat a project runs on: one project, one owner, no pooling.
+
+The owner is `seat_owner` (a user id) in .moshpit/project.yaml. Unset: the first user, else the default seat.
+Every agent of the project must run on that seat."""
+
+import sqlite3
+from pathlib import Path
+
+import yaml
+
+DEFAULT = "default"
+
+
+def _configured(repo_path: str) -> str | None:
+    try:
+        data = yaml.safe_load((Path(repo_path) / ".moshpit" / "project.yaml").read_text()) or {}
+        value = data.get("seat_owner")
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):  # ValueError: not UTF-8
+        return None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _name(conn: sqlite3.Connection, uid: str) -> str:
+    row = conn.execute("SELECT name FROM user WHERE id = ?", (uid,)).fetchone()
+    return row[0] if row else uid
+
+
+def first_user(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT id FROM user ORDER BY created_at, rowid LIMIT 1").fetchone()
+    return row[0] if row else DEFAULT
+
+
+def owner(conn: sqlite3.Connection, project_id: str) -> dict:
+    """{id, name} of the seat owner of the project."""
+    row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
+    uid = (_configured(row[0]) if row else None) or first_user(conn)
+    return {"id": uid, "name": _name(conn, uid)}
+
+
+def mismatch(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | None:
+    """The refusal text when the agent's seat is not the project owner's seat, else None. An agent with no
+    seat of its own uses the first user's seat."""
+    a = conn.execute("SELECT seat_user_id FROM agent WHERE project_id = ? AND id = ?",
+                     (project_id, agent_id)).fetchone()
+    if a is None:
+        return None
+    own = owner(conn, project_id)
+    seat = a[0] or first_user(conn)
+    if seat == own["id"]:
+        return None
+    return (f"project '{project_id}' runs on the seat of {own['name']}, but agent {agent_id} is set to the seat of "
+            f"{_name(conn, seat)}. Set the agent to the project owner's seat or change seat_owner.")
