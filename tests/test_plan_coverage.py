@@ -66,15 +66,17 @@ def test_covers_names_a_criterion_the_spec_does_not_have(build_flow):
 
 def test_a_full_cover_is_written(build_flow):
     f = build_flow
-    out = write(f, [doc([task("Show hint", "1-2"), task("Log hint", [3, 4])])])
-    assert out[0].startswith("ok")
+    out = write(f, [doc([task("Show hint", "1-2"), task("Log hint", "3")]), doc([task("Show hint", "1-2"), task("Log hint", [3, 4])])])
+    assert out[0].startswith("ERROR") and "no task" in out[0]  # a gap is refused, then the full cover is written
+    assert out[1].startswith("ok")
     assert set(tasks_of(f)) == {"Show hint", "Log hint"}
 
 
 def test_a_one_task_item_covers_all_its_criteria_without_covers(build_flow):
     f = build_flow
-    out = write(f, [doc([task("Hints")])])
-    assert out[0].startswith("ok")
+    out = write(f, [doc([task("Show hint"), task("Log hint")]), doc([task("Hints")])])
+    assert out[0].startswith("ERROR") and "no task" in out[0]  # two tasks need covers, one task does not
+    assert out[1].startswith("ok")
 
 
 def test_replaced_tasks_are_cancelled_by_plan_write(build_flow):

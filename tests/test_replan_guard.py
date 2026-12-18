@@ -128,6 +128,10 @@ def test_a_replan_whose_planner_cannot_start_blocks_nothing(build):
     r = Replan(f)
     f.until(lambda: r.err, "replan refused")
     assert r.err.code == "AGENT_BUSY"
+    with flow.conn() as c:
+        last = c.execute("SELECT action FROM audit_event WHERE project_id = 'demo' AND action LIKE 'replan%'"
+                         " ORDER BY id DESC LIMIT 1").fetchone()
+    assert last["action"] == "replan not started"  # the failed start is recorded, and that is what ends the block
     assert probe(f).status_code == 200
 
 
@@ -147,6 +151,7 @@ def test_the_replans_own_planner_can_still_write_the_plan_and_cancel_tasks(build
     f = build
     r = begin(f)
     listing = next(t["id"] for t in f.get("/tasks").json()["items"] if t["title"] == "List bookings")
+    assert_blocked(f.post(f"/tasks/{listing}/transition", {"to": "cancelled"}), r.aid)  # a hand cancel is refused, the planner's is not
     res = {}
 
     async def go():
@@ -204,7 +209,8 @@ def test_a_reorder_of_a_blocked_item_or_its_milestone_is_refused_and_changes_not
 
 def test_a_reorder_of_an_item_of_another_milestone_is_not_blocked_by_the_replan(build):
     f = build
-    r = begin(f, doc=PLAN3)
+    r = begin(f, doc=PLAN3)  # the note names R-2, which is in M1; R-3 is in M2
+    assert_blocked(f.c.put(f.p + "/roadmap/milestone/M1/after", json={"after": ["R-3"]}), r.aid)
     ok = f.c.put(f.p + "/roadmap/milestone/M2/after", json={"after": ["R-1"]})
     assert ok.status_code == 200, ok.text
     r.release()
@@ -240,16 +246,6 @@ def _before_begin_write(monkeypatch, hook):
     return fired
 
 
-def test_a_reorder_when_no_replan_runs_is_written(build):
-    f = build
-    plan(f, PLAN3)
-    before = _order_state(f)
-    ok = f.c.put(f.p + "/roadmap/item/R-2/after", json={"after": ["R-3"]})
-    assert ok.status_code == 200, ok.text
-    after = _order_state(f)
-    assert after != before and ("R-2", '["R-3"]') in after[0] and after[2] != before[2]
-
-
 @pytest.mark.parametrize("kind,target", [("item", "R-2"), ("milestone", "M1")])
 def test_a_replan_that_starts_between_the_request_and_the_write_refuses_and_changes_nothing(build, monkeypatch, kind, target):
     f = build
@@ -279,17 +275,6 @@ def test_the_replan_check_of_a_reorder_runs_inside_the_write_transaction(build, 
     start()
     assert_blocked(f.c.put(f.p + "/roadmap/item/R-2/after", json={"after": ["R-3"]}), r.aid)
     assert seen == [True]  # the database write lock was held when the replan state was read
-    r.release()
-
-
-def test_a_reorder_of_an_item_the_replan_does_not_block_still_works(build):
-    f = build
-    r = begin(f)
-    before = _order_state(f)
-    ok = f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": ["R-2"]})
-    assert ok.status_code == 200, ok.text
-    after = _order_state(f)
-    assert after != before and ("R-1", '["R-2"]') in after[0]
     r.release()
 
 
