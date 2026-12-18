@@ -131,8 +131,8 @@ def auth(data_dir: Path | str | None, project_id: str, environ: Mapping[str, str
     value has a hidden repr, and an error names only the field or the var name, never a value.
     Raises ConfigError for a bad section, an unknown mode, a bad or missing `key_env`, or a var that is unset or blank."""
     environ = os.environ if environ is None else environ
-    proj = config.load(data_dir).get(project_id)
-    if not isinstance(proj, dict) or "auth" not in proj:
+    proj = config.project_strict(data_dir, project_id)  # a file of the wrong shape fails closed, a missing one is the seat
+    if proj is None or "auth" not in proj:
         return "seat", {}
     sec = proj["auth"]
     where = f"{config.FILE}: {project_id}.auth"

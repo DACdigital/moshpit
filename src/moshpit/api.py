@@ -292,7 +292,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.get("/v1/projects/{pid}")
     def get_project(pid: str, conn: sqlite3.Connection = Conn):
-        return project_detail(conn, pid)
+        p = project_detail(conn, pid)
+        p["config_error"] = app.state.runs.config_error(conn, pid)  # a standing problem with integrations.yaml, or None
+        return p
 
     @app.post("/v1/projects/{pid}/sync")
     def resync(pid: str, conn: sqlite3.Connection = Conn):

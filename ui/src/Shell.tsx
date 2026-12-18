@@ -203,6 +203,7 @@ export default function Shell() {
               <div className={`sandbox-warn ${overview.sandbox.enabled ? 'missing' : 'off'}`} role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}
           </header>
+          {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
           <main className="content"><Outlet /></main>
         </div>
       </div>

@@ -8,12 +8,14 @@ from pathlib import Path
 
 import yaml
 
+from moshpit.safe_read import read_text_safe
+
 DEFAULT = "default"
 
 
 def _configured(repo_path: str) -> str | None:
     try:
-        data = yaml.safe_load((Path(repo_path) / ".moshpit" / "project.yaml").read_text()) or {}
+        data = yaml.safe_load(read_text_safe(Path(repo_path) / ".moshpit" / "project.yaml")) or {}
         value = data.get("seat_owner")
     except (OSError, ValueError, yaml.YAMLError, AttributeError):  # ValueError: not UTF-8
         return None
@@ -35,6 +37,12 @@ def owner(conn: sqlite3.Connection, project_id: str) -> dict:
     row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
     uid = (_configured(row[0]) if row else None) or first_user(conn)
     return {"id": uid, "name": _name(conn, uid)}
+
+
+def key(conn: sqlite3.Connection, project_id: str, seat_user_id: str | None) -> str:
+    """The seat key of an agent: its own seat, else the project owner's. Used by the queue, the meter and the
+    dispatcher so they all look at the same seat."""
+    return seat_user_id or owner(conn, project_id)["id"]
 
 
 def mismatch(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | None:

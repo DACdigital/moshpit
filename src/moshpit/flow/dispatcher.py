@@ -231,7 +231,7 @@ class Dispatcher:
         """Poll the seats of the project's agents whose reading is old, so a stale one does not block the pass."""
         mgr = self.flow.get_mgr()
         with self.flow.conn() as c:
-            keys = {r["seat_user_id"] or "default" for r in c.execute(
+            keys = {seat.key(c, pid, r["seat_user_id"]) for r in c.execute(
                 "SELECT seat_user_id FROM agent WHERE project_id = ? AND def_status = 'active'", (pid,))}
         for key in sorted(keys):
             await mgr.refresh_reading(key)
@@ -245,7 +245,7 @@ class Dispatcher:
         wrong = seat.mismatch(c, pid, agent)
         if wrong:
             return wrong
-        key = (a["seat_user_id"] if a else None) or "default"
+        key = seat.key(c, pid, a["seat_user_id"] if a else None)
         limit = p["queue_at"] if p and p["queue_at"] is not None else mgr.pause_at
         if mgr.seat_paused(key):
             return f"seat {key} is paused"
