@@ -278,6 +278,8 @@ class _Live:
     shadow: bool = False  # starts next to a live predecessor: it does not write the shared agent row until it is live
     stopping: bool = False  # the switch is ending this run for the handoff: too late to abort the handoff
     carried: list[dict] = field(default_factory=list)  # queued messages copied into the successor's first prompt
+    handed: list[dict] = field(default_factory=list)  # the carried ones once the fresh run is live: back to this run if it dies
+    on_abandon: Callable[[str, str], Any] | None = None  # async (fresh run id, reason): the fresh run died, this one stays
     paused: bool = False
     turn_active: bool = False
     cut: bool = False  # a turn was cut by the rate-limit pause and needs a nudge
@@ -492,16 +494,19 @@ class RunManager:
         return lv.context_tokens if lv else None
 
     async def handoff_now(self, pid: str, run_id: str, build: Callable[[], str],
-                          on_switch: Callable[[str | None, str | None], Any] | None = None) -> bool:
+                          on_switch: Callable[[str | None, str | None], Any] | None = None,
+                          on_abandon: Callable[[str, str], Any] | None = None) -> bool:
         """Hand a run over with a file that moshpit builds (no model turn). Idle: the switch is made now. In a turn:
         at the turn end, so the file shows what the turn did. False if a handoff is pending.
 
         The switch starts the fresh run first and ends this one only when the fresh run is live. If the fresh run does
-        not start, this run goes on. `on_switch(new run id, None)` or `on_switch(None, error)` reports the outcome."""
+        not start, this run goes on. `on_switch(new run id, None)` or `on_switch(None, error)` reports the outcome.
+        `on_abandon(new run id, reason)` is called when the fresh run dies after it went live and this run stays."""
         lv = self._live(pid, run_id)
         if lv.handoff_wanted or self.switching.get(pid):
             return False
         lv.note_builder, lv.on_switch, lv.handoff_wanted, lv.handoff_attempts = build, on_switch, True, 1
+        lv.on_abandon = on_abandon
         self._event(lv, None, "system", {"event": "handoff_requested", "reason": "moshpit"})
         if not lv.turn_active:
             await self._switch(lv)
@@ -539,6 +544,7 @@ class RunManager:
             error = f"{type(ex).__name__}: {ex}"[:300]
         if new_id:  # live: only now the messages leave this run's queue
             gone = {m["id"] for m in live.carried}
+            live.handed = list(live.carried)
             live.outbox = [m for m in live.outbox if m["id"] not in gone]
             self._event(live, None, "system", {"event": "message_carried", "ids": sorted(gone, key=lambda i: int(i[1:]))})
         live.carried = []
@@ -1340,6 +1346,7 @@ class RunManager:
             old.successor, old.handoff_wanted, old.note_builder, old.note_path = None, False, None, None
             self._set_agent(old.project_id, old.agent_id, status="running", step=None,
                             session_id=old.handle.session_id if old.handle else None)
+            await self._take_back(old, live)
         if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
             self._report_undelivered(live)
         for attempt in range(10):  # a busy database must not leave the run "running" forever
@@ -1357,19 +1364,65 @@ class RunManager:
         except Exception as ex:  # the log stays as it is; ending the run matters more
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff" and live.successor:
-            self._report_undelivered(live)
-            if live.lead and self.lead_exit_hook and self._successor_failed(live):  # it died before this run ended
-                self._timers["lead-exit:" + live.successor] = asyncio.create_task(
-                    self.lead_exit_hook(live.project_id, live.successor, "crashed"))
+            await self._hand_over(live)
+            if live.lead and self._successor_failed(live):  # it died before this run ended
+                self._lead_exited(live, live.successor, "crashed")
         elif reason == "handoff":
             try:
                 await self._handoff_run(live)
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
-        elif live.lead and status == "failed" and self.lead_exit_hook and not live.shadow and not old:
-            self._timers["lead-exit:" + live.run_id] = asyncio.create_task(
-                self.lead_exit_hook(live.project_id, live.run_id, reason))
+        elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
+            self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
+
+    def _old_is_stopping(self, live: _Live) -> bool:
+        old = self.live.get((live.project_id, live.entry.predecessor or ""))
+        return bool(old and old.successor == live.run_id and old.stopping)
+
+    def _lead_exited(self, live: _Live, run_id: str, reason: str) -> None:
+        """Tell the lead agent once per run that a lead run died: two paths can see the same crash."""
+        key = "lead-exit:" + run_id
+        if not self.lead_exit_hook or key in self._timers:
+            return
+        self._timers[key] = asyncio.create_task(self.lead_exit_hook(live.project_id, run_id, reason))
+
+    async def _hand_over(self, live: _Live) -> None:
+        """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their
+        text. Only when the fresh run is gone are they reported."""
+        nl = self.live.get((live.project_id, live.successor or ""))
+        if not live.outbox or not nl or nl.exit_reason:
+            self._report_undelivered(live)
+            return
+        items, live.outbox = live.outbox, []
+        for m in items:
+            self._queue(nl, m["text"])
+        self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in items]})
+        t = asyncio.create_task(self._flush_when_free(nl))
+        nl.gate_tasks.add(t)
+        t.add_done_callback(nl.gate_tasks.discard)
+
+    async def _flush_when_free(self, lv: _Live, tries: int = 120, wait_s: float = 5.0) -> None:
+        """Send a run's queue once its seat is free and no turn runs. A running turn flushes at its end."""
+        for _ in range(tries):
+            if (lv.project_id, lv.run_id) not in self.live or not lv.outbox or lv.turn_active or lv.exit_reason:
+                return
+            if not (lv.paused or self.seat_paused(lv.seat_key)):
+                await self._flush_outbox(lv)
+                return
+            await self._sleep(wait_s)
+
+    async def _take_back(self, old: _Live, dead: _Live) -> None:
+        """The fresh lead died after it went live and the old one stays: its messages go back to the old lead, in the
+        order they came (carried, then those of the overlap, then those sent to the fresh run)."""
+        moved, dead.outbox = dead.outbox, []
+        old.outbox = [*old.handed, *old.outbox, *moved]
+        old.handed = []
+        if old.on_abandon:
+            with contextlib.suppress(Exception):
+                await old.on_abandon(dead.run_id, "the fresh lead died after it went live")
+        if old.outbox and not old.turn_active:
+            await self._flush_when_free(old)
 
     def _predecessor_to_keep(self, live: _Live, status: str) -> _Live | None:
         """The old lead of a handoff whose fresh run failed after it went live, while the old one still runs and the

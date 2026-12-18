@@ -329,7 +329,12 @@ class LeadAgent:
             finally:
                 conn.close()
 
-        return await mgr.handoff_now(project_id, run_id, build, switched)
+        async def abandoned(new_id: str, why: str) -> None:  # the fresh lead died after it went live: the old one stays
+            self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
+            self._note(project_id, "lead handoff failed", reason=reason, error=why, run=new_id,
+                       retry_after_s=handoff.FAIL_BACKOFF_S)
+
+        return await mgr.handoff_now(project_id, run_id, build, switched, abandoned)
 
     # daily handoff ---------------------------------------------------------------------------
 

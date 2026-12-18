@@ -965,3 +965,212 @@ def test_a_new_lead_that_crashes_while_the_old_one_stops_gets_a_replacement(env,
 
     asyncio.run(go())
     assert len(seen["live"]) == 1 and seen["live"][0][1] not in ("A-01.1", "A-01.2")
+
+
+# messages are never lost when the old run ends or the new one dies --------------------------------
+
+def hold_handoff_stop(monkeypatch, env):
+    """adapter.stop(old, "handoff") waits until the returned event is set: the old run is 'being stopped'."""
+    release = asyncio.Event()
+    real_stop = env.mgr.adapter.stop
+
+    async def stop(handle, reason):
+        if reason == "handoff":
+            await release.wait()
+        await real_stop(handle, reason)
+
+    monkeypatch.setattr(env.mgr.adapter, "stop", stop)
+    return release
+
+
+def undelivered(env):
+    return env.q("SELECT run_id FROM run_event WHERE kind = 'system' AND payload LIKE '%messages_undelivered%'")
+
+
+def test_messages_sent_while_the_old_run_is_being_stopped_reach_the_new_lead_in_order(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        release = hold_handoff_stop(monkeypatch, env)
+        t = asyncio.create_task(env.mgr.handoff_now("demo", "A-01.1", lambda: "note"))
+        await env.until(lambda: env.mgr.live[("demo", "A-01.1")].stopping)
+        await env.mgr.send_message("demo", "A-01.1", "LATE-MSG-1")
+        await env.mgr.send_message("demo", "A-01.1", "LATE-MSG-2")
+        release.set()
+        await t
+        await env.until(lambda: "LATE-MSG-2" in " ".join(new_lead_prompts(env)))
+        seen["text"] = "\n".join(new_lead_prompts(env))
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["undelivered"] = undelivered(env)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["text"].index("LATE-MSG-1") < seen["text"].index("LATE-MSG-2")
+    assert seen["text"].count("LATE-MSG-1") == 1
+    assert seen["live"] == [("demo", "A-01.2")]
+    assert seen["undelivered"] == []
+
+
+def test_messages_queued_for_a_paused_seat_stay_queued_for_the_new_lead_and_go_out_when_it_is_free(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+    paused = {"on": False}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+
+        async def on_switch(new_id, error):
+            await env.mgr.send_message("demo", "A-01.1", "PAUSED-MSG-1")
+            await env.mgr.send_message("demo", "A-01.1", "PAUSED-MSG-2")
+            paused["on"] = True
+
+        monkeypatch.setattr(env.mgr, "seat_paused", lambda k: paused["on"])
+        await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch)
+        await env.until(lambda: ("demo", "A-01.1") not in env.mgr.live)
+        await env.settle()
+        seen["while_paused"] = " ".join(new_lead_prompts(env))
+        seen["queued"] = [m["text"] for m in env.mgr.outbox("demo", "A-01.2")]
+        seen["undelivered"] = undelivered(env)
+        paused["on"] = False
+        await env.until(lambda: "PAUSED-MSG-2" in " ".join(new_lead_prompts(env)))
+        seen["text"] = "\n".join(new_lead_prompts(env))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["queued"] == ["PAUSED-MSG-1", "PAUSED-MSG-2"]
+    assert "PAUSED-MSG" not in seen["while_paused"]
+    assert seen["undelivered"] == []
+    assert seen["text"].index("PAUSED-MSG-1") < seen["text"].index("PAUSED-MSG-2")
+
+
+def die_after_live(env, carried_and_overlap=True):
+    """A handoff whose new lead crashes in on_switch, after it went live. One message is carried, one sent in on_switch."""
+    async def on_switch(new_id, error):
+        if new_id:
+            await env.mgr.send_message("demo", "A-01.1", "DURING-ONSWITCH")
+            await crash_run(env, new_id)
+            await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+            await asyncio.sleep(0.05)
+    return on_switch
+
+
+def test_when_the_new_lead_dies_after_it_is_live_the_old_lead_gets_all_its_messages_in_order(env):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        env.mgr.lead_exit_hook = lead.on_lead_exit
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        env.mgr.live[("demo", "A-01.1")].turn_active = True  # a turn is running: the next message is queued
+        await env.mgr.send_message("demo", "A-01.1", "CARRIED-MSG")
+        env.mgr.live[("demo", "A-01.1")].turn_active = False
+        await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", die_after_live(env))
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["old_prompts"] = list(env.sdk.clients[0].prompts)
+        seen["outbox"] = env.mgr.outbox("demo", "A-01.1")
+        seen["live"] = env.mgr.lead_runs("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    sent = "\n".join(seen["old_prompts"][1:])
+    assert sent.index("CARRIED-MSG") < sent.index("DURING-ONSWITCH")
+    assert sum(p.count("CARRIED-MSG") for p in seen["old_prompts"]) == 1
+    assert sum(p.count("DURING-ONSWITCH") for p in seen["old_prompts"]) == 1
+    assert seen["outbox"] == []
+    assert seen["live"] == [("demo", "A-01.1")]
+
+
+def test_a_new_lead_that_dies_after_it_is_live_starts_the_back_off_and_is_audited(env):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        env.now += 1000
+        orig = lead.get_mgr().handoff_now
+
+        async def spy(pid, rid, build, on_switch=None, *a, **kw):
+            return await orig(pid, rid, build, _chain(on_switch), *a, **kw)
+
+        def _chain(real):
+            async def both(new_id, error):
+                await real(new_id, error)
+                if new_id:
+                    await crash_run(env, new_id)
+                    await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+                    await asyncio.sleep(0.05)
+            return both
+
+        env.mgr.handoff_now = spy
+        seen["first"] = await lead.handoff("demo", "requested", force=True)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        n = len(env.sdk.clients)
+        seen["second"] = await lead.handoff("demo", "requested", force=True)
+        await env.settle()
+        seen["no_new_client"] = len(env.sdk.clients) == n
+        seen["live"] = env.mgr.lead_runs("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["first"] is True
+    assert seen["second"] is False and seen["no_new_client"]
+    assert seen["live"] == [("demo", "A-01.1")]
+    rows = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
+    assert len(rows) == 1 and "died" in json.loads(rows[0]["detail"])["error"]
+
+
+def test_a_new_lead_that_crashes_while_the_old_one_stops_calls_the_exit_hook_once(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        calls = []
+        real_hook = lead.on_lead_exit
+
+        async def hook(pid, rid, reason):
+            calls.append(rid)
+            return await real_hook(pid, rid, reason)
+
+        env.mgr.lead_exit_hook = hook
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        release = hold_handoff_stop(monkeypatch, env)
+        t = asyncio.create_task(env.mgr.handoff_now("demo", "A-01.1", lambda: "note"))
+        await env.until(lambda: ("demo", "A-01.2") in env.mgr.live and env.mgr.live[("demo", "A-01.1")].stopping)
+        lv = env.mgr.live[("demo", "A-01.2")]
+        lv.exit_reason = "crashed"
+        await env.mgr.adapter.stop(lv.run_handle, "crashed")
+        await env.until(lambda: ("demo", "A-01.2") not in env.mgr.live)
+        release.set()
+        await t
+        await env.until(lambda: env.mgr.lead_runs("demo") not in ([], [("demo", "A-01.1")]))
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["calls"] = calls
+        seen["restarts"] = len(lead._restarts["demo"])
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["calls"] == ["A-01.2"]
+    assert seen["restarts"] == 1
+    assert len(env.q("SELECT 1 FROM audit_event WHERE action = 'restarted lead'")) == 1
