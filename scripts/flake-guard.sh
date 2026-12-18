@@ -37,7 +37,9 @@ printf '  %s\n' "${files[@]}"
 
 for i in $(seq 1 "$runs"); do
   echo "flake-guard: run $i of $runs"
-  # A new random seed each run (pytest-randomly prints it in the header).
-  uv run pytest -q -p no:cacheprovider "${files[@]}"
+  # A new seed each run, printed because -q hides pytest-randomly's header.
+  seed=$((RANDOM * 32768 + RANDOM))
+  echo "flake-guard: randomly seed $seed"
+  uv run pytest -q -p no:cacheprovider --randomly-seed="$seed" "${files[@]}"
 done
 echo "flake-guard: all $runs runs passed"

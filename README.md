@@ -260,7 +260,7 @@ uv run pytest tests/test_flow_e2e.py # one project from Discovery to a merged ta
 MOSHPIT_LIVE=1 uv run pytest tests/test_live_smoke.py -s   # one tiny real session (uses the seat)
 ```
 
-Tests run in random order (`pytest-randomly`, on by default). The first line of the pytest output shows the seed: `Using --randomly-seed=N`. CI prints it too. To rerun a failure in the same order:
+Tests run in random order (`pytest-randomly`, on by default). Without `-q`, the pytest header shows the seed: `Using --randomly-seed=N`. CI uses `-q`, so it prints the seed itself as `randomly seed: N` before the run. To rerun a failure in the same order:
 
 ```
 uv run pytest --randomly-seed=N      # same order as the failed run

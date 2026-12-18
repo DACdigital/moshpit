@@ -49,9 +49,12 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Run tests
-        # pytest-randomly shuffles the order; the header prints the seed
-        # ("Using --randomly-seed=N"). Rerun a failure with that seed.
-        run: uv run pytest -q -p no:cacheprovider
+        # pytest-randomly shuffles the order. -q hides its seed header, so the
+        # seed is chosen and printed here. Rerun a failure with --randomly-seed=N.
+        run: |
+          seed=$((RANDOM * 32768 + RANDOM))
+          echo "randomly seed: $seed"
+          uv run pytest -q -p no:cacheprovider --randomly-seed="$seed"
       - name: Flake guard (changed tests, 5 runs, no retries)
         if: github.event_name == 'pull_request'
         run: scripts/flake-guard.sh 5
