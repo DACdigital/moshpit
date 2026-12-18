@@ -1,6 +1,9 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import os
+import signal
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -219,6 +222,114 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     render.render_png(html, tmp_path / "a.png")  # before the fix: RenderError "Chrome timed out after 4s"
     assert (tmp_path / "a.png").stat().st_size > 0
     assert time.monotonic() - started < 3
+
+
+def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
+    """Chrome opens agent-written HTML: the forge tokens must not be in its environment."""
+    fake = tmp_path / "chrome"
+    seen = tmp_path / "env.txt"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
+                    f"env > {seen}\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setenv("MOSHPIT_FORGE_TOKEN_GITHUB", "fake-token-value")
+    monkeypatch.setenv("MOSHPIT_KEEP_ME", "kept")
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    render.render_png(html, tmp_path / "a.png")
+    text = seen.read_text()
+    assert "MOSHPIT_KEEP_ME=kept" in text  # the fake did see the environment
+    assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
+
+
+def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
+    """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
+    process that can exit cleanly writes its marker before the render gives up on it."""
+    fake = tmp_path / "chrome"
+    marker = tmp_path / "term.marker"
+    fake.write_text("#!/bin/sh\n"
+                    f"trap 'echo term > {marker}; exit 0' TERM\n"
+                    "sleep 30 &\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setattr(render, "TIMEOUT_S", 1)  # the fake never exits on its own
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    with pytest.raises(render.RenderError, match="timed out"):
+        render.render_png(html, tmp_path / "a.png")
+    assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
+
+
+def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
+    """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
+    helper must be gone: the group gets SIGKILL even when the leader already exited."""
+    import time
+    pidfile = tmp_path / "helper.pid"
+    fake = tmp_path / "chrome"
+    fake.write_text("#!/bin/sh\n"
+                    "trap 'exit 0' TERM\n"
+                    f"(trap '' TERM; exec sleep 30) &\necho $! > {pidfile}\n"
+                    "while true; do sleep 0.1; done\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setattr(render, "TIMEOUT_S", 1)
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    with pytest.raises(render.RenderError, match="timed out"):
+        render.render_png(html, tmp_path / "a.png")
+    pid = int(pidfile.read_text())
+
+    def alive() -> bool:
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    deadline = time.monotonic() + 2
+    while alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    still = alive()
+    if still:
+        os.kill(pid, signal.SIGKILL)  # do not leave it behind
+    assert not still  # before the fix: the helper survived, only a live leader got SIGKILL
+
+
+def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
+    """The Chrome log names the profile dir (/tmp/moshpit-chrome-*) and the HTML dir; neither is under
+    home, so scrub_paths alone leaves them. Only those two dirs are replaced explicitly."""
+    html_dir = tmp_path / "srv-project"
+    html_dir.mkdir()
+    html = html_dir / "a.html"
+    html.write_text("<html></html>")
+    fake = tmp_path / "chrome"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --user-data-dir=*) p="${a#--user-data-dir=}";; esac; done\n'
+                    f'echo "profile $p and page {html_dir}/a.html"\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    with pytest.raises(render.RenderError) as err:
+        render.render_png(html, tmp_path / "a.png")
+    msg = str(err.value)
+    assert "moshpit-chrome-" not in msg  # before the fix: the profile dir is in the warning
+    assert str(html_dir) not in msg
+    assert "profile" in msg  # the tail was not dropped
+
+
+def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
+    """The Chrome log tail ends up in the warning; an absolute home path in the log is replaced with ~,
+    not passed on. (scrub_paths replaces the home prefix; a /tmp path is not one of its targets.)"""
+    from pathlib import Path
+
+    secret = str(Path.home() / "Downloads" / "invoice.html")
+    fake = tmp_path / "chrome"
+    fake.write_text(f'#!/bin/sh\necho "cannot load {secret}"\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    with pytest.raises(render.RenderError) as err:
+        render.render_png(html, tmp_path / "a.png")
+    assert secret not in str(err.value)  # before the fix: the log tail goes into the warning verbatim
+    assert "~" in str(err.value)  # the path was replaced, the tail was not dropped
 
 
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")

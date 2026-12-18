@@ -9,12 +9,12 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import REPO_LOCK, commit_paths
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
@@ -214,8 +214,9 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                 new_tasks.append((tid, it["id"], title, role))
         doc["milestones"].append({"id": m["id"], "name": m["name"].strip(),
                                   **({"after": m["after"]} if m.get("after") else {}), "items": items})
-    (repo / ".moshpit" / "roadmap.yaml").write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
-    commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
+    with REPO_LOCK:  # write and commit as one step; the database write lock is already held (lock order)
+        (repo / ".moshpit" / "roadmap.yaml").write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
+        commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
                   "commit": commit}, actor_type=actor_type, actor_id=agent_id or actor_id)
@@ -393,6 +394,10 @@ def task_hold(conn: sqlite3.Connection, pid: str, task: dict) -> list[str]:
     return held + [r["id"] for r in rows if overlaps(mine, json.loads(r["owns"] or "[]"))]
 
 
+ROADMAP_UNREADABLE = ("roadmap.yaml cannot be read, so the order was not changed. "
+                      "Ask the planner to write the plan again.")
+
+
 def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str) -> dict:
     """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits."""
     pid, repo = project["id"], Path(project["repo_path"])
@@ -402,20 +407,26 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     items = {r["id"]: r["milestone_id"] for r in conn.execute("SELECT id, milestone_id FROM roadmap_item WHERE project_id = ?", (pid,))}
     own = {i for i, m in items.items() if m == target} if kind == "milestone" else {target}
     _check_after(after, set(items), own, f"{kind} {target}")
+    db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order)
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
     path = repo / ".moshpit" / "roadmap.yaml"
-    doc = yaml.safe_load(read_text_safe(path, default=""))
-    if doc:
-        for m in doc.get("milestones") or []:
-            for node in ([m] if kind == "milestone" and m.get("id") == target else
-                         [i for i in m.get("items") or [] if kind == "item" and i.get("id") == target]):
-                if after:
-                    node["after"] = after
-                else:
-                    node.pop("after", None)
-        path.write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
-    commit = commit_paths(repo, [".moshpit/roadmap.yaml"], f"Set {target} to wait for {', '.join(after) or 'nothing'}")
+    with REPO_LOCK:  # read, write and commit as one step; the database write lock is already held (lock order)
+        try:
+            doc = yaml.safe_load(read_text_safe(path, default=""))
+        except ReadError:  # the UPDATE above is rolled back when the request's connection closes
+            raise GateError(409, "ROADMAP_FILE_UNREADABLE", ROADMAP_UNREADABLE)
+        if doc:
+            for m in doc.get("milestones") or []:
+                for node in ([m] if kind == "milestone" and m.get("id") == target else
+                             [i for i in m.get("items") or [] if kind == "item" and i.get("id") == target]):
+                    if after:
+                        node["after"] = after
+                    else:
+                        node.pop("after", None)
+            path.write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
+        commit = commit_paths(repo, [".moshpit/roadmap.yaml"],
+                              f"Set {target} to wait for {', '.join(after) or 'nothing'}")
     audit.record(conn, pid, "set hold", kind, target, {"after": after, "commit": commit}, actor_type="human", actor_id=actor_id)
     conn.commit()
     return {"kind": kind, "id": target, "after": after, "commit": commit}
