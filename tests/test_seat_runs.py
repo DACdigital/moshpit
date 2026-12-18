@@ -312,8 +312,68 @@ def test_three_refused_starts_write_one_audit_row_and_a_fix_writes_one_more(env)
     assert len(audits(env, "integrations config broken")) == 1
     (env.data / "integrations.yaml").write_text("demo: {}\n")
     with env.mgr._db() as c:
-        assert env.mgr.config_error(c, "demo") is None
+        assert env.mgr.config_error(c, "demo") is None  # a read: no row
+        assert audits(env, "integrations config fixed") == []
+        env.mgr.auth_for(c, "demo")  # the next start notes the fix
     assert len(audits(env, "integrations config fixed")) == 1
+    assert len(audits(env, "integrations config broken")) == 1
+
+
+def test_many_threads_refusing_starts_at_once_write_exactly_one_broken_row(env, monkeypatch):
+    import threading
+    import time
+    from moshpit import audit
+    env.data.mkdir(parents=True, exist_ok=True)
+    (env.data / "integrations.yaml").write_text(BROKEN)
+    real = audit.record
+
+    def slow(*a, **kw):  # widen the window between the check and the remembered state
+        time.sleep(0.05)
+        return real(*a, **kw)
+    monkeypatch.setattr(audit, "record", slow)
+    gate = threading.Barrier(8)
+
+    def refuse():
+        with env.mgr._db() as c:
+            gate.wait()
+            with pytest.raises(RunError):
+                env.mgr.auth_for(c, "demo")
+    ts = [threading.Thread(target=refuse) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(audits(env, "integrations config broken")) == 1
+
+
+def test_a_failed_audit_write_leaves_the_state_so_the_next_refusal_writes_the_row(env, monkeypatch):
+    from moshpit import audit
+    env.data.mkdir(parents=True, exist_ok=True)
+    (env.data / "integrations.yaml").write_text(BROKEN)
+    real, calls = audit.record, []
+
+    def flaky(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **kw)
+    monkeypatch.setattr(audit, "record", flaky)
+    with env.mgr._db() as c:
+        with pytest.raises(sqlite3.OperationalError):
+            env.mgr.auth_for(c, "demo")
+        assert env.mgr._auth_seen.get("demo") is None  # unchanged: the row is still owed
+        with pytest.raises(RunError):
+            env.mgr.auth_for(c, "demo")
+    assert len(audits(env, "integrations config broken")) == 1
+
+
+def test_the_project_get_is_read_only_and_a_refused_start_then_writes_the_row(env):
+    env.data.mkdir(parents=True, exist_ok=True)
+    (env.data / "integrations.yaml").write_text(BROKEN)
+    with env.mgr._db() as c:
+        assert "integrations.yaml" in env.mgr.config_error(c, "demo")
+        assert "integrations.yaml" in env.mgr.config_error(c, "demo")
+    assert audits(env, "integrations config broken") == []
+    with pytest.raises(RunError):
+        asyncio.run(env.mgr.start_run("demo", "A-05", env.task()))
     assert len(audits(env, "integrations config broken")) == 1
 
 

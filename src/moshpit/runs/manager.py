@@ -13,6 +13,7 @@ import os
 import random
 import sqlite3
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -380,6 +381,7 @@ class RunManager:
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
+        self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
         self.seats: dict[str, dict] = {}
@@ -666,24 +668,29 @@ class RunManager:
         return res
 
     def config_error(self, c, pid: str) -> str | None:
-        """The standing problem with the project's auth config (a message), or None. Computed on every read."""
+        """The standing problem with the project's auth config (a message), or None. Computed on every read, and
+        read-only: it writes no audit row (only the start paths do, through auth_for)."""
         try:
-            self.auth_for(c, pid)
-        except RunError as e:
-            return e.message
+            models.auth(self.data_dir, pid)
+        except ConfigError as err:
+            return f"{err}. Fix {config.FILE} and start again."
         return None
 
     def _note_auth(self, c, pid: str, msg: str | None) -> None:
-        was = self._auth_seen.get(pid)
-        if msg is None:
-            self._auth_seen.pop(pid, None)
-        else:
-            self._auth_seen[pid] = msg
-        if bool(msg) == bool(was):
-            return
-        audit.record(c, pid, "integrations config broken" if msg else "integrations config fixed", "project", pid,
-                     {"error": msg[:300]} if msg else {}, actor_type="moshpit", actor_id="moshpit")
-        c.commit()
+        """Audit a change of state once. The lock makes check, write and remember one step across threads; the state
+        is remembered only after the row is written, so a failed write is tried again by the next refused start."""
+        with self._auth_lock:
+            if bool(msg) == bool(self._auth_seen.get(pid)):
+                if msg:
+                    self._auth_seen[pid] = msg
+                return
+            audit.record(c, pid, "integrations config broken" if msg else "integrations config fixed", "project", pid,
+                         {"error": msg[:300]} if msg else {}, actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+            if msg:
+                self._auth_seen[pid] = msg
+            else:
+                self._auth_seen.pop(pid, None)
 
     @staticmethod
     def _check_seat(c, pid: str, agent_id: str) -> None:
