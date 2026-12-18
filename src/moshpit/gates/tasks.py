@@ -30,6 +30,28 @@ def get(conn: sqlite3.Connection, project_id: str, task_id: str) -> dict:
     return dict(row)
 
 
+def check_new_task(conn: sqlite3.Connection, project_id: str, role: str | None, owns: list[str] | None) -> None:
+    """Refuse an unknown role (422), or owns that overlap another open task (409 naming ids and paths)."""
+    import json
+
+    from moshpit.flow.plan import overlaps  # the same overlap rule the dispatcher uses; plan imports gates
+
+    if role and not conn.execute("SELECT 1 FROM role WHERE project_id = ? AND id = ?", (project_id, role)).fetchone():
+        raise GateError(422, "UNKNOWN_ROLE", f"role '{role}' does not exist")
+    if not owns:
+        return
+    clashes = []
+    for r in conn.execute("SELECT id, owns FROM task WHERE project_id = ? AND status NOT IN ('done', 'cancelled')"
+                          " ORDER BY rowid", (project_id,)):
+        both = overlaps(owns, json.loads(r["owns"] or "[]"))
+        if both:
+            clashes.append((r["id"], both))
+    if clashes:
+        raise GateError(409, "TASK_OWNS_OVERLAP",
+                        "owns overlap with open tasks: " + "; ".join(f"{t} ({', '.join(p)})" for t, p in clashes),
+                        [f"{t}: {', '.join(p)}" for t, p in clashes])
+
+
 def create_task(conn: sqlite3.Connection, project_id: str, title: str, *, actor_id: str,
                 phase_id: str | None = None) -> str:
     """Small helper for callers without the API: a task in `backlog` in the current phase."""

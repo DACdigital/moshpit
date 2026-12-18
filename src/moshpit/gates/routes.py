@@ -87,9 +87,14 @@ def _check_project(conn, pid: str) -> None:
 
 @router.post("/approvals", status_code=201)
 def raise_gate(pid: str, body: RaiseGate, request: Request, conn: sqlite3.Connection = Conn):
+    """Raise a gate. The body is the approval, exactly as GET returns it. A denied gate has no approval: 403."""
     _check_project(conn, pid)
+    if body.task_id and body.gate in approvals.GATES:
+        approvals.refuse_duplicate_open(conn, pid, body.task_id, body.gate)
     res = approvals.raise_gate(conn, request.app.state.bus, pid, **body.model_dump())
-    return {"outcome": res.outcome, "approval": res.approval, "decision": res.decision.to_dict()}
+    if res.approval is None:
+        raise GateError(403, "GATE_DENIED", res.decision.reason or f"the {body.gate} gate was denied by a rule")
+    return res.approval
 
 
 @router.get("/approvals/{aid}")
