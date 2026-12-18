@@ -6,7 +6,7 @@ import pytest
 
 from moshpit.flow import po
 from moshpit.gates.errors import GateError
-from tests.flow_env import GOOD_ADD, commit_in, make_api
+from tests.flow_env import GOOD_ADD, commit_in
 
 Q = "Should a cancelled booking free the slot at once?"
 PLAN2 = {"milestones": [{"id": "M1", "name": "Core", "items": [
@@ -18,12 +18,9 @@ PLAN2 = {"milestones": [{"id": "M1", "name": "Core", "items": [
 
 
 @pytest.fixture
-def build(tmp_path, repo, monkeypatch):
-    client, f = make_api(tmp_path, repo, monkeypatch, auto_review=False)
+def build(build_api):
+    client, f = build_api(auto_review=False)
     with client:
-        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        f.sign_discovery()
-        f.approve_design()
         yield f
 
 

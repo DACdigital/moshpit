@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.flow_env import make_api, noop
+from tests.flow_env import noop
 
 THREE = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Add", "spec": "1. add works.",
@@ -14,12 +14,9 @@ THREE = {"milestones": [{"id": "M1", "name": "Core", "items": [
 
 
 @pytest.fixture
-def ready3(tmp_path, repo, monkeypatch):
-    client, f = make_api(tmp_path, repo, monkeypatch)
+def ready3(build_api):
+    client, f = build_api()
     with client:
-        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        f.sign_discovery()
-        f.approve_design()
 
         async def planner(c, text, tools):
             await tools.plan_write(THREE)
@@ -100,13 +97,10 @@ def test_pause_and_holds_survive_a_restart(ready3):
     assert fresh.status("demo")["next"]["task_id"] == t1
 
 
-def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(tmp_path, repo, monkeypatch):
+def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(build_api):
     """No operator call: approving the specs makes tasks ready, and the dispatcher starts them."""
-    client, f = make_api(tmp_path, repo, monkeypatch, dispatch_auto=True)
+    client, f = build_api(dispatch_auto=True)
     with client:
-        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        f.sign_discovery()
-        f.approve_design()
 
         async def planner(c, text, tools):
             await tools.plan_write(THREE)

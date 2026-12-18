@@ -7,7 +7,6 @@ import pytest
 from moshpit import db
 from moshpit.flow import advisor, po
 from moshpit.gates.errors import GateError
-from tests.flow_env import make_api
 from tests.test_po import PLAN2
 
 CUT = {"milestones": [{"id": "M1", "name": "Core", "items": [PLAN2["milestones"][0]["items"][0]]}], "remove": ["R-2"]}
@@ -19,12 +18,9 @@ CHECK = {k: f"checked {k}: nothing here changes the plan at this stage (invented
 
 
 @pytest.fixture
-def build(tmp_path, repo, monkeypatch):
-    client, f = make_api(tmp_path, repo, monkeypatch, auto_review=False)
+def build(build_api):
+    client, f = build_api(auto_review=False)
     with client:
-        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        f.sign_discovery()
-        f.approve_design()
         yield f
 
 
