@@ -4,23 +4,29 @@ Read-only. Built from `plan.get_roadmap` plus acceptance results. Progress count
 scenarios only; the view has no hours and no dates.
 """
 
+import asyncio
 import json
+import logging
 import os
 import sqlite3
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from moshpit import audit
 from moshpit.flow import acceptance, plan, po
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import REPO_LOCK, commit_paths, git
+from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_data
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/projects/{pid}")
 
 LANES = ("now", "next", "later")
@@ -123,9 +129,51 @@ def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> 
     return yaml.safe_dump(scrub_data(doc), sort_keys=False)
 
 
+def _warnings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> list[str]:
+    """Dependencies the new order contradicts and that involve the moved thing. A warning, never a block."""
+    ms = plan.get_roadmap(conn, pid)["milestones"]
+    key: dict[str, tuple[int, int]] = {}  # item -> (phase rank, item rank)
+    owner: dict[str, str] = {}
+    for mn, m in enumerate(ms):
+        for n, it in enumerate(m["items"]):
+            key[it["id"]], owner[it["id"]] = (mn, n), m["id"]
+    out = []
+    for mn, m in enumerate(ms):
+        for dep in m["after"]:
+            if dep in key and key[dep][0] > mn and (target in (m["id"], owner[dep]) if kind == "milestone" else False):
+                out.append(f"{m['id']} waits for {dep}, but {dep} is now in a later phase ({owner[dep]}).")
+        for it in m["items"]:
+            for dep in it["after"]:
+                if dep in key and key[dep] > key[it["id"]] and (
+                        target in (it["id"], dep) if kind == "item" else target in (m["id"], owner[dep])):
+                    out.append(f"{it['id']} waits for {dep}, but {dep} is now later in the order.")
+    return out
+
+
+def _commit_db(conn: sqlite3.Connection) -> None:
+    conn.commit()
+
+
+def _restore(repo: Path, rels: list[str], saved: dict[Path, bytes | None], commit: str | None) -> None:
+    """Put the files and git back as they were before the move: no commit of ours, no staged leftovers."""
+    if commit and commit_head(repo) == commit:
+        git(repo, "reset", "-q", "--soft", "HEAD~1", check=False)
+    git(repo, "reset", "-q", "--", *rels, check=False)
+    for f, old in saved.items():
+        if old is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.write_bytes(old)
+
+
 def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id: str) -> dict:
     """The PO moves a phase, or an item inside its phase. The file, the database and a decision change together or
-    not at all. HTTP only: not an MCP tool, so an agent can propose a move but never apply it."""
+    not at all. HTTP only: not an MCP tool, so an agent can propose a move but never apply it.
+
+    Call it with the project lock held (`put_order` does). Order of work: the steps that can be undone first
+    (roadmap.yaml, database rows in an open transaction, decisions.md written but not committed), then one git
+    commit of both files, then the database commit. A failure anywhere restores the files, drops the commit if one
+    was made and rolls the database back. The audit row comes last and is best effort."""
     pid, repo = project["id"], Path(project["repo_path"])
     table, ids, mid = _siblings(conn, pid, body.kind, body.id)
     reason = body.reason.strip()
@@ -136,38 +184,71 @@ def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id:
     new = [i for i in ids if i != body.id]
     new.insert(body.position - 1, body.id)
     if new == ids:
-        raise GateError(409, "NO_CHANGE", f"{body.id} is already at position {body.position}")
+        raise GateError(409, "NO_CHANGE", f"{body.id} is already at position {body.position}; nothing was recorded")
     path = repo / ".moshpit" / "roadmap.yaml"
+    rels = [".moshpit/roadmap.yaml", po.FILE]
     text = _yaml_text(path, body.kind, new, mid)
-    old_text = path.read_text(encoding="utf-8")
-    tmp = path.with_name("roadmap.yaml.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise GateError(500, "ROADMAP_WRITE_FAILED", "roadmap.yaml could not be written, so the order was not changed")
-    try:
-        for n, i in enumerate(new, 1):
-            where = "id = ?" if body.kind == "milestone" else "id = ? AND milestone_id = ?"
-            conn.execute(f"UPDATE {table} SET position = ? WHERE project_id = ? AND {where}",
-                         (n, pid, i, *([mid] if mid else [])))
-        where_txt = f"{body.id} to position {body.position}" + (f" of {mid}" if mid else "")
-        d = po.add(conn, project, f"Move {body.kind} {where_txt}?", f"Moved. The order is now: {', '.join(new)}.",
-                   kind="reorder", by="human", context=reason, asked_by="PO")
-        commit = commit_paths(repo, [".moshpit/roadmap.yaml"], f"Reorder roadmap ({d['id']})")
+    with REPO_LOCK:
+        saved: dict[Path, bytes | None] = {path: path.read_bytes(),
+                                           po.path(repo): po.path(repo).read_bytes() if po.path(repo).exists() else None}
+        commit: str | None = None
+        tmp = path.with_name("roadmap.yaml.tmp")
+        try:
+            try:
+                tmp.write_text(text, encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                raise GateError(500, "ROADMAP_WRITE_FAILED", "roadmap.yaml could not be written, so the order was not changed")
+            for n, i in enumerate(new, 1):
+                where = "id = ?" if body.kind == "milestone" else "id = ? AND milestone_id = ?"
+                conn.execute(f"UPDATE {table} SET position = ? WHERE project_id = ? AND {where}",
+                             (n, pid, i, *([mid] if mid else [])))
+            warnings = _warnings(conn, pid, body.kind, body.id)
+            where_txt = f"{body.id} to position {body.position}" + (f" of {mid}" if mid else "")
+            d = po.add(conn, project, f"Move {body.kind} {where_txt}?", f"Moved. The order is now: {', '.join(new)}.",
+                       kind="reorder", by="human", context=reason, asked_by="PO", commit=False)
+            commit = commit_paths(repo, rels, f"Reorder roadmap ({d['id']})")
+            _commit_db(conn)
+        except BaseException as e:
+            conn.rollback()
+            _restore(repo, rels, saved, commit)
+            if isinstance(e, GateError) or not isinstance(e, Exception):
+                raise
+            log.exception("roadmap reorder failed and was undone")
+            raise GateError(500, "REORDER_FAILED", "the order was not changed")
+    try:  # last and best effort: the move is done, a missing audit row must not undo it or fail the request
         audit.record(conn, pid, "reordered roadmap", body.kind, body.id,
                      {"position": body.position, "order": new, "decision": d["id"], "commit": commit},
                      actor_type="human", actor_id=actor_id)
-        conn.commit()
+        _commit_db(conn)
     except Exception:
         conn.rollback()
-        path.write_text(old_text, encoding="utf-8")  # the file goes back with the database
-        raise
-    return {"kind": body.kind, "id": body.id, "order": new, "decision": d["id"], "commit": commit}
+        log.warning("roadmap reorder %s done, but the audit row could not be written", d["id"], exc_info=True)
+    return {"kind": body.kind, "id": body.id, "order": new, "decision": d["id"], "commit": commit, "warnings": warnings}
+
+
+# One move at a time per project: two clicks at once must not interleave file, database and git.
+_locks: dict[str, list] = {}  # project -> [lock, users]; removed when the last user leaves
+
+
+@asynccontextmanager
+async def _project_lock(pid: str):
+    entry = _locks.setdefault(pid, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _locks.pop(pid, None)
 
 
 @router.put("/roadmap/order")
-def put_order(pid: str, body: Reorder, request: Request, c: sqlite3.Connection = Conn):
-    """The PO reorders phases or the items of a phase. Each move is recorded as a decision (D-number)."""
-    return reorder(c, _proj(request, c, pid), body, actor_id=request.app.state.actor)
+async def put_order(pid: str, body: Reorder, request: Request, c: sqlite3.Connection = Conn):
+    """The PO reorders phases or the items of a phase. Each move is recorded as a decision (D-number).
+    The response has `warnings` for a move that contradicts an `after` dependency; it is allowed."""
+    project = await run_in_threadpool(_proj, request, c, pid)
+    async with _project_lock(pid):
+        return await run_in_threadpool(reorder, c, project, body, actor_id=request.app.state.actor)

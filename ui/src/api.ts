@@ -212,7 +212,7 @@ export const api = {
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
-  reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[] }>(`${P(pid)}/roadmap/order`, b),
+  reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
   queue: () => get<{ cap: number; running: number }>('/v1/queue'),
 

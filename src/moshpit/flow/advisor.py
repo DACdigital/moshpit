@@ -242,7 +242,7 @@ def prompt(conn, project: dict, triggers: list[dict], note: str | None = None) -
     out.append("- test runs: " + (", ".join(f"{n} {k}" for k, n in sorted(tests.items())) or "none yet"))
     out.append("- reviews: " + (", ".join(f"{n} {k}" for k, n in sorted(reviews.items())) or "none yet"))
     out += [f"- failures on {k}: {v}" for k, v in sorted(failures(conn, pid).items())]
-    decisions = po.list_decisions(repo)
+    decisions = [d for d in po.list_decisions(repo) if d["kind"] != "reorder"]  # roadmap moves are not for agents
     out += ["", "## PO decisions and earlier proposals"]
     out += [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}" for d in decisions[:80]] or ["(none yet)"]
     open_ = [r["title"] for r in conn.execute("SELECT title FROM approval WHERE project_id = ? AND gate = 'proposal'"

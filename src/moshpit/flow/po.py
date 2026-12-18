@@ -131,17 +131,21 @@ def _render(d: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write(repo: Path | str, items: list[dict], message: str) -> None:
+def _write(repo: Path | str, items: list[dict], message: str | None) -> None:
     f = path(repo)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(HEAD + "".join("\n" + _render(d) for d in items))
-    commit_paths(repo, [FILE], message)
+    if message is not None:
+        commit_paths(repo, [FILE], message)
 
 
 def add(conn, project: dict, question: str, answer: str, *, kind: str = "question", by: str,
         asked_by: str = "", approval_id: str | None = None, context: str = "", note: str = "",
-        replaces: str | None = None, covers: str = "", authority: str = "", exception: str = "") -> dict:
-    """Write a new decision at the top. `by` says who answered: "human", "lead (autonomous)"."""
+        replaces: str | None = None, covers: str = "", authority: str = "", exception: str = "",
+        commit: bool = True) -> dict:
+    """Write a new decision at the top. `by` says who answered: "human", "lead (autonomous)".
+    With `commit=False` the file is written but not committed; the caller commits it together with its own files
+    and puts the old bytes back if anything fails."""
     if kind not in KINDS:
         raise ValueError(f"unknown decision kind {kind}")
     if covers:  # narrow covers only; raises CoverError (a ValueError) otherwise
@@ -162,7 +166,7 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
         for old in items:
             if old["id"] == replaces:
                 old["replaced_by"] = did
-    _write(repo, [d, *items], f"Record decision {did}" + (f" (replaces {replaces})" if replaces else ""))
+    _write(repo, [d, *items], (f"Record decision {did}" + (f" (replaces {replaces})" if replaces else "")) if commit else None)
     return {**d, "lead": by.startswith("lead"), "replaced_by": None}
 
 
@@ -187,8 +191,9 @@ def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...
 
 
 def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
-    """Live answers to questions, newest first, for task prompts and the lead digest."""
-    items = [d for d in list_decisions(repo) if not d["replaced_by"]][:limit]
+    """Live answers to questions, newest first, for task prompts and the lead digest. PO reorders of the roadmap
+    are not for agents: they stay in the file and the decision log, not in a prompt."""
+    items = [d for d in list_decisions(repo) if not d["replaced_by"] and d["kind"] != "reorder"][:limit]
     if not items:
         return ""
     lines = [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}"

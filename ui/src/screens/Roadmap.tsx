@@ -21,11 +21,12 @@ export default function Roadmap() {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<unknown>(null)
   const [done, setDone] = useState<string | null>(null)
+  const [warn, setWarn] = useState<string[]>([])
   const q = useAsync(() => (pid ? api.roadmapView(pid) : Promise.resolve({ phases: [] })), [pid, rev], tick)
   if (!pid) return <Navigate to="/" replace />
   const phases = q.data?.phases ?? []
 
-  const ask = (m: Move) => { setMove(m); setReason(''); setErr(null); setDone(null) }
+  const ask = (m: Move) => { setMove(m); setReason(''); setErr(null); setDone(null); setWarn([]) }
   const save = async () => {
     if (!move || !reason.trim()) return
     setBusy(true); setErr(null)
@@ -33,6 +34,7 @@ export default function Roadmap() {
       const { label: _label, ...body } = move
       const r = await api.reorderRoadmap(pid, { ...body, reason: reason.trim() })
       setDone(`Recorded as ${r.decision}.`)
+      setWarn(r.warnings ?? [])
       setMove(null)
       setRev((n) => n + 1)
     } catch (e) { setErr(e) } finally { setBusy(false) }
@@ -49,7 +51,7 @@ export default function Roadmap() {
   return (
     <>
       <PageHead title="Roadmap" sub="Phases and priority. No dates." />
-      {done && <div className="note" role="status">{done}</div>}
+      {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
           ? <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>
@@ -73,9 +75,8 @@ function PhaseCard({ p, first, last, move, reason, busy, err, setReason, ask, ca
   const mine = move?.kind === 'milestone' && move.id === p.id
   return (
     <section className={`card phase lane-${p.lane}`} aria-label={`${LANE[p.lane]}: ${p.name}`}
-      draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', `milestone:${p.id}`)}
       onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop('milestone', p.id, p.name, p.position, e)}>
-      <div className="phase-h">
+      <div className="phase-h" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', `milestone:${p.id}`)}>
         <span className="pill cyan">{LANE[p.lane]}</span>
         <h2 className="t">{p.name}</h2>
         <span className="grow" />
@@ -108,9 +109,9 @@ function ItemRow({ phase, it, first, last, move, reason, busy, err, setReason, c
   const sc = it.scenarios
   const mine = move?.kind === 'item' && move.id === it.id
   return (
-    <li className="item" draggable onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.setData('text/plain', `item:${it.id}:${phase}`) }}
+    <li className="item"
       onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); onDrop(e) }}>
-      <div className="item-h">
+      <div className="item-h" draggable onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.setData('text/plain', `item:${it.id}:${phase}`) }}>
         <span className="prio" aria-label={`Priority ${it.priority}`}>{it.priority}</span>
         <span className="item-t"><b>{it.id}</b> {it.title}</span>
         <Mover label={it.title} first={first} last={last} up={up} down={down} />

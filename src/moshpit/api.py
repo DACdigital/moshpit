@@ -23,9 +23,9 @@ from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
-from moshpit.privacy import neutral_actor, scrub_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
+from moshpit.privacy import neutral_actor, scrub_paths
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
