@@ -482,6 +482,59 @@ def test_a_start_that_fails_leaves_the_agent_row_and_the_restart_budget_alone(en
     assert len(env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'")) == 1
 
 
+def test_a_failed_switch_writes_one_error_event_with_the_scrubbed_reason(env, monkeypatch):
+    """The fresh run's connect fails mid-switch: the agent row is as it was before the switch, and exactly one
+    error event carries the exception's reason, scrubbed of the home path."""
+    from pathlib import Path
+
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    home = str(Path.home())
+    real = FakeClient.connect
+
+    async def connect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError(f"connect failed for {home}/.claude/projects/demo")
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "connect", connect)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        before = env.agent("A-01")
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["before"] = before
+        seen["agent"] = env.agent("A-01")
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["switching"] = dict(env.mgr.switching)
+        seen["wanted"], seen["note"] = lv.handoff_wanted, lv.note_path
+        seen["errors"] = env.q("SELECT run_id, payload FROM run_event"
+                               " WHERE project_id = 'demo' AND kind = 'error' ORDER BY seq")
+        seen["audits"] = env.q("SELECT object_id, detail FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"] == seen["before"]  # the row is as before the switch: nothing stuck mid-way
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert seen["wanted"] is False and seen["note"] is None
+    assert len(seen["audits"]) == 1 and seen["audits"][0]["object_id"] == "A-01.1"
+    assert len(seen["errors"]) == 1  # one error event for the failed switch, not one per run
+    (err,) = seen["errors"]
+    assert err["run_id"] == "A-01.1"  # on the old lead that keeps running
+    message = json.loads(err["payload"])["message"]
+    assert "connect failed" in message  # the real reason is not swallowed
+    assert home not in message and "~/.claude/projects/demo" in message  # scrubbed
+    assert len(message) <= 300  # a short reason
+
+
 def test_a_start_that_cannot_queue_leaves_the_agent_row_and_the_messages_alone(env, monkeypatch):
     crew = Crew(env)
     seen = {}

@@ -27,6 +27,7 @@ from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
+from moshpit.privacy import scrub_paths
 from moshpit.runs import transcript
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -392,6 +393,7 @@ class RunManager:
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
+        self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
 
     # database --------------------------------------------------------------------------------
@@ -561,12 +563,12 @@ class RunManager:
             new_id = await self._handoff_run(live, overlap=True)
             if new_id and (pid, new_id) not in self.live:  # queued or failed to start: not live
                 self.queue[:] = [e for e in self.queue if e.run_id != new_id]
-                error, new_id = "the fresh session did not start", None
+                error, new_id = self._start_error.pop((pid, new_id), None) or "the fresh session did not start", None
             elif new_id and live.exit_reason == "stopped":  # the user stopped this run (or the project) meanwhile
                 await self._stop_new_run(pid, new_id)
                 error, new_id = "stopped during the switch", None
         except Exception as ex:
-            error = f"{type(ex).__name__}: {ex}"[:300]
+            error = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
         if new_id:  # live: only now the messages leave this run's queue
             gone = {m["id"] for m in live.carried}
             live.handed = list(live.carried)
@@ -1004,8 +1006,10 @@ class RunManager:
                 " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(), db.now()))
             c.commit()
-        self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
-        if not self._overlaps(e):  # the live predecessor still owns the agent row
+        if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
+            self._start_error[(e.project_id, e.run_id)] = scrub_paths(message)[:300]
+        else:
+            self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
 
     def _seat(self, c, agent: dict) -> Seat:
@@ -1055,7 +1059,11 @@ class RunManager:
                 await self._on_event_safe(live, ev)
         except Exception as ex:  # a broken driver must not leave the run hanging
             live.exit_reason = "crashed"
-            self._event(live, None, "error", {"kind": "crashed", "message": f"{type(ex).__name__}: {ex}"})
+            message = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
+            if live.shadow:  # a failed switch: the old lead reports it once, with the real reason
+                self._start_error[(live.project_id, live.run_id)] = message
+            else:
+                self._event(live, None, "error", {"kind": "crashed", "message": message})
         finally:
             live.ready.set()
             await self._finish(live)
