@@ -1,0 +1,73 @@
+"""The review flow posts each round on the pull request and answers it in the fix round (fake host, no gh)."""
+
+from tests.test_flow import GOOD_ADD, build_flow  # noqa: F401  (fixtures and constants)
+from tests.test_flow import flow  # noqa: F401
+
+
+class FakeForge:
+    def __init__(self):
+        self.posted, self.replies, self.resolved = [], [], []
+
+    def find_pr(self, branch):
+        return 7
+
+    def post_review(self, pr, review):
+        self.posted.append(review)
+        n = len(self.posted)
+        return {"review_id": n, "comments": {0: 100 + n} if review["findings"] else {}}
+
+    def reply(self, pr, comment_id, body):
+        self.replies.append((comment_id, body))
+
+    def resolve_threads(self, pr, ids):
+        self.resolved.append(list(ids))
+        return len(ids)
+
+
+def test_rounds_are_posted_replied_and_resolved(build_flow):
+    f = build_flow
+    host = FakeForge()
+    f.c.app.state.flow.forge_for = lambda project: host
+    rounds = []
+
+    async def reviewer(client, text, tools):
+        rounds.append(text)
+        if len(rounds) == 1:
+            await tools.review_report("changes", "needs a docstring",
+                                      [{"severity": "blocking", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        else:
+            await tools.review_report("approve", "good", [])
+
+    f.script.on["reviewer"] = reviewer
+    tries = []
+
+    async def backend(client, text, tools):
+        from tests.flow_env import commit_in
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\ndef other():\n    return 1\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(host.posted) == 2 and host.resolved, "both rounds posted and resolved")
+    assert [r["verdict"] for r in host.posted] == ["changes", "approve"]
+    assert host.posted[0]["findings"][0]["file"] == "add.py"
+    assert len(host.replies) == 1 and host.replies[0][0] == 101 and host.replies[0][1].startswith("Fixed in ")
+    assert host.resolved == [[101]]
+
+
+def test_no_supported_host_posts_nothing_and_does_not_break_the_review(build_flow):
+    f = build_flow  # the test repo has no origin: the default host lookup gives None
+    seen = []
+
+    async def reviewer(client, text, tools):
+        seen.append(1)
+        await tools.review_report("approve", "fine", [])
+
+    f.script.on["reviewer"] = reviewer
+    from tests.test_flow import build_one
+    ids = build_one(f)
+    f.until(lambda: seen and f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review stored")
