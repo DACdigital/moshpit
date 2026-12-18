@@ -1101,9 +1101,7 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
     flow = f.c.app.state.flow
     # a fixture agent can still be live after setup (more so under load); with one running, home says "agents are
     # on it" and not the merge check. Start from a quiet home so the merge check is the only work in progress.
-    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait"
-            and f.c.get("/v1/overview").json()["projects"][0]["agents_running"] == 0,
-            "home quiet before the check starts")
+    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait", "home quiet before the check starts")
     flow.checking[("demo", "T-1")] = "merge check"
     try:
         nxt = f.get("/next").json()

@@ -378,11 +378,13 @@ def test_next_wait_while_agents_work(tmp_path, repo, monkeypatch):
             await hold_open(release)
 
         f.script.on["analyst"] = f.script.on["architect"] = busy
-        f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
-        n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "wait" and x, "wait card")
-        assert n["waiting_on"] == "agents" and n["action"]["count"] == 2
-        assert n["action"]["title"] == "Nothing for you. 2 agents are on it."
-        release.set()
+        try:
+            f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
+            n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "wait" and x, "wait card")
+            assert n["waiting_on"] == "agents" and n["action"]["count"] == 2
+            assert n["action"]["title"] == "Nothing for you. 2 agents are on it."
+        finally:
+            release.set()
 
 
 def test_next_design_review_and_planning(flow):
@@ -477,17 +479,19 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
         await hold_open(release)  # stays live so the FYI is sent as a message
 
     f.script.on["analyst"], f.script.on["architect"] = asker, waiter
-    f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
-    q = f.until(lambda: f.approvals("stuck") and f.approvals("stuck")[-1], "question")
-    f.ok(f.decide(q["id"], "answer", answer="The team lead"))
-    d = f.until(lambda: po.list_decisions(f.repo) and po.list_decisions(f.repo)[0], "decision")
-    assert d["question"] == "Who signs off releases?" and d["answer"] == "The team lead"
-    assert "analyst" in d["asked_by"]
-    # queued messages (the FYI and the new-decision note) can reach a busy run as one message
-    f.until(lambda: any(r == "architect" and "FYI: the PO answered" in t and "The team lead" in t
-                        for r, t in f.script.calls), "FYI to the architect")
-    assert not any(r == "analyst" and "FYI" in t for r, t in f.script.calls)
-    release.set()
+    try:
+        f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
+        q = f.until(lambda: f.approvals("stuck") and f.approvals("stuck")[-1], "question")
+        f.ok(f.decide(q["id"], "answer", answer="The team lead"))
+        d = f.until(lambda: po.list_decisions(f.repo) and po.list_decisions(f.repo)[0], "decision")
+        assert d["question"] == "Who signs off releases?" and d["answer"] == "The team lead"
+        assert "analyst" in d["asked_by"]
+        # queued messages (the FYI and the new-decision note) can reach a busy run as one message
+        f.until(lambda: any(r == "architect" and "FYI: the PO answered" in t and "The team lead" in t
+                            for r, t in f.script.calls), "FYI to the architect")
+        assert not any(r == "analyst" and "FYI" in t for r, t in f.script.calls)
+    finally:
+        release.set()
 
 
 def test_sign_note_becomes_a_decision(flow):
