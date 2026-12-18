@@ -8,8 +8,9 @@ from moshpit.integrations import forge, review_post
 
 
 class FakeForge:
-    def __init__(self, pr=5, fail=False):
+    def __init__(self, pr=5, fail=False, unknown=False, reply_fails_at=None):
         self.pr, self.fail, self.posted, self.replies, self.resolved = pr, fail, [], [], []
+        self.unknown, self.reply_fails_at = unknown, reply_fails_at
 
     def find_pr(self, branch):
         return self.pr
@@ -19,9 +20,14 @@ class FakeForge:
             raise forge.ForgeError("boom")
         self.posted.append((pr, review))
         n = len(self.posted)
-        return {"review_id": 70 + n, "comments": {0: 500 + n} if review["findings"] else {}}
+        if self.unknown:  # the review is posted but its comments could not be listed
+            return {"review_id": 70 + n, "comments": {}, "unknown_comments": True}
+        return {"review_id": 70 + n, "comments": {i: 500 + n + 10 * i for i in range(len(review["findings"]))}}
 
     def reply(self, pr, comment_id, body):
+        if self.reply_fails_at is not None and len(self.replies) == self.reply_fails_at:
+            self.reply_fails_at = None
+            raise forge.ForgeError("HTTP 502")
         self.replies.append((pr, comment_id, body))
 
     def resolve_threads(self, pr, ids):
@@ -71,7 +77,7 @@ def test_file_is_saved_even_when_posting_fails(proj, tmp_path):
 def test_fix_round_replies_once_per_open_comment_with_the_commit(proj, tmp_path):
     f = FakeForge()
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
-    assert review_post.reply_fixed(proj, "p", "T-1", "abc1234", "feat", f)["replied"] == 1
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc1234", "feat", f, pushed=True)["replied"] == 1
     assert f.replies == [(5, 501, "Fixed in abc1234. A new review follows.")]
     assert review_post.reply_fixed(proj, "p", "T-1", "def5678", "feat", f)["replied"] == 0  # not twice
 
@@ -97,3 +103,98 @@ def test_origin_url_comes_from_the_repo(repo):
     assert review_post.origin_url(repo) == ""
     run_git(repo, "remote", "add", "origin", "git@github.com:o/r.git")
     assert review_post.origin_url(repo) == "git@github.com:o/r.git"
+
+
+THREE = {"verdict": "changes", "summary": "Three.", "findings": [
+    {"severity": "blocking", "file": "a.py", "line": 1, "text": "one"},
+    {"severity": "advisory", "file": "a.py", "line": 2, "text": "two, advisory"},
+    {"severity": "blocking", "file": "a.py", "line": 3, "text": "three"}]}
+
+
+def test_approval_leaves_its_own_advisory_threads_open(proj, tmp_path):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # comment 501
+    approve = {"verdict": "approve", "summary": "ok", "findings": [
+        {"severity": "advisory", "file": "a.py", "line": 9, "text": "nit"}]}  # comment 502
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u2", approve, "feat", f)
+    assert f.resolved == [(5, [501])]  # the approval's own comment 502 stays open
+
+
+def test_replies_go_to_blocking_findings_only(proj, tmp_path):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", f)  # ids 501, 511, 521
+    review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=True)
+    assert [r[1] for r in f.replies] == [501, 521]
+
+
+def test_a_reply_that_failed_is_retried_without_repeating_the_others(proj, tmp_path):
+    f = FakeForge(reply_fails_at=1)
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", f)
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=True)["replied"] == 1
+    assert "review reply failed" in audits(proj)
+    assert review_post.reply_fixed(proj, "p", "T-1", "def", "feat", f, pushed=True)["replied"] == 1
+    assert [r[1] for r in f.replies] == [501, 521]  # each comment once
+    assert review_post.reply_fixed(proj, "p", "T-1", "ghi", "feat", f, pushed=True)["replied"] == 0
+
+
+def test_reply_names_the_commit_only_when_it_is_on_the_remote(proj, tmp_path):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+    review_post.reply_fixed(proj, "p", "T-1", "abc1234", "feat", f, pushed=False)
+    assert f.replies[0][2] == "Fixed in the next push. A new review follows."
+    assert "abc1234" not in f.replies[0][2]
+
+
+def test_sha_on_remote_uses_remote_tracking_branches(repo, tmp_path):
+    from tests.conftest import run_git
+    sha = run_git(repo, "rev-parse", "--short", "HEAD").strip()
+    assert review_post.sha_on_remote(repo, sha) is False
+    bare = tmp_path / "bare.git"
+    run_git(tmp_path, "init", "-q", "--bare", str(bare))
+    run_git(repo, "remote", "add", "origin", str(bare))
+    run_git(repo, "push", "-q", "origin", "main")
+    assert review_post.sha_on_remote(repo, sha) is True
+
+
+def test_unknown_comment_ids_still_record_the_round_as_posted(proj, tmp_path):
+    f = FakeForge(unknown=True)
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+    assert out["outcome"] == "posted"
+    row = proj.execute("SELECT * FROM review_post WHERE review_uid = 'u1'").fetchone()
+    assert row["github_review_id"] == 71 and json.loads(row["comments"]) == {}
+    # a second post of the same round is refused by the table, not repeated on the host
+    assert audits(proj).count("posted review") == 1
+
+
+def test_a_database_failure_after_the_post_is_not_a_reason_to_post_again(proj, tmp_path):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # same uid: insert fails
+    assert out["outcome"] == "failed" and out["posted"] is True
+
+
+def test_audit_error_text_has_no_home_path(proj, tmp_path):
+    class Boom(FakeForge):
+        def post_review(self, pr, review):
+            raise forge.ForgeError("bad path /home/zed/x/a.py")
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", Boom())
+    detail = proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'").fetchone()["detail"]
+    assert "zed" not in detail
+
+
+def test_a_version_17_database_gets_the_new_columns(tmp_path):
+    import sqlite3
+
+    from moshpit import db
+    path = tmp_path / "old.db"
+    db.init_db(path)
+    c = sqlite3.connect(path)
+    c.executescript("DROP TABLE review_post; CREATE TABLE review_post (project_id TEXT NOT NULL, review_uid TEXT PRIMARY KEY,"
+                    " task_id TEXT NOT NULL, pr INTEGER NOT NULL, github_review_id INTEGER, comments TEXT NOT NULL DEFAULT '{}',"
+                    " replied INTEGER NOT NULL DEFAULT 0, resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);"
+                    " DELETE FROM schema_version; INSERT INTO schema_version VALUES (17);")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(review_post)")}
+    assert {"blocking", "replied_ids"} <= cols

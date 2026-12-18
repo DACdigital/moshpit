@@ -902,7 +902,8 @@ class FlowService:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 sha = (git(p["repo_path"], "rev-parse", "--short", t["branch"], check=False).stdout or "").strip()
                 if sha:
-                    review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p))
+                    review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
+                                            pushed=review_post.sha_on_remote(p["repo_path"], sha))
         await asyncio.to_thread(work)
 
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:

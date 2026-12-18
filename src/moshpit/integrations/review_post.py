@@ -21,6 +21,10 @@ def origin_url(repo: str | Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _err(e: Exception) -> str:
+    return forge.clean(f"{type(e).__name__}: {e}")[:300]
+
+
 def _skip(conn, pid, tid, uid, outcome: str, detail: dict) -> dict:
     audit.record(conn, pid, "review not posted", "task", tid, {"review": uid, "outcome": outcome, **detail},
                  actor_type="moshpit", actor_id="moshpit")
@@ -39,19 +43,26 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
         if pr is None:
             return _skip(conn, pid, tid, uid, "no_pr", {"branch": branch})
         posted = host.post_review(pr, forge.load_review(path))
-        conn.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, comments, created_at)"
-                     " VALUES (?,?,?,?,?,?,?)", (pid, uid, tid, pr, posted["review_id"],
-                                                  json.dumps({str(k): v for k, v in posted["comments"].items()}),
-                                                  db.now()))
-        audit.record(conn, pid, "posted review", "task", tid, {"review": uid, "pr": pr, "comments": len(posted["comments"])},
-                     actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
-        out = {"outcome": "posted", "pr": pr}
-        if review.get("verdict") == "approve":
-            out["resolved"] = resolve_on_approve(conn, pid, tid, branch, host)["resolved"]
-        return out
     except Exception as e:
-        return _skip(conn, pid, tid, uid, "failed", {"error": f"{type(e).__name__}: {e}"[:300]})
+        return _skip(conn, pid, tid, uid, "failed", {"error": _err(e)})
+    # The review is on the PR now: whatever happens next, the round counts as posted and is never posted twice.
+    comments = {str(k): v for k, v in posted["comments"].items()}
+    findings = review.get("findings") or []
+    blocking = [v for k, v in comments.items() if int(k) < len(findings) and findings[int(k)].get("severity") == "blocking"]
+    try:
+        conn.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, comments, blocking,"
+                     " created_at) VALUES (?,?,?,?,?,?,?,?)",
+                     (pid, uid, tid, pr, posted["review_id"], json.dumps(comments), json.dumps(blocking), db.now()))
+        audit.record(conn, pid, "posted review", "task", tid,
+                     {"review": uid, "pr": pr, "comments": len(comments),
+                      "comment_ids_unknown": bool(posted.get("unknown_comments"))}, actor_type="moshpit", actor_id="moshpit")
+        conn.commit()
+    except Exception as e:
+        return _skip(conn, pid, tid, uid, "failed", {"error": _err(e), "posted": True})
+    out = {"outcome": "posted", "pr": pr}
+    if review.get("verdict") == "approve":  # earlier rounds only: this approval's own comments stay open
+        out["resolved"] = resolve_on_approve(conn, pid, tid, branch, host, exclude_uid=uid)["resolved"]
+    return out
 
 
 def _rows(conn, pid, tid, column):
@@ -59,17 +70,34 @@ def _rows(conn, pid, tid, column):
                         (pid, tid)).fetchall()
 
 
+def sha_on_remote(repo: str | Path, sha: str) -> bool:
+    """True when a remote-tracking branch contains the commit, so a link to it works on the host."""
+    r = subprocess.run(["git", "-C", str(repo), "branch", "-r", "--contains", sha], capture_output=True, text=True,
+                       env=git_env())
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
 def reply_fixed(conn: sqlite3.Connection, pid: str, tid: str, sha: str, branch: str,
-                host: forge.Forge | None) -> dict:
-    """Reply on each comment of the posted rounds that has not had a reply yet."""
+                host: forge.Forge | None, pushed: bool = False) -> dict:
+    """Reply on the blocking comments of the posted rounds that have no reply yet. Each reply is recorded on its
+    own, so a retry after a failure does not repeat the ones that went through. `pushed`: the commit is on the
+    remote branch; if not, the reply does not name it."""
     n = 0
+    text = (f"Fixed in {sha}." if pushed else "Fixed in the next push.") + " A new review follows."
     try:
         if host is None:
             return {"replied": 0}
         for row in _rows(conn, pid, tid, "replied"):
-            for cid in json.loads(row["comments"]).values():
-                host.reply(row["pr"], cid, f"Fixed in {sha}. A new review follows.")
+            done = json.loads(row["replied_ids"])
+            for cid in json.loads(row["blocking"]):
+                if cid in done:
+                    continue
+                host.reply(row["pr"], cid, text)
+                done.append(cid)
                 n += 1
+                conn.execute("UPDATE review_post SET replied_ids = ? WHERE review_uid = ?",
+                             (json.dumps(done), row["review_uid"]))
+                conn.commit()
             conn.execute("UPDATE review_post SET replied = 1 WHERE review_uid = ?", (row["review_uid"],))
             conn.commit()
         if n:
@@ -77,20 +105,22 @@ def reply_fixed(conn: sqlite3.Connection, pid: str, tid: str, sha: str, branch: 
                          actor_type="moshpit", actor_id="moshpit")
             conn.commit()
     except Exception as e:
-        audit.record(conn, pid, "review reply failed", "task", tid, {"error": f"{type(e).__name__}: {e}"[:300]},
+        audit.record(conn, pid, "review reply failed", "task", tid, {"error": _err(e), "replied": n},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()
     return {"replied": n}
 
 
-def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str, host: forge.Forge | None) -> dict:
-    """Resolve every thread of the task's posted rounds that is still open."""
+def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str, host: forge.Forge | None,
+                       exclude_uid: str | None = None) -> dict:
+    """Resolve the open threads of the task's earlier posted rounds. `exclude_uid`: the approving review that is
+    being posted now; its own comments stay open."""
     n = 0
     try:
         if host is None:
             return {"resolved": 0}
         by_pr: dict[int, list[int]] = {}
-        rows = _rows(conn, pid, tid, "resolved")
+        rows = [r for r in _rows(conn, pid, tid, "resolved") if r["review_uid"] != exclude_uid]
         for row in rows:
             by_pr.setdefault(row["pr"], []).extend(json.loads(row["comments"]).values())
         for pr, ids in by_pr.items():
@@ -104,7 +134,7 @@ def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str
                          actor_type="moshpit", actor_id="moshpit")
             conn.commit()
     except Exception as e:
-        audit.record(conn, pid, "review resolve failed", "task", tid, {"error": f"{type(e).__name__}: {e}"[:300]},
+        audit.record(conn, pid, "review resolve failed", "task", tid, {"error": _err(e)},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()
     return {"resolved": n}
