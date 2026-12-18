@@ -40,8 +40,17 @@ def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool
     Unlike the other sections this one is ON when the file, the project or the section is missing, so a
     project switches it off on purpose. It does not depend on the git host. Raises ConfigError for a value
     that is not a mapping with a boolean `enabled`."""
-    proj = load(data_dir).get(project_id)
-    if not isinstance(proj, dict) or "review_posting" not in proj:
+    if not data_dir:
+        return True
+    path = Path(data_dir) / FILE
+    if not path.exists():
+        return True
+    try:
+        doc = yaml.safe_load(path.read_text())
+    except Exception as e:  # unreadable or unparsable: do not guess, an unknown file must not turn posting on
+        raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e
+    proj = doc.get(project_id) if isinstance(doc, dict) else None
+    if not isinstance(proj, dict) or proj.get("review_posting") is None:  # a null section counts as missing
         return True
     val = proj["review_posting"]
     where = f"{FILE}: {project_id}.review_posting"

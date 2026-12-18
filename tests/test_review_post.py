@@ -260,3 +260,36 @@ def test_invalid_value_is_rejected_with_a_clear_message(proj, tmp_path, text, wo
     out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
     assert out["outcome"] == "invalid_config" and words in out["error"] and "p.review_posting" in out["error"]
     assert f.calls == 0 and not (tmp_path / "reviews").exists()
+
+
+def test_unreadable_or_unparsable_file_is_invalid_config_not_on(proj, tmp_path):
+    from moshpit.integrations import config
+    for raw in (b"p: [unclosed\n", b"p:\n  review_posting: \xff\xfe\x00bad\n"):
+        (tmp_path / "integrations.yaml").write_bytes(raw)
+        with pytest.raises(config.ConfigError, match="cannot be read"):
+            config.review_posting_enabled(tmp_path, "p")
+        f = CountingForge()
+        out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+        assert out["outcome"] == "invalid_config" and f.calls == 0 and not (tmp_path / "reviews").exists()
+
+
+def test_other_read_errors_never_reach_the_caller_and_are_audited(proj, tmp_path, monkeypatch):
+    from moshpit.integrations import config
+    write_cfg(tmp_path, "p:\n  push: {remote: x}\n")
+
+    def boom(*a, **k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+    monkeypatch.setattr(config, "review_posting_enabled", boom)
+    f = CountingForge()
+    assert review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)["outcome"] == "invalid_config"
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=True) == {"replied": 0}
+    assert review_post.resolve_on_approve(proj, "p", "T-1", "feat", f) == {"resolved": 0}
+    n = proj.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'review not posted' AND detail LIKE '%invalid_config%'"
+                     ).fetchone()[0]
+    assert n == 3 and f.calls == 0
+
+
+def test_null_review_posting_counts_as_missing(tmp_path):
+    from moshpit.integrations import config
+    write_cfg(tmp_path, "p:\n  review_posting:\n")
+    assert config.review_posting_enabled(tmp_path, "p") is True

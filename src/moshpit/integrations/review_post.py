@@ -39,8 +39,8 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     try:
         if not config.review_posting_enabled(data_dir, pid):
             return _skip(conn, pid, tid, uid, "disabled", {})
-    except config.ConfigError as e:
-        return _skip(conn, pid, tid, uid, "invalid_config", {"error": str(e)})
+    except Exception as e:  # ConfigError, or anything else the config read can raise: audited, never raised
+        return _skip(conn, pid, tid, uid, "invalid_config", {"error": _err(e)})
     try:
         path = forge.save_review(data_dir, pid, tid, uid, review)
         if host is None:
@@ -71,12 +71,15 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     return out
 
 
-def _posting_on(conn: sqlite3.Connection, pid: str) -> bool:
-    """The review_posting switch for replies and resolves of earlier rounds. An invalid value counts as off here:
-    post_round already audits it once per round."""
+def _posting_on(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """The review_posting switch for replies and resolves of earlier rounds. A config that cannot be read or is
+    invalid counts as off, and is audited as invalid_config."""
     try:
         return config.review_posting_enabled(config.data_dir_of(conn), pid)
-    except config.ConfigError:
+    except Exception as e:
+        audit.record(conn, pid, "review not posted", "task", tid, {"outcome": "invalid_config", "error": _err(e)},
+                     actor_type="moshpit", actor_id="moshpit")
+        conn.commit()
         return False
 
 
@@ -100,7 +103,7 @@ def reply_fixed(conn: sqlite3.Connection, pid: str, tid: str, sha: str, branch: 
     n = 0
     text = (f"Fixed in {sha}." if pushed else "Fixed in the next push.") + " A new review follows."
     try:
-        if host is None or not _posting_on(conn, pid):
+        if host is None or not _posting_on(conn, pid, tid):
             return {"replied": 0}
         for row in _rows(conn, pid, tid, "replied"):
             done = json.loads(row["replied_ids"])
@@ -132,7 +135,7 @@ def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str
     being posted now; its own comments stay open."""
     n = 0
     try:
-        if host is None or not _posting_on(conn, pid):
+        if host is None or not _posting_on(conn, pid, tid):
             return {"resolved": 0}
         by_pr: dict[int, list[int]] = {}
         rows = [r for r in _rows(conn, pid, tid, "resolved") if r["review_uid"] != exclude_uid]

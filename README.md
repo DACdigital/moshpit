@@ -128,7 +128,9 @@ my-project:
   - When the builder reports a fix, each blocking comment gets a reply. An approving review resolves the threads of the earlier rounds.
   - Text is posted without AI attribution and without home paths.
   - Only GitHub is supported for now, through `gh`. Another host, no pull request, or `enabled: false` means nothing is posted. Each round then gets one audit entry.
-  - `enabled` must be `true` or `false`. Any other value is reported in the audit log, and nothing is posted.
+  - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
+  - Any invalid value is reported in the audit log, and nothing is posted.
+  - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - It never uses force options.
