@@ -58,6 +58,15 @@ def test_push_off_without_config(env):
     assert run_git(env.bare, "rev-parse", "main") != sha
 
 
+def test_an_unreadable_config_is_reported_and_never_raises(env):
+    (env.dir / "integrations.yaml").write_bytes(b"p:\n  push: \xff\xfe\x00bad\n")
+    out = env.run(env.commit())
+    assert out["outcome"] == "failed" and "integrations.yaml" in out["error"]
+    assert "push failed" in env.actions()
+    gone = push.delete_remote_branch(env.conn, env.project, "task/T-1", actor_type="human", actor_id="m")
+    assert gone["outcome"] == "failed" and "integrations.yaml" in gone["error"]
+
+
 def test_push_succeeds_and_is_audited(env):
     env.configure()
     old = run_git(env.repo, "rev-parse", "HEAD")

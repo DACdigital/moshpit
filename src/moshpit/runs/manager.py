@@ -22,6 +22,7 @@ from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
+from moshpit.integrations.config import ConfigError
 from moshpit.runs import transcript
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
@@ -122,7 +123,10 @@ def local_target(model: str | None, project_id: str, data_dir: Path | str, role_
     """(endpoint, model name) when the setting is `local:<endpoint>/<model>`. Raises RunError when the endpoint is
     unknown or the role does not fit its context. None for the seat."""
     loc = models.parse(model)
-    problem = models.check(model, role_id, eps := models.endpoints(data_dir, project_id))
+    try:
+        problem = models.check(model, role_id, eps := models.endpoints(data_dir, project_id))
+    except ConfigError as e:
+        problem = str(e)
     if problem:
         raise RunError(422, "MODEL_REFUSED", problem)
     return (eps[loc[0]], loc[1]) if loc else None

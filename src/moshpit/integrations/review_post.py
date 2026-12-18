@@ -97,9 +97,9 @@ def sha_on_remote(repo: str | Path, sha: str) -> bool:
 
 def reply_fixed(conn: sqlite3.Connection, pid: str, tid: str, sha: str, branch: str,
                 host: forge.Forge | None, pushed: bool = False) -> dict:
-    """Reply on the blocking comments of the posted rounds that have no reply yet. Each reply is recorded on its
-    own, so a retry after a failure does not repeat the ones that went through. `pushed`: the commit is on the
-    remote branch; if not, the reply does not name it."""
+    """Reply on every comment (blocking or advisory) of the posted rounds that have no reply yet. Each reply is
+    recorded on its own, so a retry after a failure does not repeat the ones that went through. `pushed`: the
+    commit is on the remote branch; if not, the reply does not name it."""
     n = 0
     text = (f"Fixed in {sha}." if pushed else "Fixed in the next push.") + " A new review follows."
     try:
@@ -107,7 +107,7 @@ def reply_fixed(conn: sqlite3.Connection, pid: str, tid: str, sha: str, branch: 
             return {"replied": 0}
         for row in _rows(conn, pid, tid, "replied"):
             done = json.loads(row["replied_ids"])
-            for cid in json.loads(row["blocking"]):
+            for cid in json.loads(row["comments"]).values():
                 if cid in done:
                     continue
                 host.reply(row["pr"], cid, text)

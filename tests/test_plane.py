@@ -187,6 +187,22 @@ def test_gives_up_after_the_backoff_and_audits(env):
     assert out["status"] == "failed" and "plane sync failed" in env.actions()
 
 
+def test_an_unreadable_config_is_audited_and_never_raises(env):
+    (env.dir / "integrations.yaml").write_bytes(b"mock:\n  plane: \xff\xfe\x00bad\n")
+    out = run(env.sync.sync_project("mock"))
+    assert out["status"] == "failed" and "integrations.yaml" in out["error"]
+    assert env.sync.status["mock"] == "failed" and "plane sync failed" in env.actions() and env.sess.calls == []
+    assert run(env.sync.dry_run("mock"))["status"] == "failed"
+
+    async def event():  # a task event reaches the same audit entry through the bus listener
+        await env.sync.start()
+        env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-1"})
+        await asyncio.sleep(0.2)
+        await env.sync.stop()
+    run(event())
+    assert env.actions().count("plane sync failed") >= 2
+
+
 def test_off_without_config(env):
     (env.dir / "integrations.yaml").unlink()
     assert run(env.sync.sync_project("mock"))["status"] == "off" and env.sess.calls == []

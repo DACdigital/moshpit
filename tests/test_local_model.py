@@ -66,6 +66,26 @@ def test_endpoints_come_from_integrations_yaml(tmp_path):
     assert models.endpoints(tmp_path, "other") == {} and models.endpoints(None, "demo") == {}
 
 
+def test_an_unreadable_config_is_a_clear_refusal_not_a_crash(tmp_path, repo, monkeypatch):
+    from moshpit.integrations import config
+    from moshpit.runs.manager import local_target
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "integrations.yaml").write_bytes(b"demo:\n  models: \xff\xfe\x00bad\n")
+    with pytest.raises(config.ConfigError, match="integrations.yaml"):
+        models.endpoints(data, "demo")
+    with pytest.raises(RunError) as e:
+        local_target("local:box/qwen", "demo", data, "backend-dev")
+    assert e.value.code == "MODEL_REFUSED" and "integrations.yaml" in e.value.message
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    (tmp_path / "integrations.yaml").write_bytes(b"demo:\n  models: \xff\xfe\x00bad\n")
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        bad = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "L", "model": "local:box/q"})
+        assert bad.status_code == 422 and bad.json()["error"]["code"] == "MODEL_REFUSED"
+        assert "integrations.yaml" in bad.json()["error"]["message"]
+
+
 # context fit -----------------------------------------------------------------------------------
 
 def test_context_fit_refuses_a_role_that_does_not_fit():

@@ -33,6 +33,7 @@ from moshpit.loader import LoadError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import ProjectExists, sync_project
+from moshpit.integrations.config import ConfigError
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
@@ -318,7 +319,10 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         if conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND stage_name = ?", (pid, stage)).fetchone():
             raise ApiError(409, "STAGE_NAME_TAKEN", f"stage name '{stage}' is already used")
         if body.model:
-            problem = models.check(body.model, body.role, models.endpoints(path.parent, pid))
+            try:
+                problem = models.check(body.model, body.role, models.endpoints(path.parent, pid))
+            except ConfigError as e:
+                problem = str(e)
             if problem:
                 raise ApiError(422, "MODEL_REFUSED", problem)
         repo = Path(p["repo_path"])
