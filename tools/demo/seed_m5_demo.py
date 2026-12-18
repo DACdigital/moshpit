@@ -26,7 +26,7 @@ def main(base: str, repo: str, db: str) -> None:
     pp = "/v1/projects/rowing"
 
     def q(title: str, **p):
-        return call(base, "POST", pp + "/approvals", {"gate": "question", "title": title, "payload": p})["approval"]
+        return call(base, "POST", pp + "/approvals", {"gate": "question", "title": title, "payload": p})
 
     q("PO: Can a member cancel a booking after the slot starts?", question="Can a member cancel a booking after the slot starts?",
       context="The cancel flow of the invented rowing log. Late cancels leave a boat idle.", options=["Yes, at once", "No", "Only the captain"],
