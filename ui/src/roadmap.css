@@ -19,3 +19,6 @@
 .roadmap .reason textarea { width: 100%; box-sizing: border-box; font-size: 16px; }
 .roadmap .reason .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .roadmap .reason .btn { min-height: 44px; }
+.roadmap .rbar { height: 10px; border-radius: 5px; background: var(--well); border: 1.5px solid var(--ink-hard); overflow: hidden; }
+.roadmap .rbar i { display: block; height: 100%; background: var(--gold); }
+.roadmap .chip, .roadmap .pill { font-size: 12px; }

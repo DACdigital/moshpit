@@ -83,8 +83,8 @@ function PhaseCard({ p, first, last, move, reason, busy, err, setReason, ask, ca
           up={() => ask({ kind: 'milestone', id: p.id, position: p.position - 1, reason: '', label: p.name })}
           down={() => ask({ kind: 'milestone', id: p.id, position: p.position + 1, reason: '', label: p.name })} />
       </div>
-      <div className="meter"><div className="bar" role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100}
-        aria-label={`${p.name} progress`}><i style={{ width: `${pr.pct}%` }} /></div></div>
+      <div className="rbar" role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100}
+        aria-label={`${p.name} progress`}><i style={{ width: `${pr.pct}%` }} /></div>
       <p className="detail">{pr.pct}% - {pr.tasks_done} of {pr.tasks_total} tasks done, {pr.scenarios_pass} of {pr.scenarios_total} scenarios passed</p>
       {p.blocked_by.length > 0 && <Chips list={p.blocked_by} />}
       {mine && <ReasonForm move={move} reason={reason} busy={busy} err={err} setReason={setReason} cancel={cancel} save={save} />}
