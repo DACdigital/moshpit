@@ -120,11 +120,21 @@ def test_approval_leaves_its_own_advisory_threads_open(proj, tmp_path):
     assert f.resolved == [(5, [501])]  # the approval's own comment 502 stays open
 
 
-def test_replies_go_to_blocking_findings_only(proj, tmp_path):
+def test_replies_go_to_every_finding_blocking_or_not(proj, tmp_path):
     f = FakeForge()
-    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", f)  # ids 501, 511, 521
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", f)  # ids 501, 511, 521; 511 is advisory
     review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=True)
-    assert [r[1] for r in f.replies] == [501, 521]
+    assert [r[1] for r in f.replies] == [501, 511, 521]
+    assert all(r[2].startswith("Fixed in abc.") for r in f.replies)
+
+
+def test_an_advisory_only_round_gets_replies_too(proj, tmp_path):
+    f = FakeForge()
+    advisory = {"verdict": "approve", "summary": "ok", "findings": [
+        {"severity": "advisory", "file": "a.py", "line": 9, "text": "nit"}]}
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", advisory, "feat", f)
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=False)["replied"] == 1
+    assert f.replies[0][2] == "Fixed in the next push. A new review follows."
 
 
 def test_a_reply_that_failed_is_retried_without_repeating_the_others(proj, tmp_path):
@@ -132,8 +142,8 @@ def test_a_reply_that_failed_is_retried_without_repeating_the_others(proj, tmp_p
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", f)
     assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=True)["replied"] == 1
     assert "review reply failed" in audits(proj)
-    assert review_post.reply_fixed(proj, "p", "T-1", "def", "feat", f, pushed=True)["replied"] == 1
-    assert [r[1] for r in f.replies] == [501, 521]  # each comment once
+    assert review_post.reply_fixed(proj, "p", "T-1", "def", "feat", f, pushed=True)["replied"] == 2
+    assert [r[1] for r in f.replies] == [501, 511, 521]  # each comment once
     assert review_post.reply_fixed(proj, "p", "T-1", "ghi", "feat", f, pushed=True)["replied"] == 0
 
 
@@ -287,6 +297,29 @@ def test_other_read_errors_never_reach_the_caller_and_are_audited(proj, tmp_path
     n = proj.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'review not posted' AND detail LIKE '%invalid_config%'"
                      ).fetchone()[0]
     assert n == 3 and f.calls == 0
+
+
+def test_exists_raising_is_a_config_error_not_an_escape(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from moshpit.integrations import config
+
+    def boom(self):
+        raise PermissionError("no stat")
+    monkeypatch.setattr(Path, "exists", boom)
+    with pytest.raises(config.ConfigError, match="integrations.yaml"):
+        config.review_posting_enabled(tmp_path, "p")
+
+
+def test_load_and_section_name_the_file_when_it_cannot_be_read(tmp_path):
+    from moshpit.integrations import config
+    assert config.load(tmp_path) == {} and config.section(tmp_path, "p", "push") is None  # missing: off
+    for raw in (b"p:\n  push: \xff\xfe\x00bad\n", b"p: [unclosed\n"):
+        (tmp_path / "integrations.yaml").write_bytes(raw)
+        with pytest.raises(config.ConfigError, match="integrations.yaml"):
+            config.load(tmp_path)
+        with pytest.raises(config.ConfigError, match="integrations.yaml"):
+            config.section(tmp_path, "p", "push")
 
 
 def test_null_review_posting_counts_as_missing(tmp_path):

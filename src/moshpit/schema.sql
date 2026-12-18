@@ -367,9 +367,9 @@ CREATE TABLE IF NOT EXISTS review_post (
   pr INTEGER NOT NULL,
   github_review_id INTEGER,
   comments TEXT NOT NULL DEFAULT '{}',  -- JSON: finding index -> comment id
-  blocking TEXT NOT NULL DEFAULT '[]',     -- JSON: ids of the comments for blocking findings
+  blocking TEXT NOT NULL DEFAULT '[]',     -- JSON: ids of the comments for blocking findings (kept; replies use `comments`)
   replied_ids TEXT NOT NULL DEFAULT '[]',  -- JSON: comment ids that got a fix reply
-  replied INTEGER NOT NULL DEFAULT 0,      -- 1: every blocking comment has its reply
+  replied INTEGER NOT NULL DEFAULT 0,      -- 1: every posted comment has its reply
   resolved INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );

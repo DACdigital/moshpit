@@ -22,6 +22,7 @@ from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
+from moshpit.integrations.config import ConfigError
 from moshpit.runs import transcript
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
@@ -122,7 +123,13 @@ def local_target(model: str | None, project_id: str, data_dir: Path | str, role_
     """(endpoint, model name) when the setting is `local:<endpoint>/<model>`. Raises RunError when the endpoint is
     unknown or the role does not fit its context. None for the seat."""
     loc = models.parse(model)
-    problem = models.check(model, role_id, eps := models.endpoints(data_dir, project_id))
+    eps: dict[str, models.Endpoint] = {}
+    try:
+        if loc:  # only a local model needs the endpoints; a broken file must not stop the seat agents
+            eps = models.endpoints(data_dir, project_id)
+        problem = models.check(model, role_id, eps)
+    except ConfigError as e:
+        problem = str(e)
     if problem:
         raise RunError(422, "MODEL_REFUSED", problem)
     return (eps[loc[0]], loc[1]) if loc else None
@@ -724,7 +731,14 @@ class RunManager:
             if nxt is None:
                 break
             self.queue.remove(nxt)
-            await self._launch(nxt)
+            try:
+                await self._launch(nxt)
+            except Exception as e:  # a RunError for one agent must not stop the others
+                log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
+                try:
+                    self._fail_start(nxt, "start", e.message if isinstance(e, RunError) else type(e).__name__)
+                except Exception:  # recording the failure must not stop the others either
+                    log.exception("queued run %s of %s could not be marked failed", nxt.run_id, nxt.agent_id)
         self._schedule_drain()
 
     def _schedule_drain(self) -> None:

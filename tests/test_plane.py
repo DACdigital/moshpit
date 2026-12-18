@@ -187,6 +187,37 @@ def test_gives_up_after_the_backoff_and_audits(env):
     assert out["status"] == "failed" and "plane sync failed" in env.actions()
 
 
+def test_an_unreadable_config_is_audited_and_never_raises(env):
+    (env.dir / "integrations.yaml").write_bytes(b"mock:\n  plane: \xff\xfe\x00bad\n")
+    out = run(env.sync.sync_project("mock"))
+    assert out["status"] == "failed" and "integrations.yaml" in out["error"]
+    assert env.sync.status["mock"] == "failed" and "plane sync failed" in env.actions() and env.sess.calls == []
+    assert run(env.sync.dry_run("mock"))["status"] == "failed"
+
+    async def event():  # a task event reaches the same audit entry through the bus listener
+        await env.sync.start()
+        env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-1"})
+        env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-2"})
+        for _ in range(100):  # bounded wait for both events to be synced
+            if len(env.sync._timers) == 2 and all(t.done() for t in env.sync._timers.values()):
+                break
+            await asyncio.sleep(0.05)
+        await env.sync.stop()
+    run(event())
+    assert env.actions().count("plane sync failed") == 1  # the same error is audited once
+    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")
+    run(env.sync.sync_project("mock"))
+    assert env.actions().count("plane sync failed") == 2  # a different error is audited again
+    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")  # the same text again: still no new row
+    run(env.sync.sync_project("mock"))
+    assert env.actions().count("plane sync failed") == 2
+    (env.dir / "integrations.yaml").unlink()  # the config is read again (off), then breaks the same way
+    assert run(env.sync.sync_project("mock"))["status"] == "off"
+    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")
+    run(env.sync.sync_project("mock"))
+    assert env.actions().count("plane sync failed") == 3  # a second outage with the same error is audited
+
+
 def test_off_without_config(env):
     (env.dir / "integrations.yaml").unlink()
     assert run(env.sync.sync_project("mock"))["status"] == "off" and env.sess.calls == []
