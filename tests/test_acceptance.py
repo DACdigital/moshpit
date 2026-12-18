@@ -8,7 +8,7 @@ import pytest
 
 from moshpit.flow import acceptance
 from tests.conftest import run_git
-from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in, make_api
+from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
 
 RUNNER = '''import json, pathlib, sys
 item, results, evidence = sys.argv[1:4]
@@ -36,13 +36,9 @@ S2 = {"id": "S2", "title": "Add zeros", "covers": [2], "given": "a calculator", 
 
 
 @pytest.fixture
-def acc(tmp_path, repo, monkeypatch):
-    client, f = make_api(tmp_path, repo, monkeypatch, acceptance=True,
-                         acceptance_command="python3 fake_accept.py {item} {results} {evidence}")
+def acc(build_api, repo):
+    client, f = build_api(acceptance=True, acceptance_command="python3 fake_accept.py {item} {results} {evidence}")
     with client:
-        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        f.sign_discovery()
-        f.approve_design()
         commit_in(repo, {"fake_accept.py": RUNNER, "add.py": GOOD_ADD}, "runner")
         f.po_calls, f.po_errors = [], []
 
