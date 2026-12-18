@@ -30,7 +30,7 @@ from pathlib import Path
 
 EXEMPT_RE = re.compile(r"^\s*fail-to-pass exempt:\s*(\S+?):\s+(\S.*?)\s*$", re.MULTILINE)
 IMPORT_RE = re.compile(r"cannot import name|No module named")
-PYTEST = ["-q", "-p", "no:cacheprovider", "--tb=line", "--continue-on-collection-errors"]
+PYTEST = ["-q", "-p", "no:cacheprovider", "--tb=line"]
 
 
 class ToolError(Exception):
@@ -99,8 +99,16 @@ def case_to_id(classname: str, name: str) -> str:
 
 
 def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
-    """Run the node ids once. Returns id -> (outcome, detail); outcome is passed, failed, import or error."""
-    xml = cwd / ".fail-to-pass.xml"
+    """One pytest run per test file, so a file that does not import cannot stop the others."""
+    out: dict[str, tuple[str, str]] = {}
+    for f in dict.fromkeys(i.split("::")[0] for i in ids):
+        out.update(run_pytest_file(cwd, [i for i in ids if i.split("::")[0] == f], pythonpath))
+    return out
+
+
+def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
+    """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, import or error."""
+    xml = Path(tempfile.mkdtemp(prefix="fail-to-pass-xml-")) / "result.xml"
     env = dict(os.environ)
     if pythonpath is not None:
         env["PYTHONPATH"] = str(pythonpath) + os.pathsep + env.get("PYTHONPATH", "")
@@ -122,7 +130,7 @@ def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, 
         text = (bad.get("message") or "") + (bad.text or "")
         if not classname:  # pytest reports a module that did not collect with no class name
             kind = "import" if IMPORT_RE.search(text) else "error"
-            broken_files[name.replace(".", "/") + ".py"] = (kind, text.strip().splitlines()[0][:160] if text.strip() else "")
+            broken_files[name if name.endswith(".py") else name.replace(".", "/") + ".py"] = (kind, text.strip().splitlines()[0][:160] if text.strip() else "")
             continue
         nid = case_to_id(classname, name)
         out[nid] = ("failed", text.strip().splitlines()[0][:160] if text.strip() else "")
@@ -202,7 +210,7 @@ def check(root: Path, base: str, head: str, body: str) -> tuple[str, int]:
         scratch = Path(tmp)
         prepare_base_tree(root, mb, head, scratch)
         on_base = run_pytest(scratch, ids, scratch / "src")
-    on_head = run_pytest(root, ids, None)
+    on_head = run_pytest(root, ids, root / "src")
     rows = [{"id": i, "base": on_base[i], "head": on_head[i]} for i in ids]
     return build_report(mb, rows, exempt)
 

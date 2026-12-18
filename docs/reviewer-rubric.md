@@ -11,6 +11,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 - Check that the PR is ready, not draft. If it is a draft, do not review it. Report "PR is a draft" to the lead and stop.
 - A delta review is a review of only what changed since the last reviewed commit. In it, check that the round changed nothing outside the review's items.
+- Read the fail-to-pass summary in the CI run. A test that passes on the old source does not pin the change, and every exemption needs a reason you accept.
 
 ## Severity words
 
