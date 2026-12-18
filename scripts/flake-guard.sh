@@ -6,6 +6,11 @@
 # pytest on them N times. There are no retries: a failure in any run fails
 # the script. If no test file changed, it exits 0 without running anything.
 #
+# Limits:  only test files (test_*.py, *_test.py) trigger the guard. A change
+#          to a shared helper (conftest, fakes, flow_env, run_env) does not.
+#          The unit is the file: a changed test function reruns its whole file.
+#          Only committed changes count (HEAD against the merge base).
+#
 # Usage:   scripts/flake-guard.sh [runs]        (default 5)
 # Env:     FLAKE_GUARD_BASE   base ref, default origin/main
 #          FLAKE_GUARD_FILES  space-separated test files; skips git detection
@@ -40,6 +45,11 @@ for i in $(seq 1 "$runs"); do
   # A new seed each run, printed because -q hides pytest-randomly's header.
   seed=$((RANDOM * 32768 + RANDOM))
   echo "flake-guard: randomly seed $seed"
-  uv run pytest -q -p no:cacheprovider --randomly-seed="$seed" "${files[@]}"
+  # One pytest call per file so each file's duration is printed.
+  for f in "${files[@]}"; do
+    start=$SECONDS
+    uv run pytest -q -p no:cacheprovider --randomly-seed="$seed" "$f"
+    echo "flake-guard: $f took $((SECONDS - start))s"
+  done
 done
 echo "flake-guard: all $runs runs passed"

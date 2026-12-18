@@ -57,4 +57,5 @@ jobs:
           uv run pytest -q -p no:cacheprovider --randomly-seed="$seed"
       - name: Flake guard (changed tests, 5 runs, no retries)
         if: github.event_name == 'pull_request'
+        timeout-minutes: 10
         run: scripts/flake-guard.sh 5

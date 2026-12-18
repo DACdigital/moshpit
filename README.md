@@ -267,7 +267,9 @@ uv run pytest --randomly-seed=N      # same order as the failed run
 uv run pytest -p no:randomly         # fixed order, randomly off
 ```
 
-On a pull request, CI also runs every added or changed test file 5 times in a row (`scripts/flake-guard.sh`, no retries). One failure in any run fails the job. Run it locally with `scripts/flake-guard.sh`. It compares with `origin/main`. This adds about 5 times the run time of the changed test files to a PR; a PR with no test changes adds nothing.
+On a pull request, CI also runs every added or changed test file 5 times in a row (`scripts/flake-guard.sh`, no retries). One failure in any run fails the job. The step stops after 10 minutes and prints how long each file took. Only test files trigger it: a change to a shared helper (`conftest.py`, `fakes.py`, `flow_env.py`, `run_env.py`) does not. The unit is the file, so a changed test function reruns its whole file.
+
+Run it locally with `scripts/flake-guard.sh`. It compares committed `HEAD` with the merge base with `origin/main`: uncommitted test changes are ignored, and a stale `origin/main` gives a wrong list (run `git fetch origin main` first). To run chosen files instead, set `FLAKE_GUARD_FILES="tests/test_a.py tests/test_b.py"`. This adds about 5 times the run time of the changed test files to a PR; a PR with no test changes adds nothing.
 
 The design docs, lessons and decisions are in the separate docs repo: `docs/concept.md`, `docs/spec/` and `docs/m5/`.
 
