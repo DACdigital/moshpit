@@ -1916,7 +1916,7 @@ class FlowService:
                 raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None
             open_tasks = [f"- {t['id']} [{t['status']}] {t['title']} (item {t['item_id']})" for t in c.execute(
                 "SELECT * FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled') ORDER BY rowid", (pid,))]
-            audit.record(c, pid, "started replan", "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)
+            audit.record(c, pid, replan.STARTED, "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)
             items = replan.named_items(c, pid, note)
             c.commit()
         text = "\n".join([
@@ -1926,7 +1926,13 @@ class FlowService:
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
             "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
             "moshpit_task_cancel(task_id, reason). Then call moshpit_done."])
-        run = await self._start(pid, "planner", text)
+        try:
+            run = await self._start(pid, "planner", text)
+        except Exception:
+            with self.conn() as c:  # the replan never began: nothing is blocked
+                audit.record(c, pid, replan.NOT_STARTED, "approval", aid, {}, actor_type="agent", actor_id=agent_id)
+                c.commit()
+            raise
         with self.conn() as c:  # from here the replan counts as running, until its planner run ends
             audit.record(c, pid, replan.ACTION, "approval", aid, {"run_id": run["id"], "agent_id": run["agent_id"],
                                                                  "items": items}, actor_type="agent", actor_id=agent_id)
@@ -1936,9 +1942,9 @@ class FlowService:
     async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
         with self.conn() as c:
             st = self.replan_state(c, pid)
-            if not st:
+            aid = st["proposal"] if st else replan.starting(c, pid)  # the planner may be quicker than the run row
+            if not aid:
                 raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
-            aid = st["proposal"]
             t = tasks.get(c, pid, tid)
             if t["status"] in ("building", "review"):
                 raise GateError(409, "TASK_ACTIVE", f"{tid} is {t['status']}; ask the lead to stop it first")

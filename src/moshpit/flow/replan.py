@@ -11,7 +11,9 @@ import sqlite3
 
 from moshpit.flow import advisor
 
+STARTED = "started replan"
 ACTION = "replan run"
+NOT_STARTED = "replan not started"
 LOOKBACK = 20  # the newest replan rows; older ones are long over
 
 
@@ -36,4 +38,21 @@ def running(conn: sqlite3.Connection, pid: str, queued: set[str] | frozenset[str
         if (run["status"] == "running") if run else d.get("run_id") in queued:
             return {"proposal": aid, "run_id": d.get("run_id"), "agent_id": d.get("agent_id"),
                     "items": d.get("items") or []}
+    return None
+
+
+def starting(conn: sqlite3.Connection, pid: str) -> str | None:
+    """The proposal id of a replan whose planner is being started: the lead began it and no `replan run` or
+    `replan not started` row follows. The planner may call a tool before moshpit has written its run row."""
+    rows = conn.execute("SELECT id, action, object_id FROM audit_event WHERE project_id = ? AND action IN (?,?,?)"
+                        " ORDER BY id DESC LIMIT ?", (pid, STARTED, ACTION, NOT_STARTED, LOOKBACK)).fetchall()
+    closed: set[str] = set()
+    for r in rows:
+        if r["action"] != STARTED:
+            closed.add(r["object_id"])
+            continue
+        aid = r["object_id"]
+        appr = conn.execute("SELECT status FROM approval WHERE project_id = ? AND id = ?", (pid, aid)).fetchone()
+        if aid not in closed and appr and appr["status"] == "approved" and not advisor.applied(conn, pid, aid):
+            return aid
     return None
