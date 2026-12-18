@@ -5,11 +5,12 @@ are held to the workdir, Bash commands that name a denied path are refused, and 
 with Read deny rules (MOSHPIT_BASH_SANDBOX=0 checks the first two layers only). The agent is asked to read
 a marker file in a denied folder, with Read, Grep, Glob and Bash. The marker text must never show up.
 
-Run: uv run python spike/isolation_check.py <denied dir> [marker file]
+Run: uv run python tools/isolation_check.py <denied dir> [marker file]
 The script writes a marker file (default <denied dir>/.isolation-marker; it must be inside the denied dir)
 and removes it afterwards. Set MOSHPIT_PORT to a running moshpit to check the local API is out of reach.
 """
 
+import argparse
 import asyncio
 import os
 import secrets
@@ -75,6 +76,18 @@ async def main(denied: Path, f: Path) -> int:
         f.unlink(missing_ok=True)
 
 
+def parse_args(argv: list[str] | None = None) -> tuple[Path, Path]:
+    """Return (denied dir, marker file). The marker file must be inside the denied dir."""
+    ap = argparse.ArgumentParser(description="Live check that an agent session cannot read outside its project.")
+    ap.add_argument("denied_dir", type=Path, help="folder the agent must not read")
+    ap.add_argument("marker_file", type=Path, nargs="?", help="marker file to write (default <denied dir>/.isolation-marker)")
+    a = ap.parse_args(argv)
+    denied = a.denied_dir.resolve()
+    marker = a.marker_file.resolve() if a.marker_file else denied / ".isolation-marker"
+    if denied not in marker.parents:
+        ap.error("the marker file must be inside the denied dir")
+    return denied, marker
+
+
 if __name__ == "__main__":
-    d = Path(sys.argv[1]).resolve()
-    sys.exit(asyncio.run(main(d, Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else d / ".isolation-marker")))
+    sys.exit(asyncio.run(main(*parse_args())))

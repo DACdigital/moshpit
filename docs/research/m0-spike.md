@@ -1,8 +1,8 @@
 # M0 spike: findings
 
 Date: 2026-12-07. Claude Code CLI 2.1.337 (the same version is bundled in `claude-agent-sdk` 0.2.190).
-Model: Sonnet 5.5 (`sonnet`). Seat: Marek's Team seat. Script: `spike/m0_spike.py`; the
-transcript and `findings.json` are in `spike/runs/<time>/` (git-ignored).
+Model: Sonnet 5.5 (`sonnet`). Seat: Marek's Team seat. The spike script, its
+transcript and `findings.json` were run once and are not kept in the repo (the `spike/` folder is gone).
 
 ## Result
 

@@ -1,6 +1,6 @@
 """Seed a running moshpit with M5 demo data: questions, a proposal, a decision, advisor triggers. Invented content.
 
-Run: uv run python spike/seed_m5_demo.py <base url> <repo dir> <db file>
+Run: uv run python tools/demo/seed_m5_demo.py <base url> <repo dir> <db file>
 No model calls: it only uses the HTTP API and one insert for advisor triggers.
 """
 

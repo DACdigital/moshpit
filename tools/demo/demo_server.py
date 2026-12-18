@@ -1,6 +1,6 @@
 """Demo server for UI checks and screenshots: the real app with a fake SDK and scripted agents. No model calls.
 
-Run: uv run python spike/demo_server.py <data dir> [port]
+Run: uv run python tools/demo/demo_server.py <data dir> [port]
 It serves ui/dist. Create projects in the wizard; the first message starts scripted Discovery agents
 that fill the brief and the architecture step by step. All content is invented.
 """
@@ -9,7 +9,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402
@@ -125,5 +125,5 @@ def main() -> None:
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
-if __name__ == "__main__":  # never on import (pytest collects spike/ otherwise)
+if __name__ == "__main__":
     main()
