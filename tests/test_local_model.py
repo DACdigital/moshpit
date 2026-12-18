@@ -133,6 +133,38 @@ def test_a_queued_local_agent_fails_visibly_when_the_config_breaks_before_the_la
     env.close()
 
 
+def test_a_failing_fail_start_does_not_stop_the_drain(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    t1, t2 = env.task(), env.task()
+    can_start = env.mgr._can_start
+    monkeypatch.setattr(env.mgr, "_can_start", lambda e: False)  # hold both runs in the queue
+
+    async def go():
+        for aid, tid in (("A-05", t1), ("A-04", t2)):
+            assert (await env.mgr.start_run("demo", aid, tid))["state"] == "queued"
+        monkeypatch.setattr(env.mgr, "_can_start", can_start)
+
+        async def boom(e):
+            raise RuntimeError("cannot launch")
+
+        failed, scheduled = [], []
+
+        def fail_start(e, kind, message):
+            failed.append(e.agent_id)
+            if len(failed) == 1:
+                raise RuntimeError("cannot record the failure")
+
+        monkeypatch.setattr(env.mgr, "_launch", boom)
+        monkeypatch.setattr(env.mgr, "_fail_start", fail_start)
+        monkeypatch.setattr(env.mgr, "_schedule_drain", lambda: scheduled.append(True))
+        await env.mgr._drain()
+        assert len(failed) == 2 and not env.mgr.queue  # the second queued run was still handled
+        assert scheduled  # and the drain was rescheduled
+
+    run(go())
+    env.close()
+
+
 def test_create_agent_with_a_seat_model_works_with_a_broken_config(tmp_path, repo, monkeypatch):
     client, f = make_api(tmp_path, repo, monkeypatch)
     (tmp_path / "integrations.yaml").write_text("demo: [unclosed\n")

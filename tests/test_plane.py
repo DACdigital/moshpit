@@ -208,7 +208,7 @@ def test_an_unreadable_config_is_audited_and_never_raises(env):
     (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")
     run(env.sync.sync_project("mock"))
     assert env.actions().count("plane sync failed") == 2  # a different error is audited again
-    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")  # the same text again: still one more row
+    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")  # the same text again: still no new row
     run(env.sync.sync_project("mock"))
     assert env.actions().count("plane sync failed") == 2
     (env.dir / "integrations.yaml").unlink()  # the config is read again (off), then breaks the same way

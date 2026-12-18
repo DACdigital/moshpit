@@ -684,7 +684,10 @@ class RunManager:
                 await self._launch(nxt)
             except Exception as e:  # a RunError for one agent must not stop the others
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
-                self._fail_start(nxt, "start", e.message if isinstance(e, RunError) else type(e).__name__)
+                try:
+                    self._fail_start(nxt, "start", e.message if isinstance(e, RunError) else type(e).__name__)
+                except Exception:  # recording the failure must not stop the others either
+                    log.exception("queued run %s of %s could not be marked failed", nxt.run_id, nxt.agent_id)
         self._schedule_drain()
 
     def _schedule_drain(self) -> None:
