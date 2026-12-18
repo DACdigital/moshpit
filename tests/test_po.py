@@ -205,3 +205,37 @@ def test_a_new_decision_is_sent_to_the_other_live_runs_of_the_project(build):
     runs = {r["agent_id"]: r["id"] for r in f.get("/runs").json()["items"]}
     f.until(lambda: sent(runs["A-06"]), "frontend run told")
     assert not sent(runs["A-05"])                              # the asker has its own answer message
+
+
+def test_a_repeated_open_question_is_folded_into_the_open_gate(build):
+    f = build
+    cancel, listing = start_build(f, asker(True), autonomy="autonomous")
+    q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
+    flow = f.c.app.state.flow
+    again = flow.ask_po("demo", "A-06", "x", listing, "frontend-dev", f"  {Q.upper()} ", "Still waiting on it.", [],
+                        None, True)
+    assert again["approval"]["id"] == q["id"] and again["folded"] is True
+    qs = f.get("/inbox").json()["questions"]
+    assert len(qs) == 1                                                # no second gate
+    assert qs[0]["payload"]["reminders"] == 1 and "Still waiting on it." in qs[0]["payload"]["reminder_notes"][0]
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'folded reminder' AND object_id = ?", q["id"])
+    other = flow.ask_po("demo", "A-06", "x", listing, "frontend-dev", "Another subject?", "", [], None, False)
+    assert other["approval"]["id"] != q["id"]                          # a different subject is a new gate
+
+
+def test_a_folded_question_from_another_run_is_told_the_answer(build):
+    f = build
+    f.script.on.update({"backend-dev": asker(True), "frontend-dev": asker(True)})
+    f.c.app.state.runs.idle_nudge = True
+    f.plan_and_approve_specs(PLAN2)
+    f.ok(f.post("/build/dispatch"))
+    q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
+    f.until(lambda: f.get("/inbox").json()["questions"][0]["payload"].get("reminders"), "second asker folded")
+    assert len(f.get("/inbox").json()["questions"]) == 1
+    assert len(f.get("/inbox").json()["questions"][0]["payload"]["folded_runs"]) == 1
+    f.ok(f.decide(q["id"], "answer", answer="Yes, at once"))
+
+    def told():
+        return [c for c in f.sdk.clients if "Yes, at once" in (getattr(c, "answer_text", None) or "")]
+
+    f.until(lambda: len(told()) == 2, "both askers told")
