@@ -39,6 +39,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import read_text_safe
 
 DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
@@ -62,7 +63,7 @@ VIEWPORT_RE = re.compile(r"(?<![a-z0-9])(phone|tablet|desktop)(?![a-z0-9])")
 def settings(project: dict) -> dict:
     """{on, command} from .moshpit/project.yaml. Unreadable file: on, default command."""
     try:
-        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
     except (OSError, ValueError, yaml.YAMLError):
         data = {}
     on = data.get("acceptance")
@@ -491,7 +492,7 @@ def prune(scenario_dir: Path, now: float | None = None) -> None:
     done = []
     for p in sorted((x for x in scenario_dir.iterdir() if x.is_dir()), key=lambda x: x.name) if scenario_dir.is_dir() else []:
         try:
-            outcome = json.loads((p / "result.json").read_text()).get("outcome")
+            outcome = json.loads(read_text_safe(p / "result.json")).get("outcome")
         except (OSError, ValueError):
             if now - p.stat().st_mtime < YOUNG_S:
                 continue
@@ -512,7 +513,7 @@ def _runs(root: Path, scenario: str) -> list[dict]:
     out = []
     for p in sorted((x for x in d.iterdir() if x.is_dir()), key=lambda x: x.name) if d.is_dir() else []:
         try:
-            r = json.loads((p / "result.json").read_text())
+            r = json.loads(read_text_safe(p / "result.json"))
         except (OSError, ValueError):
             continue
         r["run"] = p.name

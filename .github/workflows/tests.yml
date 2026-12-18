@@ -25,6 +25,8 @@ jobs:
         run: uv sync --frozen
       - name: No tracker ids in code
         run: scripts/check-tracker-ids.sh
+      - name: Safe file reads
+        run: scripts/check-safe-reads.sh
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy

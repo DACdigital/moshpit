@@ -201,6 +201,23 @@ def test_agent_setup_overrides_and_named_mcp_servers(env):
     assert o.model == "haiku" and set(o.mcp_servers) == {"moshpit", "docs"}
 
 
+def test_an_mcp_config_that_cannot_be_read_refuses_the_start_without_the_path(env):
+    env.sdk.behavior = finish_behavior()
+    env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'", (json.dumps({"mcp_servers": ["docs"]}),))
+    env.conn.commit()
+    tid = env.task()
+    (env.repo / ".moshpit" / "mcp.json").write_bytes(b'{"servers": \xff}')  # not UTF-8
+
+    async def go():
+        with pytest.raises(RunError) as e:
+            await env.mgr.start_run("demo", "A-05", tid)
+        assert e.value.status == 422 and e.value.code == "MCP_CONFIG_UNREADABLE"
+        assert "mcp.json cannot be read: UnicodeDecodeError" in e.value.message
+        assert str(env.repo) not in e.value.message
+
+    run(go())
+
+
 # gates ------------------------------------------------------------------------------------------
 
 def test_gate_points(env):
@@ -642,6 +659,35 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     assert r2["context_used"] == pytest.approx(0.25)  # uses maxTokens of that reading (400... fraction of 100/400)
     assert any(e.get("event") == "handoff" for e in env.events("A-05.1", "system"))
     assert env.agent("A-05")["status"] == "done"
+
+
+def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):
+    async def behavior(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await tools_of(client).handoff("goal: add(). done: stub. next: tests.")
+            note = env.mgr.data_dir / "handoff" / tid / "A-05.1.md"
+            note.write_bytes(b"goal \xff\xfe")  # damaged after it was saved
+            yield result_msg(cost=0.2)
+        else:
+            yield text_msg("lots of work")
+            yield result_msg(cost=0.1)
+
+    env.sdk.behavior = behavior
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0}]
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.settle()
+
+    run(go())
+    assert not env.q("SELECT 1 FROM run WHERE id = 'A-05.2'")
+    errs = [e["message"] for e in env.events("A-05.1", "error") if e.get("kind") == "handoff"]
+    assert len(errs) == 1 and errs[0].startswith("A-05.1.md cannot be read: UnicodeDecodeError")
+    assert str(env.mgr.data_dir) not in errs[0]
 
 
 def test_no_handoff_below_threshold(env):

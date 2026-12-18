@@ -7,6 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit.privacy import git_env, git_identity_args
+from moshpit.safe_read import read_text_safe
 
 
 class TemplateError(Exception):
@@ -42,7 +43,7 @@ def _copy(src, dest: Path, subst: dict[str, str]) -> None:
         for child in src.iterdir():
             _copy(child, dest / child.name, subst)
     else:
-        text = src.read_text()
+        text = read_text_safe(src)
         for k, v in subst.items():
             text = text.replace(k, v)
         dest.write_text(text)
@@ -50,7 +51,7 @@ def _copy(src, dest: Path, subst: dict[str, str]) -> None:
 
 def _set_options(project_yaml: Path, project_type: str | None, share: float | None) -> None:
     """Minimal text edit of project.yaml: `discovery.type` and `limits.share`."""
-    text = project_yaml.read_text()
+    text = read_text_safe(project_yaml)
     if project_type:
         if re.search(r"^discovery:", text, re.M):
             if re.search(r"^  type:", text, re.M):

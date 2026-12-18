@@ -18,3 +18,9 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: safe-reads
+        name: no bare read_text in src
+        entry: scripts/check-safe-reads.sh
+        language: system
+        pass_filenames: false
+        always_run: true

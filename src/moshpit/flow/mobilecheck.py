@@ -33,6 +33,7 @@ import yaml
 from moshpit import audit
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
+from moshpit.safe_read import ReadError, read_text_safe
 
 VIEWPORTS = {"phone": PHONE, "tablet": (820, 1180), "desktop": DESKTOP}
 FRONTEND_ROLES = ("frontend-dev", "designer")
@@ -191,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _config(project: dict) -> dict:
     try:
-        return yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        return yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
     except (OSError, ValueError, yaml.YAMLError):
         return {}
 
@@ -288,8 +289,8 @@ def _stop(proc: subprocess.Popen) -> None:
 
 def _tail(path: Path) -> str:
     try:
-        return "\n".join(path.read_text(errors="replace").splitlines()[-LOG_LINES:])[-3000:]
-    except OSError:
+        return "\n".join(read_text_safe(path, errors="replace").splitlines()[-LOG_LINES:])[-3000:]
+    except ReadError:
         return ""
 
 
