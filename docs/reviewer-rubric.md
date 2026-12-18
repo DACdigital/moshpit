@@ -9,7 +9,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 ## Before you start
 
-- Check that the PR is ready, not draft.
+- Check that the PR is ready, not draft. If it is a draft, do not review it. Report "PR is a draft" to the lead and stop.
 - A delta review is a review of only what changed since the last reviewed commit. In it, check that the round changed nothing outside the review's items.
 
 ## Severity words
