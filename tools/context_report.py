@@ -32,6 +32,7 @@ def report(db: str, pid: str, prefixes: list[str]) -> str:
             p = json.loads(e["payload"] or "{}")
             if e["kind"] == "turn_end" and p.get("context"):
                 ctx.append(p["context"]["total_tokens"])
+                # Window is the max max_tokens over turns while Peak % is the stored max per-turn fraction; the two disagree when max_tokens changes mid-run.
                 window = max(window, p["context"].get("max_tokens") or 0)
             elif e["kind"] == "tool_call":
                 tools[p.get("name")] += 1

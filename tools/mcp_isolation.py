@@ -6,10 +6,13 @@ and prints how many MCP servers each one sees. The unit tests check the options;
 """
 
 import asyncio
-import os
-from pathlib import Path
 
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, SystemMessage
+
+try:
+    from tools._env import wipe_env
+except ImportError:  # run directly as a script, tools/ is on sys.path
+    from _env import wipe_env
 
 
 async def probe(label: str, **kw) -> None:
@@ -23,10 +26,7 @@ async def probe(label: str, **kw) -> None:
 
 
 async def main() -> None:
-    for k in list(os.environ):
-        if k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")):
-            del os.environ[k]
-    os.environ["CLAUDE_CONFIG_DIR"] = str(Path.home() / ".claude")
+    wipe_env()
     await probe("strict_mcp_config", strict_mcp_config=True)
     await probe("ENABLE_CLAUDEAI_MCP_SERVERS=false", env={"ENABLE_CLAUDEAI_MCP_SERVERS": "false"})
 
