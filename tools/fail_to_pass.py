@@ -3,8 +3,11 @@
 Run: scripts/fail-to-pass.sh [--base origin/main] [--head HEAD] [--pr N | --pr-body-file FILE] [--summary FILE]
 
 1. Find the merge base of --base and --head.
-2. No change under src/: print "exempt" and stop (docs, config and test-only PRs).
+2. No change under src/: print "exempt" and stop (docs, config, test-only and UI-only PRs: ui/ is not under src/).
 3. Find the test functions added or changed under tests/ (compared as syntax trees, so comments and spacing do not count).
+   Detection looks only at the test function's own code. It does not see a changed fixture, conftest.py, helper
+   module, module-level parametrize list, or a test in a class not named Test*. A PR that fixes a bug only through
+   such a change shows "nothing to check". The report says so.
 4. Run them on the base source (src/ from the merge base, everything else from head) and on the head.
    A test should fail on base. One that passes on base does not pin the change.
 5. A test that passes on base is accepted only with a line in the PR body:
@@ -14,6 +17,7 @@ Run: scripts/fail-to-pass.sh [--base origin/main] [--head HEAD] [--pr N | --pr-b
 The report is markdown. It goes to stdout and is appended to --summary (default $GITHUB_STEP_SUMMARY).
 Exit 0: exempt, or every test failed on base (or failed by import) and passes on head. Exit 1: a test passed on
 base without an exemption, or a test fails on head. Exit 2: the tool could not run.
+A test file that runs longer than 300 s (env FAIL_TO_PASS_FILE_TIMEOUT) is cut off; its tests get "error (hang)".
 Granularity: a test function, with all its parametrized cases. A test counts as failed on base if any case failed.
 """
 
@@ -31,6 +35,18 @@ from pathlib import Path
 EXEMPT_RE = re.compile(r"^\s*fail-to-pass exempt:\s*(\S+?):\s+(\S.*?)\s*$", re.MULTILINE)
 IMPORT_RE = re.compile(r"cannot import name|No module named")
 PYTEST = ["-q", "-p", "no:cacheprovider", "--tb=line"]
+
+
+DEFAULT_FILE_TIMEOUT = 300  # seconds for the pytest run of one test file; a test that waits for a missing feature must not stall the job
+HANG = "error (hang)"
+
+
+def file_timeout() -> int:
+    return int(os.environ.get("FAIL_TO_PASS_FILE_TIMEOUT", DEFAULT_FILE_TIMEOUT))
+
+
+LIMITS = ("Detection looks only at the test function's own code. A changed fixture, `conftest.py`, helper module, "
+          "module-level parametrize list, or a test in a class not named `Test*` is not detected.")
 
 
 class ToolError(Exception):
@@ -107,13 +123,18 @@ def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, 
 
 
 def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
-    """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, import or error."""
+    """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, import, error or "error (hang)"."""
     xml = Path(tempfile.mkdtemp(prefix="fail-to-pass-xml-")) / "result.xml"
     env = dict(os.environ)
     if pythonpath is not None:
         env["PYTHONPATH"] = str(pythonpath) + os.pathsep + env.get("PYTHONPATH", "")
-    subprocess.run([sys.executable, "-m", "pytest", *PYTEST, f"--junitxml={xml}", *ids],
-                   cwd=cwd, env=env, capture_output=True)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # no __pycache__ in the checked repository
+    try:
+        subprocess.run([sys.executable, "-m", "pytest", *PYTEST, f"--junitxml={xml}", *ids],
+                       cwd=cwd, env=env, capture_output=True, timeout=file_timeout())
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(xml.parent, ignore_errors=True)
+        return {i: (HANG, f"no result after {file_timeout()} s") for i in ids}
     if not xml.exists():
         raise ToolError("pytest wrote no result file")
     out: dict[str, tuple[str, str]] = {}
@@ -169,14 +190,14 @@ def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = 
     lines += ["| Test | On base | On head |", "|---|---|---|"]
     for r in rows:
         base = {"failed": "failed (good)", "passed": "PASSED (suspect)", "import": "fails by import (look)",
-                "error": "error (not a test failure)"}[r["base"][0]]
+                "error": "error (not a test failure)", HANG: HANG}[r["base"][0]]
         if r["id"] in exempt:
             base += " - exempt"
         lines.append(f"| `{r['id']}` | {base} | {r['head'][0]} |")
     bad = [r for r in rows if r["head"][0] != "passed"]
-    suspect = [r for r in rows if r["base"][0] in ("passed", "error") and r["id"] not in exempt]
-    imports = [r for r in rows if r["base"][0] == "import"]
-    used = [r for r in rows if r["id"] in exempt and r["base"][0] == "passed"]
+    suspect = [r for r in rows if r["base"][0] in ("passed", "error", HANG) and r["id"] not in exempt]
+    imports = [r for r in rows if r["base"][0] == "import" and r["id"] not in exempt]
+    used = [r for r in rows if r["id"] in exempt]
     lines.append("")
     for r in used:
         lines.append(f"- Exempt: `{r['id']}`: {exempt[r['id']]}")
@@ -186,13 +207,13 @@ def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = 
     for r in imports:
         lines.append(f"- Fails by import on base: `{r['id']}` ({r['base'][1]}). The test needs a name that is new in this PR. A reviewer must look.")
     for r in suspect:
-        why = "passes on base: it does not pin the change" if r["base"][0] == "passed" else f"base run broke: {r['base'][1]}"
+        why = "passes on base: it does not pin the change" if r["base"][0] == "passed" else f"base run broke ({r['base'][0]}): {r['base'][1]}"
         lines.append(f"- **Suspect:** `{r['id']}` {why}. Fix the test, or add a PR body line `fail-to-pass exempt: {r['id']}: <reason>`.")
     for r in bad:
         lines.append(f"- **Fails on head:** `{r['id']}` {r['head'][1]}")
     failed = sum(r["base"][0] == "failed" for r in rows)
     lines += ["", f"Result: {len(rows)} tests; {failed} failed on base; {len(suspect)} suspect; {len(imports)} fail by import; "
-                  f"{len(used)} exempt; {len(bad)} fail on head."]
+                  f"{len(used)} exempt; {len(bad)} fail on head.", "", LIMITS]
     return "\n".join(lines) + "\n", 1 if (suspect or bad) else 0
 
 
@@ -200,11 +221,12 @@ def check(root: Path, base: str, head: str, body: str) -> tuple[str, int]:
     mb = str(git(root, "merge-base", base, head)).strip()
     files = changed_files(root, mb, head)
     if not any(f.startswith("src/") for f in files):
-        return build_report(mb, [], {}, "Result: exempt. No change under `src/`, so there is nothing for a test to pin.")
+        return build_report(mb, [], {}, "Result: exempt. No change under `src/` (docs, config, test-only and UI-only PRs), "
+                                         "so there is nothing for a test to pin.")
     ids = changed_tests(root, mb, head, files)
     if not ids:
         return build_report(mb, [], {}, "Result: nothing to check. `src/` changed but no test was added or changed. "
-                                         "The reviewer decides whether that is acceptable.")
+                                         "The reviewer decides whether that is acceptable.\n\n" + LIMITS)
     exempt = exemptions(body)
     with tempfile.TemporaryDirectory(prefix="fail-to-pass-") as tmp:
         scratch = Path(tmp)

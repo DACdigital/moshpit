@@ -127,3 +127,54 @@ def test_a_test_that_fails_on_head_fails_the_check(repo, capsys):
 def test_exemption_lines_are_parsed_by_test_id_and_reason():
     body = "x\nfail-to-pass exempt: tests/a.py::TestC::test_x: why: because\n  fail-to-pass exempt: tests/b.py::t:   ok  \n"
     assert fail_to_pass.exemptions(body) == {"tests/a.py::TestC::test_x": "why: because", "tests/b.py::t": "ok"}
+
+
+def untracked(repo):
+    return run_git(repo, "status", "--porcelain", "--untracked-files=all").strip()
+
+
+def test_running_the_tool_leaves_no_file_in_the_repository(repo, capsys):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD})
+    assert untracked(repo) == ""
+    check(repo, capsys)
+    assert untracked(repo) == ""  # no junit file, no __pycache__
+
+
+HANG = "\n\ndef test_hangs():\n    import time\n    time.sleep(60)\n"
+
+
+def test_a_test_that_hangs_is_cut_off_and_reported_as_error_hang(repo, capsys, monkeypatch):
+    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "2")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + HANG})
+    code, out = check(repo, capsys)
+    assert code == 1
+    assert "| `tests/test_calc.py::test_hangs` | error (hang) | error (hang) |" in out
+    assert "test_good` | failed (good)" not in out  # the file ran as one run and was cut off: no verdict for the file
+
+
+def test_the_file_timeout_is_300_seconds_unless_the_env_var_says_otherwise(monkeypatch):
+    monkeypatch.delenv("FAIL_TO_PASS_FILE_TIMEOUT", raising=False)
+    assert fail_to_pass.DEFAULT_FILE_TIMEOUT == 300 and fail_to_pass.file_timeout() == 300
+    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "7")
+    assert fail_to_pass.file_timeout() == 7
+
+
+@pytest.mark.parametrize("base", [("passed", ""), ("failed", "assert"), ("error", "boom"), ("import", "no module")])
+def test_every_exempt_test_gets_an_exempt_line_whatever_its_base_outcome(base):
+    rows = [{"id": "tests/a.py::test_x", "base": base, "head": ("passed", "")}]
+    report, code = fail_to_pass.build_report("abcdef1234", rows, {"tests/a.py::test_x": "because"})
+    assert "- Exempt: `tests/a.py::test_x`: because" in report
+    assert code == 0 and "Suspect" not in report
+
+
+def test_the_report_says_what_detection_does_not_see(repo, capsys):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD})
+    _, out = check(repo, capsys)
+    assert "looks only at the test function's own code" in out
+    assert "A changed fixture, `conftest.py`, helper module, module-level parametrize list" in out
+    commit(repo, {"docs/a.md": "x\n"})
+    run_git(repo, "checkout", "-q", "main")
+    run_git(repo, "checkout", "-q", "-b", "ui")
+    commit(repo, {"ui/x.tsx": "x\n"})
+    _, out = check(repo, capsys)
+    assert "Result: exempt" in out and "UI-only" in out
