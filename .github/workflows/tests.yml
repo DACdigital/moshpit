@@ -29,6 +29,8 @@ jobs:
         run: uv run ruff check .
       - name: Mypy
         run: uv run mypy src
+      - name: Import boundaries
+        run: uv run lint-imports
       - uses: actions/setup-node@v4
         with:
           node-version: 22

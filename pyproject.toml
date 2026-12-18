@@ -25,6 +25,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "import-linter>=2.0",
     "mypy>=2.4.1",
     "playwright>=1.66.0",
     "pre-commit>=4.7.0",
@@ -63,3 +64,53 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
+
+# Module boundaries, checked by `uv run lint-imports`.
+[tool.importlinter]
+root_package = "moshpit"
+
+[[tool.importlinter.contracts]]
+name = "Layers: entry points above api above domain packages above adapters above storage"
+type = "layers"
+layers = [
+    "moshpit.cli",
+    "moshpit.api : moshpit.control_mcp",
+    "moshpit.runs : moshpit.flow : moshpit.gates",
+    "moshpit.integrations : moshpit.workers",
+    "moshpit.events : moshpit.audit : moshpit.db",
+]
+ignored_imports = [
+    # Known violation: the forge adapter reads constants from flow.hygiene.
+    "moshpit.integrations.forge -> moshpit.flow.hygiene",
+    # Known violation: the plane adapter uses the flow plan model.
+    "moshpit.integrations.plane -> moshpit.flow.plan",
+    # Known violation: runs.manager imports the top-level package, whose __init__ imports cli.
+    "moshpit.runs.manager -> moshpit",
+]
+
+[[tool.importlinter.contracts]]
+name = "flow must not import api or entry points"
+type = "forbidden"
+source_modules = ["moshpit.flow"]
+forbidden_modules = ["moshpit.api", "moshpit.cli", "moshpit.control_mcp"]
+# The package __init__ imports cli, so a plain `import moshpit` is not a path to api.
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "integrations are leaf adapters: no flow, runs or api"
+type = "forbidden"
+source_modules = ["moshpit.integrations"]
+forbidden_modules = ["moshpit.flow", "moshpit.runs", "moshpit.api"]
+allow_indirect_imports = true
+ignored_imports = [
+    # Same two known violations as in the layers contract.
+    "moshpit.integrations.forge -> moshpit.flow.hygiene",
+    "moshpit.integrations.plane -> moshpit.flow.plan",
+]
+
+[[tool.importlinter.contracts]]
+name = "storage modules must not import api, flow, runs or gates"
+type = "forbidden"
+source_modules = ["moshpit.db", "moshpit.events", "moshpit.audit"]
+forbidden_modules = ["moshpit.api", "moshpit.flow", "moshpit.runs", "moshpit.gates"]
+allow_indirect_imports = true

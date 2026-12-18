@@ -12,6 +12,12 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+      - id: import-linter
+        name: import boundaries
+        entry: uv run lint-imports
+        language: system
+        types: [python]
+        pass_filenames: false
       - id: no-tracker-ids
         name: no tracker ids in code
         entry: scripts/check-tracker-ids.sh
