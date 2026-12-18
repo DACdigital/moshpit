@@ -424,6 +424,45 @@ def test_approve_design_opens_build_and_marks_accepted(design_flow):
     assert f.get("").json()["current_phase"] == "build"
 
 
+def _design_gate_with_unreadable_accepted(f):
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, None)
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
+    a = f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
+    (f.repo / ".moshpit/design/accepted").mkdir()  # a directory where the file should be
+    return a
+
+
+def test_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
+    f = design_flow
+    a = _design_gate_with_unreadable_accepted(f)
+    done = f.ok(f.decide(a["id"], note="Go with the blue header."))
+    assert done["status"] == "approved"
+    err = done["effects"]["accepted_error"]
+    assert "accepted cannot be read" in err and str(f.repo) not in err and str(f.repo) not in str(done)
+    assert done["effects"]["decision"]  # the PO's note is still written as a decision
+    assert "Go with the blue header." in (f.repo / ".moshpit/decisions.md").read_text()
+    assert len(f.sql("SELECT 1 FROM approval WHERE id = ? AND status = 'approved'", a["id"])) == 1
+    assert f.decide(a["id"]).status_code == 409  # decided once; the retry conflicts as it should
+
+
+def test_lead_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
+    import asyncio
+    f = design_flow
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+        c.commit()
+    a = _design_gate_with_unreadable_accepted(f)
+    gate = f.c.app.state.gate_client
+    done = asyncio.run(gate.decide(a["id"], "approve", "Go with the blue header.", "A-01", project_id="demo"))
+    assert done["status"] == "approved"
+    assert "accepted cannot be read" in done["effects"]["accepted_error"]
+    assert done["effects"]["decision"]
+
+
 # Build --------------------------------------------------------------------------------------
 
 @pytest.fixture

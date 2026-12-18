@@ -1992,7 +1992,11 @@ class FlowService:
         if a["gate"] == "phase":
             phase = a["payload"].get("phase_id")
             if phase == "design":
-                design.write_accepted(c, p)
+                try:
+                    design.write_accepted(c, p)
+                except GateError as e:  # the gate is decided; say the file was not updated instead of failing the decide
+                    log.warning("accepted design file for %s not written: %s", pid, e.message)
+                    fx["accepted_error"] = f"approved, but the accepted design file was not updated: {e.message}"[:300]
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
                 d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
                            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
