@@ -344,6 +344,61 @@ def test_many_threads_refusing_starts_at_once_write_exactly_one_broken_row(env, 
     assert len(audits(env, "integrations config broken")) == 1
 
 
+def test_a_refused_lead_start_and_a_refused_run_start_at_once_both_get_the_clean_422(env, monkeypatch):
+    import threading
+    import time
+    from moshpit import audit, db
+    env.data.mkdir(parents=True, exist_ok=True)
+    (env.data / "integrations.yaml").write_text(BROKEN)
+    real_connect, real_record = db.connect, audit.record
+
+    def short_connect(path, *a, **kw):  # the codebase fixes the busy timeout at 30 s: shorten it for this test
+        conn = real_connect(path, *a, **kw)
+        conn.execute("PRAGMA busy_timeout = 1500")
+        return conn
+    monkeypatch.setattr(db, "connect", short_connect)
+    in_audit = threading.Event()
+
+    def slow(*a, **kw):  # the run start holds the auth lock here, before its write
+        in_audit.set()
+        time.sleep(0.5)
+        return real_record(*a, **kw)
+    monkeypatch.setattr(audit, "record", slow)
+    tid = env.task()
+    out: dict = {}
+
+    def go(name, coro_fn):
+        t0 = time.monotonic()
+        try:
+            asyncio.run(coro_fn())
+            out[name] = ("ok", time.monotonic() - t0)
+        except RunError as e:
+            out[name] = (e.status, e.code, time.monotonic() - t0)
+        except Exception as e:  # a 500 in the API
+            out[name] = (type(e).__name__, str(e), time.monotonic() - t0)
+    run = threading.Thread(target=go, args=("run", lambda: env.mgr.start_run("demo", "A-05", tid)))
+    run.start()
+    assert in_audit.wait(5)
+    lead = threading.Thread(target=go, args=("lead", lambda: env.mgr.start_lead("demo")))
+    lead.start()
+    run.join()
+    lead.join()
+    for name in ("run", "lead"):
+        assert out[name][:2] == (422, "AUTH_CONFIG"), out
+        assert out[name][-1] < 1.2, out  # well under the busy timeout: no stall
+    assert len(audits(env, "integrations config broken")) == 1
+
+
+def test_a_successful_start_on_a_never_broken_file_writes_no_fixed_row(env):
+    env.data.mkdir(parents=True, exist_ok=True)
+    (env.data / "integrations.yaml").write_text("demo: {}\n")
+    with env.mgr._db() as c:
+        env.mgr.auth_for(c, "demo")
+        env.mgr.auth_for(c, "demo")
+    assert audits(env, "integrations config fixed") == []
+    assert audits(env, "integrations config broken") == []
+
+
 def test_a_failed_audit_write_leaves_the_state_so_the_next_refusal_writes_the_row(env, monkeypatch):
     from moshpit import audit
     env.data.mkdir(parents=True, exist_ok=True)

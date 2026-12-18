@@ -469,8 +469,8 @@ class RunManager:
                 raise RunError(404, "NO_LEAD_AGENT", "the project has no active lead agent")
             agent_id = row["id"]
             self._check_free(project_id, agent_id)
+            _, agent, _, role = self._load(c, project_id, agent_id, None)  # may refuse: before any write
             c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (project_id, agent_id))
-            _, agent, _, role = self._load(c, project_id, agent_id, None)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             text = prompt or lead_prompt(c, project_id)
             c.commit()
