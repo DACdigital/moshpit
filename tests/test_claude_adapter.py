@@ -49,7 +49,13 @@ def test_clean_env_drops_claude_and_anthropic_keeps_seat_dir():
     assert env == {"PATH": "/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": "/seat",
                    "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "GIT_CONFIG_COUNT": "1",
                    "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
-                   "GIT_CONFIG_NOSYSTEM": "1"}
+                   "GIT_CONFIG_NOSYSTEM": "1", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}
+
+
+def test_clean_env_resets_the_bash_working_dir_and_drops_cdpath():
+    env = clean_env({"CDPATH": "/etc:/", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "0", "PATH": "/bin"})
+    assert env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == "1"
+    assert "CDPATH" not in env and env["PATH"] == "/bin"
 
 
 def test_tool_allowed_patterns():

@@ -13,13 +13,16 @@ check does not try to model bash. It fails closed: anything bash could expand or
 * Options are checked from an allow list, letter by letter in a combined word (`-Lo`), by exact long name (no GNU
   abbreviations). A value glued to an option is accepted only for options that take a value. `uniq` takes at most
   one operand. Nothing is listed that writes a file or runs a program.
-* Paths: an argument that is absolute, starts with `~`, or has a `..` segment goes to the gate, and so does `cd`
-  to such a path (or `cd` without a path). Then every path-like word is resolved with `os.path.realpath` against
-  the current directory (followed through each relative `cd`) and gated when it leaves the real workdir, so a
-  symlink that points outside is gated. `cd` is accepted only between `&&`, never in a pipe. Options that follow
-  links (grep -R, rg -L, find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
+* Paths: an argument that is absolute, starts with `~`, or has a `..` segment goes to the gate. Then every
+  path-like word is resolved with `os.path.realpath` against the workdir and gated when it leaves the real
+  workdir, so a symlink that points outside is gated. `cd` is always gated: the shell keeps its directory between
+  Bash calls, so an accepted command must never change it (the agent uses paths). The CLI is also told to start
+  every Bash call in the project directory (see `clean_env`). `diff` is gated when an operand is a directory: it
+  compares same-named files inside and follows links there. Options that follow links (grep -R, rg -L,
+  find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
   Accepted limit: a link changed between the check and the run (the sandbox is the second line).
-* A command over 8192 characters goes to the gate before it is parsed.
+* A command over 8192 characters, with more than 256 words or a word with more than 64 path components, goes to
+  the gate before any path is resolved. Candidate paths of an option come only from its value part.
 * The agent's shell is the user's `$SHELL`: the guard must hold for bash and zsh. A word that starts with `=`
   (zsh expands `=ls` to a path) goes to the gate.
 * Any exception inside the check returns False (gate).
@@ -29,13 +32,15 @@ import os
 import re
 from html.parser import HTMLParser
 
-READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd", "cd",
+READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
                  "sort", "uniq", "diff", "stat", "file", "tree", "basename", "dirname", "true", "nl", "cut", "tr"}
 GIT_READ = {"log", "show", "diff", "status", "ls-files", "blame", "rev-parse"}
 KEYWORDS = {"for", "while", "until", "if", "elif", "else", "fi", "case", "esac", "select", "function", "do", "done",
             "then", "time", "coproc", "eval", "exec", "source", ".", "export", "declare", "typeset", "local",
             "readonly", "set", "unset", "alias", "command", "builtin", "trap", "{", "}", "!", "[[", "in"}
 MAX_COMMAND = 8192
+MAX_WORDS = 256
+MAX_COMPONENTS = 64
 PLAIN = set("-_./=:,@+%")
 QUOTE_BAD = set("$`\\")
 # An option that is not listed here sends the command to the gate. Nothing is listed that writes a file or runs
@@ -72,7 +77,7 @@ OPTIONS: dict[str, tuple[str, str, str, bool]] = {
              "ignore-blank-lines side-by-side report-identical-files text minimal show-c-function color exclude "
              "strip-trailing-cr ignore-matching-lines", False),
     "stat": ("Lftx", "c", "format dereference file-system terse", False),
-    "file": ("bhiLsnN0", "fm", "brief mime mime-type mime-encoding dereference no-dereference", False),
+    "file": ("bhiLsnN0", "m", "brief mime mime-type mime-encoding dereference no-dereference", False),
     "tree": ("aCdfgipnqsuvxDFhNJ", "LPI",
              "dirsfirst noreport charset filelimit prune du gitignore ignore-case matchdirs", False),
     "basename": ("az", "s", "multiple suffix zero", False),
@@ -162,8 +167,6 @@ def _segment_ok(words: list[str]) -> bool:
     cmd, args = words[0], words[1:]
     if cmd in KEYWORDS or "=" in cmd or "/" in cmd or any(_path_bad(w) or w.startswith("=") for w in args):
         return False
-    if cmd == "cd":  # one relative path: no HOME, no `-`, no option
-        return len(args) == 1 and not args[0].startswith("-")
     if cmd == "git":  # no option before the subcommand (-c, -C, --exec-path ...)
         return bool(args) and args[0] in GIT_READ and _options_ok("git", args[1:])
     return cmd in READ_COMMANDS and _options_ok(cmd, args)
@@ -207,12 +210,17 @@ def _options_ok(cmd: str, args: list[str]) -> bool:
     return operands <= 1 if cmd == "uniq" else True
 
 
-def _candidates(w: str) -> set[str]:
+def _candidates(cmd: str, w: str) -> set[str]:
     """Pieces of a word that bash or a command may read as a path: the word, `--opt=value` and `a:b` parts, and the
-    value glued to a short option."""
+    value glued to a short option (the rest of the word after its first value letter)."""
     bases = {w, w.lstrip("-")}
     if w.startswith("-") and not w.startswith("--"):
-        bases.update(w[j:] for j in range(2, len(w)))
+        cmd = {"egrep": "grep", "fgrep": "grep"}.get(cmd, cmd)
+        values = OPTIONS[cmd][1] if cmd in OPTIONS else ""
+        for j, ch in enumerate(w[1:], 1):
+            if ch in values:
+                bases.add(w[j + 1:])
+                break
     out = set(bases)
     for b in bases:
         out.update(re.split("[=:,]", b))
@@ -220,22 +228,21 @@ def _candidates(w: str) -> set[str]:
     return out
 
 
-def _inside(root: str, cwd: str, p: str) -> bool:
-    real = os.path.realpath(os.path.join(cwd, p))
+def _inside(root: str, p: str) -> bool:
+    real = os.path.realpath(os.path.join(root, p))
     return real == root or real.startswith(root + os.sep)
 
 
-def _paths_ok(parts: list[list[str]], seps: list[str], root: str) -> bool:
-    """Resolve every path-like word against the current directory; none may leave the real workdir."""
-    cwd = root
-    for i, words in enumerate(parts):
-        args = words[1:]
-        if not all(_inside(root, cwd, p) for w in args for p in _candidates(w)):
-            return False
-        if words[0] == "cd":  # only in a `&&` chain: in a pipe it would run in a subshell
-            if (i > 0 and seps[i - 1] != "&&") or (i < len(seps) and seps[i] != "&&"):
-                return False
-            cwd = os.path.realpath(os.path.join(cwd, args[0]))
+def _paths_ok(parts: list[list[str]], root: str) -> bool:
+    """Resolve every path-like word against the workdir (no `cd` gets here); none may leave the real workdir, and
+    `diff` may not name a directory."""
+    for words in parts:
+        for w in words[1:]:
+            for p in _candidates(words[0], w):
+                if not _inside(root, p):
+                    return False
+                if words[0] == "diff" and os.path.isdir(os.path.join(root, p)):
+                    return False
     return True
 
 
@@ -247,9 +254,11 @@ def read_only_bash(command: str, workdir: str | None = None) -> bool:
         split = _split(command)
         if split is None:
             return False
-        parts, seps = split
+        parts = split[0]
+        if sum(len(p) for p in parts) > MAX_WORDS or any(w.count("/") >= MAX_COMPONENTS for p in parts for w in p):
+            return False
         root = os.path.realpath(workdir)
-        return all(_segment_ok(p) for p in parts) and _paths_ok(parts, seps, root)
+        return all(_segment_ok(p) for p in parts) and _paths_ok(parts, root)
     except Exception:  # fail closed
         return False
 

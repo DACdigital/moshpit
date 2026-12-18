@@ -19,7 +19,7 @@ def read_only_bash(command, workdir=_WORKDIR):
 
 READS = [
     "cat specs/R-1.md",
-    "cd .moshpit/specs && cat R-1.md R-2.md | head -20 && ls design/v2 && cat design/v2/screens.yaml",
+    "cat .moshpit/specs/R-1.md .moshpit/specs/R-2.md | head -20 && ls design/v2 && cat design/v2/screens.yaml",
     "ls -la && head -50 roadmap.yaml | grep -n item",
     "find . -name '*.md' -type f",
     "grep -rn TODO src | sort | uniq -c",
@@ -158,10 +158,10 @@ OUTSIDE_PATHS = [
     "file /etc/passwd", "git diff --no-index /etc/a b", "wc -l /dev/zero", "ls /*", "git ls-files ../x",
 ]
 BASH_STILL_READS = [
-    "cd specs && cat R-1.md", "cat 'a b'", "echo \"two words\"", "echo 'a;b|c'", "grep 'a.*b' src",
+    "cat specs/R-1.md", "cat 'a b'", "echo \"two words\"", "echo 'a;b|c'", "grep 'a.*b' src",
     "find . -name '*.md' -type f", "echo a\"b\"c", "ls -la | head -5", "git diff HEAD", "git show HEAD:a.py",
     "git log --since=2.weeks", "cat a.md b.md", "sort -n a | uniq -c", "uniq a", "uniq -c a", "uniq -f 1",
-    "echo ''", "echo a%b", "echo a@b+c,d:e", "cat src/x/y.py", "cat ./x", "cd .moshpit/specs", "cd ./x",
+    "echo ''", "echo a%b", "echo a@b+c,d:e", "cat src/x/y.py", "cat ./x",
     "head -n 5 a && tail -n 5 a", "tree -L 2", "tree -a -L 2 -I x", "cat a..b", "cat ..a", "cat a.. ",
 ]
 
@@ -201,11 +201,59 @@ def test_symlink_escapes_following_flags_and_zsh_equals_go_to_the_gate(tree, cmd
 
 
 @pytest.mark.parametrize("cmd", [
-    "cat inner/y", "cd inner && cat y", "cd real && cat y", "ls -la", "grep -r foo .", "rg foo", "find . -name y",
+    "cat inner/y", "cat real/y", "ls -la", "grep -r foo .", "rg foo", "find . -name y",
     "tree -a", "ls -R", "echo a=b", "git log --oneline",
 ])
 def test_a_symlink_that_stays_inside_the_worktree_is_still_allowed(tree, cmd):
     assert _ro.read_only_bash(cmd, tree)
+
+
+def test_diff_on_directories_with_an_inner_symlink_goes_to_the_gate(tree):
+    wd = os.path.join(tree, "..")
+    outside = os.path.join(wd, "outside")
+    for d in ("d1", "d2"):
+        os.mkdir(os.path.join(tree, d))
+    os.symlink(os.path.join(outside, "x"), os.path.join(tree, "d1", "x"))
+    open(os.path.join(tree, "d2", "x"), "w").write("y\n")
+    assert not _ro.read_only_bash("diff d1 d2", tree)
+    assert not _ro.read_only_bash("diff d1 real", tree)
+    assert not _ro.read_only_bash("diff -u . d2", tree)
+    assert _ro.read_only_bash("diff real/y d2/x", tree)
+
+
+@pytest.mark.parametrize("cmd", ["cd a", "cd real && cat y", "cd real && ls", "ls && cd real", "cd ./x", "cd .moshpit/specs"])
+def test_every_cd_goes_to_the_gate(tree, cmd):
+    assert not _ro.read_only_bash(cmd, tree)
+
+
+def test_file_f_goes_to_the_gate():
+    assert not read_only_bash("file -f x")
+    assert not read_only_bash("file -bf x")
+    assert read_only_bash("file -b x")
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd " + "a/" * 2040 + " && cat " + "b " * 2040,
+    "cd a" + " && cd a" * 1023,
+    "cat " + "a/" * 2000,
+    "cat " + "a " * 300,
+    "cat " + "a/" * 65,
+])
+def test_slow_inputs_return_quickly_and_are_gated(cmd):
+    t = time.perf_counter()
+    assert not read_only_bash(cmd)
+    assert time.perf_counter() - t < 0.1
+
+
+def test_a_long_option_value_is_split_once_and_returns_quickly():
+    t = time.perf_counter()
+    read_only_bash("grep -e" + "a:," * 2728)  # one word: its verdict does not matter, its time does
+    assert time.perf_counter() - t < 0.1
+
+
+def test_word_and_component_caps_still_allow_normal_commands():
+    assert read_only_bash("cat " + " ".join("f%d" % i for i in range(200)))
+    assert read_only_bash("cat " + "a/" * 40 + "b")
 
 
 def test_unknown_workdir_goes_to_the_gate():
