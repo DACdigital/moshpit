@@ -60,6 +60,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - **PR state, non-Qwen workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Fix rounds stay on the ready PR; never switch it back to draft. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
 - **Who pushes:** every worker pushes only its own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Other workers open the PR themselves.
+- **Status after push:** send a `[status]` message "pushed <sha>" right after each push.
 
 ## 7. Tests and changes
 
@@ -72,6 +73,7 @@ Before you code: list every open decision (anything this brief leaves open). Sen
 - Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
 - Review rules: [reviewer-rubric.md](reviewer-rubric.md). Expect your PR to be judged by them.
 - **No extras:** a fix round does only the items named in the review. Any extra change, even a small one called trivial, needs its own failing test first. If an extra change has no failing test, do not make it: list it in your report as left for later.
+- **Fix rounds, state and flow code:** for state, lock or flow code, the brief lists the states and transitions the fix adds or changes; write a failure-injection test for each (a crash, an error or a concurrent writer at that point), and re-read your diff against that list before pushing.
 
 ## For the lead
 

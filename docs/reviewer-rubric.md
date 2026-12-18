@@ -11,6 +11,14 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 - Check that the PR is ready, not draft. If it is a draft, do not review it. Report "PR is a draft" to the lead and stop.
 - A delta review is a review of only what changed since the last reviewed commit. In it, check that the round changed nothing outside the review's items.
+- Reviews are done by Sonnet or Opus, never Haiku.
+
+## Checks
+
+- Paths are normalised the same way on both sides of every comparison.
+- Quoted and odd filenames (spaces, newlines, leading dash, unicode).
+- For anything that reads user or repository files: symlinks (including chains and loops) and resource exhaustion (size, depth, time).
+- For a change that sweeps many call sites: a grep that proves every call site is covered, quoted in the review.
 
 ## Severity words
 
