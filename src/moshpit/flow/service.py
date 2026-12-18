@@ -26,6 +26,7 @@ from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
+from moshpit.integrations import config as integrations_config, forge, review_post
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 
@@ -98,6 +99,9 @@ class FlowService:
         self.review_queue: list[tuple[str, str]] = []  # (project, task) waiting for a free reviewer
         self.review_poll_s = 5.0
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
+        # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
+        self.forge_for: Callable[[dict], forge.Forge | None] = lambda p: forge.for_remote(
+            review_post.origin_url(p["repo_path"]), cwd=p["repo_path"])
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
@@ -886,8 +890,23 @@ class FlowService:
 
     def on_task_review(self, pid: str, tid: str, agent_id: str, run_id: str) -> None:
         """A builder called moshpit_done and the task is in review. Run checks and the reviewer on their own."""
+        self._spawn(self._reply_fixed(pid, tid))
         if self.auto_review:
             self._spawn(self._after_build(pid, tid, run_id))
+
+    async def _reply_fixed(self, pid: str, tid: str) -> None:
+        """The builder is done again: answer the comments of the earlier review rounds with the fix commit."""
+        def work():
+            with self.conn() as c:
+                if not c.execute("SELECT 1 FROM review_post WHERE project_id = ? AND task_id = ? AND replied = 0",
+                                 (pid, tid)).fetchone():
+                    return
+                p, t = self.project(c, pid), tasks.get(c, pid, tid)
+                sha = (git(p["repo_path"], "rev-parse", "--short", t["branch"], check=False).stdout or "").strip()
+                if sha:
+                    review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
+                                            pushed=review_post.sha_on_remote(p["repo_path"], sha))
+        await asyncio.to_thread(work)
 
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
         try:
@@ -1079,13 +1098,15 @@ class FlowService:
                 raise ValueError("give one finding for each file outside the task's owns, with the file and a "
                                  "one-line verdict (belongs in this task: advisory; does not: blocking): "
                                  + ", ".join(missing))
+        uid = db.new_uid()
         with self.conn() as c:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
-                      " VALUES (?,?,?,?,?,?,?,?)", (pid, db.new_uid(), tid, run_id, verdict, summary, db.dumps(clean), db.now()))
+                      " VALUES (?,?,?,?,?,?,?,?)", (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now()))
             audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
                          actor_type="agent", actor_id=agent_id)
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
+        self._spawn(self._post_review(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean}))
         if verdict == "changes":
             text = f"Review of {tid}: {summary}\n" + "\n".join(
                 f"- [{f['severity']}] {f['file'] or ''}{':' + str(f['line']) if f['line'] else ''} {f['text']}" for f in clean)
@@ -1094,6 +1115,16 @@ class FlowService:
         if self.auto_merge_request:
             self._spawn(self._auto_merge_request(pid, tid))
         return "ok. The task waits for the merge gate."
+
+    async def _post_review(self, pid: str, tid: str, uid: str, review: dict) -> None:
+        """Save the round to a file and post it on the task's pull request, when the repo is on a supported host."""
+        def work():
+            with self.conn() as c:
+                p, t = self.project(c, pid), tasks.get(c, pid, tid)
+                data_dir = integrations_config.data_dir_of(c)
+                if data_dir:
+                    review_post.post_round(c, data_dir, pid, tid, uid, review, t["branch"], self.forge_for(p))
+        await asyncio.to_thread(work)
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """After an approving review, ask for the merge gate without waiting for a person. The merge check and

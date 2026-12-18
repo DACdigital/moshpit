@@ -106,7 +106,7 @@ An opt-out without such a decision is ignored and the audit log gets a "mobile o
 
 ## Integrations
 
-`<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off.
+`<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off. The one exception is `review_posting`, which is on unless a project switches it off.
 
 ```yaml
 my-project:
@@ -118,8 +118,19 @@ my-project:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
     server: plane
     project_id: <plane project id>
+  review_posting:
+    enabled: false                      # default true: post review rounds on the task's pull request
 ```
 
+- **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
+  - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
+  - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
+  - When the builder reports a fix, each blocking comment gets a reply. An approving review resolves the threads of the earlier rounds.
+  - Text is posted without AI attribution and without home paths.
+  - Only GitHub is supported for now, through `gh`. Another host, no pull request, or `enabled: false` means nothing is posted. Each round then gets one audit entry.
+  - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
+  - Any invalid value is reported in the audit log, and nothing is posted.
+  - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - It never uses force options.

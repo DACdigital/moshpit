@@ -359,6 +359,21 @@ CREATE TABLE IF NOT EXISTS review (
   created_at TEXT NOT NULL
 );
 
+-- A review round posted on a pull request: the host's review id and the comment id of each finding.
+CREATE TABLE IF NOT EXISTS review_post (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  review_uid TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  pr INTEGER NOT NULL,
+  github_review_id INTEGER,
+  comments TEXT NOT NULL DEFAULT '{}',  -- JSON: finding index -> comment id
+  blocking TEXT NOT NULL DEFAULT '[]',     -- JSON: ids of the comments for blocking findings
+  replied_ids TEXT NOT NULL DEFAULT '[]',  -- JSON: comment ids that got a fix reply
+  replied INTEGER NOT NULL DEFAULT 0,      -- 1: every blocking comment has its reply
+  resolved INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS test_result (
   project_id TEXT NOT NULL REFERENCES project(id),
   uid TEXT PRIMARY KEY,

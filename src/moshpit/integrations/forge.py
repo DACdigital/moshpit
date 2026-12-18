@@ -1,0 +1,259 @@
+"""Post a review round on a pull request.
+
+`Forge` is the small interface a git host must offer; `GitHub` implements it by shelling out to `gh`.
+Another host (GitLab) adds one more class. The runner that calls `gh` and the host check are injected, so tests
+never touch the network.
+
+The same account cannot approve its own pull request, so the verdict is written in the review body and the
+GitHub review event is always COMMENT. Review text is saved to a file when it arrives and posted from that file.
+Text is scrubbed of AI attribution and home paths before it leaves.
+"""
+
+import json
+import re
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
+
+from moshpit import privacy
+from moshpit.flow.hygiene import ATTRIBUTION, HOME
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+VERDICTS = {"approve": "approved", "changes": "changes requested"}
+
+
+class ForgeError(Exception):
+    pass
+
+
+class Forge(Protocol):
+    def find_pr(self, branch: str) -> int | None: ...
+    def post_review(self, pr: int, review: dict) -> dict:
+        """Returns {"review_id": int, "comments": {finding index: comment id}}."""
+        ...
+    def reply(self, pr: int, comment_id: int, body: str) -> None: ...
+    def resolve_threads(self, pr: int, comment_ids: list[int]) -> int:
+        """Resolve the open threads that start with one of the comments. Returns how many were resolved."""
+        ...
+
+
+# text ------------------------------------------------------------------------------------------------------------
+
+_HOME = re.compile(r"(?<![\w.~/-])" + HOME.pattern, re.I)  # /home/Marek/ is a home path too
+
+
+def clean(text: str | None) -> str:
+    """Drop attribution lines and replace home paths (any user, Linux, macOS and Windows) with ~/. Only a path that
+    starts at a path start is touched, so /mnt/home/x/ stays as it is."""
+    lines = [ln for ln in (text or "").splitlines() if not ATTRIBUTION.search(ln)]
+    return privacy.scrub_paths(_HOME.sub("~/", "\n".join(lines))).strip()
+
+
+def repo_path(file: str | None, root: str | Path | None = None) -> str | None:
+    """The finding's file as a path inside the repo, or None when it cannot be made one (a path outside the repo,
+    a Windows path, a path with `..`)."""
+    s = (file or "").strip()
+    if not s or re.match(r"^[A-Za-z]:[\\/]", s) or "\\" in s:
+        return None
+    if s.startswith("/"):
+        base = str(root).rstrip("/") + "/" if root else ""
+        if not base or not s.startswith(base):
+            return None
+        s = s[len(base):]
+    s = s.removeprefix("./")
+    return None if not s or ".." in s.split("/") else s
+
+
+def _has_line(f: dict) -> bool:
+    return isinstance(f.get("line"), int) and f["line"] > 0
+
+
+def _label(f: dict) -> str:
+    return "**Blocking.**" if f.get("severity") == "blocking" else "**Advisory.**"
+
+
+def split_findings(review: dict, root: str | Path | None = None,
+                   diff: dict[str, set[int]] | None = None) -> tuple[list[dict], list[dict]]:
+    """(inline comments, findings for the body). A finding is inline when it has a repo path and a line, and, when
+    `diff` is known, that line is in the PR diff (GitHub rejects the whole review otherwise). `index` is the
+    finding's place in the review."""
+    inline, rest = [], []
+    for i, f in enumerate(review.get("findings") or []):
+        path = repo_path(f.get("file"), root)
+        if path and _has_line(f) and (diff is None or f["line"] in diff.get(path, ())):
+            inline.append({"index": i, "path": path, "line": f["line"], "side": "RIGHT",
+                           "body": f"{_label(f)} {clean(f.get('text'))}"})
+        else:
+            rest.append(f)
+    return inline, rest
+
+
+def review_body(review: dict, rest: list[dict] | None = None, root: str | Path | None = None) -> str:
+    """The verdict, the summary and the findings that are not inline comments."""
+    if rest is None:
+        rest = split_findings(review, root)[1]
+    out = [f"Verdict: {VERDICTS.get(review.get('verdict', ''), 'comment')}", "", clean(review.get("summary"))]
+    if rest:
+        lines = []
+        for f in rest:
+            # a path that cannot be made repo-relative keeps only its file name: no folders of the machine
+            path = repo_path(f.get("file"), root) or re.split(r"[\\/]", str(f.get("file") or "").strip())[-1]
+            where = f"`{path}{':' + str(f['line']) if _has_line(f) else ''}` " if path else ""
+            lines.append(f"- {_label(f)} {where}{clean(f.get('text'))}")
+        out += ["", "Other findings:"] + lines
+    return "\n".join(out).strip()
+
+
+def inline_comments(review: dict, root: str | Path | None = None, diff: dict[str, set[int]] | None = None) -> list[dict]:
+    return split_findings(review, root, diff)[0]
+
+
+def diff_lines(files: list[dict]) -> dict[str, set[int]]:
+    """From the PR files (with `patch`): path -> the new-side line numbers a comment can be placed on."""
+    out: dict[str, set[int]] = {}
+    for f in files:
+        if not f.get("filename"):
+            continue
+        lines: set[int] = out.setdefault(f["filename"], set())
+        n = 0
+        for ln in (f.get("patch") or "").splitlines():
+            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
+            if m:
+                n = int(m.group(1))
+            elif ln.startswith("-") or ln.startswith("\\"):
+                continue
+            elif n:
+                lines.add(n)
+                n += 1
+    return out
+
+
+# the saved file --------------------------------------------------------------------------------------------------
+
+def review_path(data_dir: Path | str, project_id: str, task_id: str, uid: str) -> Path:
+    return Path(data_dir) / "reviews" / project_id / task_id / f"{uid}.json"
+
+
+def save_review(data_dir: Path | str, project_id: str, task_id: str, uid: str, review: dict) -> Path:
+    p = review_path(data_dir, project_id, task_id, uid)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(review, indent=2, ensure_ascii=False))
+    return p
+
+
+def load_review(path: Path | str) -> dict:
+    return json.loads(Path(path).read_text())
+
+
+# GitHub ----------------------------------------------------------------------------------------------------------
+
+def default_runner(argv, stdin=None, cwd=None):
+    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60)
+
+
+_THREADS = ("query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name)"
+            "{pullRequest(number:$pr){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}"
+            "nodes{id isResolved comments(first:1){nodes{databaseId}}}}}}}")
+_RESOLVE = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}"
+
+
+class GitHub:
+    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None):
+        self.run, self.cwd = runner, cwd
+
+    def _gh(self, *argv: str, stdin: str | None = None):
+        r = self.run(["gh", *argv], stdin=stdin, cwd=self.cwd)
+        if r.returncode != 0:
+            raise ForgeError(f"gh {argv[0]} failed: {clean(r.stderr or r.stdout)[:300]}")
+        try:
+            return json.loads(r.stdout) if r.stdout.strip() else {}
+        except ValueError as e:
+            raise ForgeError(f"gh {argv[0]} gave no JSON: {e}")
+
+    def _list(self, endpoint: str) -> list[dict]:
+        """Every item of a list endpoint, all pages."""
+        pages = self._gh("api", endpoint, "--paginate", "--slurp")
+        out: list[dict] = []
+        for page in pages if isinstance(pages, list) else [pages]:
+            out += [x for x in (page if isinstance(page, list) else [page]) if isinstance(x, dict) and x]
+        return out
+
+    def find_pr(self, branch: str) -> int | None:
+        rows = self._gh("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1")
+        return int(rows[0]["number"]) if rows else None
+
+    def _send(self, pr: int, review: dict, diff: dict[str, set[int]] | None) -> tuple[int, list[dict]]:
+        cs, rest = split_findings(review, self.cwd, diff)
+        payload = {"event": "COMMENT", "body": review_body(review, rest, self.cwd),
+                   "comments": [{k: c[k] for k in ("path", "line", "side", "body")} for c in cs]}
+        rid = self._gh("api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--method", "POST", "--input", "-",
+                       stdin=json.dumps(payload))["id"]
+        return rid, cs
+
+    def post_review(self, pr: int, review: dict) -> dict:
+        """Post the review. Findings whose line is not in the PR diff go in the body; when GitHub still answers 422
+        the review is posted again with every finding in the body, so the round is always posted. Returns
+        {review_id, comments: {finding index: comment id}}; when the comment list cannot be read afterwards the
+        review still counts as posted, with comments {} and unknown_comments True."""
+        try:
+            diff: dict[str, set[int]] | None = diff_lines(self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/files"))
+        except ForgeError:
+            diff = None  # the 422 retry below covers it
+        try:
+            rid, cs = self._send(pr, review, diff)
+        except ForgeError as e:
+            if "422" not in str(e):
+                raise
+            rid, cs = self._send(pr, review, {})  # an empty diff: every finding goes in the body
+        ids: dict[int, int] = {}
+        if not cs:
+            return {"review_id": rid, "comments": ids}
+        try:
+            posted = self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews/{rid}/comments")
+        except ForgeError:
+            return {"review_id": rid, "comments": ids, "unknown_comments": True}
+        for c in cs:  # match by file and line; two findings on one line take the posted ones in order
+            for p in posted:
+                if p.get("id") and p["id"] not in ids.values() and p.get("path") == c["path"] and p.get("line") == c["line"]:
+                    ids[c["index"]] = p["id"]
+                    break
+        return {"review_id": rid, "comments": ids}
+
+    def reply(self, pr: int, comment_id: int, body: str) -> None:
+        self._gh("api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/comments/{comment_id}/replies", "--method", "POST",
+                 "--input", "-", stdin=json.dumps({"body": clean(body)}))
+
+    def _threads(self, pr: int) -> list[dict]:
+        out: list[dict] = []
+        after = None
+        while True:
+            extra: list[str] = ["-f", f"after={after}"] if after else []  # -f: a cursor is a string, never typed
+            data = self._gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"pr={pr}", *extra,
+                            "-f", f"query={_THREADS}")
+            conn = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+            out += conn["nodes"]
+            info = conn.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                return out
+            after = info["endCursor"]
+
+    def resolve_threads(self, pr: int, comment_ids: list[int]) -> int:
+        n = 0
+        for t in self._threads(pr):
+            first = (t["comments"]["nodes"] or [{}])[0].get("databaseId")
+            if not t["isResolved"] and first in comment_ids:
+                self._gh("api", "graphql", "-f", f"query={_RESOLVE}", "-f", f"id={t['id']}")
+                n += 1
+        return n
+
+
+def _github_url(url: str) -> bool:
+    return bool(re.match(r"^(git@github\.com:|(https?|ssh|git)://([^@/]+@)?github\.com[/:])", url.strip()))
+
+
+def for_remote(url: str, runner: Runner = default_runner, cwd: str | Path | None = None,
+               is_github: Callable[[str], bool] = _github_url) -> Forge | None:
+    """The forge for an origin URL, or None when the host is not supported (then nothing is posted)."""
+    return GitHub(runner, cwd) if url and is_github(url) else None
