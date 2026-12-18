@@ -194,19 +194,21 @@ def test_a_new_decision_is_sent_to_the_other_live_runs_of_the_project(build):
     f.script.on.update({"backend-dev": asker(True), "frontend-dev": slow})
     f.c.app.state.runs.idle_nudge = True
     f.plan_and_approve_specs(PLAN2)
-    f.ok(f.post("/build/dispatch"))
-    q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
-    f.ok(f.decide(q["id"], "answer", answer="Yes, at once"))
+    try:
+        f.ok(f.post("/build/dispatch"))
+        q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
+        f.ok(f.decide(q["id"], "answer", answer="Yes, at once"))
 
-    def sent(run_id):
-        evs = f.get(f"/runs/{run_id}").json()["events"]
-        return [e for e in evs if e["payload"].get("event") == "message_queued"
-                and e["payload"]["text"].startswith("New decision D-1: " + Q[:20])]
+        def sent(run_id):
+            evs = f.get(f"/runs/{run_id}").json()["events"]
+            return [e for e in evs if e["payload"].get("event") == "message_queued"
+                    and e["payload"]["text"].startswith("New decision D-1: " + Q[:20])]
 
-    runs = {r["agent_id"]: r["id"] for r in f.get("/runs").json()["items"]}
-    f.until(lambda: sent(runs["A-06"]), "frontend run told")
-    assert not sent(runs["A-05"])                              # the asker has its own answer message
-    release.set()
+        runs = {r["agent_id"]: r["id"] for r in f.get("/runs").json()["items"]}
+        f.until(lambda: sent(runs["A-06"]), "frontend run told")
+        assert not sent(runs["A-05"])                              # the asker has its own answer message
+    finally:
+        release.set()
 
 
 def test_a_repeated_open_question_is_folded_into_the_open_gate(build):
