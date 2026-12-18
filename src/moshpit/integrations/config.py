@@ -66,6 +66,20 @@ def load(data_dir: Path | str | None) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
+def project_strict(data_dir: Path | str | None, project_id: str) -> dict | None:
+    """The project's entry, None when the file, the entry or its content is missing. Unlike `load`, a file that
+    exists with the wrong shape (not a mapping, or a project entry that is not a mapping) raises ConfigError."""
+    found, doc = _read(data_dir)
+    if not found or doc is None:
+        return None
+    if not isinstance(doc, dict):
+        raise ConfigError(f"{FILE} must be a mapping of project ids, not a {type(doc).__name__}")
+    proj = doc.get(project_id)
+    if proj is not None and not isinstance(proj, dict):
+        raise ConfigError(f"{FILE}: {project_id} must be a mapping, not a {type(proj).__name__}")
+    return proj
+
+
 def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool:
     """Whether review rounds are posted on the project's pull requests: `review_posting: {enabled: true|false}`.
     Unlike the other sections this one is ON when the file, the project or the section is missing, so a

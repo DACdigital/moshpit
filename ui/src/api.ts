@@ -77,7 +77,7 @@ export interface MeterWindow { utilization?: number; resets_at?: number | string
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
 export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; message: string | null }
 export interface Overview {
-  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number; running: number }; sandbox?: SandboxStatus
+  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number }; sandbox?: SandboxStatus
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -95,6 +95,7 @@ export interface GateRule { level: string; gate: string; [k: string]: unknown }
 export interface ProjectDetail {
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
+  seat_owner?: { id: string; name: string }; config_error?: string | null
   roles: Role[]; agents: Agent[]; gate_rules: GateRule[]; rule_sets: { id: string }[]; lead_role?: string; default_gate_mode?: string
 }
 export interface CompareRow {
@@ -120,6 +121,19 @@ export interface ScenarioView {
   evidence: { screenshot: string[]; video: string[]; trace: string[] }
   by_viewport?: Record<string, { screenshot: string[]; video: string[]; trace: string[] }>
 }
+export type RoadmapBlocker = { kind: 'item' | 'human' | 'stuck' | 'question'; ref: string; text: string }
+export type RoadmapItem = {
+  id: string; title: string; priority: number; status: string; after: string[]; human_step: boolean
+  blocked_by: RoadmapBlocker[]; tasks_done: number; tasks_total: number; scenarios: { pass: number; fail: number; not_run: number }
+}
+export type RoadmapPhase = {
+  id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
+  progress: { tasks_done: number; tasks_total: number; scenarios_pass: number; scenarios_total: number; pct: number }
+  items: RoadmapItem[]
+}
+export type RoadmapView = { phases: RoadmapPhase[] }
+export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
+
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
   approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null
@@ -198,8 +212,10 @@ export const api = {
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
+  roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
+  reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
-  queue: () => get<{ cap: number; running: number }>('/v1/queue'),
+  queue: () => get<{ cap: number | null; running: number }>('/v1/queue'),
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
     get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),

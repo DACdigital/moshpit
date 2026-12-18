@@ -1,6 +1,7 @@
 """D-29 and D-30: merge hygiene, dependency requests, and the dependency gate."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -127,3 +128,102 @@ def test_non_utf8_or_non_dict_config_means_defaults(repo, tmp_path, monkeypatch)
     (repo / ".moshpit").mkdir(exist_ok=True)
     (repo / ".moshpit" / "project.yaml").write_bytes(b"name: \xff\n")
     assert not hygiene.attribution_rule_on(p)  # a project file that is not UTF-8 falls back, no error
+
+
+# Seat credentials stay out of the product ----------------------------------------------------------
+# Test values are joined from parts so this file does not trip the check it tests.
+
+OAUTH_ENV = "CLAUDE_CODE_" + "OAUTH_TOKEN"
+OAUTH_VALUE = "sk-ant-" + "oat01-" + "A" * 24
+SESSION_VALUE = "sk-ant-" + "sid01-" + "B" * 24
+CRED_FILE = ".claude/" + ".credentials.json"
+
+
+def _seat_blockers(repo):
+    return [b for b in hygiene.scan(str(repo), "main", "task/T-1")["blockers"] if "seat credential" in b]
+
+
+def test_seat_token_env_var_blocks(repo):
+    commit(repo, {"app.env": f"{OAUTH_ENV}=abc\n"})
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and "app.env" in found[0]
+
+
+def test_seat_oauth_token_value_blocks_and_is_not_echoed(repo):
+    commit(repo, {"cfg.yaml": f"key: {OAUTH_VALUE}\n"})
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and "cfg.yaml" in found[0] and OAUTH_VALUE not in found[0]
+
+
+def test_seat_session_token_blocks(repo):
+    commit(repo, {"cfg.yaml": f"cookie: {SESSION_VALUE}\n"})
+    assert len(_seat_blockers(repo)) == 1
+
+
+def test_claude_credentials_file_reference_blocks(repo):
+    commit(repo, {"run.sh": f"cp ~/{CRED_FILE} /app/\n"})
+    assert len(_seat_blockers(repo)) == 1
+
+
+def test_committed_credentials_file_blocks(repo):
+    commit(repo, {CRED_FILE: "{}\n"})
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and CRED_FILE in found[0]
+
+
+def test_api_key_by_env_name_and_normal_claude_files_pass(repo):
+    commit(repo, {"cfg.yaml": "auth: {mode: api_key, key_env: MOSHPIT_PRODUCT_KEY}\n",
+                  ".claude/settings.json": "{}\n", "docs.md": "Builders run on the owner's seat.\n"})
+    assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
+
+
+def test_template_files_carry_no_seat_credentials():
+    from moshpit import template
+    root = Path(template.__file__).parent / "template"
+    files = [p for p in root.rglob("*") if p.is_file()]
+    assert files
+    for p in files:
+        assert hygiene.seat_credential_hits(p.read_bytes().decode("utf-8", errors="replace")) == [], p.name
+
+
+def _tricky(repo):
+    # content lines that look like diff headers: "+++ b/safe.txt" and "++ x" (a "+" line whose text is "+ x")
+    commit(repo, {"a.txt": "++ b/safe.txt\n+ x\n+++ b/safe.txt\n--- a/a.txt\n/home/someone/x\n"
+                  "token = CLAUDE_CODE_" "OAUTH_TOKEN\n"})
+
+
+def test_content_that_looks_like_a_diff_header_does_not_hide_later_lines(repo):
+    _tricky(repo)
+    text = " | ".join(hygiene.scan(str(repo), "main", "task/T-1")["blockers"])
+    assert "absolute home path in a.txt" in text and "seat credential in a.txt" in text
+    assert "safe.txt" not in text
+
+
+def test_a_plus_plus_content_line_is_scanned(repo):
+    commit(repo, {"a.txt": "+++ /home/someone/x\n++ /home/other/y\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert len([b for b in blockers if "absolute home path in a.txt" in b]) == 2
+
+
+def test_a_home_path_in_a_second_file_after_a_tricky_line_is_still_found(repo):
+    commit(repo, {"a.txt": "+++ b/zzz\n", "b.txt": "ok\n/home/someone/x\n"})
+    text = " | ".join(hygiene.scan(str(repo), "main", "task/T-1")["blockers"])
+    assert "absolute home path in b.txt" in text
+
+
+def test_a_file_with_a_non_ascii_name_is_scanned(repo):
+    commit(repo, {"zażółć.txt": "/home/someone/x\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert any("absolute home path in zażółć.txt" in b for b in blockers)
+
+
+def test_a_name_with_a_space_has_no_trailing_tab_in_the_message(repo):
+    commit(repo, {"sp ace.txt": "/home/someone/x\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert any(b.startswith("absolute home path in sp ace.txt: ") for b in blockers)
+
+
+def test_a_non_utf8_diff_does_not_crash_the_scan(repo):
+    commit(repo, {"latin.txt": b"caf\xe9 /home/someone/x\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert any("absolute home path in latin.txt" in b for b in blockers)
