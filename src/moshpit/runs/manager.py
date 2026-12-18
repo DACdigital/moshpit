@@ -1822,6 +1822,7 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
+            db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 c.execute("UPDATE run SET status = 'interrupted', exit_reason = 'interrupted', ended_at = ?"
                           " WHERE project_id = ? AND id = ?", (db.now(), r["project_id"], r["id"]))
@@ -1839,8 +1840,8 @@ class RunManager:
                 status = back.get(last["status"] if last else "", "done")
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
-            self._restore_readings(c)
             c.commit()
+            self._restore_readings(c)  # only reads: no write lock is held
 
     RESTORE_RUNS = 200  # newest runs looked at for the last seat reading; each looks up its events by primary key
 
@@ -1850,11 +1851,16 @@ class RunManager:
         rows = c.execute("SELECT r.project_id, r.id, a.seat_user_id FROM run r"
                          " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                          " ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?", (self.RESTORE_RUNS,)).fetchall()
+        keyed = []
         for r in rows:
             try:
-                key = seat_rule.key(c, r["project_id"], r["seat_user_id"])
+                keyed.append((seat_rule.key(c, r["project_id"], r["seat_user_id"]), r))
             except Exception:  # no owner yet: nothing to show
                 continue
+        known = {k for k, _ in keyed}
+        for key, r in keyed:
+            if known <= self.seats.keys():  # every seat with runs has a reading: stop walking
+                break
             if key in self.seats:
                 continue
             ev = c.execute("SELECT ts, payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'rate_limit'"
@@ -1909,7 +1915,7 @@ class RunManager:
             seen = s.get("last_seen") if not w else None  # from before the restart: shown with its age, not live
             reading = self._meter_reading(key)
             if seen:
-                w, reading = seen["windows"], {"age_s": max(0.0, self._clock() - seen["at"]), "stale": True}
+                w, reading = seen["windows"], {"age_s": max(0.0, self._clock() - seen["at"]), "stale": self.stale_rule}
             out.append({"seat": key, "five_hour": w.get("five_hour"), "seven_day": w.get("seven_day"),
                         "paused_until": s.get("paused_until"), "updated_at": seen["ts"] if seen else s.get("updated_at"),
                         "source": "restart" if seen else s.get("source"), "restored": bool(seen), "notice": s.get("notice"),

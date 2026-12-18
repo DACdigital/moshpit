@@ -86,7 +86,7 @@ def context_age_s(mgr: RunManager, c, pid: str, run_id: str) -> float | None:
 def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: int = 100) -> dict:
     """Newest first: run id, agent, status and live state. Queued runs come first with status `queued`."""
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
-               "position": q["position"]} for q in mgr.queued() if q.get("project_id", pid) == pid]
+               "position": q["position"], "context_age_s": None} for q in mgr.queued() if q.get("project_id", pid) == pid]
     with mgr._db() as c:
         sql, args = ("SELECT id, agent_id, mode, status, context_used, context_tokens, context_window,"
                      " started_at, ended_at, exit_reason, tokens_per_s"
