@@ -309,7 +309,7 @@ def test_ask_times_out_then_returns_the_answer(env):
         t = tools_of(client)
         results.append(await t.ask("why?", [], None))
         env.gate.hold.set()
-        await asyncio.sleep(0.05)
+        await env.settle()  # the pending request takes its answer: loop turns, not time
         results.append(await t.ask("why?", [], None))  # same question: same pending request
         yield result_msg()
 
@@ -342,7 +342,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
         yield init_msg()
         results.append(await tools_of(client).ask("which db?", [], None))
         env.gate.hold.set()
-        await asyncio.sleep(0.05)
+        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior

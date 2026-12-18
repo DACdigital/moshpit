@@ -5,12 +5,14 @@ Real app, fake SDK client, scripted agents. No network.
 
 import asyncio
 import copy
+import threading
 
 import pytest
 
 from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
 from tests.flow_env import (ARCH, BRIEF, ESTIMATE, MOCKUP, _analyst_script, _architect_script, _lead_script, make_api)
+from tests.waiting import hold_open
 
 
 @pytest.fixture
@@ -370,14 +372,17 @@ def test_next_wait_while_agents_work(tmp_path, repo, monkeypatch):
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
 
+        release = threading.Event()
+
         async def busy(client, text, tools):
-            await asyncio.sleep(3)
+            await hold_open(release)
 
         f.script.on["analyst"] = f.script.on["architect"] = busy
         f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
         n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "wait" and x, "wait card")
         assert n["waiting_on"] == "agents" and n["action"]["count"] == 2
         assert n["action"]["title"] == "Nothing for you. 2 agents are on it."
+        release.set()
 
 
 def test_next_design_review_and_planning(flow):
@@ -466,8 +471,10 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
             return
         await tools.ask("Who signs off releases?", [], None)
 
+    release = threading.Event()
+
     async def waiter(client, text, tools):
-        await asyncio.sleep(2)  # stays live so the FYI is sent as a message
+        await hold_open(release)  # stays live so the FYI is sent as a message
 
     f.script.on["analyst"], f.script.on["architect"] = asker, waiter
     f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
@@ -480,6 +487,7 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     f.until(lambda: any(r == "architect" and "FYI: the PO answered" in t and "The team lead" in t
                         for r, t in f.script.calls), "FYI to the architect")
     assert not any(r == "analyst" and "FYI" in t for r, t in f.script.calls)
+    release.set()
 
 
 def test_sign_note_becomes_a_decision(flow):
