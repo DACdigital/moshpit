@@ -152,6 +152,11 @@ CREATE TABLE IF NOT EXISTS task (
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   owns TEXT,  -- JSON list of the files and folders the task changes
+  pr_number INTEGER,  -- the forge flow: pull request number and link, last good step, last failed step, merge claim time
+  pr_url TEXT,
+  forge_state TEXT,
+  forge_error TEXT,
+  forge_claimed_at TEXT,
   PRIMARY KEY (project_id, id)
 );
 

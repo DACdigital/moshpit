@@ -10,13 +10,15 @@ Text is scrubbed of AI attribution and home paths before it leaves.
 """
 
 import json
+import os
 import re
 import subprocess
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from moshpit import privacy
+from moshpit import audit, privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
 from moshpit.safe_read import read_text_safe
 
@@ -218,8 +220,8 @@ def load_review(path: Path | str) -> dict:
 
 # GitHub ----------------------------------------------------------------------------------------------------------
 
-def default_runner(argv, stdin=None, cwd=None):
-    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60)
+def default_runner(argv, stdin=None, cwd=None, env=None):
+    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60, env=env)
 
 
 _THREADS = ("query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name)"
@@ -353,3 +355,144 @@ def for_remote(url: str, runner: Runner = default_runner, cwd: str | Path | None
         from moshpit.integrations.gitlab import GitLab  # gitlab.py imports this module
         return GitLab(runner, cwd)
     return None
+
+
+# Pull request of the forge flow (GitHub) -------------------------------------------------------------------------
+# The project's own token goes to `gh` in GH_TOKEN, in the env of that one subprocess. The env holds nothing else
+# from the machine's login. The adapter returns a result and writes audit rows; it never writes task columns.
+
+_TOKEN_SHAPES = re.compile(r"(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_\w+)")
+_ABS_PATH = re.compile(r"(?<![\w:/.~-])/(?:[\w.@+-]+/)+[\w.@+-]*")
+_REFUSED = {400, 401, 403, 404, 405, 409, 410, 422}  # the forge answered and said no; the rest is "unreachable"
+
+
+def _gh_env(token: str) -> dict[str, str]:
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE")}
+    return {**keep, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+
+
+def safe_reason(text: str | None, token: str | None = None) -> str:
+    """Short text for an audit row or an error result: no token, no absolute path, no attribution."""
+    s = str(text or "")
+    if token:
+        s = s.replace(token, "***")
+    s = _TOKEN_SHAPES.sub("***", s)
+    return _ABS_PATH.sub("<path>", clean(s)).replace("\n", " ")[:300]
+
+
+def pr_title(task: dict) -> str:
+    return clean(f"{task['id']}: {task['title']}").replace("\n", " ")
+
+
+def pr_body(task: dict, criteria: list[str] | None = None) -> str:
+    """The task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution."""
+    parts = [clean(task.get("description"))]
+    items = [c for c in (clean(c) for c in criteria or []) if c]
+    if items:
+        parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in items))
+    return "\n\n".join(p for p in parts if p)
+
+
+def _classify(e: Exception) -> str:
+    return "refused" if isinstance(e, ForgeError) and e.status in _REFUSED else "unreachable"
+
+
+class GitHubPulls:
+    """Find, create and ready a pull request on one repository with one token."""
+
+    def __init__(self, owner_repo: str, token: str, runner: Runner = default_runner):
+        self.repo, self.token, self.run = owner_repo, token, runner
+
+    def _gh(self, *argv: str, stdin: str | None = None):
+        r = self.run(["gh", *argv], stdin=stdin, cwd=None, env=_gh_env(self.token))
+        if r.returncode != 0:
+            raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
+                             http_status(f"{r.stderr}\n{r.stdout}"))
+        try:
+            return json.loads(r.stdout) if r.stdout.strip() else {}
+        except ValueError as e:
+            raise ForgeError(f"gh {argv[0]} gave no JSON: {type(e).__name__}")
+
+    def find(self, branch: str) -> dict | None:
+        head = urllib.parse.quote(f"{self.repo.split('/')[0]}:{branch}", safe="")
+        rows = self._gh("api", f"repos/{self.repo}/pulls?head={head}&state=open&per_page=5")
+        rows = [r for r in rows if isinstance(r, dict) and r.get("number")] if isinstance(rows, list) else []
+        return rows[0] if rows else None
+
+    def create(self, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
+        payload = {"title": title, "head": branch, "base": base, "body": body, "draft": draft}
+        return self._gh("api", f"repos/{self.repo}/pulls", "--method", "POST", "--input", "-",
+                        stdin=json.dumps(payload))
+
+    def create_pr(self, branch: str, base: str, title: str, body: str, draft: bool = True) -> dict:
+        """Find-or-create by head branch. {number, url, created}. An open pull request is reused whatever its
+        draft state; a refusal that says one exists now (a race) finds it instead."""
+        found = self.find(branch)
+        if found:
+            return {"number": int(found["number"]), "url": found.get("html_url", ""), "created": False}
+        try:
+            made = self.create(branch, base, title, body, draft)
+        except ForgeError as e:
+            if e.status == 422:
+                found = self.find(branch)
+                if found:
+                    return {"number": int(found["number"]), "url": found.get("html_url", ""), "created": False}
+            raise
+        return {"number": int(made["number"]), "url": made.get("html_url", ""), "created": True}
+
+    def mark_ready(self, number: int) -> None:
+        self._gh("pr", "ready", str(number), "-R", self.repo)
+
+
+def _audit_pr(conn, project: dict, task: dict, step: str, outcome: str, reason: str) -> None:
+    audit.record(conn, project["id"], "forge pr", "task", task["id"],
+                 {"task": task["id"], "step": step, "outcome": outcome, "reason": reason},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+
+
+def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, call) -> dict:
+    """Run `call(GitHubPulls)` and return {ok, ...} or {ok: False, kind, reason}. Never raises. One audit row."""
+    token = None
+    try:
+        if cfg.kind != "github":
+            reason = f"{cfg.kind} pull requests are not supported yet"
+            _audit_pr(conn, project, task, step, "skipped", reason)
+            return {"ok": False, "kind": "unsupported", "reason": reason}
+        try:
+            token = cfg.token()
+        except KeyError:
+            reason = f"{cfg.token_env} is not set"
+            _audit_pr(conn, project, task, step, "refused", reason)
+            return {"ok": False, "kind": "refused", "reason": reason}
+        got = call(GitHubPulls(cfg.owner_repo, token, runner))
+    except Exception as e:  # incl. a timeout or a missing gh: the caller gets a result, never an exception
+        kind = _classify(e)
+        reason = safe_reason(str(e) if isinstance(e, ForgeError) else f"{type(e).__name__}: {e}", token)
+        _audit_pr(conn, project, task, step, "refused" if kind == "refused" else "failed", reason)
+        return {"ok": False, "kind": kind, "reason": reason}
+    return {"ok": True, **got}
+
+
+def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_runner,
+            criteria: list[str] | None = None, draft: bool = True) -> dict:
+    """Find or create the task's pull request (head `task/<id>`, base the project's main branch). Returns
+    {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported, reason}."""
+    def call(gh: GitHubPulls) -> dict:
+        return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
+                            pr_body(task, criteria), draft)
+    out = _guarded(conn, project, task, cfg, "pr", runner, call)
+    if out["ok"]:
+        _audit_pr(conn, project, task, "pr", "ok", "created" if out["created"] else "reused an open pull request")
+    return out
+
+
+def mark_ready(conn, project: dict, task: dict, cfg, number: int, *, runner: Runner = default_runner) -> dict:
+    """Take the pull request out of draft. Returns {ok: True, number} or {ok: False, kind, reason}."""
+    def call(gh: GitHubPulls) -> dict:
+        gh.mark_ready(number)
+        return {"number": number}
+    out = _guarded(conn, project, task, cfg, "ready", runner, call)
+    if out["ok"]:
+        _audit_pr(conn, project, task, "ready", "ok", "marked ready")
+    return out

@@ -65,8 +65,10 @@ _env_lock = asyncio.Lock()
 # Isolation -----------------------------------------------------------------------------------
 
 def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, str]:
-    """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user."""
-    env = {k: v for k, v in base.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE"))}
+    """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user, and no
+    MOSHPIT_FORGE_* (the forge API tokens are for moshpit only, never for an agent)."""
+    env = {k: v for k, v in base.items()
+           if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE", "MOSHPIT_FORGE_"))}
     config_dir = (seat.config_dir if seat else None) or base.get("CLAUDE_CONFIG_DIR")
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
