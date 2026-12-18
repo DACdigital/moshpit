@@ -269,6 +269,7 @@ class _Live:
     cut: bool = False  # a turn was cut by the rate-limit pause and needs a nudge
     exit_reason: str | None = None
     context_fraction: float = 0.0
+    context_tokens: int | None = None  # context size at the last turn end
     waiting: int = 0  # open gate requests
     idle_nudges: int = 0  # turns ended without moshpit_done
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
@@ -469,6 +470,26 @@ class RunManager:
         if not lv.turn_active:
             lv.handoff_attempts = 1
             await self._send(lv, HANDOFF_PROMPT)
+
+    def lead_context_tokens(self, pid: str, run_id: str) -> int | None:
+        """Context size of a live run at its last turn end, None before the first one."""
+        lv = self.live.get((pid, run_id))
+        return lv.context_tokens if lv else None
+
+    async def handoff_now(self, pid: str, run_id: str, note: str) -> bool:
+        """Hand a run over with a note that moshpit wrote (no model turn). Idle: it stops at once. In a turn: it
+        stops at the turn end. The fresh session starts from the note as in any handoff. False if one is pending."""
+        lv = self._live(pid, run_id)
+        if lv.handoff_wanted:
+            return False
+        path = self.data_dir / "handoff" / f"lead-{pid}" / f"{run_id}.handoff.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(note)
+        lv.note_path, lv.handoff_wanted, lv.handoff_attempts = str(path), True, 1
+        self._event(lv, None, "system", {"event": "handoff_requested", "reason": "moshpit"})
+        if not lv.turn_active:
+            await self.adapter.stop(lv.run_handle, "handoff")
+        return True
 
     async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None) -> dict:
         """New run on the session of an ended run (same worktree). Goes first in the queue."""
@@ -1125,6 +1146,7 @@ class RunManager:
         ctx = d.get("context")
         if ctx:
             live.context_fraction = ctx["fraction"]
+            live.context_tokens = ctx.get("total_tokens")
             with self._db() as c:
                 c.execute("UPDATE run SET context_used = ?, context_peak = MAX(COALESCE(context_peak, 0), ?)"
                           " WHERE project_id = ? AND id = ?", (ctx["fraction"], ctx["fraction"], live.project_id, live.run_id))
