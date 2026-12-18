@@ -1,6 +1,6 @@
 # Worker brief rules
 
-Leads paste these rules into every worker brief. Keep them as they are.
+Leads paste sections 1 to 6 into every worker brief. Paste them unchanged.
 
 ## 1. Edits and shell commands
 
@@ -9,9 +9,10 @@ Leads paste these rules into every worker brief. Keep them as they are.
 - Allowed shell commands:
   - `git status`, `git diff`, `git add`, `git commit`, `git log`
   - `uv run pytest` with a path or `-k`
-  - `ruff`
-  - `mypy`
-  - the repo check scripts
+  - `uv run ruff check .`
+  - `uv run mypy src`
+  - `scripts/check-tracker-ids.sh`
+  - `git push origin <your branch>` (your own branch only; never `main`; never `--force`)
   - `gh pr create --draft`
   - `gh pr view`
 - For anything else: report it to the lead. Do not work around it.
@@ -19,16 +20,16 @@ Leads paste these rules into every worker brief. Keep them as they are.
 ## 2. Done reports
 
 - A done report must include test output: the command, and the pass and fail counts.
-- The lead rejects a done report without test output.
 - If a command was denied, say so.
 - Never report done without running the tests.
 
 ## 3. No tracker IDs in code
 
 - Do not put tracker IDs in code, tests, comments or config.
-- A tracker ID is the project key (MOSH or MOCK), a dash, and a number. Also `L-` and a number.
+- A tracker ID is the project key (MOSH or MOCK), a dash, and a number. Also `L-` and a number. The script below checks only `(L-n)` and `L-n:`; the rule covers all forms.
 - Tracker IDs go only in commit messages, branch names and PR titles.
-- CI and pre-commit check `src/` and `tests/`. They fail on a tracker ID.
+- `scripts/check-tracker-ids.sh` runs in CI and pre-commit. It scans `src/`, `tests/`, `ui/src/`, `pyproject.toml`, `.github/`, `.pre-commit-config.yaml` and `scripts/`. It fails on `MOSH-n`, `MOCK-n`, `(L-n)` and `L-n:`.
+- It does not scan `docs/` or `README.md`. The rule still applies there.
 
 ## 4. Commits and PR bodies
 
@@ -38,22 +39,24 @@ Leads paste these rules into every worker brief. Keep them as they are.
 - No session links.
 - The same rules apply to PR bodies.
 
-## 5. Review reports
-
-- The lead saves each review report to a file when it arrives. The file is for the PR.
-- Review reports must not contain client data.
-- Review reports must not contain AI attribution.
-
-## 6. Local Qwen workers
+## 5. Local Qwen workers
 
 - Run only the tests for your task. Do not run the full suite. CI or the lead runs it.
 - Read files in ranges. Do not read whole large files.
 - There is one local slot, with a 192k context.
 - Run one Qwen worker at a time.
 
-## 7. Finish
+## 6. Finish
 
 1. Commit.
 2. Push.
 3. Open a draft PR.
 4. Send a short `[done]` message to the lead. Include the PR link and the test output.
+
+## For the lead
+
+Not part of the worker brief.
+
+- Reject a done report without test output.
+- Save each review report to a file for the PR when it arrives.
+- Review reports must not contain client data or AI attribution.
