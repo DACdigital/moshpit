@@ -118,7 +118,7 @@ def test_resolve_threads_resolves_only_open_threads_of_given_comments():
 def test_host_detection_is_injectable():
     assert isinstance(forge.for_remote("git@github.com:org/repo.git", FakeGh()), forge.GitHub)
     assert isinstance(forge.for_remote("https://github.com/org/repo", FakeGh()), forge.GitHub)
-    assert forge.for_remote("git@gitlab.com:org/repo.git", FakeGh()) is None
+    assert forge.for_remote("https://bitbucket.org/org/repo", FakeGh()) is None
     assert forge.for_remote("", FakeGh()) is None
     # a different host check can be passed in, for tests or another forge
     assert forge.for_remote("ssh://ghe.local/o/r", FakeGh(), is_github=lambda url: True) is not None
