@@ -11,7 +11,6 @@ from datetime import datetime
 from moshpit.flow import design, discovery, plan
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
-WORKING = ("starting", "running")
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
 
 

@@ -8,7 +8,6 @@ from moshpit.flow.paths import normalise_owns, normalise_stored
 from moshpit.gates.errors import GateError
 
 STATUSES = ("backlog", "spec", "ready", "building", "review", "done", "stuck", "cancelled")
-FINAL = ("done", "cancelled")
 
 ALLOWED: dict[str, set[str]] = {
     "backlog": {"spec"},
