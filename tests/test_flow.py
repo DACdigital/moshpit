@@ -424,14 +424,18 @@ def test_approve_design_opens_build_and_marks_accepted(design_flow):
     assert f.get("").json()["current_phase"] == "build"
 
 
-def _design_gate_with_unreadable_accepted(f):
+def _design_gate(f):
     async def designer(client, text, tools):
         await tools.design_write("home", MOCKUP, None)
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
-    a = f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
+    return f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
+
+
+def _design_gate_with_unreadable_accepted(f):
+    a = _design_gate(f)
     (f.repo / ".moshpit/design/accepted").mkdir()  # a directory where the file should be
     return a
 
@@ -446,30 +450,107 @@ def test_decide_reports_an_unreadable_accepted_file_without_failing_the_decision
     assert done["effects"]["decision"]  # the PO's note is still written as a decision
     assert "Go with the blue header." in (f.repo / ".moshpit/decisions.md").read_text()
     assert len(f.sql("SELECT 1 FROM approval WHERE id = ? AND status = 'approved'", a["id"])) == 1
+    assert f.phase()["build"] == "active"
     assert f.decide(a["id"]).status_code == 409  # decided once; the retry conflicts as it should
 
 
-def test_decide_reports_a_failed_accepted_write_and_a_failed_note_and_still_phases_on(design_flow, monkeypatch):
-    from moshpit.flow import design
+def _fail_git_commit(monkeypatch, repo, when: str):
+    """gitio.git fails on `commit` when the commit message starts with `when`, as git does: stderr with the repo path."""
+    from moshpit.flow import gitio
+    real = gitio.git
+
+    def git(r, *args, **kw):
+        if "commit" in args and any(str(x).startswith(when) for x in args):
+            raise GateError(409, "GIT_FAILED", f"git commit failed: fatal: Unable to create '{repo}/.git/index.lock': File exists.")
+        return real(r, *args, **kw)
+
+    monkeypatch.setattr(gitio, "git", git)
+
+
+def _no_lock_left(f):
+    """A second connection can take the write lock at once: no transaction is open on the server's connection."""
+    import sqlite3
+    c = sqlite3.connect(f.c.app.state.db_path, timeout=0, isolation_level=None)
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("ROLLBACK")
+    finally:
+        c.close()
+
+
+def _clean_after_failure(f, done, decisions_before=None):
+    assert f.git("status", "--porcelain").strip() == ""
+    _no_lock_left(f)
+    assert str(f.repo) not in str(done) and "index.lock" not in str(done)
+    assert f.phase()["build"] == "active"
+    if decisions_before is not None:
+        assert (f.repo / ".moshpit/decisions.md").read_bytes() == decisions_before
+
+
+def _decisions_bytes(f):
+    p = f.repo / ".moshpit/decisions.md"
+    return p.read_bytes() if p.exists() else None
+
+
+def test_decide_leaves_nothing_behind_when_the_accepted_commit_fails(design_flow, monkeypatch):
     f = design_flow
-
-    def boom(*args, **kw):
-        raise RuntimeError("git commit failed")
-
-    async def designer(client, text, tools):
-        await tools.design_write("home", MOCKUP, None)
-
-    f.script.on["designer"] = designer
-    f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
-    a = f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
-    monkeypatch.setattr(design, "commit_paths", boom)
-    monkeypatch.setattr(type(f.c.app.state.flow), "_add_decision", boom)
+    a = _design_gate(f)
+    _fail_git_commit(monkeypatch, f.repo, "Accept design")
     done = f.ok(f.decide(a["id"], note="Go with the blue header."))
     assert done["status"] == "approved"
-    assert "git commit failed" in done["effects"]["accepted_error"]
-    assert "git commit failed" in done["effects"]["decision_error"] and "decision" not in done["effects"]
-    assert f.phase()["build"] == "active"
+    assert done["effects"]["accepted_error"].startswith("approved, but the accepted design file was not updated: git commit failed")
+    assert done["effects"]["decision"]  # the note is a separate step and is saved
+    assert not (f.repo / ".moshpit/design/accepted").exists()  # the file is back as it was
+    _clean_after_failure(f, done)
+    assert f.decide(a["id"]).status_code == 409
+
+
+def test_decide_leaves_nothing_behind_when_the_design_dir_is_read_only(design_flow):
+    f = design_flow
+    a = _design_gate(f)
+    d = f.repo / ".moshpit/design"
+    d.chmod(0o500)
+    try:
+        done = f.ok(f.decide(a["id"]))
+    finally:
+        d.chmod(0o700)
+    err = done["effects"]["accepted_error"]
+    assert "PermissionError" in err and "Permission denied" in err
+    assert not (d / "accepted").exists()
+    _clean_after_failure(f, done)
+
+
+def test_decide_leaves_nothing_behind_when_the_note_commit_fails(design_flow, monkeypatch):
+    f = design_flow
+    a = _design_gate(f)
+    before = _decisions_bytes(f)
+    _fail_git_commit(monkeypatch, f.repo, "Record decision")
+    done = f.ok(f.decide(a["id"], note="Go with the blue header."))
+    assert done["status"] == "approved" and "accepted_error" not in done["effects"]
+    assert done["effects"]["decision_error"].startswith("approved, but the decision was not saved: git commit failed")
+    assert "decision" not in done["effects"]
+    assert (f.repo / ".moshpit/design/accepted").read_text().strip() == "1"  # the accepted commit stands
+    _clean_after_failure(f, done, before)
+    assert f.sql("SELECT value FROM counter WHERE name = 'decision'") in ([], [{"value": 0}])  # the counter went back
+    assert f.decide(a["id"]).status_code == 409
+
+
+def test_decide_leaves_nothing_behind_when_both_commits_fail(design_flow, monkeypatch):
+    f = design_flow
+    a = _design_gate(f)
+    before = _decisions_bytes(f)
+    from moshpit.flow import gitio
+    real = gitio.git
+
+    def git(r, *args, **kw):
+        if "commit" in args:
+            raise GateError(409, "GIT_FAILED", f"git commit failed: fatal: cannot lock {f.repo}/.git/index.lock")
+        return real(r, *args, **kw)
+
+    monkeypatch.setattr(gitio, "git", git)
+    done = f.ok(f.decide(a["id"], note="Go with the blue header."))
+    assert "accepted_error" in done["effects"] and "decision_error" in done["effects"]
+    _clean_after_failure(f, done, before)
     assert f.decide(a["id"]).status_code == 409
 
 
