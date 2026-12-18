@@ -89,6 +89,20 @@ def test_a_project_can_add_kinds_but_never_a_write_tool(repo):
         sources.kinds(repo)                                                # built-in ids cannot be redefined
 
 
+def test_a_sources_yaml_that_cannot_be_read_is_a_clean_error(repo):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_bytes(b"api_key: hunter2 \xff\xfe")
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert "sources.yaml cannot be read" in e.value.message
+    assert str(repo) not in e.value.message and "hunter2" not in e.value.message
+    (d / "sources.yaml").unlink()
+    (d / "sources.yaml").mkdir()
+    assert "discord" in sources.kinds(repo)                               # a directory is not the project's file: the template serves
+
+
 def test_other_tools_are_not_connectors():
     assert not connectors.is_connector("mcp__moshpit__moshpit_done") and not connectors.is_connector("Read")
 

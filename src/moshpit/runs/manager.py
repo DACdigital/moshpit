@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models
+from moshpit import audit, db, models, seats
 from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -693,15 +693,19 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
-        if not local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"]):
-            self.auth_for(c, pid)  # a broken auth config refuses the start before any side effect
+        local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
+        # A broken auth or seats config refuses the start before any side effect. For a local model only the seats
+        # are checked; callers ignore the ("seat", {}) that comes back then.
+        self.auth_for(c, pid, seats_only=bool(local))
         return dict(project), agent, task, role
 
-    def auth_for(self, c, pid: str) -> tuple[str, dict[str, str]]:
-        """models.auth for a start. A broken integrations.yaml is a 422 that names the file and what to do, and the
-        change of state (broken, fixed) is audited once, not once per refused start."""
+    def auth_for(self, c, pid: str, seats_only: bool = False) -> tuple[str, dict[str, str]]:
+        """models.auth for a start, and the project seats check. A broken integrations.yaml is a 422 that names the
+        file and what to do, and the change of state (broken, fixed) is audited once, not once per refused start.
+        `seats_only`: a local model run uses no credentials, so only the seats are checked."""
         try:
-            res = models.auth(self.data_dir, pid)
+            res = ("seat", {}) if seats_only else models.auth(self.data_dir, pid)
+            seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
             msg = f"{err}. Fix {config.FILE} and start again."
             self._note_auth(c, pid, msg)
@@ -714,6 +718,7 @@ class RunManager:
         read-only: it writes no audit row (only the start paths do, through auth_for)."""
         try:
             models.auth(self.data_dir, pid)
+            seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
             return f"{err}. Fix {config.FILE} and start again."
         return None
