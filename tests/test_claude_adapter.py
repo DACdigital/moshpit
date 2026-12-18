@@ -476,7 +476,9 @@ def test_merge_check_send_back_says_rebase_on_local_main():
 
 CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "git diff | cd a", "ls\ncd a",
             "git diff && eval c''d a", "git diff && builtin cd a", "git diff && $(echo cd) a", "(cd a)",
-            "git diff; \"cd\" a", "git diff && c\\d a", "git diff && { cd a; }", "git diff && command cd a"]
+            "git diff; \"cd\" a", "git diff && c\\d a", "git diff && { cd a; }", "git diff && command cd a",
+            "${X:-cd} a", "c{d,} a", "$'\\x63d' a", "$'\\143d' a", "`echo c`d a", "$(echo c)d a", "c${X}d a",
+            "X=c; ${X}d a", "git diff && ${X:-cd} a", "git diff && c{d,} a"]
 
 
 def _plan_hook(tmp_path, allowed):
@@ -501,7 +503,8 @@ def test_read_only_role_hook_denies_every_cd_form(tmp_path, cmd):
 
 def test_read_only_role_hook_lets_other_commands_and_build_roles_through(tmp_path):
     a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
-    for cmd in ("git diff", "cat x | head", "echo abcd pushdown cdrom", "ls a/cd"):
+    for cmd in ("git diff", "cat x | head", "echo abcd pushdown cdrom", "ls a/cd", "grep -rn cd src", "grep cd f | wc -l",
+                "grep 'a b' f", "git -C dir log", "git log -S 'foo' --oneline"):
         assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == {
             "continue_": True}, cmd
     sdk = FakeSDK()
@@ -540,14 +543,85 @@ def test_after_a_cd_attempt_reads_stay_in_the_root_and_run_with_the_prefix(tmp_p
     assert out["hook"]["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert out["cd"] is False and out["up"] is False
     assert isinstance(out["x"], PermissionResultAllow)
-    prefix = f"builtin cd -- {shlex.quote(os.path.realpath(root))} && "
+    prefix = f"builtin cd -- {shlex.quote(os.path.realpath(root))} || exit 1\n"
     updated = out["x"].updated_input["command"]
     assert updated == prefix + "cat x | head -1 && ls"
     import subprocess
-    run = subprocess.run(["bash", "-c", "cd a && " + prefix + "cat x"], cwd=root, capture_output=True, text=True)
+    run = subprocess.run(["bash", "-c", "cd a\n" + prefix + "cat x"], cwd=root, capture_output=True, text=True)
     assert run.stdout == "ROOT\n"
     run = subprocess.run(["bash", "-c", "cd a && cat x"], cwd=root, capture_output=True, text=True)
     assert run.stdout == "OUT\n"  # the same command without the prefix reads outside: this is what the prefix stops
+
+
+@pytest.mark.parametrize("cmd", ["true & cat x", "false || cat x", "a; cat x", "a & cat x", "false; false || cat x"])
+def test_the_prefix_covers_every_part_of_a_compound_command(tmp_path, cmd):
+    import subprocess
+    from moshpit.workers.claude import in_root
+    root, other = tmp_path / "wt", tmp_path / "other"
+    root.mkdir()
+    other.mkdir()
+    (root / "x").write_text("ROOT\n")
+    (other / "x").write_text("WRONG\n")
+    full = in_root({"command": cmd}, str(root))["command"]
+    run = subprocess.run(["bash", "-c", full], cwd=other, capture_output=True, text=True)
+    assert "WRONG" not in run.stdout and "ROOT" in run.stdout, cmd
+
+
+def test_the_prefix_exits_without_running_anything_when_the_workdir_is_gone(tmp_path):
+    import subprocess
+    from moshpit.workers.claude import in_root
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x").write_text("WRONG\n")
+    for cmd in ("cat x", "false || cat x", "true & cat x", "a; cat x"):
+        full = in_root({"command": cmd}, str(tmp_path / "gone"))["command"]
+        run = subprocess.run(["bash", "-c", full], cwd=other, capture_output=True, text=True)
+        assert run.returncode != 0 and run.stdout == "", cmd
+
+
+def test_a_plan_mode_call_the_guard_rejects_but_the_allow_list_matches_runs_with_the_prefix(tmp_path):
+    from moshpit.workers.readonly import read_only_bash
+    cmd = "git log --ext-diff"
+    assert not read_only_bash(cmd, str(tmp_path))
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read", "Bash(git log*)"]))
+        await collect(a, h)
+        return await sdk.clients[0].call_tool_gate("Bash", {"command": cmd})
+
+    r = asyncio.run(go())
+    assert isinstance(r, PermissionResultAllow)
+    assert r.updated_input["command"].startswith("builtin cd -- ") and r.updated_input["command"].endswith("\n" + cmd)
+
+
+def test_plan_mode_leaves_no_bash_pattern_in_allowed_tools_so_the_callback_adds_the_prefix(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read", "Bash(git diff*)", "Bash(pytest*)", "Bash"]))
+        await collect(a, h)
+        c = sdk.clients[0]
+        return c.options, await c.call_tool_gate("Bash", {"command": "git diff"}), \
+            await c.call_tool_gate("Bash", {"command": "pytest -q --lf"})
+
+    o, diff, py = asyncio.run(go())
+    assert not any(t.split("(")[0] == "Bash" for t in o.allowed_tools)
+    assert diff.updated_input["command"].endswith("\ngit diff")
+    assert py.updated_input["command"].startswith("builtin cd -- ") and py.updated_input["command"].endswith("\npytest -q --lf")
+
+
+def test_build_roles_keep_their_bash_patterns_in_allowed_tools(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await collect(a, await a.start(spec(tmp_path, mode="build")))
+        return sdk.clients[0].options
+
+    assert "Bash(pytest*)" in asyncio.run(go()).allowed_tools
 
 
 def test_main_checkout_read_runs_with_the_prefix_too(tmp_path):
@@ -560,4 +634,4 @@ def test_main_checkout_read_runs_with_the_prefix_too(tmp_path):
         return await sdk.clients[0].call_tool_gate("Bash", {"command": "git status"})
 
     r = asyncio.run(go())
-    assert r.updated_input["command"].endswith(" && git status") and r.updated_input["command"].startswith("builtin cd -- ")
+    assert r.updated_input["command"].endswith("\ngit status") and r.updated_input["command"].startswith("builtin cd -- ")

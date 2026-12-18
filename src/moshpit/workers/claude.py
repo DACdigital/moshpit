@@ -37,7 +37,7 @@ from moshpit.db import now
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import read_only_bash, uses_cd
+from moshpit.workers.readonly import build_classes, command_shape, read_only_bash, uses_cd
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -226,11 +226,15 @@ def bash_uses_remote(command: str) -> bool:
 
 
 NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
+NO_BUILD_DENY = ("Read-only role: do not build words with $, backticks, braces, backslashes or joined quotes. "
+                 "Write the command out in plain words.")
 
 
 def in_root(tool_input: dict, workdir: str) -> dict:
-    """The command with a prefix that returns to the real worktree root first: the boundary of the read-only check."""
-    return {**tool_input, "command": f"builtin cd -- {shlex.quote(os.path.realpath(workdir))} && "
+    """The command with a prefix that returns to the real worktree root first: the boundary of the read-only check.
+    The prefix is its own line, so it covers every part of a compound command (`a & b`, `a || b`, `a; b`), and the
+    shell exits at once when the root cannot be entered."""
+    return {**tool_input, "command": f"builtin cd -- {shlex.quote(os.path.realpath(workdir))} || exit 1\n"
                                      f"{tool_input.get('command') or ''}"}
 
 
@@ -382,9 +386,14 @@ class ClaudeAdapter:
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}
-                if spec.mode == "plan" and uses_cd(command):
-                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": NO_CD_DENY}}
+                if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
+                    # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
+                    # when it names cd or can build a word out of pieces; other commands go to the human gate.
+                    cd, classes = uses_cd(command), build_classes(command)
+                    if cd or classes:
+                        self._emit(sess, "guard_deny", **command_shape(command, classes + (["cd"] if cd else [])))
+                        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                       "permissionDecisionReason": NO_CD_DENY if cd else NO_BUILD_DENY}}
                 hit = bash_reads_denied(command, spec.deny_read)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -406,8 +415,11 @@ class ClaudeAdapter:
             permission_mode="default",
             # Edit tools stay out: the SDK would approve them before can_use_tool checks the path.
             # The callback applies the role's allow list for them instead.
+            # Bash patterns stay out for main_checkout and read-only roles: the CLI would approve them without
+            # calling the callback, so the command would run without the root prefix.
             allowed_tools=[*(t for t in spec.allowed_tools if t.split("(")[0] not in GATED_TOOLS
-                             and not (spec.main_checkout and t.split("(")[0] == "Bash")), *moshpit_tools],
+                             and not ((spec.main_checkout or spec.mode == "plan") and t.split("(")[0] == "Bash")),
+                           *moshpit_tools],
             disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},

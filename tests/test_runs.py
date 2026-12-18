@@ -181,6 +181,56 @@ def test_lead_gets_lead_tools_and_plan_mode(env):
     assert env.run("A-01.1")["mode"] == "plan"
 
 
+BUILT = [("${X:-cd} a", "?", ["dollar", "brace", "cd"]), ("c{d,} a", "?", ["brace", "cd"]),
+         ("$'\\x63d' a", "?", ["dollar", "backslash"]), ("c\\d a", "?", ["backslash", "cd"]),
+         ("'c'd a", "?", ["quote-join", "cd"]), ("echo `id`", "echo", ["backtick"])]
+
+
+@pytest.mark.parametrize("cmd,first,classes", BUILT)
+def test_a_read_only_role_denial_of_a_built_command_leaves_one_audit_row_with_its_shape_only(env, cmd, first, classes):
+    async def behavior(client, text):
+        yield init_msg()
+        hook = client.options.hooks["PreToolUse"][0].hooks[0]
+        client.out = await hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)
+        await tools_of(client).done("all done", ["abc123"])
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-01", tid)  # the lead role: plan mode
+        await env.until(lambda: env.run("A-01.1")["status"] != "running")
+
+    run(go())
+    assert env.client().out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    rows = env.q("SELECT actor_type, actor_id, object_id, detail FROM audit_event WHERE action = 'denied shell command'")
+    assert len(rows) == 1
+    assert (rows[0]["actor_type"], rows[0]["actor_id"], rows[0]["object_id"]) == ("agent", "A-01", "A-01.1")
+    assert json.loads(rows[0]["detail"]) == {"first_word": first, "classes": classes, "length": len(cmd)}
+    assert " a" not in rows[0]["detail"] and "id" not in json.loads(rows[0]["detail"])["first_word"]
+
+
+def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gate(env):
+    async def behavior(client, text):
+        yield init_msg()
+        client.out = await client.options.hooks["PreToolUse"][0].hooks[0](
+            {"tool_name": "Bash", "tool_input": {"command": "git -C dir log"}}, "t1", None)
+        await tools_of(client).done("all done", ["abc123"])
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-01", tid)
+        await env.until(lambda: env.run("A-01.1")["status"] != "running")
+
+    run(go())
+    assert env.client().out == {"continue_": True}
+    assert env.q("SELECT 1 FROM audit_event WHERE action = 'denied shell command'") == []
+
+
 def test_agent_setup_overrides_and_named_mcp_servers(env):
     env.sdk.behavior = finish_behavior()
     env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'",

@@ -1002,6 +1002,13 @@ class RunManager:
         print(f"moshpit: dropped event {ev.kind} of {live.run_id}: database busy", file=sys.stderr)
 
     async def _on_event(self, live: _Live, ev: WorkerEvent) -> None:
+        if ev.kind == "guard_deny":  # the shape of a denied shell command (no text, no path): an audit row only
+            with self._db() as c:
+                audit.record(c, live.project_id, "denied shell command", "run", live.run_id,
+                             {k: ev.data.get(k) for k in ("first_word", "classes", "length")},
+                             actor_type="agent", actor_id=live.agent_id)
+                c.commit()
+            return
         kind = STORED_KIND.get(ev.kind, ev.kind)
         payload = dict(ev.data)
         if kind == "system":

@@ -19,9 +19,12 @@ check does not try to model bash. It fails closed: anything bash could expand or
   symlink expansions in one path or 4096 components in the whole command, so a tree of committed links cannot
   stall the caller. `cd` is always gated: an accepted command must never change the shell's directory. The
   boundary that makes the root-relative check true is the prefix the adapter puts on every accepted command,
-  `builtin cd -- <realpath(workdir)> && <command>`, so each command runs in the worktree root whatever the shell's
-  directory was. `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` (see `clean_env`) is defence in depth only. For
-  read-only roles the adapter's PreToolUse hook denies `cd`, `pushd`, `popd` and `chdir` outright (`uses_cd`).
+  `builtin cd -- <realpath(workdir)> || exit 1`, then the command on the next line, so each part of the command
+  runs in the worktree root whatever the shell's directory was, and nothing runs when the root cannot be entered.
+  `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` (see `clean_env`) is defence in depth only. For read-only roles the
+  adapter's PreToolUse hook denies, for a command this guard does not accept, `cd`, `pushd`, `popd` and `chdir`
+  (`uses_cd`) and any command with `$`, a backtick, `{`, a backslash or a quote joined to a word (`build_classes`),
+  and logs the shape of the denied command (first word, classes, length) as an audit row.
   `diff` is gated when an operand is a directory: it
   compares same-named files inside and follows links there. Options that follow links (grep -R, rg -L,
   find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
@@ -240,8 +243,42 @@ def _candidates(cmd: str, w: str) -> set[str]:
 def uses_cd(command: str) -> bool:
     """True when `cd`, `pushd`, `popd` or `chdir` is a word of the command once quotes and backslashes are removed
     (`c''d`, `"cd"`, `c\\d`, `eval cd`, `$(cd a)`). A deny, not a gate: read-only roles never move the shell."""
-    text = re.sub(r"[\"'\\]", "", command)
-    return any(w in CD_WORDS for w in re.split(r"[^A-Za-z0-9_.\-/]+", text))
+    text = re.sub(r"[\"'\\{},]", "", command)
+    return any(w in CD_WORDS for w in re.split(r"[^A-Za-z0-9_./]+", text))
+
+
+def _quote_joined(command: str) -> bool:
+    """A quote with a word character or another quote right outside it: `'c'd`, `c""d`, `"c"d`, `'c''d'`."""
+    def glued(c: str) -> bool:
+        return c.isalnum() or c in ("_", "'", '"')
+
+    state = ""
+    for i, ch in enumerate(command):
+        if state:
+            if ch == state:
+                state = ""
+                if glued(command[i + 1:i + 2]):
+                    return True
+        elif ch in "'\"":
+            state = ch
+            if i and glued(command[i - 1]):
+                return True
+    return False
+
+
+def build_classes(command: str) -> list[str]:
+    """Which ways a command can build a word out of pieces: `$`, a backtick, `{`, `\\` and a quote joined to a
+    word. Such a command that `read_only_bash` does not accept is denied in a read-only role, never asked."""
+    found = [("dollar", "$" in command), ("backtick", "`" in command), ("brace", "{" in command),
+             ("backslash", "\\" in command), ("quote-join", _quote_joined(command))]
+    return [name for name, hit in found if hit]
+
+
+def command_shape(command: str, classes: list[str]) -> dict:
+    """What is safe to log of a denied command: its first word (only when it is a plain word), the classes and the
+    length. Never the text or a path."""
+    m = re.match(r"[A-Za-z0-9_.\-]+(?=\s|$)", command.lstrip())
+    return {"first_word": m.group(0) if m else "?", "classes": classes, "length": len(command)}
 
 
 def _resolve(root: str, p: str, budget: list[int]) -> str | None:

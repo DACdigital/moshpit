@@ -410,3 +410,50 @@ def test_the_bounded_walk_still_resolves_normal_links(tmp_path):
     assert _ro.read_only_bash("cat ok/f", str(tmp_path))
     assert not _ro.read_only_bash("cat out/etc/passwd", str(tmp_path))
     assert not _ro.read_only_bash("cat " + " ".join("f%d" % i for i in range(600)), str(tmp_path))
+
+
+@pytest.mark.parametrize("cmd,classes", [
+    ("${X:-cd} a", ["dollar", "brace"]), ("c{d,} a", ["brace"]), ("c\\d a", ["backslash"]), ("'c'd a", ["quote-join"]),
+    ('c""d a', ["quote-join"]), ('"c"d a', ["quote-join"]), ("echo `id`", ["backtick"]),
+    ("grep 'a b' f", []), ('git log -S "x y"', []), ("echo 'it''s'", ["quote-join"]),
+    ("echo \"it's\"", []), ("git -C dir log", [])])
+def test_build_classes(cmd, classes):
+    assert _ro.build_classes(cmd) == classes
+
+
+def test_command_shape_keeps_no_text():
+    assert _ro.command_shape("git log $SECRET /etc/x", ["dollar"]) == {"first_word": "git", "classes": ["dollar"], "length": 22}
+    assert _ro.command_shape("TOKEN=abc ls", [])["first_word"] == "?" and _ro.command_shape("${X} a", [])["first_word"] == "?"
+
+
+def test_more_than_max_paths_candidates_within_the_word_limit_is_gated(tmp_path):
+    ok = "cat " + " ".join("a%d=b%d=c%d" % (i, i, i) for i in range(127))  # 508 candidates
+    assert len(ok.split()) <= _ro.MAX_WORDS and _ro.read_only_bash(ok, str(tmp_path))
+    bad = "cat " + " ".join("a%d=b%d=c%d" % (i, i, i) for i in range(129))  # 516 candidates
+    assert len(bad.split()) <= _ro.MAX_WORDS and not _ro.read_only_bash(bad, str(tmp_path))
+
+
+def _link_chain(root, n):
+    for i in range(n):
+        os.symlink(f"l{i + 1}" if i < n - 1 else ".", os.path.join(root, f"l{i}"))
+
+
+def test_a_chain_of_more_than_max_links_is_gated_and_forty_is_not(tmp_path):
+    _link_chain(str(tmp_path), 41)
+    assert not _ro.read_only_bash("cat l0", str(tmp_path))
+    assert _ro.read_only_bash("cat l1", str(tmp_path))  # 40 expansions
+
+
+def test_a_link_loop_is_gated(tmp_path):
+    os.symlink("b", tmp_path / "a")
+    os.symlink("a", tmp_path / "b")
+    assert not _ro.read_only_bash("cat a", str(tmp_path))
+
+
+def test_a_path_over_max_steps_components_with_few_links_is_gated(tmp_path):
+    os.symlink("./" * 2000 + "B", tmp_path / "A")
+    os.symlink("./" * 2000 + "C", tmp_path / "B")
+    os.symlink("./" * 2000 + ".", tmp_path / "C")  # 3 links, about 6000 components
+    assert not _ro.read_only_bash("cat A", str(tmp_path))
+    os.symlink("./" * 1000 + ".", tmp_path / "D")  # about 1000 components: fine
+    assert _ro.read_only_bash("cat D", str(tmp_path))
