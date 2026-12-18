@@ -40,13 +40,17 @@ def flow_templates(tmp_path_factory):
     """Project-at-Build states, each built once per session. See tests/flow_env.py."""
     from tests.flow_env import FlowTemplates
 
-    return FlowTemplates(tmp_path_factory.mktemp("flow-templates"))
+    templates = FlowTemplates(tmp_path_factory.mktemp("flow-templates"))
+    yield templates
+    templates.release()
 
 
 @pytest.fixture
 def build_api(tmp_path, repo, monkeypatch, flow_templates):
     """`build_api(**make_api_kwargs)` returns (client, flow) with the project already at Build: a private copy of
-    the shared template. Use `with client:` like after make_api."""
+    the shared template. Use `with client:` like after make_api. The template is built with the same project
+    settings and the same auto_review, dispatch_auto and advisor_auto as the call (make_api defaults when not
+    passed), so a copy is never built for other options than the test asks for."""
     from tests.flow_env import make_build_api
 
     return lambda **kw: make_build_api(flow_templates, tmp_path, repo, monkeypatch, **kw)
