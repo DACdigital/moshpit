@@ -155,3 +155,39 @@ def test_main_runs_the_steps_through_the_scoped_runner(capsys):
 def test_the_check_is_not_part_of_the_test_run():
     import pathlib
     assert not pathlib.Path(chk.__file__).name.startswith("test_")  # pytest never collects it
+
+
+def _pick_patch(patch):
+    g = StatefulGlab(diff_pages=[[{"old_path": "src/a.py", "new_path": "src/a.py", "diff": patch}]])
+    return chk._pick(gitlab.GitLab(g), 7)
+
+
+@pytest.mark.parametrize("patch,expected", [
+    ("@@ -10,2 +10,3 @@\n+x\n a\n-old\n", 11),  # an added line first does not move the old counter
+    ("@@ -10,3 +10,3 @@\n-old\n a\n+n\n b\n", 10),  # a removed line first
+    ("@@ -10,4 +10,4 @@\n a\n+x\n b\n-old\n+y\n", 12),  # mixed
+])
+def test_the_removed_line_number_is_on_the_old_side(patch, expected):
+    assert chk._removed_old_line(patch) == expected
+    assert _pick_patch(patch)["removed"] == expected
+
+
+def test_a_removed_line_that_starts_with_two_dashes_is_found():
+    patch = "@@ -1,3 +1,3 @@\n a\n--- a sql comment\n+x\n b\n"  # the removed text is "-- a sql comment"
+    assert _pick_patch(patch)["removed"] == 2
+    assert chk._removed_old_line(patch) == 2
+
+
+def test_a_hunk_header_is_never_read_as_a_removed_line_and_file_headers_are_not_in_the_patch():
+    assert chk._removed_old_line("@@ -1,2 +1,3 @@\n a\n+x\n b\n") is None
+
+
+def test_a_new_file_has_only_added_lines_and_gets_an_added_line_without_a_context_line():
+    patch = "@@ -0,0 +1,3 @@\n+a\n+b\n+c\n"
+    picked = _pick_patch(patch)
+    assert picked["added"] == 1 and picked["context"] is None
+    g, lines = StatefulGlab(diff_pages=[[{"old_path": "n.py", "new_path": "n.py", "diff": patch}]]), []
+    assert chk.run_checks(gitlab.GitLab(g), 7, lines.append, sha="abc1234") is True
+    assert "no unchanged line" in lines[0]
+    positions = [b["position"] for m, p, b in g.writes() if p.endswith("/discussions")]
+    assert all("old_line" not in x for x in positions)

@@ -619,3 +619,31 @@ def test_an_adopted_round_rebuilds_its_discussion_ids_from_the_mr(proj, tmp_path
     assert out == {"outcome": "posted", "pr": 7} and len(g.notes) == 1 and g.created == [11, 12, 13]
     assert sorted(json.loads(rows(proj)[0]["comments"]).values()) == [1001, 1002, 1003]
     assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", host(g), pushed=True) == {"replied": 3}
+
+
+def test_an_adopted_round_takes_its_own_thread_when_an_earlier_round_has_the_same_text_and_line():
+    g = FakeGlab(keep_discussions=True)
+    h = host(g)
+    h.post_review(7, one_finding(12), "u1")
+    second = h.post_review(7, one_finding(12), "u2")
+    found = h.find_posted(7, one_finding(12), "u2", {})
+    assert found and found["comments"] == second["comments"] and found["comments"][0] != 1001
+    assert h.reply(7, found["comments"][0], "x") is None
+    assert g.writes()[-1][1].endswith("/discussions/d3/notes")  # the reply went to the thread of round u2
+
+
+def test_a_discussion_without_a_round_marker_is_not_guessed_and_is_flagged_unknown():
+    g = FakeGlab(keep_discussions=True)
+    h = host(g)
+    h.post_review(7, one_finding(12), "u1")
+    for d in g.kept:  # a round posted by an older version: no marker in the thread
+        d["notes"][0]["body"] = d["notes"][0]["body"].split("\n\n<!--")[0]
+    found = h.find_posted(7, one_finding(12), "u1", {})
+    assert found and found["comments"] == {} and found["unknown_comments"] is True
+
+
+def test_every_discussion_body_ends_with_its_round_marker():
+    g = FakeGlab()
+    host(g).post_review(7, one_finding(12), "u9")
+    body = [c[2]["body"] for c in g.writes() if c[1].endswith("/discussions")][0]
+    assert forge.ends_with_marker(body, "u9")

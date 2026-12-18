@@ -9,7 +9,7 @@ Each step prints one PASS or FAIL line. Tokens, home paths and note bodies are n
 
 Run: uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project-id <id> --mr-iid <iid>
 All three are required. `glab` must be logged in to that host. The merge request must change at least one file
-(one added and one unchanged line of its diff get the comments; with no added line the check stops at setup). Use a sandbox project: the script writes notes and resolves threads.
+(one added line, and an unchanged line when the diff has one, get the comments; with no added line the check stops at setup). Use a sandbox project: the script writes notes and resolves threads.
 """
 
 import argparse
@@ -39,33 +39,39 @@ def _notes(g: GitLab, pr: int) -> list[dict]:
 
 
 def _pick(g: GitLab, pr: int) -> dict | None:
-    """From the first file of the merge request that has an added line: one added line, one unchanged (context) line and,
-    when the diff has one, the old-side number of a removed line. None when no file has an added line. A removed line
-    has no new-side number, so the poster never comments on it: it is only reported."""
-    files = g._glab(f"projects/:id/merge_requests/{pr}/diffs", paginate=True)
-    for f in files:
+    """From the first file of the merge request that has an added line, preferring one that also has an unchanged
+    (context) line: one added line, one context line (None for a new file, which has none) and, when the diff has one,
+    the old-side number of a removed line. None when no file has an added line. A removed line has no new-side
+    number, so the poster never comments on it: it is only reported."""
+    best = None
+    for f in g._glab(f"projects/:id/merge_requests/{pr}/diffs", paginate=True):
         patch = f.get("diff") or ""
         lines = list(forge._patch_lines(patch))
         added = [n for n, old in lines if old is None]
         context = [n for n, old in lines if old is not None]
-        if added and context:
-            removed = [ln for ln in patch.splitlines() if ln.startswith("-") and not ln.startswith("---")]
-            return {"path": f.get("new_path"), "added": added[0], "context": context[0],
-                    "removed": _removed_old_line(patch) if removed else None}
-    return None
+        if not added:
+            continue
+        found = {"path": f.get("new_path"), "added": added[0], "context": context[0] if context else None,
+                 "removed": _removed_old_line(patch)}
+        if context:
+            return found
+        best = best or found
+    return best
 
 
 def _removed_old_line(patch: str) -> int | None:
-    old = 0
+    """The old-side number of the first removed line. Only the first character of a line decides, and only after a hunk
+    header, so a removed line whose text starts with "--" counts. Added lines have no old number."""
+    old: int | None = None
     for ln in patch.splitlines():
         m = re.match(r"@@ -(\d+)(?:,\d+)? \+\d+", ln)
         if m:
             old = int(m.group(1))
-        elif ln.startswith("\\"):
+        elif old is None or ln.startswith(("\\", "+")):
             continue
         elif ln.startswith("-"):
             return old
-        elif old:
+        else:
             old += 1
     return None
 
@@ -108,16 +114,20 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
         return False
     path, added, context = picked["path"], picked["added"], picked["context"]
     removed = f"old line {picked['removed']} removed (reported, not commented)" if picked["removed"] else "no removed line"
-    round1 = _round("changes", "Sandbox check, round 1.", path, [added, context], extra_body=True)
+    targets = [added] if context is None else [added, context]
+    count = len(targets)
+    round1 = _round("changes", "Sandbox check, round 1.", path, targets, extra_body=True)
+    kinds = f"new line {added} added" + (f", new line {context} context" if context is not None
+                                         else " (no unchanged line in the diff: only an added line)")
 
     def step1() -> str:
         posted = _post_once(g, pr, round1, uid1)
         state["r1"] = posted
-        if len(posted["comments"]) != 2:
-            raise AssertionError("expected two inline discussions")
+        if len(posted["comments"]) != count:
+            raise AssertionError(f"expected {count} inline discussions")
         if not any(forge.marker(uid1) in (n.get("body") or "") for n in _notes(g, pr)):
             raise AssertionError("summary note not found")
-        return (f"{len(posted['comments'])} inline findings: new line {added} added, new line {context} context; {removed}; "
+        return (f"{len(posted['comments'])} inline findings: {kinds}; {removed}; "
                 f"1 in the note")
 
     def step2() -> str:
@@ -134,9 +144,9 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
             g.reply(pr, cid, text)
         threads = {d["notes"][0]["id"]: d for d in g._discussions(pr) if d.get("notes")}
         got = sum(1 for cid in state["r1"]["comments"].values() if len(threads.get(cid, {}).get("notes", [])) >= 2)
-        if got != 2:
+        if got != count:
             raise AssertionError("a reply is missing")
-        return "2 replies"
+        return f"{count} replies"
 
     def step4() -> str:
         round2 = _round("approve", "Sandbox check, approval.", path, [added], extra_body=False)
@@ -147,7 +157,7 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
         threads = {d["notes"][0]["id"]: d["notes"][0] for d in g._discussions(pr) if d.get("notes")}
         resolved = sum(1 for cid in state["r1"]["comments"].values() if threads.get(cid, {}).get("resolved"))
         own_open = all(not threads.get(cid, {}).get("resolved") for cid in own["comments"].values())
-        if n != 2 or resolved != 2 or not own_open:
+        if n != count or resolved != count or not own_open:
             raise AssertionError("resolve did not match")
         return f"{resolved} resolved, the approval's own thread open"
 

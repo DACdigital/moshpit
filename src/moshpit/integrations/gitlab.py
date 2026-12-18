@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from moshpit.integrations.forge import (ForgeError, Runner, clean, context_old_lines, default_runner, diff_lines, http_status,
-                                        ends_with_marker, review_body, split_findings)
+                                        ends_with_marker, marker, review_body, split_findings)
 
 _MR = "projects/:id/merge_requests"
 _REJECTED = (400, 422)
@@ -80,24 +80,30 @@ class GitLab:
         for notes in (self._glab(f"{_MR}/{pr}/notes", paginate=True), [n for d in discussions for n in d.get("notes") or []]):
             for n in notes:
                 if ends_with_marker(n.get("body"), uid) and n.get("id") is not None:
-                    return {"review_id": n["id"], "comments": self._rebuilt(review, discussions, known)}
+                    return {"review_id": n["id"], **self._rebuilt(review, discussions, known, uid)}
         return None
 
-    def _rebuilt(self, review: dict, discussions: list[dict], known: dict[int, int]) -> dict[int, int]:
-        """`known` plus, for each finding that could be a discussion and is not in it, the first discussion on the MR
-        that starts with the same text (and the same new line, when GitLab shows one)."""
+    def _rebuilt(self, review: dict, discussions: list[dict], known: dict[int, int], uid: str) -> dict:
+        """`known` plus, for each finding that could be a discussion and is not in it, the discussion whose first note is
+        the finding's text followed by this round's marker. A discussion of an older version has no marker and is not
+        guessed: `unknown_comments` says some ids could not be found."""
         ids = dict(known)
-        for c in split_findings(review, self.cwd)[0]:
+        candidates = split_findings(review, self.cwd)[0]
+        for c in candidates:
             if c["index"] in ids:
                 continue
+            want = f"{c['body']}\n\n{marker(uid)}"
             for d in discussions:
                 first = self._first(d)
                 line = (first.get("position") or {}).get("new_line")
-                if (first.get("id") is not None and first["id"] not in ids.values() and first.get("body") == c["body"]
+                if (first.get("id") is not None and first["id"] not in ids.values() and (first.get("body") or "").rstrip() == want
                         and (line is None or line == c["line"])):
                     ids[c["index"]] = first["id"]
                     break
-        return ids
+        out: dict = {"comments": ids}
+        if any(c["index"] not in ids for c in candidates):
+            out["unknown_comments"] = True
+        return out
 
     def post_review(self, pr: int, review: dict, uid: str | None = None, done: dict[int, int] | None = None,
                     on_comment: Callable[[int, int], None] | None = None) -> dict:
@@ -118,7 +124,7 @@ class GitLab:
             if old_line is not None:  # an unchanged line: GitLab wants its number on both sides
                 position["old_line"] = old_line
             try:
-                d = self._glab(f"{_MR}/{pr}/discussions", "POST", {"body": c["body"], "position": position})
+                d = self._glab(f"{_MR}/{pr}/discussions", "POST", {"body": f"{c['body']}\n\n{marker(uid)}" if uid else c["body"], "position": position})
             except ForgeError as e:
                 if e.status not in _REJECTED:
                     raise  # a transient failure: stop here, a retry posts the rest
