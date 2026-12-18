@@ -239,6 +239,24 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
 
 
+def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
+    """The Chrome log tail ends up in the warning; an absolute home path in the log is replaced with ~,
+    not passed on. (scrub_paths replaces the home prefix; a /tmp path is not one of its targets.)"""
+    from pathlib import Path
+
+    secret = str(Path.home() / "Downloads" / "invoice.html")
+    fake = tmp_path / "chrome"
+    fake.write_text(f'#!/bin/sh\necho "cannot load {secret}"\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    with pytest.raises(render.RenderError) as err:
+        render.render_png(html, tmp_path / "a.png")
+    assert secret not in str(err.value)  # before the fix: the log tail goes into the warning verbatim
+    assert "~" in str(err.value)  # the path was replaced, the tail was not dropped
+
+
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
 def test_mockup_is_rendered_to_png(chrome_flow):
     f = chrome_flow

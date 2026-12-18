@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from moshpit.privacy import scrub_paths
 from moshpit.safe_read import read_text_safe
 
 DESKTOP = (1440, 900)
@@ -70,4 +71,5 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
                         pass
                 proc.wait()  # reap, so no zombie is left
         if not png.exists() or png.stat().st_size == 0:
-            raise RenderError(f"Chrome made no screenshot: {read_text_safe(log, default='', errors='replace').strip()[-200:]}")
+            # the log tail is user-visible: scrub_paths replaces the home prefix, so no absolute path in it
+            raise RenderError(f"Chrome made no screenshot: {scrub_paths(read_text_safe(log, default='', errors='replace').strip()[-200:])}")
