@@ -1,5 +1,11 @@
 """The fail-to-pass tool on a tiny repo: a base commit on main and a head commit on a branch."""
 
+import os
+import signal
+import tempfile
+import time
+from pathlib import Path
+
 import pytest
 
 from tests.conftest import run_git
@@ -144,12 +150,90 @@ HANG = "\n\ndef test_hangs():\n    import time\n    time.sleep(60)\n"
 
 
 def test_a_test_that_hangs_is_cut_off_and_reported_as_error_hang(repo, capsys, monkeypatch):
-    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "2")
+    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "1")
     commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + HANG})
     code, out = check(repo, capsys)
     assert code == 1
     assert "| `tests/test_calc.py::test_hangs` | error (hang) | error (hang) |" in out
     assert "test_good` | failed (good)" not in out  # the file ran as one run and was cut off: no verdict for the file
+
+
+CHILD = ("\n\ndef test_child_outlives():\n    import os, subprocess, time\n"
+         "    p = subprocess.Popen(['sleep', '777'])\n"
+         "    open(os.environ['CHILD_PID_FILE'], 'a').write(str(p.pid) + '\\n')\n"
+         "    time.sleep(60)\n")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_a_child_started_by_a_hanging_test_is_killed_with_it(repo, capsys, monkeypatch, tmp_path):
+    pid_file = tmp_path / "child.pids"
+    monkeypatch.setenv("CHILD_PID_FILE", str(pid_file))
+    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "1")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + CHILD})
+    code, out = check(repo, capsys)
+    assert "error (hang)" in out
+    pids = [int(p) for p in pid_file.read_text().split()]
+    assert pids  # the test did start its child
+    deadline = time.time() + 5
+    while any(alive(p) for p in pids) and time.time() < deadline:
+        time.sleep(0.1)
+    leftover = [p for p in pids if alive(p)]
+    for p in leftover:  # do not leave it behind if the assertion fails
+        os.kill(p, signal.SIGKILL)
+    assert leftover == []
+
+
+@pytest.fixture
+def scratch_tmp(tmp_path, monkeypatch):
+    d = tmp_path / "scratch-tmp"
+    d.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(d))
+    return d
+
+
+def xml_dirs(d):
+    return sorted(p.name for p in d.iterdir() if p.name.startswith("fail-to-pass-xml-"))
+
+
+def test_the_result_dir_is_removed_after_a_normal_run(repo, capsys, scratch_tmp):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD})
+    code, _ = check(repo, capsys)
+    assert code == 0
+    assert xml_dirs(scratch_tmp) == []
+
+
+def test_the_result_dir_is_removed_when_pytest_wrote_no_result_file(repo, capsys, scratch_tmp):
+    commit(repo, {"conftest.py": "import os\nos._exit(0)\n", "src/calc.py": FIXED_SRC,
+                  "tests/test_calc.py": OLD_TEST + GOOD})
+    code, _ = check(repo, capsys)
+    assert code == 2
+    assert xml_dirs(scratch_tmp) == []
+
+
+def test_the_result_dir_is_removed_after_a_timeout(repo, capsys, scratch_tmp, monkeypatch):
+    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "1")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + HANG})
+    check(repo, capsys)
+    assert xml_dirs(scratch_tmp) == []
+
+
+def test_a_timeout_that_is_not_a_number_is_a_tool_error_with_exit_2(repo, capsys, monkeypatch):
+    monkeypatch.setenv("FAIL_TO_PASS_FILE_TIMEOUT", "soon")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD})
+    code, out = check(repo, capsys)
+    assert code == 2 and out == ""
+    with pytest.raises(fail_to_pass.ToolError, match="FAIL_TO_PASS_FILE_TIMEOUT"):
+        fail_to_pass.file_timeout()
 
 
 def test_the_file_timeout_is_300_seconds_unless_the_env_var_says_otherwise(monkeypatch):

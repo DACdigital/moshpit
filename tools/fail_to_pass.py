@@ -26,6 +26,7 @@ import ast
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,11 @@ HANG = "error (hang)"
 
 
 def file_timeout() -> int:
-    return int(os.environ.get("FAIL_TO_PASS_FILE_TIMEOUT", DEFAULT_FILE_TIMEOUT))
+    raw = os.environ.get("FAIL_TO_PASS_FILE_TIMEOUT", str(DEFAULT_FILE_TIMEOUT))
+    try:
+        return int(raw)
+    except ValueError:
+        raise ToolError(f"FAIL_TO_PASS_FILE_TIMEOUT must be a whole number of seconds, got {raw!r}") from None
 
 
 LIMITS = ("Detection looks only at the test function's own code. A changed fixture, `conftest.py`, helper module, "
@@ -124,19 +129,32 @@ def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, 
 
 def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
     """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, import, error or "error (hang)"."""
-    xml = Path(tempfile.mkdtemp(prefix="fail-to-pass-xml-")) / "result.xml"
+    timeout = file_timeout()
     env = dict(os.environ)
     if pythonpath is not None:
         env["PYTHONPATH"] = str(pythonpath) + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # no __pycache__ in the checked repository
-    try:
-        subprocess.run([sys.executable, "-m", "pytest", *PYTEST, f"--junitxml={xml}", *ids],
-                       cwd=cwd, env=env, capture_output=True, timeout=file_timeout())
-    except subprocess.TimeoutExpired:
-        shutil.rmtree(xml.parent, ignore_errors=True)
-        return {i: (HANG, f"no result after {file_timeout()} s") for i in ids}
-    if not xml.exists():
-        raise ToolError("pytest wrote no result file")
+    with tempfile.TemporaryDirectory(prefix="fail-to-pass-xml-") as tmp:
+        xml = Path(tmp) / "result.xml"
+        # Own process group: on timeout the whole group is killed, so a child of a test does not outlive the run.
+        proc = subprocess.Popen([sys.executable, "-m", "pytest", *PYTEST, f"--junitxml={xml}", *ids],
+                                cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+        try:
+            proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            return {i: (HANG, f"no result after {timeout} s") for i in ids}
+        if not xml.exists():
+            raise ToolError("pytest wrote no result file")
+        return parse_result(xml, ids)
+
+
+def parse_result(xml: Path, ids: list[str]) -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     broken_files: dict[str, tuple[str, str]] = {}
     for case in ET.parse(xml).getroot().iter("testcase"):
