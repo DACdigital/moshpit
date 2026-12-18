@@ -264,7 +264,7 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     def alive() -> bool:
         try:
             return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except FileNotFoundError:
+        except OSError:
             return False
 
     deadline = time.monotonic() + 2
@@ -276,9 +276,9 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     assert not still  # before the fix: the helper survived, only a live leader got SIGKILL
 
 
-def test_the_render_warning_carries_no_path_outside_home(tmp_path, monkeypatch):
+def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
     """The Chrome log names the profile dir (/tmp/moshpit-chrome-*) and the HTML dir; neither is under
-    home, so scrub_paths alone leaves them. Both are replaced explicitly."""
+    home, so scrub_paths alone leaves them. Only those two dirs are replaced explicitly."""
     html_dir = tmp_path / "srv-project"
     html_dir.mkdir()
     html = html_dir / "a.html"
