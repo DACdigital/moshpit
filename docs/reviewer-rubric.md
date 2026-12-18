@@ -36,9 +36,11 @@ In `moshpit_review_report`, blocking stays blocking; should-fix and nit are sent
 
 ## Posting
 
-- When moshpit builds moshpit, the reviewer posts one review on the PR, as a COMMENT review. Not approve, not request changes.
-- The product reviewer does not post to GitHub. It reports with `moshpit_review_report`, and moshpit posts that report.
-- Put inline comments only on lines that are in the diff. Put anything else in the review body.
+- A review worker never posts on GitHub. It does not comment on any PR, post a review, approve or merge.
+- A review worker sends the full review to the lead. The review has the verdict line (`Verdict: approve` or `Verdict: changes requested`), a short summary, and each finding with file and line and a severity word (blocking, should-fix or nit).
+- The lead posts the review on the PR as a COMMENT review. Not approve, not request changes.
+- The lead puts inline comments only on lines that are in the diff. Anything else goes in the review body.
+- The product reviewer does not post to GitHub either. It reports with `moshpit_review_report`, and the lead posts that report.
 
 ## Privacy
 

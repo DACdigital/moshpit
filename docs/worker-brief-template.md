@@ -17,6 +17,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `gh pr create --draft` (not for Qwen workers; the lead runs it for them)
   - `gh pr ready N` (not for Qwen workers; the lead runs it; see section 6)
 - Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
+- Review workers never post on GitHub: no PR comments, no reviews, no approvals, no merges. They send the review to the lead, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
 - For anything else: report it to the lead. Do not work around it.
 
 ## 2. Done reports
