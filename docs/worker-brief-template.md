@@ -26,7 +26,7 @@ Leads paste sections 1 to 6 into every worker brief. Paste them unchanged.
 ## 3. No tracker IDs in code
 
 - Do not put tracker IDs in code, tests, comments or config.
-- A tracker ID is the project key (MOSH or MOCK), a dash, and a number. Also `L-` and a number. The script below checks only `(L-n)` and `L-n:`; the rule covers all forms.
+- A tracker ID is the project key (MOSH or MOCK), a dash, and a number. Also `L-` and a number. The script checks only `(L-n)` and `L-n:`; the rule covers all forms.
 - Tracker IDs go only in commit messages, branch names and PR titles.
 - `scripts/check-tracker-ids.sh` runs in CI and pre-commit. It scans `src/`, `tests/`, `ui/src/`, `pyproject.toml`, `.github/`, `.pre-commit-config.yaml` and `scripts/`. It fails on `MOSH-n`, `MOCK-n`, `(L-n)` and `L-n:`.
 - It does not scan `docs/` or `README.md`. The rule still applies there.
