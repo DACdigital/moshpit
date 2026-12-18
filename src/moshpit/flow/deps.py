@@ -7,6 +7,8 @@ import asyncio
 import re
 from pathlib import Path
 
+from moshpit.privacy import forge_free_env
+
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+!-]{0,49}$")
 MIN_REASON = 15
@@ -31,7 +33,7 @@ def is_dep_file(path: str) -> bool:
 
 async def _run(*cmd: str, cwd: str) -> tuple[int, str]:
     p = await asyncio.create_subprocess_exec(*cmd, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-                                             stderr=asyncio.subprocess.STDOUT)
+                                             stderr=asyncio.subprocess.STDOUT, env=forge_free_env())
     try:
         out, _ = await asyncio.wait_for(p.communicate(), 600)
     except TimeoutError:

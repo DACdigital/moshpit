@@ -13,6 +13,7 @@ import yaml
 
 from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
+from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
 
 ATTRIBUTION = re.compile(
@@ -43,7 +44,8 @@ def seat_credential_hits(text: str) -> list[str]:
 def _git(repo: str, *args: str) -> str:
     """Git output as text. `core.quotepath=off` keeps non-ASCII file names unquoted in diff headers; bytes that are
     not UTF-8 are replaced, not an error."""
-    out = subprocess.run(["git", "-C", repo, "-c", "core.quotepath=off", *args], capture_output=True, check=True).stdout
+    out = subprocess.run(["git", "-C", repo, "-c", "core.quotepath=off", *args], capture_output=True, check=True,
+                         env=git_env()).stdout
     return out.decode("utf-8", errors="replace")
 
 

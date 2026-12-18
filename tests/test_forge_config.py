@@ -98,6 +98,9 @@ def test_an_empty_token_is_invalid(env, monkeypatch):
     monkeypatch.setenv("MOSHPIT_FORGE_ACME", "  ")
     env.write()
     assert env.mode().code == "invalid"
+    assert forge_config.note_state(env.conn, env.project, env.mode()) is True
+    d = env.rows()[0]["detail"]
+    assert d["outcome"] == "refused" and "not set or is empty" in d["reason"] and TOKEN not in d["reason"]
 
 
 def test_a_push_remote_is_needed_for_the_host_check(env):
@@ -139,6 +142,28 @@ def test_invalid_writes_one_audit_row_per_change_of_state(env):
         forge_config.note_state(env.conn, env.project, env.mode())
     rows = env.rows()
     assert len(rows) == 3 and rows[0]["detail"]["outcome"] == "ok"
+
+
+def test_github_is_refused_on_any_host_but_github_com(env):
+    env.write(push={"remote": "git@ghe.example.com:acme/repo.git", "key": "k"}, forge=good(host="ghe.example.com"))
+    m = env.mode()
+    assert (m.on, m.code) == (False, "invalid") and "github.com" in m.reason and "Enterprise" in m.reason
+
+
+@pytest.mark.parametrize("name", ["MOSHPIT_FORGE_acme", "MOSHPIT_FORGE_A-B", "MOSHPIT_FORGE_A B", "MOSHPIT_FORGE_A\n"])
+def test_the_token_env_name_must_match_the_full_pattern(env, monkeypatch, name):
+    monkeypatch.setenv(name, "FAKE")
+    env.write(forge=good(token_env=name))
+    assert env.mode().code == "invalid"
+
+
+def test_invalid_to_absent_says_the_section_was_removed(env):
+    env.write(forge=good(kind="bitbucket"))
+    forge_config.note_state(env.conn, env.project, env.mode())
+    env.write(forge=None)
+    assert forge_config.note_state(env.conn, env.project, env.mode()) is True
+    assert env.rows()[0]["detail"]["reason"] == "forge section removed"
+    assert forge_config.note_state(env.conn, env.project, env.mode()) is False
 
 
 def test_valid_and_absent_write_nothing(env):

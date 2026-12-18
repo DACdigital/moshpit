@@ -41,24 +41,24 @@ def test_clean_env_drops_claude_and_anthropic_keeps_seat_dir():
 
 
 def test_clean_env_never_passes_the_forge_token_to_an_agent():
-    base = {"PATH": "/bin", "MOSHPIT_FORGE_ACME": "ghp_secret", "MOSHPIT_FORGE_OTHER": "x", "MOSHPIT_EXTRA_PATH": "/o"}
+    base = {"PATH": "/bin", "MOSHPIT_FORGE_ACME": "FAKE-secret", "MOSHPIT_FORGE_OTHER": "x", "MOSHPIT_EXTRA_PATH": "/o"}
     env = clean_env(base)
     assert not any(k.startswith("MOSHPIT_FORGE_") for k in env)
-    assert "ghp_secret" not in " ".join(env.values())
+    assert "FAKE-secret" not in " ".join(env.values())
     assert env["PATH"] and "MOSHPIT_EXTRA_PATH" in env  # only the forge prefix is dropped
 
 
 def test_the_parent_env_scrub_hides_the_forge_token_while_a_child_starts(monkeypatch):
     from moshpit.workers.claude import scrubbed_process_env
 
-    monkeypatch.setenv("MOSHPIT_FORGE_ACME", "ghp_secret")
+    monkeypatch.setenv("MOSHPIT_FORGE_ACME", "FAKE-secret")
 
     async def go():
         async with scrubbed_process_env(None):
             return "MOSHPIT_FORGE_ACME" in os.environ
 
     assert asyncio.run(go()) is False
-    assert os.environ["MOSHPIT_FORGE_ACME"] == "ghp_secret"
+    assert os.environ["MOSHPIT_FORGE_ACME"] == "FAKE-secret"
 
 
 def test_tool_allowed_patterns():

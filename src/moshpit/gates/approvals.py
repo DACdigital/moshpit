@@ -18,6 +18,7 @@ from moshpit import audit, db
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
 
@@ -229,7 +230,8 @@ def _approve_spec(conn, pid: str, item: str) -> None:
 
 
 def _head(repo: str) -> str | None:
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
+                       env=git_env())
     return r.stdout.strip() if r.returncode == 0 else None
 
 

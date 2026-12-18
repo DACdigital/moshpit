@@ -1,6 +1,7 @@
 """Find-or-create of a pull request (GitHub) and its flow-layer state. A fake runner stands in for `gh`: no network."""
 
 import json
+import sqlite3
 import subprocess
 
 import pytest
@@ -158,7 +159,7 @@ def test_audit_rows_have_the_detail_shape_and_no_token_or_path(env):
     rows = env.rows()
     assert len(rows) == 1
     d = rows[0]["detail"]
-    assert set(d) == {"task", "step", "outcome", "reason"} and d["task"] == "T-1" and d["step"] == "pr"
+    assert set(d) == {"task", "step", "outcome", "reason"} and d["task"] == "T-1" and d["step"] == "create"
     text = json.dumps(rows) + json.dumps(r)
     assert TOKEN not in text and "/home/zed" not in text
 
@@ -166,7 +167,7 @@ def test_audit_rows_have_the_detail_shape_and_no_token_or_path(env):
 def test_a_success_writes_an_ok_row(env):
     open_pr(env)
     d = env.rows()[0]["detail"]
-    assert d["outcome"] == "ok" and d["step"] == "pr"
+    assert d["outcome"] == "ok" and d["step"] == "create"
 
 
 def test_mark_ready_flips_the_draft_with_the_project_token(env):
@@ -278,3 +279,125 @@ def test_ensure_pr_does_not_move_a_ready_task_back_to_pr_open(env, row):
 def test_mark_ready_without_a_pull_request_is_a_structured_no(env, row):
     out = forge_flow.mark_pr_ready(env.conn, env.project, row(), runner=env.gh)
     assert out["ok"] is False and out["kind"] == "no_pr" and env.gh.calls == []
+
+
+# round 2 ------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_token_is_refused_and_gh_is_never_called(env, monkeypatch, value):
+    monkeypatch.setenv("MOSHPIT_FORGE_ACME", value)
+    r = open_pr(env)
+    assert r["ok"] is False and r["kind"] == "refused"
+    assert env.gh.calls == []
+    out = forge.mark_ready(env.conn, env.project, env.task, env.cfg, 7, runner=env.gh)
+    assert out["kind"] == "refused" and env.gh.calls == []
+    assert env.rows()[0]["detail"]["outcome"] == "refused"
+
+
+def test_token_raises_on_an_empty_value_and_on_a_missing_one(env):
+    with pytest.raises(ValueError):
+        env.cfg.token({"MOSHPIT_FORGE_ACME": " \n"})
+    with pytest.raises(KeyError):
+        env.cfg.token({})
+
+
+def test_gh_has_no_login_of_the_machine_to_fall_back_on(env, tmp_path):
+    import os
+
+    seen = []
+
+    def runner(argv, stdin=None, cwd=None, env=None):
+        d = env["GH_CONFIG_DIR"]
+        seen.append((os.path.isdir(d), os.listdir(d), env.get("HOME"), d))
+        return subprocess.CompletedProcess(argv, 0, "[]" if "pulls?head" in " ".join(argv) else "{}", "")
+    forge.mark_ready(env.conn, env.project, env.task, env.cfg, 7, runner=runner)
+    isdir, listing, home, d = seen[0]
+    assert isdir and listing == []
+    assert home == d and home != os.environ.get("HOME")  # no HOME-based fallback
+    assert not os.path.exists(d)  # removed after the call
+
+
+def test_a_task_in_the_middle_of_a_merge_is_not_moved_by_mark_ready(env, row):
+    forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+    env.conn.execute("UPDATE task SET forge_state = 'merging' WHERE id = 'T-1'")
+    env.conn.commit()
+    out = forge_flow.mark_pr_ready(env.conn, env.project, row(), runner=env.gh)
+    assert out["ok"] is False
+    assert row()["forge_state"] == "merging" and row()["forge_error"] is None
+
+
+def test_a_concurrent_move_between_the_call_and_the_write_is_kept(env, row):
+    forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+
+    def runner(argv, stdin=None, cwd=None, env=None):
+        e.conn.execute("UPDATE task SET forge_state = 'merging' WHERE id = 'T-1'")  # another writer, mid-call
+        e.conn.commit()
+        return e.gh(argv, stdin, cwd, env)
+    e = env
+    forge_flow.mark_pr_ready(env.conn, env.project, row(), runner=runner)
+    assert row()["forge_state"] == "merging"
+
+
+@pytest.mark.parametrize("call", ["ensure", "ready"])
+def test_the_flow_refuses_inside_a_transaction_and_leaves_it_open(env, row, call):
+    env.conn.execute("UPDATE task SET title = 'x' WHERE id = 'T-1'")  # the caller's open write
+    assert env.conn.in_transaction
+    fn = forge_flow.ensure_pr if call == "ensure" else forge_flow.mark_pr_ready
+    out = fn(env.conn, env.project, row(), runner=env.gh)
+    assert out["ok"] is False and out["kind"] == "in_transaction" and env.gh.calls == []
+    assert env.conn.in_transaction  # not committed for the caller
+    env.conn.rollback()
+    assert row()["title"] == "Add login"
+
+
+def test_note_state_refuses_inside_a_transaction(env, tmp_path):
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "k"}, "forge": {"kind": "bitbucket"}}}))
+    env.conn.execute("UPDATE project SET name = 'Q' WHERE id = 'p'")
+    assert forge_config.note_state(env.conn, env.project, forge_config.forge_mode(env.conn, env.project)) is False
+    assert env.conn.in_transaction
+    env.conn.rollback()
+
+
+def test_the_closed_sets_are_constants_and_checked_on_write(env, row):
+    assert forge_flow.FORGE_STATES == ("pending", "pushed", "pr_open", "pr_ready", "merging", "merged_on_forge",
+                                       "synced")
+    assert forge_flow.FORGE_ERRORS == ("push_failed", "pr_failed", "merge_refused", "merge_failed", "sync_failed",
+                                       "not_approved")
+    with pytest.raises(ValueError):
+        forge_flow._write(env.conn, env.project, row(), {"forge_state": "bogus"}, (None,))
+    with pytest.raises(ValueError):
+        forge_flow._write(env.conn, env.project, row(), {"forge_error": "bogus"}, (None,))
+    assert row()["forge_state"] is None
+
+
+def test_the_audit_steps_are_create_and_ready(env):
+    r = open_pr(env)
+    forge.mark_ready(env.conn, env.project, env.task, env.cfg, r["number"], runner=env.gh)
+    steps = [x["detail"]["step"] for x in env.rows()]
+    assert sorted(steps) == ["create", "ready"]
+    env.gh.fail["find"] = ("gh: Bad gateway (HTTP 502)", 1)
+    env.task["branch"] = "task/other"
+    open_pr(env)
+    assert env.rows()[0]["detail"]["step"] == "create"
+
+
+def test_guarded_never_raises_when_the_audit_write_fails(env, monkeypatch):
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(forge, "_audit_pr", boom)
+    assert open_pr(env)["ok"] is True  # success path: audit fails, result stands
+    env.gh.timeout = True
+    r = open_pr(env)  # failure path: audit fails again, still a result
+    assert r["ok"] is False and r["kind"] == "unreachable"
+    r = forge.mark_ready(env.conn, env.project, env.task, env.cfg, 7, runner=env.gh)
+    assert r["ok"] is False
+
+
+def test_the_body_has_no_absolute_path_at_all(env):
+    env.task["description"] = "Run /opt/app/bin/run and see /var/log/x.log; keep a/b and https://x.io/y/z"
+    open_pr(env, criteria=["edit /srv/data/f.txt"])
+    body = env.gh.prs[0]["sent"]["body"]
+    for p in ("/opt/app", "/var/log", "/srv/data"):
+        assert p not in body
+    assert "a/b" in body and "https://x.io/y/z" in body

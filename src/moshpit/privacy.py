@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -47,11 +48,22 @@ def git_identity_args(local_name: str | None, local_email: str | None) -> list[s
 GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL")
 
 
-def git_env(base: dict | None = None) -> dict:
-    """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`."""
+FORGE_ENV_PREFIX = "MOSHPIT_FORGE_"
+
+
+def forge_free_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """A copy of the environment (the process one by default) without any MOSHPIT_FORGE_* variable. The forge
+    tokens are for moshpit only: every child that runs project or agent-written code gets this env."""
     src = os.environ if base is None else base
+    return {k: v for k, v in src.items() if not k.startswith(FORGE_ENV_PREFIX)}
+
+
+def git_env(base: dict | None = None) -> dict:
+    """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`.
+    Forge tokens are dropped too: a git hook or filter is code of the project."""
     # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
-    return {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
+    return {k: v for k, v in forge_free_env(base).items()
+            if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
 
 
 def neutral_actor(value: str | None) -> str:

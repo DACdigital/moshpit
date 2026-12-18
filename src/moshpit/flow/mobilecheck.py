@@ -30,6 +30,8 @@ from urllib.parse import urljoin, urlparse
 
 import yaml
 
+from moshpit.privacy import forge_free_env
+
 from moshpit import audit
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
@@ -311,7 +313,8 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
         log = Path(tmp) / "app.log"
         with log.open("wb") as out:
             proc = subprocess.Popen(str(cfg["start_command"]).replace("{port}", str(port)), shell=True, cwd=worktree,
-                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                    env=forge_free_env())
         try:
             if not _wait_for(base, proc, START_WAIT_S):
                 why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
@@ -320,7 +323,8 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
             findings = []
             for vp in spec["viewports"]:
                 r = subprocess.run([sys.executable, "-m", "moshpit.flow.mobilecheck", "--viewport", vp, "--chrome",
-                                    chrome, *urls], capture_output=True, text=True, timeout=timeout)
+                                    chrome, *urls], capture_output=True, text=True, timeout=timeout,
+                                   env=forge_free_env())
                 try:
                     res = json.loads(r.stdout.strip().splitlines()[-1])
                 except (ValueError, IndexError):

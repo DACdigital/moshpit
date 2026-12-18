@@ -10,9 +10,11 @@ Text is scrubbed of AI attribution and home paths before it leaves.
 """
 
 import json
+import logging
 import os
 import re
 import subprocess
+import tempfile
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +23,8 @@ from typing import Protocol
 from moshpit import audit, privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
 from moshpit.safe_read import read_text_safe
+
+log = logging.getLogger(__name__)
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -366,9 +370,12 @@ _ABS_PATH = re.compile(r"(?<![\w:/.~-])/(?:[\w.@+-]+/)+[\w.@+-]*")
 _REFUSED = {400, 401, 403, 404, 405, 409, 410, 422}  # the forge answered and said no; the rest is "unreachable"
 
 
-def _gh_env(token: str) -> dict[str, str]:
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE")}
-    return {**keep, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+def _gh_env(token: str, home: str) -> dict[str, str]:
+    """The env of one `gh` call. `home` is an empty directory: HOME and GH_CONFIG_DIR point to it, so `gh` has no
+    login of the machine to fall back to when the token is refused."""
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE")}
+    return {**keep, "HOME": home, "GH_CONFIG_DIR": home, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1",
+            "GH_NO_UPDATE_NOTIFIER": "1"}
 
 
 def safe_reason(text: str | None, token: str | None = None) -> str:
@@ -390,7 +397,7 @@ def pr_body(task: dict, criteria: list[str] | None = None) -> str:
     items = [c for c in (clean(c) for c in criteria or []) if c]
     if items:
         parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in items))
-    return "\n\n".join(p for p in parts if p)
+    return _ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p))
 
 
 def _classify(e: Exception) -> str:
@@ -404,7 +411,8 @@ class GitHubPulls:
         self.repo, self.token, self.run = owner_repo, token, runner
 
     def _gh(self, *argv: str, stdin: str | None = None):
-        r = self.run(["gh", *argv], stdin=stdin, cwd=None, env=_gh_env(self.token))
+        with tempfile.TemporaryDirectory(prefix="moshpit-gh-") as home:
+            r = self.run(["gh", *argv], stdin=stdin, cwd=None, env=_gh_env(self.token, home))
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
                              http_status(f"{r.stderr}\n{r.stdout}"))
@@ -451,26 +459,42 @@ def _audit_pr(conn, project: dict, task: dict, step: str, outcome: str, reason: 
     conn.commit()
 
 
-def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, call) -> dict:
-    """Run `call(GitHubPulls)` and return {ok, ...} or {ok: False, kind, reason}. Never raises. One audit row."""
-    token = None
+def _try_audit(conn, project: dict, task: dict, step: str, outcome: str, reason: str) -> None:
+    """The audit row of a step. A failed write (database locked) is logged, never raised: the step's result stands."""
     try:
-        if cfg.kind != "github":
-            reason = f"{cfg.kind} pull requests are not supported yet"
-            _audit_pr(conn, project, task, step, "skipped", reason)
+        _audit_pr(conn, project, task, step, outcome, reason)
+    except Exception as e:
+        log.warning("forge pr audit row not written: %s", type(e).__name__)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, call, done) -> dict:
+    """Run `call(GitHubPulls)` and return {ok, ...} or {ok: False, kind, reason}. Never raises. One audit row;
+    `done(result)` is its reason on success."""
+    token = None
+    if conn.in_transaction:  # the audit row commits: never commit a transaction the caller left open
+        return {"ok": False, "kind": "in_transaction", "reason": "called inside an open database transaction"}
+    try:
+        if cfg.kind != "github" or cfg.host != "github.com":
+            reason = f"{cfg.kind} pull requests on {cfg.host} are not supported yet"
+            _try_audit(conn, project, task, step, "skipped", reason)
             return {"ok": False, "kind": "unsupported", "reason": reason}
         try:
             token = cfg.token()
-        except KeyError:
-            reason = f"{cfg.token_env} is not set"
-            _audit_pr(conn, project, task, step, "refused", reason)
+        except (KeyError, ValueError):
+            reason = f"{cfg.token_env} is not set or is empty"
+            _try_audit(conn, project, task, step, "refused", reason)
             return {"ok": False, "kind": "refused", "reason": reason}
         got = call(GitHubPulls(cfg.owner_repo, token, runner))
     except Exception as e:  # incl. a timeout or a missing gh: the caller gets a result, never an exception
         kind = _classify(e)
         reason = safe_reason(str(e) if isinstance(e, ForgeError) else f"{type(e).__name__}: {e}", token)
-        _audit_pr(conn, project, task, step, "refused" if kind == "refused" else "failed", reason)
+        _try_audit(conn, project, task, step, "refused" if kind == "refused" else "failed", reason)
         return {"ok": False, "kind": kind, "reason": reason}
+    _try_audit(conn, project, task, step, "ok", done(got))
     return {"ok": True, **got}
 
 
@@ -481,10 +505,8 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
     def call(gh: GitHubPulls) -> dict:
         return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
                             pr_body(task, criteria), draft)
-    out = _guarded(conn, project, task, cfg, "pr", runner, call)
-    if out["ok"]:
-        _audit_pr(conn, project, task, "pr", "ok", "created" if out["created"] else "reused an open pull request")
-    return out
+    return _guarded(conn, project, task, cfg, "create", runner, call,
+                    lambda got: "created" if got["created"] else "reused an open pull request")
 
 
 def mark_ready(conn, project: dict, task: dict, cfg, number: int, *, runner: Runner = default_runner) -> dict:
@@ -492,7 +514,4 @@ def mark_ready(conn, project: dict, task: dict, cfg, number: int, *, runner: Run
     def call(gh: GitHubPulls) -> dict:
         gh.mark_ready(number)
         return {"number": number}
-    out = _guarded(conn, project, task, cfg, "ready", runner, call)
-    if out["ok"]:
-        _audit_pr(conn, project, task, "ready", "ok", "marked ready")
-    return out
+    return _guarded(conn, project, task, cfg, "ready", runner, call, lambda got: "marked ready")

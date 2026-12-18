@@ -4,7 +4,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit.privacy import git_env
+from moshpit.privacy import forge_free_env, git_env
 from moshpit.safe_read import read_text_safe
 
 
@@ -57,7 +57,8 @@ class WorktreeManager:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
         if not self.setup_command:
             return
-        r = subprocess.run(self.setup_command, shell=True, cwd=path, capture_output=True, text=True)
+        r = subprocess.run(self.setup_command, shell=True, cwd=path, capture_output=True, text=True,
+                           env=forge_free_env())
         if r.returncode != 0:
             raise WorktreeError(f"setup command failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
 

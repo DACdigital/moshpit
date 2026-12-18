@@ -3,7 +3,6 @@
 Guards: the `origin` URL must equal the configured remote, the branch must be on the allow list, and the
 argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh."""
 
-import os
 import shlex
 import sqlite3
 import subprocess
@@ -11,6 +10,7 @@ from pathlib import Path
 
 from moshpit import audit
 from moshpit.integrations import config
+from moshpit.privacy import forge_free_env
 
 TIMEOUT_S = 120
 
@@ -44,7 +44,7 @@ def _url_problem(repo, remote) -> str | None:
 def _env(cfg) -> dict:
     """The non-interactive env: git never prompts, ssh uses only the configured key."""
     key = str(Path(str(cfg["key"])).expanduser())
-    return {**os.environ, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
+    return {**forge_free_env(), "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit: str, *, actor_type: str,

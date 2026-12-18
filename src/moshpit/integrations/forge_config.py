@@ -16,9 +16,11 @@ from dataclasses import dataclass
 
 from moshpit import audit
 from moshpit.integrations import config
+from moshpit.privacy import FORGE_ENV_PREFIX
 
 KINDS = ("github", "gitlab")
-TOKEN_PREFIX = "MOSHPIT_FORGE_"
+TOKEN_PREFIX = FORGE_ENV_PREFIX
+_ENV_NAME = re.compile(r"MOSHPIT_FORGE_[A-Z0-9_]+")  # used with fullmatch: ^MOSHPIT_FORGE_[A-Z0-9_]+$
 NOT_APPROVED = "Not merged through the forge: the project owner has not approved forge mode."
 ACTION = "forge config"
 
@@ -46,8 +48,11 @@ class ForgeConfig:
     approved_at: str
 
     def token(self, environ: Mapping[str, str] | None = None) -> str:
-        """The API token, read now. Raises KeyError when the variable is gone."""
-        return (environ if environ is not None else os.environ)[self.token_env].strip()
+        """The API token, read now. Raises KeyError when the variable is gone and ValueError when it is empty."""
+        value = (environ if environ is not None else os.environ)[self.token_env].strip()
+        if not value:
+            raise ValueError(f"{self.token_env} is empty")
+        return value
 
 
 @dataclass(frozen=True)
@@ -86,9 +91,11 @@ def _check(section, push, environ: Mapping[str, str]) -> tuple[ForgeConfig | Non
     host = str(section.get("host") or "").strip().lower()
     if host != parts[0]:
         return None, False, f"{where}.host must equal the host in push.remote"
+    if kind == "github" and host != "github.com":
+        return None, False, f"{where}.kind github supports only github.com until GitHub Enterprise is supported"
     env_name = str(section.get("token_env") or "").strip()
-    if not env_name.startswith(TOKEN_PREFIX) or len(env_name) == len(TOKEN_PREFIX):
-        return None, False, f"{where}.token_env must name a {TOKEN_PREFIX}* variable"
+    if not _ENV_NAME.fullmatch(env_name):
+        return None, False, f"{where}.token_env must name a {TOKEN_PREFIX}* variable (A-Z, 0-9 and _ only)"
     if not (environ.get(env_name) or "").strip():
         return None, False, f"{where}.token_env {env_name} is not set or is empty"
     approval = section.get("approved")
@@ -130,6 +137,8 @@ def note_state(conn: sqlite3.Connection, project: dict, mode: ForgeMode) -> bool
     """One `forge config` audit row per change of state of an invalid section: when it becomes invalid, when the
     problem changes, and when it is fixed. The last row is the memory, so a restart writes nothing twice.
     Returns True when a row was written."""
+    if conn.in_transaction:  # the row is committed here; never commit a transaction the caller left open
+        return False
     pid = project["id"]
     last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
                         (pid, ACTION)).fetchone()
@@ -140,7 +149,8 @@ def note_state(conn: sqlite3.Connection, project: dict, mode: ForgeMode) -> bool
             return False
         detail = {"task": None, "step": "config", "outcome": "refused", "reason": mode.reason[:300]}
     elif was_bad:
-        detail = {"task": None, "step": "config", "outcome": "ok", "reason": "forge section is valid again"}
+        why = "forge section removed" if mode.code == "absent" else "forge section is valid again"
+        detail = {"task": None, "step": "config", "outcome": "ok", "reason": why}
     else:
         return False
     audit.record(conn, pid, ACTION, "project", pid, detail, actor_type="moshpit", actor_id="moshpit")
