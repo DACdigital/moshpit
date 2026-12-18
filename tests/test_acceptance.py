@@ -168,6 +168,25 @@ def test_a_rejected_set_goes_back_to_the_po_agent_not_the_planner(acc):
     assert f.task("T-1")["status"] == "ready"
 
 
+def test_a_damaged_scenario_file_falls_back_like_a_missing_one(acc, caplog):
+    f = acc
+    gate = to_scenario_gate(f)
+    scenarios = f.repo / ".moshpit" / "scenarios" / "R-1.md"
+    assert scenarios.is_file() and "## S1: Add two numbers" in scenarios.read_text()
+    scenarios.write_bytes(b"api_key: hunter2 \xff\xfe")
+    with caplog.at_level("WARNING"):
+        f.ok(f.decide(gate["id"], "reject", note="Use a negative sum in S2"))
+        f.until(lambda: len(f.po_calls) == 2, "second po-agent run")
+    second = f.po_calls[1]
+    assert "Use a negative sum in S2" in second                  # the note still arrives
+    assert "Your last version" not in second                     # the damaged file is not the previous text, as if missing
+    assert "hunter2" not in second
+    warned = [r.getMessage() for r in caplog.records if "not used in the prompt" in r.getMessage()]
+    assert len(warned) == 1                                      # one warning, not a crash and not a silent skip
+    assert "R-1.md cannot be read" in warned[0]
+    assert str(f.repo) not in warned[0] and "hunter2" not in warned[0]
+
+
 def test_approving_the_scenarios_creates_the_test_agent_task(acc):
     f = acc
     d = f.ok(f.decide(to_scenario_gate(f)["id"]))

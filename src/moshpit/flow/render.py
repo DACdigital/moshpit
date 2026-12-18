@@ -8,11 +8,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from moshpit.privacy import scrub_paths
 from moshpit.safe_read import read_text_safe
 
 DESKTOP = (1440, 900)
 PHONE = (390, 844)
 TIMEOUT_S = 30
+TERM_GRACE_S = 2
 
 
 class RenderError(Exception):
@@ -54,10 +56,25 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
             except subprocess.TimeoutExpired:
                 raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
             finally:
+                # SIGTERM first, so Chrome can exit cleanly, then SIGKILL to the whole group whatever the
+                # leader did: a helper may ignore SIGTERM and outlive it. ProcessLookupError: group already gone.
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=TERM_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    pass
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                proc.wait()
+                proc.wait()  # reap, so no zombie is left
         if not png.exists() or png.stat().st_size == 0:
-            raise RenderError(f"Chrome made no screenshot: {read_text_safe(log, default='', errors='replace').strip()[-200:]}")
+            # the log tail is user-visible: the profile and HTML dirs are replaced by name (they may be outside
+            # home, where scrub_paths does nothing), then scrub_paths takes the home prefix
+            text = read_text_safe(log, default="", errors="replace").strip()
+            for d, label in ((profile, "<profile>"), (str(html.resolve().parent), "<html-dir>")):
+                text = text.replace(d, label)  # before the cut, so a path is not split in half
+            raise RenderError(f"Chrome made no screenshot: {scrub_paths(text[-200:])}")

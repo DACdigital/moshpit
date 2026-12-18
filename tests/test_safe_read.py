@@ -269,3 +269,29 @@ def test_the_worktree_exclude_file_that_cannot_be_read_raises_a_clean_error(repo
     with pytest.raises(ReadError) as e:
         mgr._exclude_root()
     _clean([str(e.value)], repo)
+
+
+def test_the_accepted_design_file_that_cannot_be_read_raises_a_clean_error(conn, repo):
+    from moshpit import db
+    from moshpit.flow import design
+    from moshpit.gates.errors import GateError
+    from moshpit.sync import sync_project
+    from moshpit.template import write_template
+    write_template(repo, "Demo", "demo")
+    sync_project(conn, repo)
+    conn.execute("INSERT INTO design_version (project_id, version, accepted, created_at) VALUES ('demo', 2, 1, ?)",
+                 (db.now(),))
+    conn.commit()
+    d = design.design_dir(repo)
+    d.mkdir(parents=True)
+    (d / "accepted").write_bytes(BAD)
+    with pytest.raises(GateError) as e:
+        design.write_accepted(conn, {"id": "demo", "repo_path": str(repo)})
+    assert e.value.status == 422 and e.value.code == "ACCEPTED_UNREADABLE"
+    assert "accepted cannot be read" in e.value.message
+    _clean([e.value.message], repo)
+    (d / "accepted").unlink()
+    (d / "accepted").mkdir()
+    with pytest.raises(GateError) as e:
+        design.write_accepted(conn, {"id": "demo", "repo_path": str(repo)})
+    assert e.value.code == "ACCEPTED_UNREADABLE" and "IsADirectoryError" in e.value.message
