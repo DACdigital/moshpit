@@ -601,7 +601,7 @@ class ClaudeAdapter:
         if sess.spec.connectors is not None and tool.startswith("mcp__") and not tool.startswith("mcp__moshpit__"):
             return PermissionResultDeny(message="The source fetcher may use only moshpit and the connector read tools.")
         if sess.spec.main_checkout and (tool in EDIT_TOOLS or (
-                tool == "Bash" and not read_only_bash(str(tool_input.get("command") or "")))):
+                tool == "Bash" and not read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir))):
             return PermissionResultDeny(message=MAIN_CHECKOUT_DENY)
         if tool in EDIT_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
@@ -614,7 +614,7 @@ class ClaudeAdapter:
         if tool.startswith("mcp__moshpit__") or tool in sess.always_allow \
                 or tool_allowed(sess.spec.allowed_tools, tool, tool_input):
             return PermissionResultAllow()
-        if tool == "Bash" and read_only_bash(str(tool_input.get("command") or "")):
+        if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             return PermissionResultAllow()  # plain reads; the deny-read hook and the sandbox hold the paths
         data: dict[str, Any]
         if tool == "AskUserQuestion":

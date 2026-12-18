@@ -4,7 +4,18 @@ import os
 
 import pytest
 
-from moshpit.workers.readonly import html_to_text, read_only_bash
+import tempfile
+import time
+
+from moshpit.workers import readonly as _ro
+from moshpit.workers.readonly import html_to_text
+
+_WORKDIR = tempfile.mkdtemp(prefix="moshpit-ro-")
+
+
+def read_only_bash(command, workdir=_WORKDIR):
+    return _ro.read_only_bash(command, workdir)
+
 
 READS = [
     "cat specs/R-1.md",
@@ -163,6 +174,51 @@ def test_round_two_bypasses_and_outside_paths_go_to_the_gate(cmd):
 @pytest.mark.parametrize("cmd", BASH_STILL_READS)
 def test_everyday_reads_inside_the_workdir_still_pass(cmd):
     assert read_only_bash(cmd)
+
+
+@pytest.fixture
+def tree(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_text("secret\n")
+    wd = tmp_path / "wd"
+    (wd / "real").mkdir(parents=True)
+    (wd / "real" / "y").write_text("y\n")
+    (wd / "link").symlink_to(outside, target_is_directory=True)
+    (wd / "inner").symlink_to(wd / "real", target_is_directory=True)
+    return str(wd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat link/x", "cd link && cat x", "ls && cd link && cat x", "ls link", "cat ./link/x", "cd link", "grep -R foo .",
+    "grep --dereference-recursive foo .", "grep -rR foo .", "rg -L foo", "rg --follow foo", "find -L .",
+    "find . -L", "find -H .", "find . -follow", "tree -l", "tree -al", "ls -L", "ls -LR", "ls --dereference",
+    "diff -r a b", "cat =ls", "echo =ls", "ls =cat", "cd real && cd ../link && cat x", "cd link | cat x",
+    "cat x | cd link", "grep -f link/x y .", "git show HEAD:link/x",
+])
+def test_symlink_escapes_following_flags_and_zsh_equals_go_to_the_gate(tree, cmd):
+    assert not _ro.read_only_bash(cmd, tree)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat inner/y", "cd inner && cat y", "cd real && cat y", "ls -la", "grep -r foo .", "rg foo", "find . -name y",
+    "tree -a", "ls -R", "echo a=b", "git log --oneline",
+])
+def test_a_symlink_that_stays_inside_the_worktree_is_still_allowed(tree, cmd):
+    assert _ro.read_only_bash(cmd, tree)
+
+
+def test_unknown_workdir_goes_to_the_gate():
+    assert not _ro.read_only_bash("cat a", None)
+    assert not _ro.read_only_bash("cat a", "")
+
+
+def test_a_one_megabyte_command_is_gated_quickly():
+    cmd = "echo " + "a" * 1_000_000
+    t = time.perf_counter()
+    assert not _ro.read_only_bash(cmd, _WORKDIR)
+    assert time.perf_counter() - t < 0.1
+    assert _ro.read_only_bash("echo " + "a" * 1000, _WORKDIR)  # a normal command still passes
 
 
 def test_the_guard_fails_closed_on_any_exception(monkeypatch):

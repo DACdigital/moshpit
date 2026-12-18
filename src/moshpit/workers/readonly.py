@@ -14,11 +14,18 @@ check does not try to model bash. It fails closed: anything bash could expand or
   abbreviations). A value glued to an option is accepted only for options that take a value. `uniq` takes at most
   one operand. Nothing is listed that writes a file or runs a program.
 * Paths: an argument that is absolute, starts with `~`, or has a `..` segment goes to the gate, and so does `cd`
-  to such a path (or `cd` without a path). Accepted limit: this is a text check. A symlink inside the worktree
-  that points outside is still followed; the deny-read hook and the Bash sandbox are the second line.
+  to such a path (or `cd` without a path). Then every path-like word is resolved with `os.path.realpath` against
+  the current directory (followed through each relative `cd`) and gated when it leaves the real workdir, so a
+  symlink that points outside is gated. `cd` is accepted only between `&&`, never in a pipe. Options that follow
+  links (grep -R, rg -L, find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
+  Accepted limit: a link changed between the check and the run (the sandbox is the second line).
+* A command over 8192 characters goes to the gate before it is parsed.
+* The agent's shell is the user's `$SHELL`: the guard must hold for bash and zsh. A word that starts with `=`
+  (zsh expands `=ls` to a path) goes to the gate.
 * Any exception inside the check returns False (gate).
 """
 
+import os
 import re
 from html.parser import HTMLParser
 
@@ -28,6 +35,7 @@ GIT_READ = {"log", "show", "diff", "status", "ls-files", "blame", "rev-parse"}
 KEYWORDS = {"for", "while", "until", "if", "elif", "else", "fi", "case", "esac", "select", "function", "do", "done",
             "then", "time", "coproc", "eval", "exec", "source", ".", "export", "declare", "typeset", "local",
             "readonly", "set", "unset", "alias", "command", "builtin", "trap", "{", "}", "!", "[[", "in"}
+MAX_COMMAND = 8192
 PLAIN = set("-_./=:,@+%")
 QUOTE_BAD = set("$`\\")
 # An option that is not listed here sends the command to the gate. Nothing is listed that writes a file or runs
@@ -36,36 +44,36 @@ QUOTE_BAD = set("$`\\")
 OPTIONS: dict[str, tuple[str, str, str, bool]] = {
     "cat": ("AbeEnstTuv", "", "show-all number-nonblank show-ends number show-nonprinting show-tabs squeeze-blank",
             False),
-    "ls": ("1aAbBcCdDfFgGhHiklLmnNopqQrRsStuUvxXZ", "wTI",
+    "ls": ("1aAbBcCdDfFgGhiklmnNopqQrRsStuUvxXZ", "wTI",
            "all almost-all human-readable recursive reverse size classify directory inode color "
-           "group-directories-first time sort long numeric-uid-gid format si dereference hide ignore", False),
+           "group-directories-first time sort long numeric-uid-gid format si hide ignore", False),
     "head": ("qvz", "nc", "lines bytes quiet silent verbose zero-terminated", True),
     "tail": ("qvz", "nc", "lines bytes quiet silent verbose zero-terminated", True),
     "wc": ("lwcmL", "", "lines words bytes chars max-line-length", False),
-    "grep": ("EFGPiIvwxcLlonbHhsqrRaUzZT", "ABCmefd",
+    "grep": ("EFGPiIvwxcLlonbHhsqraUzZT", "ABCmefd",
              "ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match "
-             "only-matching line-number with-filename no-filename recursive dereference-recursive include exclude "
+             "only-matching line-number with-filename no-filename recursive include exclude "
              "exclude-dir max-count context after-context before-context fixed-strings extended-regexp regexp "
              "text quiet no-messages null color colour binary-files byte-offset initial-tab", True),
-    "rg": ("iIsSvwxcluoHhqaNnFLUp0", "ABCmegtTjMErfd",
+    "rg": ("iIsSvwxcluoHhqaNnFUp0", "ABCmegtTjMErfd",
            "ignore-case smart-case case-sensitive line-number no-line-number files-with-matches "
            "files-without-match count count-matches only-matching glob iglob type type-not type-list hidden "
            "no-ignore unrestricted max-count max-depth max-filesize context after-context before-context "
            "fixed-strings word-regexp line-regexp invert-match no-heading heading with-filename no-filename "
-           "files color json column vimgrep regexp sort sortr null text multiline follow stats quiet", False),
+           "files color json column vimgrep regexp sort sortr null text multiline stats quiet", False),
     "sort": ("bcCdfghiMmnRrsuVz", "kt",
              "reverse numeric-sort unique ignore-case key field-separator version-sort human-numeric-sort "
              "month-sort general-numeric-sort stable ignore-leading-blanks dictionary-order ignore-nonprinting "
              "check merge zero-terminated random-sort", False),
     "uniq": ("cdDiuz", "fsw", "count repeated unique ignore-case skip-fields skip-chars check-chars all-repeated "
              "zero-terminated", False),
-    "diff": ("ucbBwiEZatpNqrsyT", "UCxXIFLW",
-             "unified context brief recursive new-file ignore-case ignore-all-space ignore-space-change "
+    "diff": ("ucbBwiEZatpNqsyT", "UCxXIFLW",
+             "unified context brief new-file ignore-case ignore-all-space ignore-space-change "
              "ignore-blank-lines side-by-side report-identical-files text minimal show-c-function color exclude "
              "strip-trailing-cr ignore-matching-lines", False),
     "stat": ("Lftx", "c", "format dereference file-system terse", False),
     "file": ("bhiLsnN0", "fm", "brief mime mime-type mime-encoding dereference no-dereference", False),
-    "tree": ("aCdfgilnpqsuvxDFhNJ", "LPI",
+    "tree": ("aCdfgipnqsuvxDFhNJ", "LPI",
              "dirsfirst noreport charset filelimit prune du gitignore ignore-case matchdirs", False),
     "basename": ("az", "s", "multiple suffix zero", False),
     "dirname": ("z", "", "zero", False),
@@ -86,17 +94,18 @@ OPTIONS: dict[str, tuple[str, str, str, bool]] = {
             "histogram patience word-diff color-words no-ext-diff untracked-files ignore-submodules "
             "ahead-behind show-stash incremental encoding", True),
 }
-FIND_OK = {"-H", "-L", "-P", "-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex", "-type",
+FIND_OK = {"-P", "-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex", "-type",
            "-maxdepth", "-mindepth", "-newer", "-mtime", "-mmin", "-atime", "-ctime", "-size", "-perm", "-user",
-           "-group", "-empty", "-print", "-print0", "-not", "-and", "-or", "-a", "-o", "-prune", "-follow",
+           "-group", "-empty", "-print", "-print0", "-not", "-and", "-or", "-a", "-o", "-prune",
            "-readable", "-executable", "-samefile", "-lname", "-xtype", "-depth", "-mount", "-xdev"}
 
 
-def _split(command: str) -> list[list[str]] | None:
-    """Words of each `|` / `&&` part, or None when a character is outside the allow list."""
+def _split(command: str) -> tuple[list[list[str]], list[str]] | None:
+    """Words of each `|` / `&&` part and the joiner after each part, or None when a character is not allowed."""
     parts: list[list[str]] = []
+    seps: list[str] = []
     words: list[str] = []
-    cur: str | None = None  # the word being read; None between words
+    cur: list[str] | None = None  # the characters of the word being read; None between words
     quote = ""
     i, n = 0, len(command)
     while i < n:
@@ -108,13 +117,15 @@ def _split(command: str) -> list[list[str]] | None:
             elif not (c == "\t" or " " <= c < "\x7f") or c in QUOTE_BAD:
                 return None
             else:
-                cur = (cur or "") + c
+                cur = cur if cur is not None else []  # always set when the quote opened
+                cur.append(c)
         elif c in "'\"":
             quote = c
-            cur = cur or ""
+            if cur is None:
+                cur = []
         elif c in " \t" or c in "|&":
             if cur is not None:
-                words.append(cur)
+                words.append("".join(cur))
                 cur = None
             if c in "|&":
                 nxt = command[i] if i < n else ""
@@ -124,18 +135,20 @@ def _split(command: str) -> list[list[str]] | None:
                 if not words:
                     return None
                 parts.append(words)
+                seps.append("|" if c == "|" else "&&")
                 words = []
         elif c.isascii() and (c.isalnum() or c in PLAIN):
-            cur = (cur or "") + c
+            cur = cur if cur is not None else []
+            cur.append(c)
         else:
             return None
     if quote:
         return None
     if cur is not None:
-        words.append(cur)
+        words.append("".join(cur))
     if not words:
         return None
-    return [*parts, words]
+    return [*parts, words], seps
 
 
 def _path_bad(w: str) -> bool:
@@ -147,7 +160,7 @@ def _path_bad(w: str) -> bool:
 
 def _segment_ok(words: list[str]) -> bool:
     cmd, args = words[0], words[1:]
-    if cmd in KEYWORDS or "=" in cmd or "/" in cmd or any(_path_bad(w) for w in args):
+    if cmd in KEYWORDS or "=" in cmd or "/" in cmd or any(_path_bad(w) or w.startswith("=") for w in args):
         return False
     if cmd == "cd":  # one relative path: no HOME, no `-`, no option
         return len(args) == 1 and not args[0].startswith("-")
@@ -194,11 +207,49 @@ def _options_ok(cmd: str, args: list[str]) -> bool:
     return operands <= 1 if cmd == "uniq" else True
 
 
-def read_only_bash(command: str) -> bool:
-    """True when every part of the command only reads."""
+def _candidates(w: str) -> set[str]:
+    """Pieces of a word that bash or a command may read as a path: the word, `--opt=value` and `a:b` parts, and the
+    value glued to a short option."""
+    bases = {w, w.lstrip("-")}
+    if w.startswith("-") and not w.startswith("--"):
+        bases.update(w[j:] for j in range(2, len(w)))
+    out = set(bases)
+    for b in bases:
+        out.update(re.split("[=:,]", b))
+    out.discard("")
+    return out
+
+
+def _inside(root: str, cwd: str, p: str) -> bool:
+    real = os.path.realpath(os.path.join(cwd, p))
+    return real == root or real.startswith(root + os.sep)
+
+
+def _paths_ok(parts: list[list[str]], seps: list[str], root: str) -> bool:
+    """Resolve every path-like word against the current directory; none may leave the real workdir."""
+    cwd = root
+    for i, words in enumerate(parts):
+        args = words[1:]
+        if not all(_inside(root, cwd, p) for w in args for p in _candidates(w)):
+            return False
+        if words[0] == "cd":  # only in a `&&` chain: in a pipe it would run in a subshell
+            if (i > 0 and seps[i - 1] != "&&") or (i < len(seps) and seps[i] != "&&"):
+                return False
+            cwd = os.path.realpath(os.path.join(cwd, args[0]))
+    return True
+
+
+def read_only_bash(command: str, workdir: str | None = None) -> bool:
+    """True when every part of the command only reads, and every path stays inside `workdir` (no workdir: gate)."""
     try:
-        parts = _split(command)
-        return parts is not None and all(_segment_ok(p) for p in parts)
+        if not workdir or len(command) > MAX_COMMAND:
+            return False
+        split = _split(command)
+        if split is None:
+            return False
+        parts, seps = split
+        root = os.path.realpath(workdir)
+        return all(_segment_ok(p) for p in parts) and _paths_ok(parts, seps, root)
     except Exception:  # fail closed
         return False
 
