@@ -19,16 +19,37 @@ def _no_user_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
 
 
-@pytest.fixture
-def repo(tmp_path):
-    """A temp git repo on branch main with one commit."""
-    path = tmp_path / "repo"
+def init_repo(path):
+    """A git repo on branch main with one commit."""
     path.mkdir()
     run_git(path, "init", "-q", "-b", "main")
     (path / "README.md").write_text("hello\n")
     run_git(path, "add", ".")
     run_git(path, "commit", "-q", "-m", "init")
     return path
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """A temp git repo on branch main with one commit."""
+    return init_repo(tmp_path / "repo")
+
+
+@pytest.fixture(scope="session")
+def flow_templates(tmp_path_factory):
+    """Project-at-Build states, each built once per session. See tests/flow_env.py."""
+    from tests.flow_env import FlowTemplates
+
+    return FlowTemplates(tmp_path_factory.mktemp("flow-templates"))
+
+
+@pytest.fixture
+def build_api(tmp_path, repo, monkeypatch, flow_templates):
+    """`build_api(**make_api_kwargs)` returns (client, flow) with the project already at Build: a private copy of
+    the shared template. Use `with client:` like after make_api."""
+    from tests.flow_env import make_build_api
+
+    return lambda **kw: make_build_api(flow_templates, tmp_path, repo, monkeypatch, **kw)
 
 
 @pytest.fixture
