@@ -29,8 +29,14 @@ def criteria_numbers(spec: str) -> list[int]:
     return [int(m.group(1)) for m in CRITERION_RE.finditer(spec or "")]
 
 
-def parse_covers(covers) -> list[int]:
-    """Criterion numbers from "1-3, 5", "Covers 2" or a list like [1, "4"]."""
+def _blank(covers) -> bool:
+    """No covers given: missing, empty text or an empty list. (The number 0 is a value, and a wrong one.)"""
+    return covers is None or covers == [] or (isinstance(covers, str) and not covers.strip())
+
+
+def parse_covers(covers, limit: int | None = None) -> list[int]:
+    """Criterion numbers from "1-3, 5", "Covers 2" or a list like [1, "4"]. With `limit` (the highest criterion
+    number of the spec), a number or range above it is refused before the range is expanded."""
     parts = covers if isinstance(covers, list) else re.split(r"[,;]", str(covers).lower().replace("covers", " "))
     out: list[int] = []
     for part in parts:
@@ -41,8 +47,12 @@ def parse_covers(covers) -> list[int]:
         if not m:
             raise GateError(422, "BAD_PLAN", f"covers '{part}' is not a criterion number or a range (use '1-3, 5')")
         lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+        if lo < 1:
+            raise GateError(422, "BAD_PLAN", f"covers '{part}': criteria are numbered from 1")
         if hi < lo:
             raise GateError(422, "BAD_PLAN", f"covers '{part}' is a range that runs backwards")
+        if limit is not None and hi > limit:
+            raise GateError(422, "COVER_UNKNOWN", f"covers '{part}' goes past the last criterion of the spec ({limit})")
         out.extend(range(lo, hi + 1))
     return out
 
@@ -50,12 +60,20 @@ def parse_covers(covers) -> list[int]:
 def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
     """Every numbered criterion of the spec is covered by exactly one task. A one-task item with no covers is
     covered by that task as a whole; with more tasks, the covers of all of them must add up."""
-    if len(item_tasks) == 1 and item_tasks[0].get("covers") in (None, "", []):
+    if len(item_tasks) == 1 and _blank(item_tasks[0].get("covers")):
         return
     crit = criteria_numbers(spec)
     owner: dict[int, list[str]] = {}
     for t in item_tasks:
-        for n in dict.fromkeys(parse_covers(t.get("covers") or [])):
+        covers = t.get("covers")
+        try:
+            nums = [] if _blank(covers) else parse_covers(covers, max(crit, default=0))
+        except GateError as e:
+            if e.code != "COVER_UNKNOWN":
+                raise
+            raise GateError(422, "COVER_UNKNOWN", f"item {iid}: {e.message}, but the spec has criteria "
+                            f"{', '.join(map(str, crit))}") from None
+        for n in dict.fromkeys(nums):
             owner.setdefault(n, []).append(str(t["title"]).strip())
     unknown = sorted(n for n in owner if n not in crit)
     if unknown:
@@ -234,6 +252,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     roles = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM role WHERE project_id = ?", (pid,))
              if r["status"] == "active"}
     _check(plan, roles)
+    db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in commit_paths)
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
     (repo / ".moshpit" / "specs").mkdir(parents=True, exist_ok=True)
@@ -294,7 +313,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                 new_tasks.append((tid, it["id"], title, role))
         doc["milestones"].append({"id": m["id"], "name": m["name"].strip(),
                                   **({"after": m["after"]} if m.get("after") else {}), "items": items})
-    cancelled = []
+    cancelled, cancelled_rows = [], []
     for old, by in dict.fromkeys(replaced):
         if conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, old)).fetchone()["status"] \
                 in ("done", "cancelled"):
@@ -302,12 +321,15 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         out = tasks.apply_transition(conn, pid, old, "cancelled", actor_type=actor_type, actor_id=agent_id or actor_id,
                                      note=f"replaced by {by}"[:200], via="plan")
         cancelled.append(out["id"])
+        cancelled_rows.append(out)
     (repo / ".moshpit" / "roadmap.yaml").write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
     commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
                   "cancelled_tasks": cancelled, "commit": commit}, actor_type=actor_type, actor_id=agent_id or actor_id)
     conn.commit()
+    for row in cancelled_rows:  # the UI shows them as cancelled without a reload
+        tasks.publish_task(bus, pid, row)
     gates = []
     for tid, item, title, role in new_tasks:
         res = approvals.raise_gate(conn, bus, pid, "spec", f"Approve spec {item}: {title}", task_id=tid,

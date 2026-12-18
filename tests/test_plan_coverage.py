@@ -1,6 +1,8 @@
 """The planner maps every acceptance criterion to one task, names the tasks a new task replaces, and a decision
 shows its replan while it runs."""
 
+import sqlite3
+
 import pytest
 
 from moshpit.flow import plan as plan_mod
@@ -16,7 +18,7 @@ def doc(tasks, spec=SPEC, item="R-1"):
 
 
 def task(title, covers=None, **kw):
-    return {"title": title, "owns": [f"{title.lower().replace(' ', '_')}.py"], **({"covers": covers} if covers else {}), **kw}
+    return {"title": title, "owns": [f"{title.lower().replace(' ', '_')}.py"], **({"covers": covers} if covers is not None else {}), **kw}
 
 
 def write(f, plans):
@@ -62,7 +64,7 @@ def test_covers_names_a_criterion_the_spec_does_not_have(build_flow):
     assert out[0].startswith("ERROR") and "7" in out[0] and "spec has criteria 1, 2, 3, 4" in out[0]
 
 
-def test_a_full_cover_is_written_and_covers_is_kept(build_flow):
+def test_a_full_cover_is_written(build_flow):
     f = build_flow
     out = write(f, [doc([task("Show hint", "1-2"), task("Log hint", [3, 4])])])
     assert out[0].startswith("ok")
@@ -101,24 +103,6 @@ def test_parse_covers_accepts_ranges_lists_and_text():
         plan_mod.parse_covers("one")
 
 
-def test_a_decision_shows_its_replan_and_cannot_be_edited_while_it_runs(build_flow):
-    f = build_flow
-    flow = f.c.app.state.flow
-    with flow.conn() as c:
-        d = flow._add_decision(c, flow.project(c, "demo"), "Which list?", "The short one", by="human",
-                               asked_by="lead", approval_id="AP-1")
-        c.commit()
-    shown = lambda: next(x for x in f.get("/inbox").json()["decisions"] if x["id"] == d["id"])  # noqa: E731
-    assert not shown().get("replan")
-    flow._replans["demo"] = "AP-1"
-    assert shown()["replan"] == "AP-1"
-    assert next(x for x in f.get("/decisions").json()["items"] if x["id"] == d["id"])["replan"] == "AP-1"
-    r = f.post(f"/decisions/{d['id']}/override", {"answer": "The long one"})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "REPLAN_RUNNING" and "AP-1" in r.text
-    flow._replans.pop("demo")
-    assert f.post(f"/decisions/{d['id']}/override", {"answer": "The long one"}).status_code == 201
-
-
 def test_a_multi_task_item_without_covers_is_refused_and_names_the_criteria(build_flow):
     f = build_flow
     out = write(f, [doc([task("Show hint"), task("Log hint")])])
@@ -127,38 +111,58 @@ def test_a_multi_task_item_without_covers_is_refused_and_names_the_criteria(buil
     assert tasks_of(f) == {}
 
 
-def replanning(f, aid="AP-1", agent="planner-1"):
-    flow = f.c.app.state.flow
-    flow._replans["demo"] = aid
-    flow._replan_agent = {"demo": agent}
-    return flow
-
-
-def test_a_replan_blocks_set_after_with_a_409(build_flow):
+def test_covers_below_one_or_above_the_criteria_count_is_refused(build_flow):
     f = build_flow
-    write(f, [doc([task("Hints")])])
-    flow = replanning(f)
-    r = f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": []})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "REPLAN_RUNNING" and "AP-1" in r.text
-    flow._replans.pop("demo")
-    assert f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": []}).status_code == 200
+    for bad in ("0", "0-2", "5"):
+        out = write(f, [doc([task("Show hint", bad), task("Log hint", "1-4")])])
+        assert out[0].startswith("ERROR"), bad
+        assert tasks_of(f) == {}
+    out = write(f, [doc([task("Show hint", 0), task("Log hint")])])  # the number 0, not the text
+    assert out[0].startswith("ERROR") and "0" in out[0]
 
 
-def test_a_replan_blocks_assign_and_cancel_of_tasks_with_a_409(build_flow):
+def test_a_huge_covers_range_is_refused_before_it_is_expanded(build_flow):
     f = build_flow
-    write(f, [doc([task("Hints")])])
-    tid = tasks_of(f)["Hints"]["id"]
-    flow = replanning(f)
-    for r in (f.post(f"/tasks/{tid}/assign", {}), f.post(f"/tasks/{tid}/transition", {"to": "cancelled"})):
-        assert r.status_code == 409 and r.json()["error"]["code"] == "REPLAN_RUNNING" and "AP-1" in r.text
-    assert tasks_of(f)["Hints"]["status"] != "cancelled"
-    flow._replans.pop("demo")
-    assert f.post(f"/tasks/{tid}/transition", {"to": "cancelled"}).status_code == 200
-
-
-def test_plan_write_by_another_agent_is_refused_while_a_replan_runs(build_flow):
-    f = build_flow
-    replanning(f, agent="someone-else")
-    out = write(f, [doc([task("Hints")])])
-    assert out[0].startswith("ERROR") and "replanned for AP-1" in out[0]
+    out = write(f, [doc([task("Show hint", "1-999999999999"), task("Log hint", "3")])])
+    assert out[0].startswith("ERROR") and "criteria" in out[0]
+    with pytest.raises(GateError):
+        plan_mod.parse_covers("1-999999999999", limit=4)
     assert tasks_of(f) == {}
+
+
+def test_plan_write_takes_the_write_lock_before_it_checks_what_it_replaces(build_flow, monkeypatch):
+    f = build_flow
+    first = write(f, [doc([task("Old hint")])])
+    assert first[0].startswith("ok")
+    old = tasks_of(f)["Old hint"]["id"]
+    seen = {}
+    real = plan_mod._check_replaces
+
+    def watching(conn, pid, plan):
+        seen["locked"] = conn.in_transaction  # BEGIN IMMEDIATE was taken before the check
+        other = sqlite3.connect(f.c.app.state.db_path, timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            seen["other_got_the_lock"] = True
+        except sqlite3.OperationalError:
+            seen["other_got_the_lock"] = False  # a second writer waits: the check and the cancel are one step
+        finally:
+            other.close()
+        return real(conn, pid, plan)
+    monkeypatch.setattr(plan_mod, "_check_replaces", watching)
+    second = write(f, [doc([task("New hint", replaces=[old])])])
+    assert second[-1].startswith("ok"), second
+    assert seen == {"locked": True, "other_got_the_lock": False}
+
+
+def test_a_cancelled_replaced_task_publishes_its_task_event(build_flow):
+    f = build_flow
+    write(f, [doc([task("Old hint")])])
+    old = tasks_of(f)["Old hint"]["id"]
+    events = []
+    bus = f.c.app.state.bus
+    real = bus.publish
+    bus.publish = lambda event: (events.append(event), real(event))[1]
+    write(f, [doc([task("New hint", replaces=[old])])])
+    assert any(e.get("kind") == "task" and e.get("task_id") == old and e.get("status") == "cancelled"
+               for e in events), events

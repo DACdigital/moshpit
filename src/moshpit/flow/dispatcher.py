@@ -294,9 +294,14 @@ class Dispatcher:
                 if not row["agent_id"]:
                     continue
                 with self.flow.conn() as c:  # a manual start since evaluate() may have taken the task
-                    still = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
+                    still = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?",
                                       (pid, row["task_id"])).fetchone()
+                    replanning = self.flow.replan_state(c, pid)
                 if not still or still["status"] != "ready":
+                    continue
+                if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it
+                    row["reason"] = f"its item is being replanned for {replanning['proposal']}"
+                    waiting.append(row)
                     continue
                 try:
                     run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
