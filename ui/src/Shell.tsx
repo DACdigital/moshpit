@@ -193,10 +193,10 @@ export default function Shell() {
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
             {d?.seat_owner && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
-            {d?.seats && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="user" />Seats
+            {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
               <span className="hc seats" role="tooltip"><b>Project seats</b>
                 {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
-            {d?.seats && !d.seats.label.kind && <span className="chip danger" title="Nobody owns this project as the label yet. Set seats.label in integrations.yaml."><Icon name="alert" />Label not set</span>}
+            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip warn" title="Nobody owns this project as the label yet. Set seats.label in integrations.yaml."><Icon name="alert" />Label not set</span>}
             {d && (
               <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}

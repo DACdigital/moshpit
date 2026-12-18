@@ -652,7 +652,9 @@ class RunManager:
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
-        self.auth_for(c, pid, seats_only=bool(local))  # a broken auth or seats config refuses the start before any side effect
+        # A broken auth or seats config refuses the start before any side effect. For a local model only the seats
+        # are checked; callers ignore the ("seat", {}) that comes back then.
+        self.auth_for(c, pid, seats_only=bool(local))
         return dict(project), agent, task, role
 
     def auth_for(self, c, pid: str, seats_only: bool = False) -> tuple[str, dict[str, str]]:

@@ -98,10 +98,11 @@ def for_project(conn: sqlite3.Connection, data_dir: Path | str | None, project_i
     return resolve(data_dir, project_id, roles, row[0], actor)
 
 
-def view(conn: sqlite3.Connection, project_id: str) -> dict:
-    """The seats for the API: always the four keys. A broken section shows the defaults here; the problem itself
-    is the project's `config_error`, and no run starts while it stands."""
+def view(conn: sqlite3.Connection, data_dir: Path | str | None, project_id: str) -> dict:
+    """The seats for the API: always the four keys. `data_dir` is the run manager's, so the display and the start
+    check read the same file. A broken section shows the defaults here; the problem itself is the project's
+    `config_error`, and no run starts while it stands."""
     try:
-        return for_project(conn, config.data_dir_of(conn), project_id)
+        return for_project(conn, data_dir, project_id)
     except ConfigError:
         return defaults()

@@ -222,8 +222,8 @@ def api(tmp_path, repo, monkeypatch):
 
 
 def write_both(tmp_path, doc):
-    """The API reads the folder of its database, the run manager its own data dir; both hold the same file."""
-    for d in (tmp_path, tmp_path / "data"):
+    """The one file lives in the run manager's data dir."""
+    for d in (tmp_path / "data",):
         d.mkdir(exist_ok=True)
         (d / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"seats": doc}}))
 
@@ -260,7 +260,9 @@ def test_mcp_get_project_seats_match_rest(tmp_path, repo, monkeypatch):
     client, f = make_api(tmp_path, repo, monkeypatch)
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(
+        data = client.app.state.runs.data_dir
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "integrations.yaml").write_text(yaml.safe_dump(
             {"demo": {"seats": {"label": {"kind": "external", "name": "FAKE Acme GmbH"}}}}))
         rest = client.get("/v1/projects/demo").json()["seats"]
         assert Mcp(f).ok("get_project", project_id="demo")["seats"] == rest

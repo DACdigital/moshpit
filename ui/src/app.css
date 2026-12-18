@@ -37,6 +37,7 @@
 .chip.gold { background: var(--gold); color: var(--ink); }
 .chip.live { color: var(--cyan); }
 .chip.danger { color: var(--danger); }
+.chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .sandbox-warn.off { color: var(--amber); border-color: var(--amber); }
 .top.warn { flex-wrap: wrap; }
