@@ -197,10 +197,17 @@ def test_an_unreadable_config_is_audited_and_never_raises(env):
     async def event():  # a task event reaches the same audit entry through the bus listener
         await env.sync.start()
         env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-1"})
-        await asyncio.sleep(0.2)
+        env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-2"})
+        for _ in range(100):  # bounded wait for both events to be synced
+            if len(env.sync._timers) == 2 and all(t.done() for t in env.sync._timers.values()):
+                break
+            await asyncio.sleep(0.05)
         await env.sync.stop()
     run(event())
-    assert env.actions().count("plane sync failed") >= 2
+    assert env.actions().count("plane sync failed") == 1  # the same error is audited once
+    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")
+    run(env.sync.sync_project("mock"))
+    assert env.actions().count("plane sync failed") == 2  # a different error is audited again
 
 
 def test_off_without_config(env):

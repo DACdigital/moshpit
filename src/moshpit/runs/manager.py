@@ -123,8 +123,11 @@ def local_target(model: str | None, project_id: str, data_dir: Path | str, role_
     """(endpoint, model name) when the setting is `local:<endpoint>/<model>`. Raises RunError when the endpoint is
     unknown or the role does not fit its context. None for the seat."""
     loc = models.parse(model)
+    eps: dict[str, models.Endpoint] = {}
     try:
-        problem = models.check(model, role_id, eps := models.endpoints(data_dir, project_id))
+        if loc:  # only a local model needs the endpoints; a broken file must not stop the seat agents
+            eps = models.endpoints(data_dir, project_id)
+        problem = models.check(model, role_id, eps)
     except ConfigError as e:
         problem = str(e)
     if problem:
@@ -677,7 +680,10 @@ class RunManager:
             if nxt is None:
                 break
             self.queue.remove(nxt)
-            await self._launch(nxt)
+            try:
+                await self._launch(nxt)
+            except Exception:  # a RunError for one agent must not stop the others
+                log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
         self._schedule_drain()
 
     def _schedule_drain(self) -> None:

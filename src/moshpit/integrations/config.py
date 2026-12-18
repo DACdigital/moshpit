@@ -24,6 +24,22 @@ class ConfigError(ValueError):
     pass
 
 
+def _reason(e: Exception) -> str:
+    """The exception type and a short reason. Never the path or a snippet of the file: the text reaches API
+    replies, the audit log and pushed events."""
+    name = type(e).__name__
+    if isinstance(e, yaml.YAMLError):
+        mark = getattr(e, "problem_mark", None)
+        problem = getattr(e, "problem", None) or "invalid YAML"
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+        return f"{name}: {problem}{where}"
+    if isinstance(e, UnicodeDecodeError):
+        return f"{name}: {e.reason}"
+    if isinstance(e, OSError):
+        return f"{name}: {e.strerror or 'cannot be read'}"
+    return name
+
+
 def _read(data_dir: Path | str | None) -> tuple[bool, object]:
     """(found, parsed document). A missing file is (False, None). A file that cannot be read, decoded or parsed
     raises ConfigError naming the file, so no caller sees a bare UnicodeDecodeError, OSError or YAMLError."""
@@ -37,7 +53,7 @@ def _read(data_dir: Path | str | None) -> tuple[bool, object]:
     except FileNotFoundError:
         return False, None
     except Exception as e:  # unreadable, not UTF-8, or not YAML: do not guess what the file meant
-        raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e
+        raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from e
 
 
 def load(data_dir: Path | str | None) -> dict:

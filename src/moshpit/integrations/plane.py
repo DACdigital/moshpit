@@ -226,6 +226,7 @@ class PlaneSync:
         self.rate_limit_s = 65.0
         self.status: dict[str, str] = {}  # project -> "ok", "off", "disabled: ...", "failed"
         self._disabled: set[str] = set()
+        self._config_audited: dict[str, str] = {}  # project -> the config error last audited
         self._states: dict[str, States] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._dirty: dict[str, set[str]] = {}
@@ -312,7 +313,9 @@ class PlaneSync:
     def _config_failed(self, pid: str, e: Exception) -> dict:
         self.status[pid] = "failed"
         log.warning("plane sync failed: %s", e)
-        self._audit(pid, "plane sync failed", {"error": str(e)[:200], "attempts": 0})
+        if self._config_audited.get(pid) != str(e):  # once per distinct message, not once per event
+            self._config_audited[pid] = str(e)
+            self._audit(pid, "plane sync failed", {"error": str(e)[:200], "attempts": 0})
         return {"status": "failed", "error": str(e)[:200]}
 
     async def sync_project(self, pid: str) -> dict:

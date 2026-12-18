@@ -320,7 +320,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             raise ApiError(409, "STAGE_NAME_TAKEN", f"stage name '{stage}' is already used")
         if body.model:
             try:
-                problem = models.check(body.model, body.role, models.endpoints(path.parent, pid))
+                eps = models.endpoints(path.parent, pid) if models.parse(body.model) else {}
+                problem = models.check(body.model, body.role, eps)
             except ConfigError as e:
                 problem = str(e)
             if problem:
