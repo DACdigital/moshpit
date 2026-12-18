@@ -43,7 +43,7 @@ def test_migration_from_v19_adds_the_columns_and_keeps_old_rows(tmp_path):
     assert (row["context_used"], row["context_peak"]) == (0.5, 0.7)  # the old fractions stay
     assert (row["context_tokens"], row["context_peak_tokens"], row["context_window"], row["context_peak_window"]) == (None,) * 4
     c.execute("UPDATE run SET context_tokens = 200000, context_peak_tokens = 280000, context_window = 400000, context_peak_window = 400000")
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION == 20
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
 def test_migrated_and_fresh_databases_have_the_same_run_columns(tmp_path):
