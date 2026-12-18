@@ -91,3 +91,25 @@ def test_no_supported_host_posts_nothing_and_does_not_break_the_review(build_flo
     from tests.test_flow import build_one
     ids = build_one(f)
     f.until(lambda: seen and f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review stored")
+
+
+def test_post_lock_runs_one_user_at_a_time_and_is_dropped_when_the_last_leaves(build_flow):
+    """Rounds and fix replies of one task go out in order; a finished task leaves no lock behind."""
+    import asyncio
+
+    svc = build_flow.c.app.state.flow
+    events = []
+
+    async def user(n, key):
+        async with svc._post_lock(*key):
+            events.append(("in", key, n))
+            await asyncio.sleep(0.01)  # a second user of the same task must wait here
+            events.append(("out", key, n))
+
+    async def go():
+        await asyncio.gather(*(user(n, ("p", "t1")) for n in range(3)), user(9, ("p", "t2")))
+
+    asyncio.run(go())
+    t1 = [e for e in events if e[1] == ("p", "t1")]
+    assert [e[0] for e in t1] == ["in", "out"] * 3  # never two users inside at once
+    assert svc._post_locks == {}  # nothing kept for the finished tasks
