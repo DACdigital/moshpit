@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+from moshpit.safe_read import ReadError, read_text_safe
+
 FILE = "integrations.yaml"
 
 
@@ -47,12 +49,14 @@ def _read(data_dir: Path | str | None) -> tuple[bool, object]:
         return False, None
     path = Path(data_dir) / FILE
     try:
-        if not path.exists():
-            return False, None
-        return True, yaml.safe_load(path.read_text())
-    except FileNotFoundError:
+        text = read_text_safe(path, default=None)
+    except ReadError as e:  # unreadable or not UTF-8: do not guess what the file meant
+        raise ConfigError(str(e)) from None
+    if text is None:
         return False, None
-    except Exception as e:  # unreadable, not UTF-8, or not YAML: do not guess what the file meant
+    try:
+        return True, yaml.safe_load(text)
+    except yaml.YAMLError as e:
         raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from e
 
 

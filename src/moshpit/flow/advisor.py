@@ -20,6 +20,7 @@ import yaml
 
 from moshpit import db
 from moshpit.flow import discovery, po
+from moshpit.safe_read import ReadError, read_text_safe
 
 KINDS = ("change", "add", "cut", "pivot")
 CONFIDENCE = ("low", "medium", "high")
@@ -57,8 +58,8 @@ def _roadmap(repo: Path | str) -> list[dict]:
     if not f.is_file():
         return []
     try:
-        doc = yaml.safe_load(f.read_text()) or {}
-    except yaml.YAMLError:
+        doc = yaml.safe_load(read_text_safe(f)) or {}
+    except (ReadError, yaml.YAMLError):
         return []
     return [m for m in doc.get("milestones") or [] if isinstance(m, dict)]
 

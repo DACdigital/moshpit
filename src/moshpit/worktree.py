@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit.privacy import git_env
+from moshpit.safe_read import read_text_safe
 
 
 class WorktreeError(Exception):
@@ -97,6 +98,6 @@ class WorktreeManager:
             exclude = self.repo / exclude
         exclude.parent.mkdir(parents=True, exist_ok=True)
         line = f"/{rel}/"
-        existing = exclude.read_text() if exclude.exists() else ""
+        existing = read_text_safe(exclude, default="")
         if line not in existing.splitlines():
             exclude.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n") + line + "\n")

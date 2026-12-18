@@ -1,0 +1,2 @@
+# One `path: reason` per line. A file listed here may keep a bare .read_text( until its owner converts it.
+src/moshpit/integrations/forge.py: follow-up, another open change edits this file (1 read: forge config json)

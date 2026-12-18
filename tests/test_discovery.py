@@ -486,7 +486,17 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
         d = f.until(lambda: po.list_decisions(f.repo) and po.list_decisions(f.repo)[0], "decision")
         assert d["question"] == "Who signs off releases?" and d["answer"] == "The team lead"
         assert "analyst" in d["asked_by"]
-        # queued messages (the FYI and the new-decision note) can reach a busy run as one message
+        # The architect's turn is live, so the FYI is queued, not sent: it is delivered when the turn ends.
+        runs = f.c.app.state.runs
+
+        def queued():
+            return [m["text"] for (pid, rid), lv in list(runs.live.items()) if lv.role_id == "architect"
+                    for m in runs.outbox(pid, rid)]
+
+        f.until(lambda: any("FYI: the PO answered" in t and "The team lead" in t for t in queued()),
+                "FYI queued for the architect")
+        assert not any(r == "architect" and "FYI" in t for r, t in f.script.calls)  # nothing slipped past the turn
+        release.set()  # the turn ends; the queue is flushed
         f.until(lambda: any(r == "architect" and "FYI: the PO answered" in t and "The team lead" in t
                             for r, t in f.script.calls), "FYI to the architect")
         assert not any(r == "analyst" and "FYI" in t for r, t in f.script.calls)

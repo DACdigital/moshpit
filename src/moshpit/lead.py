@@ -17,6 +17,7 @@ from moshpit import audit, db, handoff
 from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
 from moshpit.runs.manager import RunError, RunManager
+from moshpit.safe_read import read_text_safe
 
 DAY_S = 24 * 3600
 RETRY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE")
@@ -300,7 +301,8 @@ class LeadAgent:
             c = db.connect(self.db_path)
             try:
                 note = mgr.data_dir / "handoff" / f"lead-{project_id}" / f"{run_id}.md"  # saved by moshpit_handoff
-                text = handoff.build_handoff(c, project_id, reason=reason, notes=note.read_text() if note.exists() else None)
+                # a missing note is normal; a damaged one raises ReadError, so the switch fails and the old lead stays
+                text = handoff.build_handoff(c, project_id, reason=reason, notes=read_text_safe(note, default=None))
                 if not explicit:  # the fresh run reads the model from the agent row; only now is the switch certain
                     c.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?", (model, project_id, agent["id"]))
                     c.commit()
