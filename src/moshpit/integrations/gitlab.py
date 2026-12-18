@@ -21,6 +21,12 @@ _REJECTED = (400, 422)
 _JSON = ["-H", "Content-Type: application/json"]  # without it GitLab reads a nested `position` as form data
 
 
+def _listed_in(summary: str, finding: dict, root: str | Path | None) -> bool:
+    """Whether the summary note lists the finding under "Other findings"."""
+    line = review_body({}, [finding], root).split("Other findings:\n", 1)[-1]
+    return line in summary
+
+
 class GitLab:
     def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None):
         self.run, self.cwd = runner, cwd
@@ -74,21 +80,26 @@ class GitLab:
 
     def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
         """The summary note of round `uid`, when the MR has it (its body ends with the marker): looked for in the notes
-        and in the discussions, all pages. Its discussions are the ones an earlier try recorded (`known`), plus the
-        ones found on the MR by their text and line, so a round whose row writes all failed still knows its threads."""
+        and in the single-note discussions, all pages. A note of a diff discussion is not the summary, even though its
+        body ends with the marker too. Its discussions are the ones an earlier try recorded (`known`), plus the ones
+        found on the MR by their text and line, so a round whose row writes all failed still knows its threads."""
         discussions = self._discussions(pr)
-        for notes in (self._glab(f"{_MR}/{pr}/notes", paginate=True), [n for d in discussions for n in d.get("notes") or []]):
+        singles = [n for d in discussions if d.get("individual_note") for n in d.get("notes") or []]
+        for notes in (self._glab(f"{_MR}/{pr}/notes", paginate=True), singles):
             for n in notes:
-                if ends_with_marker(n.get("body"), uid) and n.get("id") is not None:
-                    return {"review_id": n["id"], **self._rebuilt(review, discussions, known, uid)}
+                if not n.get("position") and ends_with_marker(n.get("body"), uid) and n.get("id") is not None:
+                    return {"review_id": n["id"], **self._rebuilt(review, discussions, known, uid, n["body"])}
         return None
 
-    def _rebuilt(self, review: dict, discussions: list[dict], known: dict[int, int], uid: str) -> dict:
+    def _rebuilt(self, review: dict, discussions: list[dict], known: dict[int, int], uid: str, summary: str) -> dict:
         """`known` plus, for each finding that could be a discussion and is not in it, the discussion whose first note is
-        the finding's text followed by this round's marker. A discussion of an older version has no marker and is not
-        guessed: `unknown_comments` says some ids could not be found."""
+        the finding's text followed by this round's marker. A finding GitLab rejected is listed in the summary note
+        and has no discussion: it is not missing. A discussion of an older version has no marker and is not guessed:
+        `unknown_comments` says some ids could not be found."""
         ids = dict(known)
+        findings = review.get("findings") or []
         candidates = split_findings(review, self.cwd)[0]
+        moved: set[int] = set()
         for c in candidates:
             if c["index"] in ids:
                 continue
@@ -97,11 +108,14 @@ class GitLab:
                 first = self._first(d)
                 line = (first.get("position") or {}).get("new_line")
                 if (first.get("id") is not None and first["id"] not in ids.values() and (first.get("body") or "").rstrip() == want
-                        and (line is None or line == c["line"])):
+                        and line is not None and line == c["line"]):
                     ids[c["index"]] = first["id"]
                     break
+            else:
+                if _listed_in(summary, findings[c["index"]], self.cwd):
+                    moved.add(c["index"])
         out: dict = {"comments": ids}
-        if any(c["index"] not in ids for c in candidates):
+        if any(c["index"] not in ids and c["index"] not in moved for c in candidates):
             out["unknown_comments"] = True
         return out
 

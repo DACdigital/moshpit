@@ -647,3 +647,35 @@ def test_every_discussion_body_ends_with_its_round_marker():
     host(g).post_review(7, one_finding(12), "u9")
     body = [c[2]["body"] for c in g.writes() if c[1].endswith("/discussions")][0]
     assert forge.ends_with_marker(body, "u9")
+
+
+# a discussion is not the summary note; a finding moved to the note is not a missing discussion --------------------
+
+@pytest.mark.parametrize("hide", [False, True])
+def test_a_failed_summary_note_is_not_mistaken_for_a_discussion_and_the_retry_posts_it(hide):
+    g = FakeGlab(keep_discussions=True, hide_notes_list=hide, fail={"POST projects/:id/merge_requests/7/notes": "HTTP 502"})
+    h = host(g)
+    with pytest.raises(forge.ForgeError):
+        h.post_review(7, REVIEW, "u1")
+    assert g.created == [12] and h.find_posted(7, REVIEW, "u1", {}) is None
+    g.fail = {}
+    out = h.post_review(7, REVIEW, "u1", {0: 1001})
+    assert len(g.notes) == 1 and out["review_id"] == g.note_list[0]["id"]
+
+
+def test_a_finding_moved_to_the_note_is_not_an_unknown_discussion():
+    g = FakeGlab(keep_discussions=True, reject_lines={12})
+    h = host(g)
+    out = h.post_review(7, REVIEW, "u1")
+    assert out["comments"] == {}
+    found = h.find_posted(7, REVIEW, "u1", {})
+    assert found == {"review_id": out["review_id"], "comments": {}}
+
+
+def test_a_finding_in_neither_the_note_nor_a_discussion_is_still_unknown():
+    g = FakeGlab(keep_discussions=True)
+    h = host(g)
+    h.post_review(7, one_finding(12), "u1")
+    g.kept.clear()
+    found = h.find_posted(7, one_finding(12), "u1", {})
+    assert found and found["unknown_comments"] is True
