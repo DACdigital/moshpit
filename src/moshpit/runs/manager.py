@@ -276,6 +276,7 @@ class _Live:
     on_switch: Callable[[str | None, str | None], Any] | None = None  # async (new run id, error)
     successor: str | None = None  # the run that already took over; this run only has to end
     shadow: bool = False  # starts next to a live predecessor: it does not write the shared agent row until it is live
+    stopping: bool = False  # the switch is ending this run for the handoff: too late to abort the handoff
     carried: list[dict] = field(default_factory=list)  # queued messages copied into the successor's first prompt
     paused: bool = False
     turn_active: bool = False
@@ -371,6 +372,7 @@ class RunManager:
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
+        self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
 
     # database --------------------------------------------------------------------------------
@@ -497,7 +499,7 @@ class RunManager:
         The switch starts the fresh run first and ends this one only when the fresh run is live. If the fresh run does
         not start, this run goes on. `on_switch(new run id, None)` or `on_switch(None, error)` reports the outcome."""
         lv = self._live(pid, run_id)
-        if lv.handoff_wanted:
+        if lv.handoff_wanted or self.switching.get(pid):
             return False
         lv.note_builder, lv.on_switch, lv.handoff_wanted, lv.handoff_attempts = build, on_switch, True, 1
         self._event(lv, None, "system", {"event": "handoff_requested", "reason": "moshpit"})
@@ -506,17 +508,33 @@ class RunManager:
         return True
 
     async def _switch(self, live: _Live) -> None:
+        """One switch per project at a time. While it runs, messages for the old run are queued, and a turn end of
+        the old run does not start another handoff."""
+        pid = live.project_id
+        if pid in self.switching:
+            return
+        self.switching[pid] = live.run_id
+        try:
+            await self._switch_locked(live)
+        finally:
+            self.switching.pop(pid, None)
+
+    async def _switch_locked(self, live: _Live) -> None:
+        pid = live.project_id
         new_id, error = None, None
         try:
             builder = cast(Callable[[], str], live.note_builder)
-            path = self.data_dir / "handoff" / f"lead-{live.project_id}" / f"{live.run_id}.handoff.md"
+            path = self.data_dir / "handoff" / f"lead-{pid}" / f"{live.run_id}.handoff.md"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(builder())
             live.note_path = str(path)
             new_id = await self._handoff_run(live, overlap=True)
-            if new_id and (live.project_id, new_id) not in self.live:  # queued or failed to start: not live
+            if new_id and (pid, new_id) not in self.live:  # queued or failed to start: not live
                 self.queue[:] = [e for e in self.queue if e.run_id != new_id]
                 error, new_id = "the fresh session did not start", None
+            elif new_id and live.exit_reason == "stopped":  # the user stopped this run (or the project) meanwhile
+                await self._stop_new_run(pid, new_id)
+                error, new_id = "stopped during the switch", None
         except Exception as ex:
             error = f"{type(ex).__name__}: {ex}"[:300]
         if new_id:  # live: only now the messages leave this run's queue
@@ -528,13 +546,40 @@ class RunManager:
             error = error or "the fresh session was not started"
             live.handoff_wanted, live.note_builder, live.note_path = False, None, None
             self._event(live, None, "error", {"kind": "handoff", "message": error})
+            if live.outbox and not live.turn_active and not live.exit_reason and (pid, live.run_id) in self.live:
+                await self._flush_outbox(live)  # the kept messages go first, before anything newer
         else:
             live.successor = new_id
         if live.on_switch:
             with contextlib.suppress(Exception):
                 await live.on_switch(new_id, error)
         if new_id:
-            await self.adapter.stop(live.run_handle, "handoff")
+            await self._forward_outbox(live, new_id)
+            nl = self.live.get((pid, new_id))
+            if live.exit_reason == "stopped" and nl:  # stopped while the switch ended
+                await self._stop_new_run(pid, new_id)
+            elif live.successor == new_id:  # else the fresh run crashed and the handoff was given up
+                live.stopping = True
+                await self.adapter.stop(live.run_handle, "handoff")
+
+    async def _stop_new_run(self, pid: str, run_id: str) -> None:
+        nl = self.live.get((pid, run_id))
+        if nl and nl.handle:
+            nl.exit_reason = "stopped"
+            await self.adapter.stop(nl.run_handle, "stopped")
+
+    async def _forward_outbox(self, live: _Live, new_id: str) -> None:
+        """Messages that came during the overlap (not in the first prompt) go to the fresh run, in order. If one
+        cannot be sent, it and the rest stay in the queue and are reported when this run ends."""
+        while live.outbox:
+            m = live.outbox[0]
+            try:
+                await self.send_message(live.project_id, new_id, m["text"])
+            except Exception as ex:
+                self._event(live, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
+                return
+            live.outbox.remove(m)
+            self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"]]})
 
     async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None) -> dict:
         """New run on the session of an ended run (same worktree). Goes first in the queue."""
@@ -1223,6 +1268,8 @@ class RunManager:
             await self._flush_outbox(live)
             return
         if live.handoff_wanted:
+            if self.switching.get(live.project_id) == live.run_id:
+                return  # a switch is in flight: its messages go to the fresh run, no second handoff
             if live.note_builder:
                 await self._switch(live)
             elif live.note_path:
@@ -1288,12 +1335,17 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self.live.pop((live.project_id, live.run_id), None)
+        old = self._predecessor_to_keep(live, status)
+        if old:  # the fresh lead died while the old one is still live: the old one stays the lead
+            old.successor, old.handoff_wanted, old.note_builder, old.note_path = None, False, None, None
+            self._set_agent(old.project_id, old.agent_id, status="running", step=None,
+                            session_id=old.handle.session_id if old.handle else None)
         if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
             self._report_undelivered(live)
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
-                if not live.successor and not live.shadow:  # else the agent row belongs to another run
+                if not live.successor and not live.shadow and not old:  # else the agent row belongs to another run
                     self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
                 break
             except sqlite3.OperationalError:
@@ -1306,15 +1358,35 @@ class RunManager:
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff" and live.successor:
             self._report_undelivered(live)
+            if live.lead and self.lead_exit_hook and self._successor_failed(live):  # it died before this run ended
+                self._timers["lead-exit:" + live.successor] = asyncio.create_task(
+                    self.lead_exit_hook(live.project_id, live.successor, "crashed"))
         elif reason == "handoff":
             try:
                 await self._handoff_run(live)
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
-        elif live.lead and status == "failed" and self.lead_exit_hook and not live.shadow:
+        elif live.lead and status == "failed" and self.lead_exit_hook and not live.shadow and not old:
             self._timers["lead-exit:" + live.run_id] = asyncio.create_task(
                 self.lead_exit_hook(live.project_id, live.run_id, reason))
         await self._drain()
+
+    def _predecessor_to_keep(self, live: _Live, status: str) -> _Live | None:
+        """The old lead of a handoff whose fresh run failed after it went live, while the old one still runs and the
+        switch has not begun to end it."""
+        pred = live.entry.predecessor
+        if not (pred and live.lead and status == "failed" and not live.shadow):
+            return None
+        old = self.live.get((live.project_id, pred))
+        if old and old.successor == live.run_id and not old.stopping and not old.exit_reason:
+            return old
+        return None
+
+    def _successor_failed(self, live: _Live) -> bool:
+        with self._db() as c:
+            r = c.execute("SELECT status FROM run WHERE project_id = ? AND id = ?",
+                          (live.project_id, live.successor)).fetchone()
+        return bool(r and r["status"] == "failed" and (live.project_id, live.successor) not in self.live)
 
     def _fill_from_transcript(self, live: _Live) -> None:
         """Record the usage and tool calls that run_event missed, from the session transcript."""
@@ -1472,7 +1544,7 @@ class RunManager:
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
-        if lv.turn_active:  # a turn runs: queue it, it goes out at turn end
+        if lv.turn_active or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
             return self._queue(lv, text)
         try:
             await self._send(lv, text)
