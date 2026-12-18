@@ -59,8 +59,8 @@ def test_overlapping_owns_is_refused_with_ids_and_paths(client, project):
     assert r.status_code == 409
     err = r.json()["error"]
     assert err["code"] == "TASK_OWNS_OVERLAP"
-    assert "T-1" in err["message"] and "src/api" in err["message"] and "T-2" not in err["message"]
-    assert err["details"] == ["T-1: src/api"]
+    assert "T-1" in err["message"] and "src/api/routes.py" in err["message"] and "T-2" not in err["message"]
+    assert err["details"] == ["T-1: src/api/routes.py"]  # the caller's own entry, not the other task's path
     assert len(client.get(f"{P}/tasks").json()["items"]) == 2  # nothing was stored
 
 
@@ -115,3 +115,81 @@ def test_denied_gate_is_a_403_with_the_reason(client, project):
     assert r.status_code == 403
     err = r.json()["error"]
     assert err["code"] == "GATE_DENIED" and err["message"]
+
+
+def _burst(n, call):
+    """Run n calls at the same moment behind a barrier; return their responses."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    barrier = threading.Barrier(n)
+
+    def run(_):
+        barrier.wait()
+        return call()
+
+    with ThreadPoolExecutor(n) as pool:
+        return list(pool.map(run, range(n)))
+
+
+def test_concurrent_duplicate_gates_give_one_201_and_five_409(client, project):
+    tid = make_task(client).json()["id"]
+    rs = _burst(6, lambda: gate(client, task_id=tid))
+    assert sorted(r.status_code for r in rs) == [201, 409, 409, 409, 409, 409]
+    winner = next(r for r in rs if r.status_code == 201).json()["id"]
+    assert all(r.json()["error"]["code"] == "DUPLICATE_GATE" and winner in r.json()["error"]["message"]
+               for r in rs if r.status_code == 409)
+    assert len(client.get(f"{P}/approvals").json()["items"]) == 1
+
+
+def test_concurrent_tasks_with_the_same_owns_give_one_201_and_five_409(client, project):
+    rs = _burst(6, lambda: make_task(client, owns=["src/a"]))
+    assert sorted(r.status_code for r in rs) == [201, 409, 409, 409, 409, 409]
+    assert all(r.json()["error"]["code"] == "TASK_OWNS_OVERLAP" for r in rs if r.status_code == 409)
+    assert len(client.get(f"{P}/tasks").json()["items"]) == 1
+
+
+@pytest.mark.parametrize("bad", [["src/../../etc"], ["."], ["/"], ["/abs/src"], ["./"], ["  "], ["a", ".."],
+                                 ["C:\\x"], ["../x"]])
+def test_unsafe_owns_is_refused_naming_the_entry(client, project, bad):
+    r = make_task(client, owns=bad)
+    assert r.status_code == 422, bad
+    err = r.json()["error"]
+    assert err["code"] == "INVALID_OWNS"
+    named = [e.strip() for e in bad if e.strip()]
+    assert not named or any(e in err["message"] for e in named)
+
+
+def test_owns_is_stored_and_compared_normalised(client, project):
+    t = make_task(client, owns=["./src//api/", "src\\lib", "src/x/../y"]).json()
+    assert json.loads(t["owns"]) == ["src/api", "src/lib", "src/y"]
+    for clash in (["src/api/routes.py"], ["src/../src/lib"], ["./src/y/"]):
+        r = make_task(client, owns=clash)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "TASK_OWNS_OVERLAP", clash
+
+
+def test_overlap_reply_names_only_the_other_task_id_and_the_callers_paths(client, project):
+    conn = db.connect(client.app.state.db_path)
+    first = make_task(client, owns=["src/api"]).json()["id"]
+    conn.execute("UPDATE task SET owns = ? WHERE id = ?", (json.dumps(["/home/secret/src/api", "src"]), first))
+    conn.commit()
+    r = make_task(client, owns=["src/api/x.py"])
+    err = r.json()["error"]
+    assert r.status_code == 409 and first in err["message"]
+    assert "secret" not in r.text and err["details"] == [f"{first}: src/api/x.py"]
+
+
+@pytest.mark.parametrize("status,code", [("retired", "ROLE_NOT_USABLE"), ("proposed", "ROLE_NOT_USABLE")])
+def test_inactive_role_is_refused(client, project, status, code):
+    conn = db.connect(client.app.state.db_path)
+    conn.execute("UPDATE role SET status = ? WHERE id = 'backend-dev'", (status,))
+    conn.commit()
+    r = make_task(client, role="backend-dev")
+    assert r.status_code == 422 and r.json()["error"]["code"] == code
+    assert "backend-dev" in r.json()["error"]["message"] and status in r.json()["error"]["message"]
+
+
+def test_non_builder_role_is_refused(client, project):
+    r = make_task(client, role="reviewer")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "ROLE_NOT_USABLE"
+    assert "reviewer" in r.json()["error"]["message"]

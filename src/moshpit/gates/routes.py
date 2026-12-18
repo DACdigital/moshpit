@@ -90,6 +90,7 @@ def raise_gate(pid: str, body: RaiseGate, request: Request, conn: sqlite3.Connec
     """Raise a gate. The body is the approval, exactly as GET returns it. A denied gate has no approval: 403."""
     _check_project(conn, pid)
     if body.task_id and body.gate in approvals.GATES:
+        db.begin_write(conn)  # check and insert are one step: a second caller waits here and then sees the gate
         approvals.refuse_duplicate_open(conn, pid, body.task_id, body.gate)
     res = approvals.raise_gate(conn, request.app.state.bus, pid, **body.model_dump())
     if res.approval is None:

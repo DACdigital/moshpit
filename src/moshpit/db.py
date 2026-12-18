@@ -113,6 +113,15 @@ def connect(path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def begin_write(conn: sqlite3.Connection) -> None:
+    """Take the write lock now (BEGIN IMMEDIATE), so a check and the insert after it are one step.
+
+    Other writers wait up to the connection timeout. Held until the caller commits; a 4xx or any
+    error before that rolls back when the request's connection closes.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def init_db(path: Path | str) -> None:
     """Create the file if needed and apply schema.sql. Refuses a newer schema."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
