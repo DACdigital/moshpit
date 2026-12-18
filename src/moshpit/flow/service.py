@@ -1210,6 +1210,7 @@ class FlowService:
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
+        gates_changed = hygiene.gates_changed(p["repo_path"], p["main_branch"], t["branch"])
         claimed, acc_spec = False, None
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
@@ -1249,8 +1250,12 @@ class FlowService:
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
                 payload["dependency_files"] = found["dependency_files"]
+            if gates_changed:  # a change to the gate rules is always the human's call, whatever the mode
+                payload["gates_changed"] = gates_changed
+                payload["note"] = f"This change edits gate rules: {', '.join(gates_changed)}"
             res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
                                        + (" (changes dependencies)" if found["dependency_files"] else "")
+                                       + (" (edits gate rules)" if gates_changed else "")
                                        + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
                                        task_id=tid,
                                        role=t["role_id"], payload=payload)

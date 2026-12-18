@@ -33,7 +33,7 @@ from moshpit.gates.routes import install as install_gate_routes
 from moshpit.loader import LoadError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
-from moshpit.sync import ProjectExists, sync_project
+from moshpit.sync import UNCOMMITTED_NOTE, ProjectExists, sync_project
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
@@ -141,6 +141,7 @@ def project_detail(conn: sqlite3.Connection, pid: str) -> dict:
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
+    p["gates_uncommitted"] = UNCOMMITTED_NOTE if p.pop("gates_uncommitted", 0) else None
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]

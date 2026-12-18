@@ -111,3 +111,46 @@ def outside_owns(repo: str, base: str, branch: str, owns: list[str]) -> list[str
         return []
     files = [f for f in _git(repo, "diff", "--name-only", f"{base}...{branch}").splitlines() if f]
     return [f for f in files if not any(f == o or f.startswith(o + "/") for o in owned)]
+
+
+GATES_FILE = ".moshpit/gates.yaml"
+
+
+def _gates_at(repo: str, ref: str):
+    """The parsed gates.yaml at `ref`: {} if the file is not there, None if it cannot be parsed."""
+    r = subprocess.run(["git", "-C", repo, "show", f"{ref}:{GATES_FILE}"], capture_output=True)
+    if r.returncode != 0:
+        return {}
+    try:
+        data = yaml.safe_load(r.stdout.decode("utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError):
+        return None
+    return {} if data is None else data
+
+
+def _key_diff(old, new, prefix: str = "") -> list[str]:
+    """Dotted paths where two parsed mappings differ. A key present on one side only is one entry."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out: list[str] = []
+        for k in {*old, *new}:
+            path = f"{prefix}.{k}" if prefix else str(k)
+            if k in old and k in new:
+                out += _key_diff(old[k], new[k], path)
+            else:
+                out.append(path)
+        return out
+    return [] if old == new else [prefix]
+
+
+def gates_changed(repo: str, base: str, branch: str) -> list[str]:
+    """The keys of .moshpit/gates.yaml the branch changes against its merge-base with base, as dotted paths; [] when
+    the branch does not touch the file. ["unparseable"] when either version cannot be read as a mapping. A change
+    made on base after the branch started does not count."""
+    files = _git(repo, "diff", "--name-only", f"{base}...{branch}").splitlines()
+    if GATES_FILE not in files:
+        return []
+    old = _gates_at(repo, _git(repo, "merge-base", base, branch).strip())
+    new = _gates_at(repo, branch)
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return ["unparseable"]
+    return sorted(_key_diff(old, new)) or ["text only"]  # the file changed, no key did: still the human's call

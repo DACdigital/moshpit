@@ -205,6 +205,7 @@ export default function Shell() {
             )}
           </header>
           {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
+          {d?.gates_uncommitted && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.gates_uncommitted}</div></div>}
           <main className="content"><Outlet /></main>
         </div>
       </div>

@@ -5,12 +5,37 @@ from pathlib import Path
 
 from moshpit import audit
 from moshpit.db import dumps, new_uid, now
+from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.loader import Definition, load_definition
+from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
 
 
 class ProjectExists(Exception):
     pass
+
+
+GATES_FILE = ".moshpit/gates.yaml"
+UNCOMMITTED_NOTE = "gates.yaml has uncommitted changes; they are not used."
+
+
+def committed_gates(repo: Path, main_branch: str) -> str | None:
+    """gates.yaml as committed at the head of main, or None if main has no commit of it. The lead and the phase
+    roles work in this checkout, so the working tree is not trusted. Read-only; REPO_LOCK keeps it clear of a
+    commit or merge in progress. No database lock is held here."""
+    try:
+        with REPO_LOCK:
+            r = git(repo, "show", f"{main_branch}:{GATES_FILE}", check=False)
+    except UnicodeDecodeError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _working_gates(repo: Path) -> str | None:
+    try:
+        return read_text_safe(repo / GATES_FILE)
+    except ReadError:
+        return None
 
 
 def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str = "local",
@@ -20,11 +45,18 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     Runtime state (phase status, agent runtime columns, project counters) is kept.
     """
     repo = Path(repo_path).resolve()
-    d = definition or load_definition(repo)
+    committed: list[str | None] = []  # the git read happens here, before this connection writes anything
+
+    def gates_source(main_branch: str) -> str | None:
+        committed.append(committed_gates(repo, main_branch))
+        return committed[-1]
+
+    d = definition or load_definition(repo, gates_source)
     p = d.project
     ts = now()
     commit = head_commit(repo)
-    row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (p.id,)).fetchone()
+    uncommitted = bool(committed and committed[0] is not None and _working_gates(repo) != committed[0])
+    row = conn.execute("SELECT repo_path, gates_uncommitted FROM project WHERE id = ?", (p.id,)).fetchone()
     created = row is None
     if row and Path(row["repo_path"]) != repo:
         raise ProjectExists(f"project '{p.id}' already exists for {row['repo_path']}")
@@ -65,6 +97,11 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
              g["reviewer_role"], g["level"], ts),
         )
     _sync_agents(conn, d, ts)
+    if uncommitted != bool(row and row["gates_uncommitted"]):  # one audit row per change of state
+        conn.execute("UPDATE project SET gates_uncommitted = ? WHERE id = ?", (int(uncommitted), p.id))
+        if uncommitted:
+            audit.record(conn, p.id, "gates uncommitted", "project", p.id,
+                         {"file": GATES_FILE, "note": UNCOMMITTED_NOTE}, actor_id=actor_id)
     audit.record(conn, p.id, "created project" if created else "synced project definition",
                  "project", p.id, {"commit": commit}, actor_id=actor_id)
     conn.commit()

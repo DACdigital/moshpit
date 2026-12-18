@@ -172,7 +172,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("review_post", "audited", "INTEGER NOT NULL DEFAULT 0"),  # v19
                                 ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
                                 ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER"),
-                                ("run", "context_peak_window", "INTEGER")):
+                                ("run", "context_peak_window", "INTEGER"),
+                                ("project", "gates_uncommitted", "INTEGER NOT NULL DEFAULT 0")):  # v21
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted

@@ -15,6 +15,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
+from tests.waiting import until
 
 GATES = ".moshpit/gates.yaml"
 BASE = "lead_role: lead\ngates:\n  merge: { mode: human }\n  budget: { mode: human, cap: { usd_per_task: 20 } }\n"
@@ -97,7 +98,9 @@ def _gates_builder(edit):
 
 def _to_merge_request(f, builder_fn):
     async def reviewer(client, text, tools):
-        await tools.review_report("approve", "ok", [])
+        # a file outside the task's owns needs its own verdict; naming one that is not outside is harmless
+        await tools.review_report("approve", "ok",
+                                  [{"severity": "advisory", "file": GATES, "text": "rules file: the human decides"}])
 
     f.script.on["reviewer"] = reviewer
     f.script.on["backend-dev"] = builder_fn
@@ -105,13 +108,14 @@ def _to_merge_request(f, builder_fn):
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
     f.ok(f.post("/build/dispatch"))
     f.wait_task(tid, "review")
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review",
+          observe=lambda: f.get(f"/tasks/{tid}/checks").text[:300])
     return tid
 
 
 def _edit_rules(text: str) -> str:
-    return (text.replace("lead_role: lead", "lead_role: reviewer")
-            .replace("usd_per_task: 20", "usd_per_task: 2000")
+    return (text.replace("lead_role: lead", "lead_role: architect")
+            .replace("usd_per_task: 20,", "usd_per_task: 2000,")
             .replace("merge: { mode: human }", "merge: { mode: auto }"))
 
 
