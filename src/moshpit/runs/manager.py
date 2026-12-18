@@ -682,8 +682,9 @@ class RunManager:
             self.queue.remove(nxt)
             try:
                 await self._launch(nxt)
-            except Exception:  # a RunError for one agent must not stop the others
+            except Exception as e:  # a RunError for one agent must not stop the others
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
+                self._fail_start(nxt, "start", e.message if isinstance(e, RunError) else type(e).__name__)
         self._schedule_drain()
 
     def _schedule_drain(self) -> None:

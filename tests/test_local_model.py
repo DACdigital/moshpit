@@ -111,6 +111,28 @@ def test_seat_agent_runs_and_create_agent_works_with_a_broken_config(tmp_path, r
     env.close()
 
 
+def test_a_queued_local_agent_fails_visibly_when_the_config_breaks_before_the_launch(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    write_cfg(tmp_path / "data", {"box": BOX})
+    set_model(env.conn, "A-05", "local:box/qwen")
+    tid = env.task()
+    can_start = env.mgr._can_start
+    monkeypatch.setattr(env.mgr, "_can_start", lambda e: False)  # hold the run in the queue
+
+    async def go():
+        assert (await env.mgr.start_run("demo", "A-05", tid))["state"] == "queued"
+        (tmp_path / "data" / "integrations.yaml").write_text("demo: [unclosed\n")  # breaks after the check
+        monkeypatch.setattr(env.mgr, "_can_start", can_start)
+        await env.mgr._drain()
+
+    run(go())
+    agent = env.conn.execute("SELECT status, step FROM agent WHERE project_id = 'demo' AND id = 'A-05'").fetchone()
+    assert agent["status"] == "failed" and "integrations.yaml" in agent["step"]
+    row = env.conn.execute("SELECT status, exit_reason FROM run WHERE project_id = 'demo' AND agent_id = 'A-05'").fetchone()
+    assert row["status"] == "failed" and not env.mgr.queued()
+    env.close()
+
+
 def test_create_agent_with_a_seat_model_works_with_a_broken_config(tmp_path, repo, monkeypatch):
     client, f = make_api(tmp_path, repo, monkeypatch)
     (tmp_path / "integrations.yaml").write_text("demo: [unclosed\n")

@@ -325,6 +325,7 @@ class PlaneSync:
             cfg = self._cfg(pid)
         except config.ConfigError as e:
             return self._config_failed(pid, e)
+        self._config_audited.pop(pid, None)  # the config reads again: the next outage is audited afresh
         if not cfg:
             self.status[pid] = "off"
             return {"status": "off"}
