@@ -1,6 +1,6 @@
 # Worker brief rules
 
-Leads paste sections 1 to 6 into every worker brief. Paste them unchanged.
+Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 
 ## 1. Edits and shell commands
 
@@ -53,6 +53,17 @@ Leads paste sections 1 to 6 into every worker brief. Paste them unchanged.
 3. Open a draft PR.
 4. Send a short `[done]` message to the lead. Include the PR link and the test output.
 
+## 7. Tests and changes
+
+Before you code: list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
+
+- Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
+- A bug-fix test must fail on `main` before the fix. Say so in the PR body and paste the failing output.
+- List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
+- Every new file or config read must handle missing, unreadable and non-UTF-8 input. The error text must not contain an absolute path or file content.
+- Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. Fix each hit or list it in the PR body.
+- Review rules: [reviewer-rubric.md](reviewer-rubric.md). Expect your PR to be judged by them.
+
 ## For the lead
 
 Not part of the worker brief.
@@ -60,3 +71,6 @@ Not part of the worker brief.
 - Reject a done report without test output.
 - Save each review report to a file for the PR when it arrives.
 - Review reports must not contain client data or AI attribution.
+- Give each worker its own schema version number and its own owned paths. Workers touch only those.
+- Do not let workers edit the README. Collect their README changes and make them in one change.
+- Answer each worker's open-decision `[question]` before it starts to code.
