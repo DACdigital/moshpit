@@ -11,8 +11,10 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, SystemMessage
 
 try:
     from tools._env import wipe_env
-except ImportError:  # run directly as a script, tools/ is on sys.path
-    from _env import wipe_env
+except ModuleNotFoundError as e:  # run directly as a script, tools/ is on sys.path
+    if e.name not in ("tools", "tools._env"):
+        raise  # a real error inside _env.py, not the package layout
+    from _env import wipe_env  # type: ignore[no-redef]
 
 
 async def probe(label: str, **kw) -> None:
