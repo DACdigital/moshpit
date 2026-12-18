@@ -1382,8 +1382,7 @@ def _orphans_scenario(env, monkeypatch, decline):
 
 
 def _check_reported(seen):
-    carried = [i for e in seen["events"] if e["event"] == "message_carried" for i in e["ids"]]
-    assert carried == []
+    assert not [e for e in seen["events"] if e["event"] == "message_carried"]  # not even an empty one
     (report,) = [e for e in seen["events"] if e["event"] == "messages_undelivered"]
     assert [m["text"] for m in report["messages"]] == ["ORPHAN-MSG-1", "ORPHAN-MSG-2"]
     assert seen["orphans"] == []

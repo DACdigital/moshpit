@@ -556,7 +556,8 @@ class RunManager:
             gone = {m["id"] for m in live.carried}
             live.handed = list(live.carried)
             live.outbox = [m for m in live.outbox if m["id"] not in gone]
-            self._event(live, None, "system", {"event": "message_carried", "ids": sorted(gone, key=lambda i: int(i[1:]))})
+            if gone:
+                self._event(live, None, "system", {"event": "message_carried", "ids": sorted(gone, key=lambda i: int(i[1:]))})
         live.carried = []
         if new_id is None:
             error = error or "the fresh session was not started"
