@@ -32,12 +32,24 @@ async def collect(adapter, handle, until="turn_end", n=1):
     return out
 
 
+def test_clean_env_sets_git_safe_bare_repository_next_to_existing_git_config():
+    env = clean_env({})
+    assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == (
+        "1", "safe.bareRepository", "explicit")
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    env = clean_env({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_KEY_1": "c.d"})
+    assert env["GIT_CONFIG_COUNT"] == "3" and env["GIT_CONFIG_KEY_2"] == "safe.bareRepository"
+    assert env["GIT_CONFIG_KEY_0"] == "a.b" and clean_env({"GIT_CONFIG_COUNT": "x"})["GIT_CONFIG_KEY_0"]
+
+
 def test_clean_env_drops_claude_and_anthropic_keeps_seat_dir():
     base = {"PATH": "/bin", "ANTHROPIC_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDECODE": "1",
             "CLAUDE_CONFIG_DIR": "/parent", "HOME": "/h"}
     env = clean_env(base, Seat("u", "/seat"))
     assert env == {"PATH": "/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": "/seat",
-                   "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+                   "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "GIT_CONFIG_COUNT": "1",
+                   "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
+                   "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def test_tool_allowed_patterns():

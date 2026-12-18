@@ -71,6 +71,14 @@ def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, st
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
     env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
+    # git without implicit bare repositories and without system config: a bare repo committed into the checkout
+    # cannot run a program (core.fsmonitor) when an agent, or the read-only guard, runs `git status` there.
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        n = 0
+    env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "safe.bareRepository",
+                f"GIT_CONFIG_VALUE_{n}": "explicit", "GIT_CONFIG_NOSYSTEM": "1"})
     extra = extra_path()
     if extra:  # tools the CLI needs that are not on the system PATH, such as socat for the sandbox
         env["PATH"] = os.pathsep.join([extra, base.get("PATH") or os.environ.get("PATH", "")])
