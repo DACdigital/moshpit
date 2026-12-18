@@ -42,12 +42,31 @@ async def start_run(pid: str, body: StartRun, request: Request):
                                          actor_id=request.app.state.actor)
 
 
+def _k(n: int) -> str:
+    """Whole thousands, halves round up: 1500 is 2k. A million or more is `1M` or `1.5M`."""
+    if n >= 999_500:
+        return f"{int(n / 100_000 + 0.5) / 10:g}M"
+    return f"{int(n / 1000 + 0.5)}k" if n >= 1000 else str(n)
+
+
+def context_label(fraction: float | None, tokens: int | None, window: int | None) -> str | None:
+    """`82% (328k of 400k)`. A row stored before the window was kept has only the fraction: `50% (window unknown)`.
+    The window is never guessed."""
+    if fraction is None:
+        return None
+    pct = f"{round(fraction * 100)}%"
+    if tokens is None or not window:
+        return f"{pct} (window unknown)"
+    return f"{pct} ({_k(tokens)} of {_k(window)})"
+
+
 def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: int = 100) -> dict:
     """Newest first: run id, agent, status and live state. Queued runs come first with status `queued`."""
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
                "position": q["position"]} for q in mgr.queued() if q.get("project_id", pid) == pid]
     with mgr._db() as c:
-        sql, args = ("SELECT id, agent_id, mode, status, context_used, started_at, ended_at, exit_reason, tokens_per_s"
+        sql, args = ("SELECT id, agent_id, mode, status, context_used, context_tokens, context_window,"
+                     " started_at, ended_at, exit_reason, tokens_per_s"
                      " FROM run WHERE project_id = ?"), [pid]
         if status:
             sql, args = sql + " AND status = ?", [*args, status]
@@ -61,7 +80,8 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
         for r in rows:
             u = use.get(r["id"])
             calls = u["calls"] if u else 0
-            items.append({**r, "state": mgr.run_state(pid, r["id"]) or r["status"], "calls": calls,
+            items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
+                          "state": mgr.run_state(pid, r["id"]) or r["status"], "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
                           "avg_context": round(u["csum"] / calls) if u and calls else 0,
                           "max_context": u["cmax"] if u else 0})
@@ -143,7 +163,9 @@ async def list_runs(pid: str, request: Request, status: str | None = None, limit
 
 @router.get("/projects/{pid}/runs/{rid}")
 async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
-    return _mgr(request).get_run(pid, rid, after_seq)
+    run = _mgr(request).get_run(pid, rid, after_seq)
+    return {**run, "context_label": context_label(run.get("context_used"), run.get("context_tokens"), run.get("context_window")),
+            "context_peak_label": context_label(run.get("context_peak"), run.get("context_peak_tokens"), run.get("context_peak_window"))}
 
 
 @router.post("/projects/{pid}/runs/{rid}/messages", status_code=202)
