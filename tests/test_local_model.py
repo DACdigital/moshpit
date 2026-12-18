@@ -396,7 +396,7 @@ def test_dispatcher_skips_an_agent_whose_endpoint_is_down(ready3):
 
 def test_api_returns_the_model_of_each_agent(tmp_path, repo, monkeypatch):
     client, f = make_api(tmp_path, repo, monkeypatch)
-    write_cfg(tmp_path, {"box": BOX})
+    write_cfg(client.app.state.runs.data_dir, {"box": BOX})  # the one integrations.yaml: the run manager's data dir
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         agents = {a["id"]: a for a in f.ok(client.get("/v1/projects/demo/agents"))["items"]}
