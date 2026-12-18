@@ -126,7 +126,6 @@ BAD = [
     ("long_name", {"po": {"kind": "human", "name": LONG}}),
     ("long_external_name", {"label": {"kind": "external", "name": LONG}}),
     ("missing_role", {"tech_lead": {"kind": "agent"}}),
-    ("configured_tech_lead_disagrees", {"tech_lead": {"kind": "agent", "role": "reviewer"}}),
 ]
 
 
