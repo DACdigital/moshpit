@@ -29,13 +29,24 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config as integrations_config, forge, review_post
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
+from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
+
 MAX_TEST_FAILURES = 3
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
 EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
+
+
+def _context_text(f: Path, fallback: str) -> str:
+    """A file the agent only gets as context for its prompt: the fallback when it cannot be read."""
+    try:
+        return read_text_safe(f)
+    except ReadError as e:
+        log.warning("not used in the prompt: %s", e)
+        return fallback
 
 
 def exception_kinds(a: dict) -> list[str]:
@@ -105,6 +116,7 @@ class FlowService:
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
+        self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -906,7 +918,25 @@ class FlowService:
                 if sha:
                     review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
                                             pushed=review_post.sha_on_remote(p["repo_path"], sha))
-        await asyncio.to_thread(work)
+        async with self._post_lock(pid, tid):
+            await asyncio.to_thread(work)
+
+    @contextlib.asynccontextmanager
+    async def _post_lock(self, pid: str, tid: str):
+        """A round is on the pull request before the reply to it, and before the next round: one at a time per task.
+        The entry is dropped when the last user leaves, so the dict does not keep a lock for every task forever."""
+        key = (pid, tid)
+        entry = self._post_locks.get(key)
+        if entry is None:
+            entry = self._post_locks[key] = [asyncio.Lock(), 0]  # the lock and how many hold or await it
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0 and not entry[0].locked():
+                self._post_locks.pop(key, None)
 
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
         try:
@@ -1124,7 +1154,8 @@ class FlowService:
                 data_dir = integrations_config.data_dir_of(c)
                 if data_dir:
                     review_post.post_round(c, data_dir, pid, tid, uid, review, t["branch"], self.forge_for(p))
-        await asyncio.to_thread(work)
+        async with self._post_lock(pid, tid):
+            await asyncio.to_thread(work)
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """After an approving review, ask for the merge gate without waiting for a person. The merge check and
@@ -1284,7 +1315,7 @@ class FlowService:
             prev = f.is_file()
         note = self._po_notes.get((pid, item))
         # a restart after a reject keeps the PO's note and the file to revise
-        text = acceptance.prompt(p, item, body, note=note, previous=f.read_text() if note is not None and prev else None)
+        text = acceptance.prompt(p, item, body, note=note, previous=(_context_text(f, "") or None) if note is not None and prev else None)
         try:
             await self._start(pid, "po-agent", text)
             return True
@@ -1345,7 +1376,7 @@ class FlowService:
             p = self.project(c, pid)
             row = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
         old = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
-        prev = old.read_text() if old.is_file() else None
+        prev = (_context_text(old, "") or None) if old.is_file() else None
         text = acceptance.prompt(p, item, row["body"] if row else "", note=note or "", previous=prev)
         try:
             for _ in range(self.max_tries):
@@ -1848,7 +1879,10 @@ class FlowService:
             a = self._approved_proposal(c, pid, aid)
             p = self.project(c, pid)
             rm = (Path(p["repo_path"]) / ".moshpit" / "roadmap.yaml")
-            current = rm.read_text() if rm.is_file() else "(no roadmap yet)"
+            try:  # the agent rewrites the whole roadmap: never hand it a placeholder for a file that is there
+                current = read_text_safe(rm) if rm.is_file() else "(no roadmap yet)"
+            except ReadError as e:
+                raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None
             open_tasks = [f"- {t['id']} [{t['status']}] {t['title']} (item {t['item_id']})" for t in c.execute(
                 "SELECT * FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled') ORDER BY rowid", (pid,))]
             audit.record(c, pid, "started replan", "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)

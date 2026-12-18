@@ -18,6 +18,7 @@ from typing import Protocol
 
 from moshpit import privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
+from moshpit.safe_read import read_text_safe
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -212,7 +213,7 @@ def save_review(data_dir: Path | str, project_id: str, task_id: str, uid: str, r
 
 
 def load_review(path: Path | str) -> dict:
-    return json.loads(Path(path).read_text())
+    return json.loads(read_text_safe(path))
 
 
 # GitHub ----------------------------------------------------------------------------------------------------------

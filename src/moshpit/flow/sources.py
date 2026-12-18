@@ -9,6 +9,7 @@ Text and uploads are built in and are snapshots right away. The content is untru
 """
 
 import hashlib
+import logging
 import re
 from importlib import resources
 from pathlib import Path
@@ -22,6 +23,9 @@ from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import expand_home, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.workers import connectors
+from moshpit.safe_read import ReadError, read_text_safe
+
+log = logging.getLogger(__name__)
 
 BUILTIN = {  # need no fetch: saved as snapshots when added
     "upload": {"id": "upload", "name": "Upload", "hint": "A file attached in Discovery", "builtin": True},
@@ -53,8 +57,8 @@ def sdir(repo: Path | str) -> Path:
 def _kinds_file(repo: Path | str | None) -> str:
     f = ddir(repo) / "sources.yaml" if repo else None
     if f and f.is_file():
-        return f.read_text()
-    return resources.files("moshpit").joinpath("template", "default", "discovery", "sources.yaml").read_text()
+        return read_text_safe(f)
+    return read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "sources.yaml"))
 
 
 def kinds(repo: Path | str | None = None) -> dict[str, dict]:
@@ -177,7 +181,10 @@ def read(repo: Path | str, sid: str) -> tuple[dict, str]:
     path = sdir(repo) / f"{sid}.md"
     if not path.is_file():
         raise GateError(404, "SOURCE_NOT_FOUND", f"no source {sid}")
-    return _parse(path.read_text())
+    try:
+        return _parse(read_text_safe(path))
+    except ReadError as e:
+        raise GateError(422, "SOURCE_UNREADABLE", str(e)) from None
 
 
 def list_sources(repo: Path | str) -> list[dict]:
@@ -186,7 +193,11 @@ def list_sources(repo: Path | str) -> list[dict]:
         return []
     out = []
     for f in sorted(d.glob("S-*.md")):
-        meta, body = _parse(f.read_text())
+        try:
+            meta, body = _parse(read_text_safe(f))
+        except ReadError as e:  # one bad snapshot must not hide the others
+            log.warning("source skipped: %s", e)
+            continue
         if meta.get("id"):
             out.append({**meta, "chars": len(body), "path": rel("sources", f.name)})
     return out

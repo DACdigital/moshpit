@@ -193,9 +193,19 @@ def design_flow(flow):
     return flow
 
 
+@pytest.fixture
+def chrome_flow(tmp_path, repo, monkeypatch):
+    """Like design_flow, with the real Chrome: the one place that checks the pictures themselves."""
+    client, f = make_api(tmp_path, repo, monkeypatch, real_render=True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        yield f
+
+
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
-def test_mockup_is_rendered_to_png(design_flow):
-    f = design_flow
+def test_mockup_is_rendered_to_png(chrome_flow):
+    f = chrome_flow
 
     async def designer(client, text, tools):
         out = await tools.design_write("home", MOCKUP, "Home")
@@ -1091,9 +1101,7 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
     flow = f.c.app.state.flow
     # a fixture agent can still be live after setup (more so under load); with one running, home says "agents are
     # on it" and not the merge check. Start from a quiet home so the merge check is the only work in progress.
-    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait"
-            and f.c.get("/v1/overview").json()["projects"][0]["agents_running"] == 0,
-            "home quiet before the check starts")
+    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait", "home quiet before the check starts")
     flow.checking[("demo", "T-1")] = "merge check"
     try:
         nxt = f.get("/next").json()

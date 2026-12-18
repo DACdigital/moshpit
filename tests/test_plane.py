@@ -12,6 +12,7 @@ from moshpit import audit, db
 from moshpit.events import EventBus
 from moshpit.integrations import plane
 from moshpit.integrations.plane import NoPlaneServer, PlaneApi, PlaneScopeError, PlaneSync
+from tests.waiting import until_async
 
 MOCK = "3d32f4f9-84a6-4e56-9424-06fd9a66da38"
 STATES = [{"id": "s-todo", "name": "Todo", "group": "unstarted"}, {"id": "s-prog", "name": "In Progress", "group": "started"},
@@ -198,10 +199,8 @@ def test_an_unreadable_config_is_audited_and_never_raises(env):
         await env.sync.start()
         env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-1"})
         env.sync.bus.publish({"project_id": "mock", "kind": "task", "task_id": "T-2"})
-        for _ in range(100):  # bounded wait for both events to be synced
-            if len(env.sync._timers) == 2 and all(t.done() for t in env.sync._timers.values()):
-                break
-            await asyncio.sleep(0.05)
+        await until_async(lambda: len(env.sync._timers) == 2 and all(t.done() for t in env.sync._timers.values()),
+                          "both task events synced")
         await env.sync.stop()
     run(event())
     assert env.actions().count("plane sync failed") == 1  # the same error is audited once
@@ -229,7 +228,9 @@ def test_task_events_are_debounced_per_task_and_do_not_block(env):
         await env.sync.start()
         for _ in range(5):
             bus.publish({"project_id": "mock", "run_id": None, "kind": "task", "task_id": "T-1", "status": "ready"})
-        await asyncio.sleep(0.3)
+        await until_async(lambda: len(env.sess.of("workitem", "create")) >= 5 and env.sync._timers
+                          and all(t.done() for t in env.sync._timers.values()), "the debounced sync ran",
+                          observe=lambda: len(env.sess.of("workitem", "create")))
         await env.sync.stop()
     run(go())
     assert len(env.sess.of("workitem", "create")) == 5  # one sync, not five

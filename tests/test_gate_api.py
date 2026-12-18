@@ -35,22 +35,24 @@ def raise_gate(client, base, gate="spec", **kw):
 
 def test_raise_get_and_list(client, project):
     out = raise_gate(client, project, "spec", agent_id=DEV, payload={"a": 1})
-    assert out["outcome"] == "pending" and out["decision"]["decider"] == "human"
-    aid = out["approval"]["id"]
-    assert client.get(f"{project}/approvals/{aid}").json()["payload"] == {"a": 1}
+    aid = out["id"]
+    assert out["status"] == "open" and out["mode"] == "human"
+    assert client.get(f"{project}/approvals/{aid}").json() == out
+    assert out["payload"] == {"a": 1}
     assert [a["id"] for a in client.get(f"{project}/approvals?status=open").json()["items"]] == [aid]
     assert client.get(f"{project}/approvals/AP-99").status_code == 404
 
 
 def test_template_deny_rule_through_api(client, project):
-    out = raise_gate(client, project, "risky", agent_id=DEV, action="Bash(rm -rf /tmp/x)")
-    assert out["outcome"] == "denied" and out["approval"] is None
+    r = client.post(f"{project}/approvals", json={"gate": "risky", "title": "t", "agent_id": DEV,
+                                                  "action": "Bash(rm -rf /tmp/x)"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "GATE_DENIED" and r.json()["error"]["message"]
     out = raise_gate(client, project, "risky", agent_id=DEV, action="WebFetch(https://x.y)")
-    assert out["outcome"] == "approved" and out["approval"]["decider_kind"] == "auto"
+    assert out["status"] == "approved" and out["decider_kind"] == "auto"
 
 
 def test_decide_human_and_errors(client, project):
-    aid = raise_gate(client, project)["approval"]["id"]
+    aid = raise_gate(client, project)["id"]
     r = client.post(f"{project}/approvals/{aid}/decide", json={"outcome": "approve"})
     assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["decider_kind"] == "human"
     r = client.post(f"{project}/approvals/{aid}/decide", json={"outcome": "reject"})
@@ -64,8 +66,8 @@ def test_autonomy_lead_decides_human_reverses(client, project):
     assert r.status_code == 200 and r.json()["changed"] and r.json()["committed"]
     assert client.get(f"{project}/autonomy").json() == {"autonomy": "autonomous"}
     out = raise_gate(client, project, "spec", agent_id=DEV)
-    aid = out["approval"]["id"]
-    assert out["approval"]["mode"] == "lead" and out["approval"]["configured_mode"] == "human"
+    aid = out["id"]
+    assert out["mode"] == "lead" and out["configured_mode"] == "human"
     # The public API cannot claim to be the lead, with or without a reason.
     for body in ({"outcome": "approve", "decider_kind": "lead", "decider_id": LEAD},
                  {"outcome": "approve", "decider_kind": "lead", "decider_id": LEAD, "note": "ok"}):
@@ -82,8 +84,8 @@ def test_autonomy_lead_decides_human_reverses(client, project):
 
 def test_take_over_and_escalate(client, project):
     client.put(f"{project}/autonomy", json={"autonomy": "autonomous"})
-    a = raise_gate(client, project, agent_id=DEV)["approval"]["id"]
-    b = raise_gate(client, project, agent_id=DEV)["approval"]["id"]
+    a = raise_gate(client, project, agent_id=DEV)["id"]
+    b = raise_gate(client, project, agent_id=DEV)["id"]
     r = client.post(f"{project}/approvals/{a}/take-over")
     assert r.json()["mode"] == "human"
     r = client.post(f"{project}/approvals/{b}/escalate", json={"decider_id": LEAD, "note": "ask a human"})
@@ -95,7 +97,7 @@ def test_take_over_and_escalate(client, project):
 
 def test_switch_back_to_supervised_returns_open_lead_decisions(client, project):
     client.put(f"{project}/autonomy", json={"autonomy": "autonomous"})
-    a = raise_gate(client, project, agent_id=DEV)["approval"]["id"]
+    a = raise_gate(client, project, agent_id=DEV)["id"]
     r = client.put(f"{project}/autonomy", json={"autonomy": "supervised"})
     assert r.json()["returned_to_human"] == [a]
     assert client.get(f"{project}/approvals/{a}").json()["mode"] == "human"
@@ -138,7 +140,7 @@ def test_task_transition_endpoint(client, project):
     assert client.post(url, json={"to": "ready"}).json()["error"]["code"] == "BAD_TRANSITION"
     assert client.post(url, json={"to": "spec"}).json()["status"] == "spec"
     assert client.post(url, json={"to": "ready"}).json()["error"]["code"] == "GATE_REQUIRED"
-    aid = raise_gate(client, project, "spec", task_id=t)["approval"]["id"]
+    aid = raise_gate(client, project, "spec", task_id=t)["id"]
     client.post(f"{project}/approvals/{aid}/decide", json={"outcome": "approve"})
     tasks = client.get(f"{project}/tasks").json()["items"]
     assert tasks[0]["status"] == "ready"
@@ -148,7 +150,7 @@ def test_task_transition_endpoint(client, project):
 
 def test_phase_exit_through_api(client, project):
     out = raise_gate(client, project, "phase", title="Approve the brief")
-    aid = out["approval"]["id"]
+    aid = out["id"]
     assert client.get("/v1/projects/demo").json()["phases"][0]["status"] == "at_gate"
     client.post(f"{project}/approvals/{aid}/decide", json={"outcome": "approve"})
     p = client.get("/v1/projects/demo").json()

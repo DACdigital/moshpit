@@ -12,14 +12,15 @@ import re
 import shutil
 import sqlite3
 import stat
-import time
+import struct
+import zlib
 from pathlib import Path
 
 import pytest
-
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
+from moshpit.flow import render
 from moshpit.gates.client import EngineGate
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
@@ -27,13 +28,12 @@ from moshpit.template import write_template
 from tests.conftest import init_repo, run_git
 from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
 from tests.run_env import OkAdapter
+from tests.waiting import until
 
 CHECK_PY = "import add\nassert add.add(1, 2) == 3\nprint('ok')\n"
 GOOD_ADD = "def add(a, b):\n    return a + b\n"
 BAD_ADD = "def add(a, b):\n    return a - b\n"
 
-# Longest wait for an async step in the tests; raise it on a slow machine.
-WAIT_S = float(os.environ.get("MOSHPIT_TEST_WAIT_S", "30"))
 
 PLAN = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Add function", "spec": "Context: a toy.\n\n1. add(1, 2) returns 3.\n2. add(0, 0) returns 0.",
@@ -126,16 +126,8 @@ class Flow:
         return r.json()
 
     def until(self, cond, what="condition", wait_s=None):
-        """Poll until cond() is truthy. A time limit, not a try count: under load (a live server or agents on the
-        same machine) one poll can take long, and a fixed count of tries timed out at random."""
-        end = time.monotonic() + (wait_s or WAIT_S)
-        while True:
-            last = cond()
-            if last:
-                return last
-            if time.monotonic() > end:
-                raise AssertionError(f"timed out after {wait_s or WAIT_S:.0f}s: {what}")
-            time.sleep(0.02)
+        """Poll until cond() is truthy (see tests/waiting.py)."""
+        return until(cond, what, wait_s)
 
     def phase(self):
         return {x["id"]: x["status"] for x in self.get("").json()["phases"]}
@@ -247,10 +239,27 @@ async def _designer_script(client, text, tools):
         await tools.design_write("home", MOCKUP, "Home")
 
 
+def _fake_render_png(html: Path, png: Path, size=render.DESKTOP) -> None:
+    """Same contract as render.render_png: a PNG of the asked size at `png`, an old one removed first."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    png.parent.mkdir(parents=True, exist_ok=True)
+    png.unlink(missing_ok=True)
+    header = struct.pack(">IIBBBBB", size[0], size[1], 8, 2, 0, 0, 0)
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IEND", b""))
+
+
 def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
-             dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False, **flow_kw):
+             dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False,
+             real_render=False, **flow_kw):
     """Returns (TestClient context manager, Flow). Use `with` on the first.
-    `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built."""
+    `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built.
+    `real_render`: mockups are rendered by the installed Chrome. By default a fake writes the pictures: two browser
+    starts per screen took longer than any wait on a loaded machine, in tests that are not about pictures."""
+    if not real_render:
+        monkeypatch.setattr(render, "render_png", _fake_render_png)
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
     if not existing_project:
@@ -281,12 +290,25 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
 # The template is never opened after the build: its files are made read-only and tests only see the copy.
 
 PROJECT_KEYS = ("eval_command", "acceptance", "acceptance_command")
+# make_api options the template is built with. They are part of the cache key, so a test that asks for other
+# values gets a template built with those values, never a copy built for the defaults.
+BUILD_DEFAULTS = {"auto_review": True, "dispatch_auto": False, "advisor_auto": False}
+_NO_WRITE = ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
 
 
 def _read_only(root: Path) -> None:
+    """Files and directories, so nothing can be added to or removed from the template either."""
     for p in root.rglob("*"):
-        if p.is_file() and not p.is_symlink():
-            p.chmod(p.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+        if not p.is_symlink():
+            p.chmod(p.stat().st_mode & _NO_WRITE)
+    root.chmod(root.stat().st_mode & _NO_WRITE)
+
+
+def _writable_tree(root: Path) -> None:
+    """Undo _read_only, so pytest can remove the tree."""
+    for p in [root, *root.rglob("*")]:
+        if not p.is_symlink():
+            p.chmod(p.stat().st_mode | stat.S_IWUSR)
 
 
 def _writable_copy(src, dst, *, follow_symlinks=True):
@@ -294,6 +316,13 @@ def _writable_copy(src, dst, *, follow_symlinks=True):
     if not os.path.islink(out):
         os.chmod(out, os.stat(out).st_mode | stat.S_IWUSR)
     return out
+
+
+def _copytree_writable(src: Path, dst: Path) -> None:
+    """copytree copies directory modes last, so read-only template dirs would give read-only copies."""
+    shutil.copytree(src, dst, copy_function=_writable_copy, symlinks=True)
+    for d in [dst, *(p for p in dst.rglob("*") if p.is_dir() and not p.is_symlink())]:
+        d.chmod(d.stat().st_mode | stat.S_IWUSR)
 
 
 def _retarget_db(db_file: Path, old: str, new: str) -> None:
@@ -323,21 +352,31 @@ def _retarget_files(root: Path, old: str, new: str) -> None:
 
 
 class FlowTemplates:
-    """Build-state templates, one per project setting (eval command, acceptance), built on first use."""
+    """Build-state templates, built on first use, one per project setting (eval command, acceptance) and per
+    make_api option in BUILD_DEFAULTS (auto_review, dispatch_auto, advisor_auto). A template is built with
+    exactly the options its key names; options a test does not pass take the make_api defaults, which are the
+    values in BUILD_DEFAULTS. The options are in the key, not rejected, because tests do ask for other values.
+    Any other make_api option is applied to the copy only and must not change what the build leaves on disk."""
 
     def __init__(self, base: Path):
         self.base = base
         self.dirs: dict[tuple, Path] = {}
 
-    def get(self, **project_kw) -> Path:
-        key = tuple(project_kw.get(k) for k in PROJECT_KEYS)
+    def get(self, **kw) -> Path:
+        opts = {**dict.fromkeys(PROJECT_KEYS), **BUILD_DEFAULTS, **{k: v for k, v in kw.items() if k in PROJECT_KEYS or k in BUILD_DEFAULTS}}
+        key = tuple(opts.values())
         if key not in self.dirs:
             root = self.base / f"t{len(self.dirs)}"
             root.mkdir()
-            self._build(root, dict(zip(PROJECT_KEYS, key, strict=True)))
+            self._build(root, opts)
             _read_only(root)
             self.dirs[key] = root
         return self.dirs[key]
+
+    def release(self) -> None:
+        """Make the templates writable again so the temp dir can be removed."""
+        for root in self.dirs.values():
+            _writable_tree(root)
 
     @staticmethod
     def _build(root: Path, project_kw: dict) -> None:
@@ -356,15 +395,17 @@ class FlowTemplates:
 
 def make_build_api(templates: FlowTemplates, tmp_path, repo, monkeypatch, **kw):
     """Like make_api, with the project already at Build (discovery signed, design approved), from a private
-    copy of the shared template. Same result as `sign_discovery()` and `approve_design()` on a fresh project."""
+    copy of the shared template. Same result as `sign_discovery()` and `approve_design()` on a fresh project.
+    The template is built with the same project settings and the same auto_review, dispatch_auto and
+    advisor_auto as this call (make_api defaults when not passed), see FlowTemplates."""
     project_kw = {k: kw.pop(k) for k in PROJECT_KEYS if k in kw}
-    tpl = templates.get(**project_kw)
+    tpl = templates.get(**project_kw, **{k: kw[k] for k in BUILD_DEFAULTS if k in kw})
     shutil.rmtree(repo)  # the `repo` fixture made an empty one
     for item in tpl.iterdir():
         if item.name == "no-user-config":
             continue
         if item.is_dir():
-            shutil.copytree(item, tmp_path / item.name, copy_function=_writable_copy, symlinks=True)
+            _copytree_writable(item, tmp_path / item.name)
         else:
             _writable_copy(item, tmp_path / item.name)
     _retarget_db(tmp_path / "api.db", str(tpl), str(tmp_path))

@@ -19,6 +19,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import read_text_safe
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
@@ -57,7 +58,7 @@ def read_screens(repo: Path | str, version: int) -> list[dict]:
     f = vdir(repo, version) / "screens.yaml"
     if not f.exists():
         return []
-    return (yaml.safe_load(f.read_text()) or {}).get("screens", [])
+    return (yaml.safe_load(read_text_safe(f)) or {}).get("screens", [])
 
 
 def check_html(html: str) -> None:
@@ -144,7 +145,7 @@ def write_accepted(conn, project: dict) -> None:
     """Make .moshpit/design/accepted match the table, and commit it."""
     v = accepted_version(conn, project["id"])
     f = design_dir(project["repo_path"]) / "accepted"
-    if v and (not f.exists() or f.read_text().strip() != str(v)):
+    if v and read_text_safe(f, default="").strip() != str(v):
         f.write_text(f"{v}\n")
         commit_paths(project["repo_path"], [".moshpit/design/accepted"], f"Accept design v{v}")
 

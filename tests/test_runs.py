@@ -201,6 +201,23 @@ def test_agent_setup_overrides_and_named_mcp_servers(env):
     assert o.model == "haiku" and set(o.mcp_servers) == {"moshpit", "docs"}
 
 
+def test_an_mcp_config_that_cannot_be_read_refuses_the_start_without_the_path(env):
+    env.sdk.behavior = finish_behavior()
+    env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'", (json.dumps({"mcp_servers": ["docs"]}),))
+    env.conn.commit()
+    tid = env.task()
+    (env.repo / ".moshpit" / "mcp.json").write_bytes(b'{"servers": \xff}')  # not UTF-8
+
+    async def go():
+        with pytest.raises(RunError) as e:
+            await env.mgr.start_run("demo", "A-05", tid)
+        assert e.value.status == 422 and e.value.code == "MCP_CONFIG_UNREADABLE"
+        assert "mcp.json cannot be read: UnicodeDecodeError" in e.value.message
+        assert str(env.repo) not in e.value.message
+
+    run(go())
+
+
 # gates ------------------------------------------------------------------------------------------
 
 def test_gate_points(env):
@@ -309,7 +326,7 @@ def test_ask_times_out_then_returns_the_answer(env):
         t = tools_of(client)
         results.append(await t.ask("why?", [], None))
         env.gate.hold.set()
-        await asyncio.sleep(0.05)
+        await env.settle()  # the pending request takes its answer: loop turns, not time
         results.append(await t.ask("why?", [], None))  # same question: same pending request
         yield result_msg()
 
@@ -342,7 +359,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
         yield init_msg()
         results.append(await tools_of(client).ask("which db?", [], None))
         env.gate.hold.set()
-        await asyncio.sleep(0.05)
+        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -526,6 +543,52 @@ def test_rejected_pauses_all_runs_on_the_seat_and_resumes(env):
     assert env.mgr.seats["default"]["paused_until"] is None
 
 
+def test_a_seat_that_pauses_again_during_the_resume_jitter_still_resumes_its_runs(env):
+    reject = asyncio.Event()
+
+    async def behavior(client, text):
+        yield init_msg()
+        if text == RESUME_PROMPT:
+            await client._gate.wait()
+            yield result_msg()
+            return
+        if env.sdk.clients.index(client) == 0:
+            await reject.wait()
+            yield rate_limit_msg(five=1.0, status="rejected", window_status={"five_hour": "rejected"},
+                                 resets=int(env.now) + 3600)
+        await client._gate.wait()
+        yield result_msg(subtype="error_during_execution", is_error=True)
+
+    env.sdk.behavior = behavior
+    t1, t2 = env.task("a"), env.task("b")
+    real_sleep = env.mgr._sleep
+    calls = {"n": 0}
+
+    async def sleep(s):
+        await real_sleep(s)
+        calls["n"] += 1
+        if calls["n"] == 2:  # the first run's jitter: the seat is rejected again meanwhile
+            await env.mgr._pause_seat("default", env.now + 3600)
+
+    env.mgr._sleep = sleep
+    seen = {}
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", t1)
+        await env.mgr.start_run("demo", "A-06", t2)
+        reject.set()
+        await env.until(lambda: calls["n"] >= 2)
+        await env.until(lambda: not env.mgr.live[("demo", "A-06.1")].paused, timeout=3)
+        await env.settle()
+        seen["paused"] = [env.mgr.live[("demo", r)].paused for r in ("A-05.1", "A-06.1")]
+        seen["resumed"] = [[e.get("status") for e in env.events(r, "rate_limit")][-1] for r in ("A-05.1", "A-06.1")]
+        await env.mgr.stop_all()
+
+    run(go())
+    assert seen["paused"] == [False, False]
+    assert seen["resumed"] == ["resumed", "resumed"]
+
+
 def test_paused_seat_queues_new_runs(env):
     env.sdk.behavior = hang_behavior()
     env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 100}
@@ -596,6 +659,35 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     assert r2["context_used"] == pytest.approx(0.25)  # uses maxTokens of that reading (400... fraction of 100/400)
     assert any(e.get("event") == "handoff" for e in env.events("A-05.1", "system"))
     assert env.agent("A-05")["status"] == "done"
+
+
+def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):
+    async def behavior(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await tools_of(client).handoff("goal: add(). done: stub. next: tests.")
+            note = env.mgr.data_dir / "handoff" / tid / "A-05.1.md"
+            note.write_bytes(b"goal \xff\xfe")  # damaged after it was saved
+            yield result_msg(cost=0.2)
+        else:
+            yield text_msg("lots of work")
+            yield result_msg(cost=0.1)
+
+    env.sdk.behavior = behavior
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0}]
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.settle()
+
+    run(go())
+    assert not env.q("SELECT 1 FROM run WHERE id = 'A-05.2'")
+    errs = [e["message"] for e in env.events("A-05.1", "error") if e.get("kind") == "handoff"]
+    assert len(errs) == 1 and errs[0].startswith("A-05.1.md cannot be read: UnicodeDecodeError")
+    assert str(env.mgr.data_dir) not in errs[0]
 
 
 def test_no_handoff_below_threshold(env):

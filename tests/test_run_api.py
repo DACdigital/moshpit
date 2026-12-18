@@ -1,5 +1,3 @@
-import time
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,6 +6,7 @@ from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from tests.fakes import FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg
 from tests.run_env import FakeGate, OkAdapter
+from tests.waiting import until
 
 
 @pytest.fixture
@@ -39,14 +38,13 @@ def hang(sdk):
 
 
 def wait_for(api, rid, cond, wait_s=30.0):
-    end = time.monotonic() + wait_s  # a time limit, not a try count (load-timing flakes)
-    while True:
-        r = api.get(f"/v1/projects/demo/runs/{rid}").json()
-        if cond(r):
-            return r
-        if time.monotonic() > end:
-            raise AssertionError(r)
-        time.sleep(0.02)
+    seen = {}
+
+    def poll():
+        seen["run"] = api.get(f"/v1/projects/demo/runs/{rid}").json()
+        return seen["run"] if cond(seen["run"]) else None
+
+    return until(poll, f"run {rid}", wait_s, observe=lambda: seen["run"])
 
 
 def test_run_lifecycle_over_http(api):

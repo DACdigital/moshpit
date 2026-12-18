@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -15,6 +16,7 @@ from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
 from tests.test_flow import manual  # noqa: F401  (fixture)
+from tests.waiting import until
 
 
 # Merge check collisions ---------------------------------------------------------------------
@@ -92,7 +94,9 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
     wts = tmp_path / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "sleep 1"}
+    gate = tmp_path / "let-the-checks-end"  # both test commands run until the test creates this file
+    project = {"repo_path": str(repo), "main_branch": "main",
+               "test_command": f"while [ ! -e {gate} ]; do sleep 0.02; done"}
     stale = wts / "_merge-T-1-dead"
     stale.mkdir()
     old = time.time() - 10_000
@@ -102,13 +106,56 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
     ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
     for t in ts:
         t.start()
-    time.sleep(0.6)
-    seen = [p.name for p in wts.iterdir() if p.name.startswith("_merge-T-1-")]
+    seen = until(lambda: len(names := [p.name for p in wts.iterdir() if p.name.startswith("_merge-T-1-")]) == 2
+                 and "_merge-T-1-dead" not in names and names, "two scratch worktrees, the stale one gone",
+                 observe=lambda: ([p.name for p in wts.iterdir()], [(r["reason"], r.get("log_tail")) for r in res]))
+    gate.write_text("go")
     for t in ts:
         t.join(30)
     assert [r["ok"] for r in res] == [True, True]
     assert len(seen) == 2 and len(set(seen)) == 2 and "_merge-T-1-dead" not in seen
     assert not stale.exists() and not any(wts.iterdir())
+
+
+def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch):
+    """Two checks on one repo: git's add, remove and prune of the worktree list take turns.
+    Every worktree command is slowed down, so without the per-repo lock the two checks overlap at once."""
+    run_git(repo, "checkout", "-q", "-b", "task-x")
+    (repo / "x.txt").write_text("x\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "x")
+    run_git(repo, "checkout", "-q", "main")
+    wts = tmp_path / "wts"
+    wts.mkdir()
+    task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
+    project = {"repo_path": str(repo), "main_branch": "main", "test_command": None}
+    real_run = subprocess.run
+    guard = threading.Lock()
+    state = {"in_flight": 0, "most": 0, "ops": 0}
+
+    def slow_run(cmd, *a, **kw):
+        if "worktree" not in cmd:
+            return real_run(cmd, *a, **kw)
+        with guard:
+            state["in_flight"] += 1
+            state["ops"] += 1
+            state["most"] = max(state["most"], state["in_flight"])
+        try:
+            time.sleep(0.2)  # the window in which the other check's command would run
+            return real_run(cmd, *a, **kw)
+        finally:
+            with guard:
+                state["in_flight"] -= 1
+
+    monkeypatch.setattr(checks.subprocess, "run", slow_run)
+    res = []
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(30)
+    assert [r["ok"] for r in res] == [True, True]
+    assert state["ops"] >= 6 and state["most"] == 1  # prune, add, remove for each check; never two at a time
 
 
 # Background work after the commit -----------------------------------------------------------
@@ -134,17 +181,16 @@ def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env
     log = []
 
     async def touch_db():
-        t0 = time.monotonic()
-        other = sqlite3.connect(str(path), timeout=1)  # a stuck lock would show as an error here
+        other = sqlite3.connect(str(path), timeout=0)  # no lock wait at all: a held lock is an error here, at once
         other.execute("INSERT INTO scratch VALUES (2)")
         other.commit()
         other.close()
-        log.append(("coro", time.monotonic() - t0))
+        log.append(("coro", None))
 
     def worker():
         c.execute("INSERT INTO scratch VALUES (1)")  # write transaction stays open
         flow._later(touch_db)
-        time.sleep(0.3)
+        time.sleep(0.3)  # not a wait for a condition: the loop gets time to run the coroutine too early, if it would
         log.append(("before commit", len(flow.background)))
         c.commit()
         log.append(("committed", None))
@@ -155,7 +201,7 @@ def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env
 
     asyncio.run(main())
     assert [k for k, _ in log] == ["before commit", "committed", "coro"]
-    assert log[0][1] == 0 and log[2][1] < 0.5
+    assert log[0][1] == 0
 
 
 def test_later_is_dropped_on_rollback(later_env):

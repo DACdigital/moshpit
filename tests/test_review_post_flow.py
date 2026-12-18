@@ -1,5 +1,10 @@
 """The review flow posts each round on the pull request and answers it in the fix round (fake host, no gh)."""
 
+import time
+
+import pytest
+
+from moshpit.integrations import review_post
 from tests.test_flow import GOOD_ADD, build_flow  # noqa: F401  (fixtures and constants)
 from tests.test_flow import flow  # noqa: F401
 
@@ -27,10 +32,22 @@ class FakeForge:
         return len(ids)
 
 
-def test_rounds_are_posted_replied_and_resolved(build_flow):
+@pytest.mark.parametrize("first_post_delay_s", [0, 2], ids=["prompt", "first-post-late"])
+def test_rounds_are_posted_replied_and_resolved(build_flow, monkeypatch, first_post_delay_s):
+    """`first-post-late`: the fix round can end before round one is on the pull request (a loaded machine). The
+    reply and the resolve must still happen, in the order the rounds were posted."""
     f = build_flow
     host = FakeForge()
     f.c.app.state.flow.forge_for = lambda project: host
+    real, delayed = review_post.post_round, []
+
+    def post_round(*a, **kw):
+        if first_post_delay_s and not delayed:
+            delayed.append(1)
+            time.sleep(first_post_delay_s)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(review_post, "post_round", post_round)
     rounds = []
 
     async def reviewer(client, text, tools):

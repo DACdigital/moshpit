@@ -8,17 +8,28 @@ import asyncio
 import contextlib
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from moshpit import audit, db
+from moshpit import audit, db, handoff
 from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
 from moshpit.runs.manager import RunError, RunManager
+from moshpit.safe_read import read_text_safe
 
 DAY_S = 24 * 3600
 RETRY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE")
+
+
+@dataclass
+class _Session:
+    """What a lead session looked like when moshpit first saw it: the milestones count from here."""
+    run_id: str
+    phase: str | None
+    t0: float
+    merged: int = 0
 
 
 class LeadAgent:
@@ -34,6 +45,11 @@ class LeadAgent:
         self._tasks: list[asyncio.Task] = []
         self._queue: asyncio.Queue | None = None
         self._restarts: dict[str, list[float]] = defaultdict(list)
+        self._sessions: dict[str, _Session] = {}
+        self._config_error: dict[str, str] = {}
+        self._noted: dict[str, set[str]] = defaultdict(set)  # skips already audited per project: each is audited once
+        self._backoff: dict[str, float] = {}  # no handoff before this time after a failed start
+        self._handoffs: dict[str, list[float]] = defaultdict(list)
         self.restart_base_s, self.restart_window_s, self.max_restarts = 10.0, 1800.0, 3
 
     # crash restart ---------------------------------------------------------------------------
@@ -106,6 +122,10 @@ class LeadAgent:
     async def _listen(self, q: asyncio.Queue) -> None:
         while True:
             ev = await q.get()
+            if ev.get("kind") == "merge" and ev.get("outcome") == "merged" and ev.get("project_id"):
+                with contextlib.suppress(Exception):
+                    await self._on_event(ev)
+                continue
             if ev.get("kind") == "approval" and ev.get("event") in ("created", "moved") and ev.get("mode") == "lead" \
                     and ev.get("status") == "open":
                 with contextlib.suppress(Exception):  # one bad event must not stop the listener
@@ -152,6 +172,172 @@ class LeadAgent:
             self._pending[project_id].clear()
             return
 
+    # handoff at a milestone ------------------------------------------------------------------
+
+    async def _on_event(self, ev: dict) -> None:
+        """A task was merged: count it for the live lead session and check the milestones."""
+        pid = ev["project_id"]
+        if sess := self._session(pid):
+            sess.merged += 1
+            await self.check_handoff(pid)
+
+    def _session(self, project_id: str) -> _Session | None:
+        """The milestone baseline of the live lead session; a new run id starts a new baseline."""
+        runs = self.get_mgr().lead_runs(project_id)
+        if not runs:
+            self._sessions.pop(project_id, None)
+            return None
+        run_id = runs[0][1]
+        sess = self._sessions.get(project_id)
+        if not sess or sess.run_id != run_id:
+            conn = db.connect(self.db_path)
+            try:
+                row = conn.execute("SELECT current_phase FROM project WHERE id = ?", (project_id,)).fetchone()
+                run = conn.execute("SELECT started_at FROM run WHERE project_id = ? AND id = ?",
+                                   (project_id, run_id)).fetchone()
+            finally:
+                conn.close()
+            t0 = datetime.fromisoformat(run["started_at"]).timestamp() if run else self.clock()
+            sess = self._sessions[project_id] = _Session(run_id, row[0] if row else None, t0)
+        return sess
+
+    def _config(self, conn, project_id: str, mgr: RunManager) -> handoff.HandoffConfig | None:
+        """The lead_handoff setting, or None when it cannot be read: audited once per distinct error."""
+        try:
+            cfg = handoff.read_config(mgr.data_dir, project_id)
+            self._config_error.pop(project_id, None)
+            return cfg
+        except Exception as e:
+            msg = f"{type(e).__name__}: {e}"[:300]
+            if self._config_error.get(project_id) != msg:
+                self._config_error[project_id] = msg
+                audit.record(conn, project_id, "lead handoff skipped", "project", project_id,
+                             {"outcome": "invalid_config", "error": msg}, actor_type="moshpit", actor_id="moshpit")
+                conn.commit()
+            return None
+
+    async def check_handoff(self, project_id: str) -> str | None:
+        """Check the milestones of the live lead session; hand it over when one is reached. Returns the reason."""
+        mgr = self.get_mgr()
+        sess = self._session(project_id)
+        if not sess:
+            return None
+        conn = db.connect(self.db_path)
+        try:
+            cfg = self._config(conn, project_id, mgr)
+            row = conn.execute("SELECT current_phase FROM project WHERE id = ?", (project_id,)).fetchone()
+        finally:
+            conn.close()
+        if not cfg:
+            return None
+        reason = handoff.check_trigger(
+            cfg, merged=sess.merged, phase_start=sess.phase, phase_now=row[0] if row else None,
+            context_tokens=mgr.lead_context_tokens(project_id, sess.run_id), age_s=self.clock() - sess.t0)
+        if reason and await self.handoff(project_id, reason):
+            return reason
+        return None
+
+    def _note(self, project_id: str, text: str, **detail) -> None:
+        """One audit row for a handoff that was skipped or failed."""
+        conn = db.connect(self.db_path)
+        try:
+            audit.record(conn, project_id, text, "project", project_id, detail, actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _once(self, project_id: str, key: str) -> bool:
+        """True the first time for this project and key: a skipped handoff is audited once, not on every tick."""
+        seen = self._noted[project_id]
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
+    async def handoff(self, project_id: str, reason: str, force: bool = False) -> bool:
+        """Start a fresh lead from a file built from the database, then end the live one. The model is the lead's
+        own when it has one; the setting `model` only when the lead has none. A switched off setting is respected,
+        also for a coordinator's 'requested', unless `force`. At most MAX_PER_HOUR per project, and after a failed
+        start nothing is tried for FAIL_BACKOFF_S. Returns True when a handoff started or is pending."""
+        mgr = self.get_mgr()
+        runs = mgr.lead_runs(project_id)
+        if not runs:
+            return False
+        run_id, now = runs[0][1], self.clock()
+        conn = db.connect(self.db_path)
+        try:
+            cfg = self._config(conn, project_id, mgr)
+            agent = conn.execute(
+                "SELECT a.id, a.role_id, a.model FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                " WHERE r.project_id = ? AND r.id = ?", (project_id, run_id)).fetchone()
+        finally:
+            conn.close()
+        if not cfg or not agent:
+            return False
+        if cfg.min_age_set is not None and self._once(project_id, f"clamp:{cfg.min_age_set}"):
+            self._note(project_id, "lead handoff config", outcome="min_age_raised", configured=cfg.min_age_set,
+                       used=cfg.min_age_s)
+        if not cfg.enabled and not force:
+            if reason == "requested" and self._once(project_id, "disabled"):
+                self._note(project_id, "lead handoff skipped", outcome="disabled", reason=reason)
+            return False
+        if now < self._backoff.get(project_id, 0.0):
+            return False
+        recent = [t for t in self._handoffs[project_id] if now - t < 3600.0]
+        self._handoffs[project_id] = recent
+        if len(recent) >= handoff.MAX_PER_HOUR and not force:
+            if self._once(project_id, f"cap:{recent[0]}"):
+                self._note(project_id, "lead handoff skipped", outcome="cap", handoffs=len(recent), per_hour=handoff.MAX_PER_HOUR)
+            return False
+        explicit = agent["model"] not in (None, "", "default")
+        model = agent["model"] if explicit else cfg.model
+        if err := handoff.model_error(model, agent["role_id"], mgr.data_dir, project_id):
+            if self._once(project_id, f"model:{err}"):
+                self._note(project_id, "lead handoff skipped", outcome="invalid_model", model=model, error=err[:300])
+            return False
+        tokens = mgr.lead_context_tokens(project_id, run_id)
+
+        def build() -> str:  # at the switch (turn end), so the file shows what the last turn did
+            c = db.connect(self.db_path)
+            try:
+                note = mgr.data_dir / "handoff" / f"lead-{project_id}" / f"{run_id}.md"  # saved by moshpit_handoff
+                # a missing note is normal; a damaged one raises ReadError, so the switch fails and the old lead stays
+                text = handoff.build_handoff(c, project_id, reason=reason, notes=read_text_safe(note, default=None))
+                if not explicit:  # the fresh run reads the model from the agent row; only now is the switch certain
+                    c.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?", (model, project_id, agent["id"]))
+                    c.commit()
+                return text
+            finally:
+                c.close()
+
+        async def switched(new_id: str | None, error: str | None) -> None:
+            conn = db.connect(self.db_path)
+            try:
+                if new_id:
+                    self._handoffs[project_id].append(self.clock())
+                    self._backoff.pop(project_id, None)
+                    audit.record(conn, project_id, "lead handoff", "run", new_id,
+                                 {"reason": reason, "model": model, "from": run_id, "context_tokens": tokens},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    if not explicit:  # the lead keeps what it had, unless someone changed the model since build()
+                        conn.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ? AND model = ?",
+                                     (agent["model"], project_id, agent["id"], model))
+                    self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
+                    audit.record(conn, project_id, "lead handoff failed", "run", run_id,
+                                 {"reason": reason, "error": error, "retry_after_s": handoff.FAIL_BACKOFF_S},
+                                 actor_type="moshpit", actor_id="moshpit")
+                conn.commit()
+            finally:
+                conn.close()
+
+        async def abandoned(new_id: str, why: str) -> None:  # the fresh lead died after it went live: the old one stays
+            self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
+            self._note(project_id, "lead handoff failed", reason=reason, error=why, run=new_id,
+                       retry_after_s=handoff.FAIL_BACKOFF_S)
+
+        return await mgr.handoff_now(project_id, run_id, build, switched, abandoned)
+
     # daily handoff ---------------------------------------------------------------------------
 
     async def _ticker(self) -> None:
@@ -163,6 +349,9 @@ class LeadAgent:
     async def tick(self) -> list[str]:
         """Start a handoff for every live lead session that is older than a day. Returns their run ids."""
         mgr = self.get_mgr()
+        for pid, _ in mgr.lead_runs():
+            with contextlib.suppress(Exception):
+                await self.check_handoff(pid)
         due = []
         conn = db.connect(self.db_path)
         try:
