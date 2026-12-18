@@ -98,6 +98,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
             raise GateError(409, "MERGE_FAILED", f"git merge failed: {(r.stderr or r.stdout).strip()[:300]}")
         raise MergeConflict(tid, files)
     merge_commit = head(repo)
+    assert merge_commit is not None  # the merge just succeeded
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,
                                  note=f"merged as {merge_commit[:8]}", via="gate")
     audit.record(conn, pid, "merged task", "task", tid, {"commit": merge_commit, "branch": task["branch"]},

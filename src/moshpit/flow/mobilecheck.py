@@ -25,6 +25,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 
 import yaml
@@ -115,6 +116,11 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
 }"""
 
 
+def _collect_into(errors: list[str]) -> Callable[[Any], None]:
+    """A pageerror handler that keeps the first 200 characters of each error in `errors`."""
+    return lambda e: errors.append(str(e)[:200])
+
+
 def _load_failure(url: str, why: str) -> dict:
     return {"url": url, "kind": "page-load-failed", "where": "page", "detail": f"page did not load: {why}"[:300]}
 
@@ -143,8 +149,8 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                                       has_touch=viewport != "desktop")
             for url in urls:
                 page = ctx.new_page()
-                errors = []
-                page.on("pageerror", lambda e, errors=errors: errors.append(str(e)[:200]))
+                errors: list[str] = []
+                page.on("pageerror", _collect_into(errors))
                 try:
                     resp = page.goto(url, wait_until="load", timeout=30000)
                     if resp is not None and resp.status >= 400:
@@ -154,8 +160,8 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                         page.wait_for_load_state("networkidle", timeout=5000)
                     except Exception:
                         page.wait_for_timeout(1000)
-                    for e in errors:
-                        findings.append(_load_failure(url, f"script error: {e}"))
+                    for msg in errors:
+                        findings.append(_load_failure(url, f"script error: {msg}"))
                     for f in page.evaluate(PAGE_JS, [MIN_TARGET, MIN_FONT, MAX_PER_KIND, w < 1024]):
                         findings.append({"url": url, **f})
                 except Exception as e:

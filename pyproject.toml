@@ -67,13 +67,6 @@ ignore_missing_imports = true
 # Baseline: 87 errors in these modules. Remove a module from the list once fixed.
 [[tool.mypy.overrides]]
 module = [
-    "moshpit.flow.advisor",
-    "moshpit.flow.design",
-    "moshpit.flow.discovery",
-    "moshpit.flow.merge",
-    "moshpit.flow.mobilecheck",
-    "moshpit.flow.service",
-    "moshpit.flow.sources",
     "moshpit.runs.manager",
 ]
 ignore_errors = true

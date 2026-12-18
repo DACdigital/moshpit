@@ -33,7 +33,7 @@ def looks_like_write(tool: str) -> bool:
     return bool(set(tool.lower().split("_")) & WRITE_WORDS)
 
 
-def rule(kind: str, server: str, tools) -> Rule:
+def rule(kind: str, server: str | None, tools) -> Rule:
     server = (server or "").strip().lower()
     names = frozenset(str(t).strip() for t in tools or [] if str(t).strip())
     if not server or not names:
