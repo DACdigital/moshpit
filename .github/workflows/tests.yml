@@ -13,6 +13,20 @@ permissions:
   contents: read
 
 jobs:
+  schema-versions:
+    # A migration must be labelled above the base branch's SCHEMA_VERSION, or existing databases never run it.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Schema versions follow merge order
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: python3 tools/check_schema_versions.py --base "origin/$BASE_REF"
   pytest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
