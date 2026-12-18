@@ -47,7 +47,7 @@ def env(tmp_path, repo, monkeypatch):
 
 
 def raise_gate(f, gate, title, payload=None):
-    a = f.ok(f.post("/approvals", {"gate": gate, "title": title, "payload": payload or {}}), 201)["approval"]
+    a = f.ok(f.post("/approvals", {"gate": gate, "title": title, "payload": payload or {}}), 201)
     assert a["status"] == "open", a
     return a
 

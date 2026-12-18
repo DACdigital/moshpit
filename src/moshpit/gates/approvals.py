@@ -98,6 +98,14 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
 
 # ---- raise ----
 
+def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: str, gate: str) -> None:
+    """409 when the task already has an open gate of this kind; the message names it."""
+    row = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = ?"
+                       " AND status = 'open' ORDER BY rowid LIMIT 1", (project_id, task_id, gate)).fetchone()
+    if row:
+        raise GateError(409, "DUPLICATE_GATE",
+                        f"task {task_id} already has an open {gate} gate: {row['id']}; decide it instead of raising another")
+
 def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title: str, *,
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
