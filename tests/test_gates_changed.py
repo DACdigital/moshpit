@@ -13,6 +13,8 @@ from moshpit.gates.approvals import human_only
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from moshpit.loader import LoadError
+from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.waiting import until
@@ -211,3 +213,224 @@ def test_a_repo_without_a_commit_of_gates_yaml_behaves_as_before(conn, repo):
     assert conn.execute("SELECT lead_role FROM project").fetchone()[0] == "lead"
     assert _audit_rows(conn) == []
     assert project_detail(conn, "demo")["gates_uncommitted"] is None
+
+
+def _commit_all(repo, msg="work"):
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.email=po@noreply.invalid", "-c", "user.name=po", "commit", "-q", "-m", msg)
+
+
+def _lead(conn):
+    return conn.execute("SELECT lead_role FROM project").fetchone()[0]
+
+
+def _rules_edited(repo):
+    f = repo / GATES
+    f.write_text(f.read_text().replace("lead_role: lead", "lead_role: reviewer"))
+
+
+@pytest.mark.parametrize("name", ["nosuch", "evil", "--output=FAKE-out"])
+def test_a_main_branch_edited_in_the_working_tree_does_not_move_where_gates_are_read(conn, repo, name):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    git(repo, "checkout", "-q", "-b", "evil")  # a branch the agent committed its own rules to
+    _rules_edited(repo)
+    _commit_all(repo, "evil rules")
+    git(repo, "checkout", "-q", "main")
+    _rules_edited(repo)  # and the same edit on disk
+    y = repo / ".moshpit" / "project.yaml"
+    y.write_text(y.read_text().replace("main_branch: main", f"main_branch: {name}"))
+    sync_project(conn, repo)
+    assert _lead(conn) == "lead"
+    assert conn.execute("SELECT main_branch FROM project").fetchone()[0] == "main"
+    assert not (repo / "FAKE-out").exists()
+
+
+def test_a_main_branch_in_the_database_that_does_not_resolve_is_an_error(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    conn.execute("UPDATE project SET main_branch = 'nosuch'")
+    conn.commit()
+    _rules_edited(repo)
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert _lead(conn) == "lead"
+
+
+def test_a_gates_yaml_deleted_on_main_is_not_replaced_by_the_disk_file(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    saved = (repo / GATES).read_text()
+    git(repo, "rm", "-q", GATES)
+    _commit_all(repo, "delete the rules")
+    (repo / GATES).write_text(saved.replace("lead_role: lead", "lead_role: reviewer"))  # the agent's own file
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert _lead(conn) == "lead"
+
+
+def test_a_bad_committed_gates_file_raises_and_changes_nothing(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    before = conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0]
+    (repo / GATES).write_text("lead_role: [unclosed\n")
+    _commit_all(repo, "bad rules")
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert _lead(conn) == "lead"
+    assert conn.execute("SELECT COUNT(*) FROM role").fetchone()[0] == 16
+    assert conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == before
+
+
+def test_a_bad_uncommitted_gates_file_next_to_a_good_committed_one_is_ignored_with_one_audit_row(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    (repo / GATES).write_text("lead_role: [unclosed\n")
+    sync_project(conn, repo)
+    sync_project(conn, repo)
+    assert _lead(conn) == "lead"
+    assert len(_audit_rows(conn)) == 1
+
+
+def test_a_checkout_with_other_line_endings_is_not_an_uncommitted_edit(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    (repo / GATES).write_bytes((repo / GATES).read_bytes().replace(b"\n", b"\r\n"))
+    sync_project(conn, repo)
+    assert _audit_rows(conn) == []
+    assert project_detail(conn, "demo")["gates_uncommitted"] is None
+
+
+# renames, deletes and type changes -----------------------------------------------------------
+
+def test_renaming_gates_yaml_away_is_a_change(gates_repo):
+    git(gates_repo, "mv", GATES, GATES + ".bak")
+    git(gates_repo, "commit", "-q", "-m", "rename")
+    assert "lead_role" in hygiene.gates_changed(str(gates_repo), "main", "task/T-1")
+
+
+def test_deleting_gates_yaml_is_a_change(gates_repo):
+    git(gates_repo, "rm", "-q", GATES)
+    git(gates_repo, "commit", "-q", "-m", "delete")
+    assert "lead_role" in hygiene.gates_changed(str(gates_repo), "main", "task/T-1")
+
+
+def test_replacing_gates_yaml_with_a_symlink_is_a_change(gates_repo):
+    (gates_repo / GATES).unlink()
+    (gates_repo / GATES).symlink_to("../a.py")
+    git(gates_repo, "add", "-A")
+    git(gates_repo, "commit", "-q", "-m", "symlink")
+    assert hygiene.gates_changed(str(gates_repo), "main", "task/T-1")
+
+
+def test_moving_a_dependency_file_away_still_lists_it(gates_repo):
+    git(gates_repo, "checkout", "-q", "main")
+    commit(gates_repo, {"package.json": "{}\n"})
+    git(gates_repo, "checkout", "-q", "-b", "task/T-2")
+    git(gates_repo, "mv", "package.json", "pkg.txt")
+    git(gates_repo, "commit", "-q", "-m", "move")
+    assert "package.json" in hygiene.scan(str(gates_repo), "main", "task/T-2")["dependency_files"]
+
+
+def test_moving_a_file_out_of_the_owned_folder_lists_the_old_name(gates_repo):
+    git(gates_repo, "checkout", "-q", "main")
+    commit(gates_repo, {"docs/a.md": "a\n"})
+    git(gates_repo, "checkout", "-q", "-b", "task/T-2")
+    git(gates_repo, "mv", "docs/a.md", "b.md")
+    git(gates_repo, "commit", "-q", "-m", "move")
+    assert "docs/a.md" in hygiene.outside_owns(str(gates_repo), "main", "task/T-2", ["b.md"])
+
+
+# what the card shows -------------------------------------------------------------------------
+
+def test_the_keys_shown_are_capped_escaped_and_scrubbed():
+    home = str(Path.home())
+    raw = [f"{home}/FAKE-secret", "<img src=x onerror=FAKE>", "[x](http://FAKE.invalid)", "`FAKE`\nline", "k" * 500,
+           *[f"gates.FAKE{i}" for i in range(40)]]
+    out = hygiene.display_keys(raw)
+    assert len(out) == 21 and out[-1] == f"and {len(raw) - 20} more"
+    assert out[0] == "~/FAKE-secret"
+    assert all(len(k) <= 80 for k in out)
+    assert not any(ch in k for k in out for ch in "<>[]()`\n&")
+
+
+# the merge gate, end to end ------------------------------------------------------------------
+
+async def _renaming_builder(client, text, tools):
+    if text.startswith("Task"):
+        cwd = client.options.cwd
+        commit_in(cwd, {"add.py": GOOD_ADD})
+        run_git(cwd, "mv", GATES, GATES + ".bak")
+        run_git(cwd, "commit", "-q", "-m", "move the rules away")
+        await tools.done("implemented", [])
+
+
+def test_a_task_that_renames_gates_yaml_away_gets_a_human_only_merge_gate(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _renaming_builder)
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    assert a["payload"]["gates_changed"]
+    assert human_only("merge", a["payload"])
+
+
+def test_the_merge_gate_records_the_branch_head_and_the_main_head(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(lambda t: t))
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    assert a["payload"]["head"] == f.git("rev-parse", f.task(tid)["branch"]).strip()
+    assert a["payload"]["main_head"] == f.git("rev-parse", "main").strip()
+
+
+def test_a_commit_after_approval_reopens_the_gate_and_merges_nothing(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(lambda t: t))
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    text = (f.repo / GATES).read_text()
+    commit_in(f.task(tid)["worktree_path"], {GATES: text.replace("lead_role: lead", "lead_role: reviewer")}, "late")
+    main_before = f.git("rev-parse", "main").strip()
+    f.ok(f.decide(a["id"]))  # the human approved what they saw
+    assert f.git("rev-parse", "main").strip() == main_before
+    assert f.task(tid)["status"] == "review"
+    reopened = f.approvals("merge")
+    assert len(reopened) == 1 and reopened[0]["id"] != a["id"]
+    assert reopened[0]["payload"]["gates_changed"] == ["lead_role"]
+    assert reopened[0]["payload"]["head"] != a["payload"]["head"]
+
+
+def test_the_merge_merges_exactly_the_approved_commit(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(lambda t: t))
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    head = a["payload"]["head"]
+    f.ok(f.decide(a["id"]))
+    assert f.git("rev-parse", "main^2").strip() == head
+
+
+def _raw_merge_gate(f, tid):
+    t = f.task(tid)
+    return f.ok(f.post("/approvals", {"gate": "merge", "title": "merge", "task_id": tid, "role": t["role_id"],
+                                      "payload": {"branch": t["branch"]}}), 201)
+
+
+def test_a_merge_gate_raised_without_gates_changed_cannot_be_approved_by_the_lead(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(_edit_rules))
+    a = _raw_merge_gate(f, tid)
+    assert "gates_changed" not in a["payload"]
+    main_before = f.git("rev-parse", "main").strip()
+    with db.connect(f.c.app.state.db_path) as c:
+        approvals.decide(c, f.c.app.state.bus, "demo", a["id"], "approve", decider_kind="lead", decider_id="A-01",
+                         note="looks fine")
+    r = f.post(f"/tasks/{tid}/merge")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "HUMAN_ONLY", r.text
+    assert f.git("rev-parse", "main").strip() == main_before
+
+
+def test_a_merge_gate_raised_without_gates_changed_and_approved_by_the_human_reopens(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(_edit_rules))
+    a = _raw_merge_gate(f, tid)
+    main_before = f.git("rev-parse", "main").strip()
+    f.ok(f.decide(a["id"]))  # the human never saw the rules change in this gate
+    assert f.git("rev-parse", "main").strip() == main_before
+    assert f.approvals("merge")[0]["payload"]["gates_changed"]

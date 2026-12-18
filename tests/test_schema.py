@@ -176,6 +176,22 @@ WITHDRAW_INSERT = ("INSERT INTO approval (project_id, id, uid, gate, title, conf
           " VALUES ('p', '{id}', 'u-{id}', 'stuck', 'T', 'human', 'human', '{status}', 't')")
 
 
+def test_v20_database_gets_the_gates_uncommitted_column(tmp_path):
+    path = tmp_path / "v20.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    conn.execute("ALTER TABLE project DROP COLUMN gates_uncommitted")  # a v20 project table
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (20)")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 21 == db.SCHEMA_VERSION
+    assert "gates_uncommitted" in {r["name"] for r in c.execute("PRAGMA table_info(project)")}
+    c.close()
+
+
 def test_v15_database_gets_the_withdrawn_status(tmp_path):
     path = tmp_path / "v15.db"
     db.init_db(path)
