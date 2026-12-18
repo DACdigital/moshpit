@@ -17,9 +17,57 @@ from moshpit.worktree import WorktreeManager
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
+CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 DEFAULT_ROLE = "backend-dev"
 NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent")
 MAX_ITEMS = 100
+
+
+def criteria_numbers(spec: str) -> list[int]:
+    """The numbers of the numbered acceptance criteria in a spec, in order."""
+    return [int(m.group(1)) for m in CRITERION_RE.finditer(spec or "")]
+
+
+def parse_covers(covers) -> list[int]:
+    """Criterion numbers from "1-3, 5", "Covers 2" or a list like [1, "4"]."""
+    parts = covers if isinstance(covers, list) else re.split(r"[,;]", str(covers).lower().replace("covers", " "))
+    out: list[int] = []
+    for part in parts:
+        part = str(part).strip()
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)\s*(?:-|\.\.|to)\s*(\d+)", part) or re.fullmatch(r"(\d+)()", part)
+        if not m:
+            raise GateError(422, "BAD_PLAN", f"covers '{part}' is not a criterion number or a range (use '1-3, 5')")
+        lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+        if hi < lo:
+            raise GateError(422, "BAD_PLAN", f"covers '{part}' is a range that runs backwards")
+        out.extend(range(lo, hi + 1))
+    return out
+
+
+def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
+    """Every numbered criterion of the spec is covered by exactly one task. An item whose tasks name no covers is
+    left alone (one task then covers all of it); once a task names covers, the whole item must add up."""
+    if not any(t.get("covers") not in (None, "", []) for t in item_tasks):
+        return
+    crit = criteria_numbers(spec)
+    owner: dict[int, list[str]] = {}
+    for t in item_tasks:
+        for n in dict.fromkeys(parse_covers(t.get("covers") or [])):
+            owner.setdefault(n, []).append(str(t["title"]).strip())
+    unknown = sorted(n for n in owner if n not in crit)
+    if unknown:
+        raise GateError(422, "COVER_UNKNOWN", f"item {iid}: covers names criterion {', '.join(map(str, unknown))}, but "
+                        f"the spec has criteria {', '.join(map(str, crit))}")
+    twice = sorted(n for n, who in owner.items() if len(who) > 1)
+    if twice:
+        raise GateError(422, "COVER_TWICE", f"item {iid}: criterion {', '.join(map(str, twice))} is covered twice (by "
+                        + "; ".join(f"{n}: {' and '.join(owner[n])}" for n in twice) + "). Each criterion belongs to exactly one task")
+    gaps = [n for n in crit if n not in owner]
+    if gaps:
+        raise GateError(422, "COVER_GAP", f"item {iid}: criterion {', '.join(map(str, gaps))} has no task. Every numbered "
+                        "criterion must be in the covers of exactly one task (like covers: \"1-3\")")
 
 
 def _check(plan: dict, roles: dict[str, str]) -> None:
@@ -46,6 +94,7 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
                                 "acceptance criteria (1. ..., 2. ...)")
             if not it.get("tasks"):
                 raise GateError(422, "BAD_PLAN", f"item {iid} needs at least one task")
+            _check_cover(iid, str(it["spec"]), it["tasks"])
             for t in it["tasks"]:
                 role = t.get("role") or DEFAULT_ROLE
                 if not str(t.get("title", "")).strip():
@@ -147,6 +196,36 @@ def _check_drops(conn: sqlite3.Connection, pid: str, plan: dict) -> None:
                         "To delete an item on purpose, list its id in plan.remove")
 
 
+def _check_replaces(conn: sqlite3.Connection, pid: str, plan: dict) -> list[tuple[str, str]]:
+    """(old task, new item) pairs from the replaces of the new tasks. A replaced task must exist, be open and not run."""
+    out = []
+    for m in plan["milestones"]:
+        for it in m.get("items") or []:
+            for t in it["tasks"]:
+                rep = t.get("replaces") or []
+                if isinstance(rep, str):
+                    rep = [x.strip() for x in rep.split(",") if x.strip()]
+                if not isinstance(rep, list) or not all(isinstance(x, str) for x in rep):
+                    raise GateError(422, "BAD_PLAN", f"task '{t.get('title')}': replaces must be a list of task ids")
+                for tid in rep:
+                    row = conn.execute("SELECT status, item_id, title FROM task WHERE project_id = ? AND id = ?",
+                                       (pid, tid)).fetchone()
+                    if not row:
+                        raise GateError(422, "REPLACES_UNKNOWN", f"task '{t.get('title')}' replaces {tid}, which is not "
+                                        "a task of this project")
+                    if row["status"] in ("building", "review"):
+                        raise GateError(409, "TASK_ACTIVE", f"task '{t.get('title')}' replaces {tid}, which is "
+                                        f"{row['status']}; ask the lead to stop it first")
+                    if row["status"] in ("done", "cancelled"):
+                        raise GateError(422, "REPLACES_CLOSED", f"task '{t.get('title')}' replaces {tid}, which is "
+                                        f"{row['status']} already")
+                    if row["item_id"] == it["id"] and row["title"] == str(t["title"]).strip():
+                        raise GateError(422, "BAD_PLAN", f"task '{t.get('title')}' replaces {tid}, which is itself "
+                                        "(same item and title); give the new task a new title")
+                    out.append((tid, f"{it['id']}: {str(t['title']).strip()}"))
+    return out
+
+
 def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agent_id: str | None,
                actor_type: str = "agent", actor_id: str = "planner") -> dict:
     """Replace roadmap.yaml, write the specs, create tasks for new (item, title) pairs and raise their spec gates."""
@@ -155,6 +234,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
              if r["status"] == "active"}
     _check(plan, roles)
     _check_drops(conn, pid, plan)
+    replaced = _check_replaces(conn, pid, plan)
     (repo / ".moshpit" / "specs").mkdir(parents=True, exist_ok=True)
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
@@ -213,11 +293,19 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                 new_tasks.append((tid, it["id"], title, role))
         doc["milestones"].append({"id": m["id"], "name": m["name"].strip(),
                                   **({"after": m["after"]} if m.get("after") else {}), "items": items})
+    cancelled = []
+    for old, by in dict.fromkeys(replaced):
+        if conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, old)).fetchone()["status"] \
+                in ("done", "cancelled"):
+            continue
+        out = tasks.apply_transition(conn, pid, old, "cancelled", actor_type=actor_type, actor_id=agent_id or actor_id,
+                                     note=f"replaced by {by}"[:200], via="plan")
+        cancelled.append(out["id"])
     (repo / ".moshpit" / "roadmap.yaml").write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
     commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
-                  "commit": commit}, actor_type=actor_type, actor_id=agent_id or actor_id)
+                  "cancelled_tasks": cancelled, "commit": commit}, actor_type=actor_type, actor_id=agent_id or actor_id)
     conn.commit()
     gates = []
     for tid, item, title, role in new_tasks:
@@ -234,7 +322,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                                         previous.get(item)))
     publish(bus, pid, "plan", event="written", tasks=[t[0] for t in new_tasks])
     return {"tasks": [{"task_id": t[0], "item_id": t[1], "title": t[2], "role": t[3]} for t in new_tasks],
-            "spec_gates": gates, "specs_changed": specs_changed, "commit": commit}
+            "spec_gates": gates, "specs_changed": specs_changed, "cancelled": cancelled, "commit": commit}
 
 
 def _open_changed_gate(conn, pid: str, item: str) -> dict | None:

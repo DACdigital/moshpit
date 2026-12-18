@@ -857,7 +857,8 @@ class FlowService:
         with self.conn() as c:
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id)
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
-                ". Each has a spec gate; the human approves the specs.")
+                ". Each has a spec gate; the human approves the specs."
+                + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
 
     async def assign(self, pid: str, tid: str, agent_id: str | None = None) -> dict:
         with self.conn() as c:
@@ -1565,6 +1566,9 @@ class FlowService:
         """The PO replaces an answer (for example one the lead gave in autonomous mode)."""
         p = self.project(c, pid)
         old = po.get(p["repo_path"], did)
+        running = self._replans.get(pid)
+        if running and old.get("approval_id") == running:
+            raise GateError(409, "REPLAN_RUNNING", f"{did} is being replanned for {running}; wait until the replan is done")
         if old["kind"] != "question" or old["replaced_by"]:
             raise GateError(409, "NOT_OVERRIDABLE", f"{did} is not a live answer to a question")
         if not (answer or "").strip():
@@ -1667,6 +1671,12 @@ class FlowService:
                     raise
                 await asyncio.sleep(self.poll_s)
 
+    def decisions_view(self, pid: str, repo) -> list[dict]:
+        """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id)."""
+        running = self._replans.get(pid)
+        return [{**d, "replan": running} if running and d.get("approval_id") == running else d
+                for d in po.list_decisions(repo)]
+
     def inbox(self, c, pid: str) -> dict:
         p = self.project(c, pid)
         rows = [approvals.get(c, pid, r["id"]) for r in c.execute(
@@ -1674,7 +1684,7 @@ class FlowService:
             " ORDER BY status != 'open', rowid DESC LIMIT 200", (pid,))]
         return {"questions": [a for a in rows if a["gate"] == "question"],
                 "proposals": [a for a in rows if a["gate"] == "proposal"],
-                "decisions": po.list_decisions(p["repo_path"]),
+                "decisions": self.decisions_view(pid, p["repo_path"]),
                 "open": sum(1 for a in rows if a["status"] == "open"),
                 "blocking": sum(1 for a in rows if a["status"] == "open" and a["payload"].get("blocking"))}
 
