@@ -291,6 +291,7 @@ class _Live:
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
+    orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
@@ -1246,6 +1247,8 @@ class RunManager:
             await self._sleep(self._jitter(0.0, self.jitter_max_s))  # do not wake all agents at once
             if (lv.project_id, lv.run_id) not in self.live:
                 continue
+            if self.seat_paused(seat_key):
+                break  # the seat paused again during the wait: the next resume sends everything
             if lv.paused:
                 lv.paused = False
                 self._set_agent(lv.project_id, lv.agent_id, status="running", step=None)
@@ -1398,7 +1401,23 @@ class RunManager:
         key = "lead-exit:" + run_id
         if not self.lead_exit_hook or key in self._timers:
             return
-        self._timers[key] = asyncio.create_task(self.lead_exit_hook(live.project_id, run_id, reason))
+        self._timers[key] = asyncio.create_task(self._run_exit_hook(live, run_id, reason))
+
+    async def _run_exit_hook(self, live: _Live, run_id: str, reason: str) -> None:
+        """Run the exit hook, then settle the queue it was meant to take over: messages a new lead took are carried,
+        the rest (no lead started: auto start off, restarts used up, the hook failed) are reported as undelivered."""
+        assert self.lead_exit_hook
+        try:
+            await self.lead_exit_hook(live.project_id, run_id, reason)
+        except Exception as ex:
+            print(f"moshpit: lead exit hook for {run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
+        left = self.lead_orphans.pop(live.project_id, [])
+        taken = live.orphan_ids - {m["id"] for m in left}
+        if taken:
+            self._event(live, None, "system", {"event": "message_carried", "ids": sorted(taken, key=lambda i: int(i[1:]))})
+        if left:
+            self._event(live, None, "system", {"event": "messages_undelivered",
+                                               "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
 
     async def _hand_over(self, live: _Live) -> None:
         """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their
@@ -1418,7 +1437,7 @@ class RunManager:
         """A lead that crashed leaves its queue to the replacement the exit hook starts; any other run reports it."""
         if live.lead and died and live.outbox and self.lead_exit_hook and not live.shadow:
             self.lead_orphans.setdefault(live.project_id, []).extend(live.outbox)
-            self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in live.outbox]})
+            live.orphan_ids |= {m["id"] for m in live.outbox}  # settled when the exit hook is done
             live.outbox = []
             return
         self._report_undelivered(live)
@@ -1569,6 +1588,9 @@ class RunManager:
             live.outbox = items + live.outbox
             self._event(live, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
             return
+        except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
+            live.outbox = items + live.outbox
+            raise
         self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
 
     def _report_undelivered(self, live: _Live) -> None:

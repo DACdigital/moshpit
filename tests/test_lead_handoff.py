@@ -1346,3 +1346,85 @@ def test_message_ids_are_unique_per_lead_agent_across_a_take_back(env):
 
     asyncio.run(go())
     assert len(seen["ids"]) >= 2 and len(seen["ids"]) == len(set(seen["ids"]))
+
+
+def _orphans_scenario(env, monkeypatch, decline):
+    """A lead dies after its predecessor ended, with two messages queued; the exit hook then declines to start one."""
+    Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        env.mgr.lead_exit_hook = lead.on_lead_exit
+        await lead.ensure("demo")
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        decline(lead)
+        release = hold_handoff_stop(monkeypatch, env)
+        t = asyncio.create_task(env.mgr.handoff_now("demo", "A-01.1", lambda: "note"))
+        await env.until(lambda: ("demo", "A-01.2") in env.mgr.live and env.mgr.live[("demo", "A-01.1")].stopping)
+        await env.mgr.send_message("demo", "A-01.1", "ORPHAN-MSG-1")
+        await env.mgr.send_message("demo", "A-01.1", "ORPHAN-MSG-2")
+        await crash_run(env, "A-01.2")
+        await env.until(lambda: ("demo", "A-01.2") not in env.mgr.live)
+        release.set()
+        await t
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["events"] = [json.loads(r["payload"]) for r in env.q(
+            "SELECT payload FROM run_event WHERE kind = 'system' AND (payload LIKE '%messages_undelivered%'"
+            " OR payload LIKE '%message_carried%')")]
+        seen["orphans"] = list(env.mgr.lead_orphans.get("demo", []))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    return seen
+
+
+def _check_reported(seen):
+    carried = [i for e in seen["events"] if e["event"] == "message_carried" for i in e["ids"]]
+    assert carried == []
+    (report,) = [e for e in seen["events"] if e["event"] == "messages_undelivered"]
+    assert [m["text"] for m in report["messages"]] == ["ORPHAN-MSG-1", "ORPHAN-MSG-2"]
+    assert seen["orphans"] == []
+
+
+def test_orphans_are_reported_undelivered_when_auto_start_is_off(env, monkeypatch):
+    _check_reported(_orphans_scenario(env, monkeypatch, lambda lead: setattr(lead, "auto_start", False)))
+
+
+def test_orphans_are_reported_undelivered_when_the_restart_budget_is_used_up(env, monkeypatch):
+    _check_reported(_orphans_scenario(env, monkeypatch, lambda lead: setattr(lead, "max_restarts", 0)))
+
+
+def test_a_flush_cancelled_during_the_send_puts_the_messages_back_in_order(env, monkeypatch):
+    Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        await lead.ensure("demo")
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        lv.turn_active = True
+        await env.mgr.send_message("demo", "A-01.1", "FIRST")
+        await env.mgr.send_message("demo", "A-01.1", "SECOND")
+        lv.turn_active = False
+        entered = asyncio.Event()
+
+        async def gated(live, text):
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(env.mgr, "_send", gated)
+        t = asyncio.create_task(env.mgr._flush_outbox(lv))
+        await entered.wait()
+        assert lv.outbox == []  # in flight
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+        seen["texts"] = [m["text"] for m in lv.outbox]
+        monkeypatch.undo()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["texts"] == ["FIRST", "SECOND"]
