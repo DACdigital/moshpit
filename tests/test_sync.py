@@ -41,7 +41,7 @@ def test_resync_keeps_runtime_state_and_updates_cache(conn, repo):
 def test_bad_files_change_nothing(conn, repo):
     write_template(repo, "Demo")
     sync_project(conn, repo)
-    (repo / ".moshpit" / "gates.yaml").write_text("autonomy: sideways\n")
+    (repo / ".moshpit" / "project.yaml").write_text("name: [unclosed\n")
     with pytest.raises(LoadError):
         sync_project(conn, repo)
     assert count(conn, "role") == 16
