@@ -2,7 +2,7 @@
 repo files through merged work, so they must not be able to change where code is pushed.
 
 The file is read at use time, so a change needs no restart. A missing file, project or key means the
-feature is off."""
+feature is off, except review_posting, which is on unless switched off (see review_posting_enabled)."""
 
 import sqlite3
 from pathlib import Path
@@ -29,6 +29,31 @@ def load(data_dir: Path | str | None) -> dict:
     except (OSError, yaml.YAMLError):
         return {}
     return doc if isinstance(doc, dict) else {}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool:
+    """Whether review rounds are posted on the project's pull requests: `review_posting: {enabled: true|false}`.
+    Unlike the other sections this one is ON when the file, the project or the section is missing, so a
+    project switches it off on purpose. It does not depend on the git host. Raises ConfigError for a value
+    that is not a mapping with a boolean `enabled`."""
+    proj = load(data_dir).get(project_id)
+    if not isinstance(proj, dict) or "review_posting" not in proj:
+        return True
+    val = proj["review_posting"]
+    where = f"{FILE}: {project_id}.review_posting"
+    if not isinstance(val, dict):
+        raise ConfigError(f"{where} must be a mapping such as {{enabled: false}}, not {type(val).__name__}")
+    unknown = sorted(str(k) for k in val if k != "enabled")
+    if unknown:
+        raise ConfigError(f"{where} has unknown keys: {', '.join(unknown)} (only 'enabled' is allowed)")
+    enabled = val.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"{where}.enabled must be true or false, not {enabled!r}")
+    return enabled
 
 
 def section(data_dir: Path | str | None, project_id: str, key: str) -> dict | None:

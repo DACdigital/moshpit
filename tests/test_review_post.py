@@ -198,3 +198,65 @@ def test_a_version_17_database_gets_the_new_columns(tmp_path):
     db.init_db(path)
     cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(review_post)")}
     assert {"blocking", "replied_ids"} <= cols
+
+
+# the review_posting switch in integrations.yaml ------------------------------------------------------------------
+
+def write_cfg(data_dir, text):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "integrations.yaml").write_text(text)
+
+
+class CountingForge(FakeForge):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def find_pr(self, branch):
+        self.calls += 1
+        return super().find_pr(branch)
+
+
+def test_posting_is_on_by_default(tmp_path):
+    from moshpit.integrations import config
+    assert config.review_posting_enabled(tmp_path / "none", "p") is True  # no file
+    write_cfg(tmp_path, "p:\n  push: {remote: x}\n")
+    assert config.review_posting_enabled(tmp_path, "p") is True  # no section
+    assert config.review_posting_enabled(tmp_path, "other") is True  # no project
+
+
+def test_explicit_on_posts(proj, tmp_path):
+    write_cfg(tmp_path, "p:\n  review_posting: {enabled: true}\n")
+    assert review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", FakeForge())["outcome"] == "posted"
+
+
+def test_explicit_off_saves_nothing_calls_nothing_and_audits_once(proj, tmp_path):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # posted while on
+    write_cfg(tmp_path, "p:\n  review_posting:\n    enabled: false\n")
+    off = CountingForge()
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", off)
+    assert out["outcome"] == "disabled"
+    assert not (tmp_path / "reviews" / "p" / "T-1" / "u2.json").exists()
+    assert off.calls == 0 and off.posted == [] and off.resolved == []
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", off, pushed=True)["replied"] == 0
+    assert review_post.resolve_on_approve(proj, "p", "T-1", "feat", off)["resolved"] == 0
+    assert off.replies == [] and off.resolved == []
+    rows = [r["detail"] for r in proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'")]
+    assert len(rows) == 1 and "disabled" in rows[0]
+
+
+@pytest.mark.parametrize("text, words", [
+    ("p:\n  review_posting: {enabled: 'yes'}\n", "enabled must be true or false"),
+    ("p:\n  review_posting: false\n", "must be a mapping"),
+    ("p:\n  review_posting: {enable: false}\n", "unknown keys: enable"),
+])
+def test_invalid_value_is_rejected_with_a_clear_message(proj, tmp_path, text, words):
+    from moshpit.integrations import config
+    write_cfg(tmp_path, text)
+    with pytest.raises(config.ConfigError, match=words):
+        config.review_posting_enabled(tmp_path, "p")
+    f = CountingForge()
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+    assert out["outcome"] == "invalid_config" and words in out["error"] and "p.review_posting" in out["error"]
+    assert f.calls == 0 and not (tmp_path / "reviews").exists()
