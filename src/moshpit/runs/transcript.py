@@ -9,6 +9,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 @dataclass
@@ -41,7 +42,7 @@ def summarize(path: Path) -> TranscriptSummary:
     the same message id and usage), and the main-thread tool calls. Sidechain lines are left out."""
     usage: dict[str, dict] = {}
     s = TranscriptSummary()
-    seen: set[str] = set()
+    seen: set[Any] = set()
     with open(path, errors="replace") as f:
         for line in f:
             try:

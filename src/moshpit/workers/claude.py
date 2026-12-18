@@ -608,6 +608,7 @@ class ClaudeAdapter:
             return PermissionResultAllow()
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or "")):
             return PermissionResultAllow()  # plain reads; the deny-read hook and the sandbox hold the paths
+        data: dict[str, Any]
         if tool == "AskUserQuestion":
             kind, data = "question", {"questions": _questions(tool_input)}
         else:  # includes ExitPlanMode: the orchestrator maps it to the spec gate

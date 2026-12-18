@@ -156,7 +156,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     _check(plan, roles)
     _check_drops(conn, pid, plan)
     (repo / ".moshpit" / "specs").mkdir(parents=True, exist_ok=True)
-    doc = {"milestones": []}
+    doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
     new_tasks, specs_changed, previous = [], [], {}

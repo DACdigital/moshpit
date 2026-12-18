@@ -232,10 +232,11 @@ class PlaneSync:
         self._timers: dict[tuple[str, str], asyncio.Task] = {}
         self._q = None
         self._task: asyncio.Task | None = None
+        self._data_dir: Path | None = None  # a dry-run twin points this at the live data dir
 
     @property
     def data_dir(self) -> Path:
-        return getattr(self, "_data_dir", None) or self.db_path.parent
+        return self._data_dir or self.db_path.parent
 
     def _cfg(self, pid: str) -> dict | None:
         cfg = config.section(self.data_dir, pid, "plane")
