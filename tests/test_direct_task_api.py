@@ -193,3 +193,48 @@ def test_non_builder_role_is_refused(client, project):
     r = make_task(client, role="reviewer")
     assert r.status_code == 422 and r.json()["error"]["code"] == "ROLE_NOT_USABLE"
     assert "reviewer" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("stored", [["./src//api/"], ["src\\api"], ["/src/api/"], ["src/x/../api"], ["../outside", "src/api/"]])
+def test_stored_legacy_shaped_owns_still_clash(client, project, stored):
+    first = make_task(client, owns=["docs"]).json()["id"]
+    conn = db.connect(client.app.state.db_path)
+    conn.execute("UPDATE task SET owns = ? WHERE id = ?", (json.dumps(stored), first))
+    conn.commit()
+    r = make_task(client, owns=["src/api/x.py"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "TASK_OWNS_OVERLAP", stored
+
+
+def test_stored_owns_that_cannot_be_normalised_never_raise(client, project):
+    first = make_task(client, owns=["docs"]).json()["id"]
+    conn = db.connect(client.app.state.db_path)
+    conn.execute("UPDATE task SET owns = ? WHERE id = ?", (json.dumps(["", ".", "\x00"]), first))
+    conn.commit()
+    assert make_task(client, owns=["src/api/x.py"]).status_code == 201
+
+
+def test_huge_owns_list_is_refused_fast_before_the_lock(client, project, monkeypatch):
+    import time
+
+    def no_lock(conn):
+        raise AssertionError("write lock taken")
+    monkeypatch.setattr(db, "begin_write", no_lock)
+    body = {"title": "t", "owns": [f"src/d{i}/f.py" for i in range(100_000)]}
+    t0 = time.monotonic()
+    r = client.post(f"{P}/tasks", json=body)
+    assert time.monotonic() - t0 < 1
+    assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_OWNS"
+    assert "200" in r.json()["error"]["message"]
+
+
+def test_overlong_owns_entry_is_refused_naming_the_limit(client, project):
+    r = make_task(client, owns=["a/" + "b" * 600])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_OWNS"
+    assert "500" in r.json()["error"]["message"]
+    assert make_task(client, owns=[f"d{i}/f" for i in range(200)]).status_code == 201
+
+
+@pytest.mark.parametrize("bad", ["src/a\x00b", "src/a\nb", "src/a\tb", "src/\x7fx"])
+def test_control_characters_in_owns_are_refused(client, project, bad):
+    r = make_task(client, owns=[bad])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_OWNS", repr(bad)

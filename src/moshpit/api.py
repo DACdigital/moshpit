@@ -370,6 +370,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         phase = body.phase_id or p["current_phase"]
         if not conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = ?", (pid, phase)).fetchone():
             raise ApiError(422, "UNKNOWN_PHASE", f"phase '{phase}' does not exist")
+        if body.owns is not None:
+            tasks.clean_owns(body.owns)  # size and shape limits first: nothing slow runs under the lock
         db.begin_write(conn)  # check and insert are one step: a second caller waits here and then sees this task
         owns = tasks.check_new_task(conn, pid, body.role, body.owns)
         tid = f"T-{db.next_id(conn, pid, 'task')}"

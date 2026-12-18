@@ -4,7 +4,7 @@ import json
 import sqlite3
 
 from moshpit import audit, db
-from moshpit.flow.paths import normalise_owns
+from moshpit.flow.paths import normalise_owns, normalise_stored
 from moshpit.gates.errors import GateError
 
 STATUSES = ("backlog", "spec", "ready", "building", "review", "done", "stuck", "cancelled")
@@ -32,6 +32,14 @@ def get(conn: sqlite3.Connection, project_id: str, task_id: str) -> dict:
     return dict(row)
 
 
+def clean_owns(owns: list[str]) -> list[str]:
+    """Normalise a caller's owns or raise 422 INVALID_OWNS. Cheap and lock-free: call it before the write lock."""
+    try:
+        return normalise_owns(owns)
+    except ValueError as e:
+        raise GateError(422, "INVALID_OWNS", str(e))
+
+
 def check_new_task(conn: sqlite3.Connection, project_id: str, role: str | None, owns: list[str] | None) -> list[str] | None:
     """Refuse an unusable role (422) or bad owns (422), or owns that overlap another open task (409).
 
@@ -50,14 +58,11 @@ def check_new_task(conn: sqlite3.Connection, project_id: str, role: str | None, 
             raise GateError(422, "ROLE_NOT_USABLE", f"role '{role}' is not a builder role; a task needs one that builds")
     if owns is None:
         return None
-    try:
-        owns = normalise_owns(owns)
-    except ValueError as e:
-        raise GateError(422, "INVALID_OWNS", str(e))
+    owns = clean_owns(owns)
     clashes = []
     for r in conn.execute("SELECT id, owns FROM task WHERE project_id = ? AND status NOT IN ('done', 'cancelled')"
                           " ORDER BY rowid", (project_id,)):
-        theirs = json.loads(r["owns"] or "[]")
+        theirs = normalise_stored(json.loads(r["owns"] or "[]"))
         mine = [x for x in owns if overlaps([x], theirs)]  # only the caller's own entries are echoed
         if mine:
             clashes.append((r["id"], mine))
