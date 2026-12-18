@@ -329,3 +329,140 @@ def test_the_advisor_prompt_leaves_out_reorders(planned):
         po.add(c, project, "Is it fine?", "Yes", by="human")
         text = advisor.prompt(c, project, [])
     assert "Is it fine?" in text and "Move milestone" not in text
+
+
+# Locks: file, database and git writers take turns in one order -----------------------------
+
+def _race_start(monkeypatch, module, delay=0.5):
+    """Make `module.commit_paths` signal, then wait: the writer holds the database write lock meanwhile."""
+    import threading
+    import time
+    started = threading.Event()
+    real = module.commit_paths
+
+    def slow(*a, **k):
+        started.set()
+        time.sleep(delay)
+        return real(*a, **k)
+
+    monkeypatch.setattr(module, "commit_paths", slow)
+    return started
+
+
+def _yaml_doc(f):
+    import yaml
+    return yaml.safe_load((f.repo / ".moshpit/roadmap.yaml").read_text())
+
+
+def test_a_set_after_between_the_read_and_the_write_is_not_lost(planned, monkeypatch):
+    import threading
+    from moshpit.flow import roadmap_view
+
+    real = roadmap_view._yaml_text
+    side: list[threading.Thread] = []
+
+    def read_then_hold(*a, **k):
+        text = real(*a, **k)
+        t = threading.Thread(target=lambda: planned.c.put("/v1/projects/demo/roadmap/item/R-3/after", json={"after": ["R-1"]}))
+        t.start()
+        side.append(t)
+        t.join(1.0)  # without the lock it finishes here, before the reorder writes its stale text
+        return text
+
+    monkeypatch.setattr(roadmap_view, "_yaml_text", read_then_hold)
+    assert order(planned, kind="milestone", id="M2", position=1, reason="x").status_code == 200
+    side[0].join(10)
+    doc = _yaml_doc(planned)
+    r3 = next(i for m in doc["milestones"] for i in m["items"] if i["id"] == "R-3")
+    assert r3.get("after") == ["R-1"]
+    view_r3 = next(i for p in view(planned)["phases"] for i in p["items"] if i["id"] == "R-3")
+    assert view_r3["after"] == ["R-1"]
+
+
+def test_a_reorder_racing_with_set_after_is_fast_and_both_changes_stay(planned, monkeypatch):
+    import threading
+    import time
+    from moshpit.flow import plan
+
+    started = _race_start(monkeypatch, plan)
+    t = threading.Thread(target=lambda: planned.c.put("/v1/projects/demo/roadmap/item/R-3/after", json={"after": ["R-1"]}))
+    t.start()
+    assert started.wait(5)
+    t0 = time.monotonic()
+    r = order(planned, kind="milestone", id="M2", position=1, reason="x")
+    took = time.monotonic() - t0
+    t.join(10)
+    assert r.status_code == 200, r.text
+    assert took < 1.5
+    assert [m["id"] for m in _yaml_doc(planned)["milestones"]] == ["M2", "M0", "M1"]
+    r3 = next(i for m in _yaml_doc(planned)["milestones"] for i in m["items"] if i["id"] == "R-3")
+    assert r3.get("after") == ["R-1"] and ids(planned) == ["M2", "M0", "M1"]
+
+
+def test_a_reorder_racing_with_write_plan_is_fast_and_both_changes_stay(planned, monkeypatch):
+    import copy
+    import time
+    from moshpit.flow import plan
+
+    started = _race_start(monkeypatch, plan)
+    newer = copy.deepcopy(PLAN)
+    newer["milestones"][0]["name"] = "Proof v2"
+
+    import threading
+    from moshpit import db
+
+    app = planned.c.app
+
+    def write():
+        c = db.connect(app.state.db_path)
+        try:
+            project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+            plan.write_plan(c, app.state.bus, project, newer, agent_id=None, actor_type="human", actor_id="t")
+        finally:
+            c.close()
+
+    t = threading.Thread(target=write)
+    t.start()
+    assert started.wait(10)
+    t0 = time.monotonic()
+    r = order(planned, kind="milestone", id="M2", position=1, reason="x")
+    took = time.monotonic() - t0
+    t.join(10)
+    assert r.status_code == 200, r.text
+    assert took < 1.5
+    assert _yaml_doc(planned)["milestones"][1]["name"] == "Proof v2"
+    assert [m["id"] for m in _yaml_doc(planned)["milestones"]] == ["M2", "M0", "M1"] and ids(planned) == ["M2", "M0", "M1"]
+
+
+def test_a_failing_undo_is_a_structured_500_and_every_undo_step_still_runs(planned, monkeypatch):
+    from moshpit.flow import roadmap_view
+
+    def boom(*a, **k):
+        raise RuntimeError("boom at /home/someone/repo")
+
+    def git_down(*a, **k):
+        raise OSError("/home/someone/repo/.git is gone")
+
+    monkeypatch.setattr(roadmap_view, "commit_paths", boom)
+    monkeypatch.setattr(roadmap_view, "git", git_down)
+    before = snapshot(planned)
+    r = order(planned, kind="milestone", id="M2", position=1, reason="x")
+    assert r.status_code == 500, r.text
+    body = r.json()
+    text = r.text
+    assert "REORDER_FAILED" in text and "manual repair" in text
+    assert "/home" not in text and "boom" not in text and "OSError" not in text, body
+    monkeypatch.undo()
+    s = snapshot(planned)  # the file restore ran although the git steps failed
+    assert s["yaml"] == before["yaml"] and s["decisions"] == before["decisions"]
+
+
+def test_the_control_mcp_decisions_tool_leaves_out_reorders(planned, monkeypatch):
+    from moshpit import control_mcp
+    from tests.test_control_mcp import Mcp
+
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    assert order(planned, kind="milestone", id="M2", position=1, reason="x").status_code == 200
+    assert any(d["kind"] == "reorder" for d in planned.get("/decisions").json()["items"])
+    items = Mcp(planned).ok("decisions", project_id="demo")["items"]
+    assert not any(d["kind"] == "reorder" for d in items)

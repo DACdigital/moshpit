@@ -74,6 +74,11 @@ def list_decisions(repo: Path | str) -> list[dict]:
     return parse(f.read_text()) if f.is_file() else []
 
 
+def for_agents(items: list[dict]) -> list[dict]:
+    """The decisions an agent may see: roadmap moves are the PO's own and stay out."""
+    return [d for d in items if d["kind"] != "reorder"]
+
+
 def _readable_decisions(repo: Path | str) -> list[dict]:
     """The decisions for a read that must never fail the flow: an unreadable file counts as no decisions."""
     try:

@@ -154,16 +154,29 @@ def _commit_db(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _restore(repo: Path, rels: list[str], saved: dict[Path, bytes | None], commit: str | None) -> None:
-    """Put the files and git back as they were before the move: no commit of ours, no staged leftovers."""
-    if commit and commit_head(repo) == commit:
-        git(repo, "reset", "-q", "--soft", "HEAD~1", check=False)
-    git(repo, "reset", "-q", "--", *rels, check=False)
+def _restore(repo: Path, rels: list[str], saved: dict[Path, bytes | None], commit: str | None) -> bool:
+    """Put the files and git back as they were before the move: no commit of ours, no staged leftovers.
+    Every step is tried even if an earlier one failed. Returns False if any step failed (logged)."""
+    ok = True
+
+    def step(what: str, fn) -> None:
+        nonlocal ok
+        try:
+            fn()
+        except Exception:
+            ok = False
+            log.exception("roadmap reorder undo step failed: %s", what)
+
+    if commit:
+        def drop_commit() -> None:
+            if commit_head(repo) == commit:
+                git(repo, "reset", "-q", "--soft", "HEAD~1", check=False)
+        step("drop commit", drop_commit)
+    step("unstage", lambda: git(repo, "reset", "-q", "--", *rels, check=False))
     for f, old in saved.items():
-        if old is None:
-            f.unlink(missing_ok=True)
-        else:
-            f.write_bytes(old)
+        step(f"restore {f.name}", (lambda f=f: f.unlink(missing_ok=True)) if old is None
+             else (lambda f=f, old=old: f.write_bytes(old)))
+    return ok
 
 
 def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id: str) -> dict:
@@ -175,25 +188,33 @@ def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id:
     commit of both files, then the database commit. A failure anywhere restores the files, drops the commit if one
     was made and rolls the database back. The audit row comes last and is best effort."""
     pid, repo = project["id"], Path(project["repo_path"])
-    table, ids, mid = _siblings(conn, pid, body.kind, body.id)
-    reason = body.reason.strip()
-    if not reason:
-        raise GateError(422, "REASON_REQUIRED", "say why: the reason is recorded as a decision")
-    if body.position > len(ids):
-        raise GateError(422, "BAD_POSITION", f"position is 1 to {len(ids)}")
-    new = [i for i in ids if i != body.id]
-    new.insert(body.position - 1, body.id)
-    if new == ids:
-        raise GateError(409, "NO_CHANGE", f"{body.id} is already at position {body.position}; nothing was recorded")
+    # Same lock order as set_after and write_plan: the database write lock first, then REPO_LOCK.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        table, ids, mid = _siblings(conn, pid, body.kind, body.id)
+        reason = body.reason.strip()
+        if not reason:
+            raise GateError(422, "REASON_REQUIRED", "say why: the reason is recorded as a decision")
+        if body.position > len(ids):
+            raise GateError(422, "BAD_POSITION", f"position is 1 to {len(ids)}")
+        new = [i for i in ids if i != body.id]
+        new.insert(body.position - 1, body.id)
+        if new == ids:
+            raise GateError(409, "NO_CHANGE", f"{body.id} is already at position {body.position}; nothing was recorded")
+    except BaseException:
+        conn.rollback()
+        raise
     path = repo / ".moshpit" / "roadmap.yaml"
     rels = [".moshpit/roadmap.yaml", po.FILE]
-    text = _yaml_text(path, body.kind, new, mid)
     with REPO_LOCK:
-        saved: dict[Path, bytes | None] = {path: path.read_bytes(),
-                                           po.path(repo): po.path(repo).read_bytes() if po.path(repo).exists() else None}
+        saved: dict[Path, bytes | None] = {}
         commit: str | None = None
         tmp = path.with_name("roadmap.yaml.tmp")
         try:
+            text = _yaml_text(path, body.kind, new, mid)  # read inside the lock: no change lands between read and write
+            saved = {path: path.read_bytes(),
+                     po.path(repo): po.path(repo).read_bytes() if po.path(repo).exists() else None}
             try:
                 tmp.write_text(text, encoding="utf-8")
                 os.replace(tmp, path)
@@ -212,11 +233,15 @@ def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id:
             _commit_db(conn)
         except BaseException as e:
             conn.rollback()
-            _restore(repo, rels, saved, commit)
-            if isinstance(e, GateError) or not isinstance(e, Exception):
+            restored = _restore(repo, rels, saved, commit)
+            if not isinstance(e, Exception) or (isinstance(e, GateError) and restored):
                 raise
-            log.exception("roadmap reorder failed and was undone")
-            raise GateError(500, "REORDER_FAILED", "the order was not changed")
+            if not isinstance(e, GateError):
+                log.exception("roadmap reorder failed")
+            if restored:
+                raise GateError(500, "REORDER_FAILED", "the order was not changed")
+            raise GateError(500, "REORDER_FAILED", "the order was not changed, but undoing the move failed too: "
+                            "roadmap.yaml, decisions.md and git state may need manual repair")
     try:  # last and best effort: the move is done, a missing audit row must not undo it or fail the request
         audit.record(conn, pid, "reordered roadmap", body.kind, body.id,
                      {"position": body.position, "order": new, "decision": d["id"], "commit": commit},
