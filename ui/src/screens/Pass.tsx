@@ -15,6 +15,16 @@ export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string
   spec: { fun: 'Backstage pass', plain: 'Spec approval', cls: 'g-pass', icon: 'scroll' },
 }
 
+/** What went wrong after a decision was recorded, by approval id. A decided card moves to another list and mounts
+ *  again, so the notice lives here and not in the card's state. It stays until the page is reloaded. */
+const effectNotices = new Map<string, string[]>()
+
+function keepNotices(id: string, res: unknown) {
+  const fx = (res as Approval | undefined)?.effects || {}
+  const notes = ['accepted_error', 'decision_error', 'exception_decision_error'].map((k) => fx[k]).filter((m): m is string => typeof m === 'string' && !!m)
+  if (notes.length) effectNotices.set(id, notes)
+}
+
 function summary(a: Approval): string {
   const p = a.payload || {}
   if (a.gate === 'stuck') return String(p.question || '')
@@ -43,7 +53,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const [answer, setAnswer] = useState('')
   const open = a.status === 'open'
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { keepNotices(a.id, await act.run(fn)); onDone() }
+  const notices = open ? [] : effectNotices.get(a.id) || []
   const waitingLead = open && a.mode !== 'human'
   // approve once and remember it for the same narrow kind of gate
   const [remember, setRemember] = useState(false)
@@ -65,6 +76,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
+        {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">

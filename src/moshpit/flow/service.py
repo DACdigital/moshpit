@@ -21,7 +21,7 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import git
+from moshpit.flow.gitio import clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
@@ -1996,10 +1996,12 @@ class FlowService:
                     design.write_accepted(c, p)
                 except Exception as e:  # the gate is decided; say the file was not updated instead of failing the decide
                     log.exception("accepted design file for %s not written", pid)
-                    msg = e.message if isinstance(e, GateError) else str(e)
-                    fx["accepted_error"] = f"approved, but the accepted design file was not updated: {msg}"[:300]
+                    fx["accepted_error"] = ("approved, but the accepted design file was not updated: "
+                                            + clean_error(e, p["repo_path"]))
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
+                taken, old = False, None
                 try:
+                    old, taken = snapshot(p["repo_path"], po.FILE), True
                     d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
                                by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
                                approval_id=a["id"])
@@ -2009,7 +2011,10 @@ class FlowService:
                     fx["decision"] = d["id"]
                 except Exception as e:  # likewise: the sign stands, say the note was not saved
                     log.exception("signing note for %s not saved", a.get("id"))
-                    fx["decision_error"] = f"approved, but the decision was not saved: {e}"[:300]
+                    c.rollback()  # po.add's counter UPDATE opened a write transaction: free the lock first
+                    if taken:
+                        restore_file(p["repo_path"], po.FILE, old)  # then, with no DB lock held, the old file bytes
+                    fx["decision_error"] = "approved, but the decision was not saved: " + clean_error(e, p["repo_path"])
             self._stop_phase_runs(pid, phase)
             if self.advisor_auto:  # the advisor looks at each phase step
                 self._later(self.advisor_check, pid)

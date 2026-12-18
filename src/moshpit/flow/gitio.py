@@ -1,5 +1,6 @@
 """Small git helpers for the flow: commit given paths to the project repo, no push."""
 
+import logging
 import subprocess
 import threading
 from pathlib import Path
@@ -7,6 +8,8 @@ from pathlib import Path
 from moshpit.gates.errors import GateError
 from moshpit.privacy import git_env, git_identity_args, scrub_paths
 
+
+log = logging.getLogger(__name__)
 
 # Writes to the project repo (commits, merges) take turns: two git processes on one index would fail.
 REPO_LOCK = threading.RLock()
@@ -34,8 +37,46 @@ def identity_args(repo: Path | str) -> list[str]:
 def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed."""
     with REPO_LOCK:
-        git(repo, "add", "--", *paths)
-        if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
-            return None
-        git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
-        return head(repo)
+        try:
+            git(repo, "add", "--", *paths)
+            if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
+                return None
+            git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
+            return head(repo)
+        except Exception:
+            git(repo, "reset", "-q", "--", *paths, check=False)  # a failed commit leaves nothing staged
+            raise
+
+
+def clean_error(e: Exception, repo: Path | str) -> str:
+    """A short reason for a reply or a log line: the exception type and strerror for an OS error, the first part of a
+    git error (git's stderr holds paths), the message of a GateError. Never the repo path or the home directory."""
+    if isinstance(e, GateError):
+        msg = e.message.split(": ", 1)[0] if e.code == "GIT_FAILED" else e.message
+    elif isinstance(e, OSError):
+        msg = f"{type(e).__name__}: {e.strerror or 'failed'}"
+    else:
+        msg = type(e).__name__
+    return scrub_paths(msg.replace(str(repo), "<repo>"))
+
+
+def snapshot(repo: Path | str, rel: str) -> bytes | None:
+    """The bytes of a repo file now, or None when it does not exist. Take it before a write that may have to be undone."""
+    f = Path(repo) / rel
+    return f.read_bytes() if f.is_file() else None
+
+
+def restore_file(repo: Path | str, rel: str, old: bytes | None) -> None:
+    """Put a file back to the bytes `snapshot` took (or remove it when there were none) and unstage it, so a failed
+    write and commit leaves `git status` clean. Never raises: the caller is already reporting the first error."""
+    f = Path(repo) / rel
+    try:
+        with REPO_LOCK:
+            if snapshot(repo, rel) != old:
+                if old is None:
+                    f.unlink(missing_ok=True)
+                else:
+                    f.write_bytes(old)
+            git(repo, "reset", "-q", "--", rel, check=False)
+    except Exception:
+        log.exception("could not put %s back", rel)

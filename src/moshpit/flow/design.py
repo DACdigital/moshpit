@@ -16,7 +16,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow import render
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import commit_paths, restore_file, snapshot
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, read_text_safe
@@ -152,8 +152,14 @@ def write_accepted(conn, project: dict) -> None:
     except ReadError as e:
         raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None
     if cur.strip() != str(v):
-        f.write_text(f"{v}\n")
-        commit_paths(project["repo_path"], [".moshpit/design/accepted"], f"Accept design v{v}")
+        rel = ".moshpit/design/accepted"
+        old = snapshot(project["repo_path"], rel)
+        try:
+            f.write_text(f"{v}\n")
+            commit_paths(project["repo_path"], [rel], f"Accept design v{v}")
+        except Exception:
+            restore_file(project["repo_path"], rel, old)  # the old bytes back, nothing staged
+            raise
 
 
 # comments ------------------------------------------------------------------------------------

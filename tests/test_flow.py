@@ -468,9 +468,10 @@ def _fail_git_commit(monkeypatch, repo, when: str):
 
 
 def _no_lock_left(f):
-    """A second connection can take the write lock at once: no transaction is open on the server's connection."""
+    """A second connection can take the write lock: no transaction is open on the server's connection. The wait is
+    short; only a leaked transaction makes it fail, since this connection is closed when the request ends."""
     import sqlite3
-    c = sqlite3.connect(f.c.app.state.db_path, timeout=0, isolation_level=None)
+    c = sqlite3.connect(f.c.app.state.db_path, timeout=2, isolation_level=None)
     try:
         c.execute("BEGIN IMMEDIATE")
         c.execute("ROLLBACK")
@@ -478,9 +479,30 @@ def _no_lock_left(f):
         c.close()
 
 
-def _clean_after_failure(f, done, decisions_before=None):
+@pytest.fixture
+def lock_probe(monkeypatch, design_flow):
+    """Take the write lock from a second connection at the moment the decide goes on to stop the phase runs: that is
+    where a leaked transaction of the failed step would still be open."""
+    from moshpit.flow.service import FlowService
+    seen = []
+    real = FlowService._stop_phase_runs
+
+    def probe(self, pid, phase):
+        try:
+            _no_lock_left(design_flow)
+            seen.append("free")
+        except Exception as e:
+            seen.append(f"locked: {e}")
+        return real(self, pid, phase)
+
+    monkeypatch.setattr(FlowService, "_stop_phase_runs", probe)
+    return seen
+
+
+def _clean_after_failure(f, done, decisions_before=None, probe=None):
     assert f.git("status", "--porcelain").strip() == ""
     _no_lock_left(f)
+    assert probe is None or probe == ["free"]
     assert str(f.repo) not in str(done) and "index.lock" not in str(done)
     assert f.phase()["build"] == "active"
     if decisions_before is not None:
@@ -492,7 +514,7 @@ def _decisions_bytes(f):
     return p.read_bytes() if p.exists() else None
 
 
-def test_decide_leaves_nothing_behind_when_the_accepted_commit_fails(design_flow, monkeypatch):
+def test_decide_leaves_nothing_behind_when_the_accepted_commit_fails(design_flow, monkeypatch, lock_probe):
     f = design_flow
     a = _design_gate(f)
     _fail_git_commit(monkeypatch, f.repo, "Accept design")
@@ -501,11 +523,11 @@ def test_decide_leaves_nothing_behind_when_the_accepted_commit_fails(design_flow
     assert done["effects"]["accepted_error"].startswith("approved, but the accepted design file was not updated: git commit failed")
     assert done["effects"]["decision"]  # the note is a separate step and is saved
     assert not (f.repo / ".moshpit/design/accepted").exists()  # the file is back as it was
-    _clean_after_failure(f, done)
+    _clean_after_failure(f, done, probe=lock_probe)
     assert f.decide(a["id"]).status_code == 409
 
 
-def test_decide_leaves_nothing_behind_when_the_design_dir_is_read_only(design_flow):
+def test_decide_leaves_nothing_behind_when_the_design_dir_is_read_only(design_flow, lock_probe):
     f = design_flow
     a = _design_gate(f)
     d = f.repo / ".moshpit/design"
@@ -517,10 +539,10 @@ def test_decide_leaves_nothing_behind_when_the_design_dir_is_read_only(design_fl
     err = done["effects"]["accepted_error"]
     assert "PermissionError" in err and "Permission denied" in err
     assert not (d / "accepted").exists()
-    _clean_after_failure(f, done)
+    _clean_after_failure(f, done, probe=lock_probe)
 
 
-def test_decide_leaves_nothing_behind_when_the_note_commit_fails(design_flow, monkeypatch):
+def test_decide_leaves_nothing_behind_when_the_note_commit_fails(design_flow, monkeypatch, lock_probe):
     f = design_flow
     a = _design_gate(f)
     before = _decisions_bytes(f)
@@ -530,12 +552,12 @@ def test_decide_leaves_nothing_behind_when_the_note_commit_fails(design_flow, mo
     assert done["effects"]["decision_error"].startswith("approved, but the decision was not saved: git commit failed")
     assert "decision" not in done["effects"]
     assert (f.repo / ".moshpit/design/accepted").read_text().strip() == "1"  # the accepted commit stands
-    _clean_after_failure(f, done, before)
+    _clean_after_failure(f, done, before, lock_probe)
     assert f.sql("SELECT value FROM counter WHERE name = 'decision'") in ([], [{"value": 0}])  # the counter went back
     assert f.decide(a["id"]).status_code == 409
 
 
-def test_decide_leaves_nothing_behind_when_both_commits_fail(design_flow, monkeypatch):
+def test_decide_leaves_nothing_behind_when_both_commits_fail(design_flow, monkeypatch, lock_probe):
     f = design_flow
     a = _design_gate(f)
     before = _decisions_bytes(f)
@@ -550,7 +572,7 @@ def test_decide_leaves_nothing_behind_when_both_commits_fail(design_flow, monkey
     monkeypatch.setattr(gitio, "git", git)
     done = f.ok(f.decide(a["id"], note="Go with the blue header."))
     assert "accepted_error" in done["effects"] and "decision_error" in done["effects"]
-    _clean_after_failure(f, done, before)
+    _clean_after_failure(f, done, before, lock_probe)
     assert f.decide(a["id"]).status_code == 409
 
 
