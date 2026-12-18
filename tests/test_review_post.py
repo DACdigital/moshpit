@@ -450,3 +450,49 @@ def test_reply_and_resolve_skip_a_partial_row_with_one_audit_row_each(proj, tmp_
     assert review_post.resolve_on_approve(proj, "p", "T-1", "feat", f) == {"resolved": 0}
     assert f.replies == [] and f.resolved == []
     assert audits(proj).count("review reply skipped") == 1 and audits(proj).count("review resolve skipped") == 1
+
+
+# a human comment that quotes the marker is not the round (GitHub) ---------------------------------------------------
+
+def test_a_review_that_quotes_the_marker_is_not_the_round(proj, tmp_path):
+    gh = StatefulGh()
+    gh.reviews.append({"id": 50, "body": "> <!-- review-uid:u1 -->\n\nplease explain", "comments": []})
+    gh.reviews.append({"id": 51, "body": "see <!-- review-uid:u1 --> thanks", "comments": []})
+    host = forge.GitHub(gh, cwd="/repo")
+    assert host.find_posted(5, THREE, "u1", {}) is None
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", host)
+    assert len(gh.reviews) == 3 and proj.execute("SELECT github_review_id FROM review_post").fetchone()[0] == 73
+
+
+# nits ----------------------------------------------------------------------------------------------------------------
+
+def test_a_resolve_failure_whose_audit_also_fails_does_not_leave_post_round(proj, tmp_path, monkeypatch):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+
+    def down(pr, ids):
+        raise forge.ForgeError("HTTP 502")
+    f.resolve_threads = down  # type: ignore[method-assign]
+    fail_audit_once(monkeypatch, "review resolve failed")
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", f)
+    assert out["outcome"] == "posted"
+
+
+def test_the_migration_does_not_mark_a_partial_row_as_audited(tmp_path):
+    import sqlite3
+
+    from moshpit import db
+    path = tmp_path / "old.db"
+    db.init_db(path)
+    c = sqlite3.connect(path)
+    c.executescript("DROP TABLE review_post; CREATE TABLE review_post (project_id TEXT NOT NULL, review_uid TEXT PRIMARY KEY,"
+                    " task_id TEXT NOT NULL, pr INTEGER NOT NULL, github_review_id INTEGER, comments TEXT NOT NULL DEFAULT '{}',"
+                    " replied INTEGER NOT NULL DEFAULT 0, resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);"
+                    " INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, created_at)"
+                    " VALUES ('p', 'whole', 'T', 1, 9, 't'), ('p', 'partial', 'T', 1, NULL, 't');"
+                    " DELETE FROM schema_version; INSERT INTO schema_version VALUES (17);")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    got = dict(sqlite3.connect(path).execute("SELECT review_uid, audited FROM review_post"))
+    assert got == {"whole": 1, "partial": 0}

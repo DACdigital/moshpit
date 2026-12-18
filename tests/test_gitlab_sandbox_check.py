@@ -1,5 +1,7 @@
 """The manual GitLab check: argument handling and the step logic with a fake glab. Nothing here touches a real GitLab."""
 
+import subprocess
+
 import pytest
 
 from moshpit.integrations import gitlab
@@ -48,6 +50,44 @@ def test_the_output_has_no_note_text_and_no_error_text():
     out = "\n".join(lines)
     assert out.startswith("FAIL step 1") and "403" in out
     assert "zed" not in out and "glpat" not in out and "Sandbox check" not in out and len(lines) == 1  # stops at the first FAIL
+
+
+def test_the_lines_picked_are_one_added_one_context_and_one_removed():
+    patch = "@@ -10,4 +10,4 @@\n a\n-old\n+new\n c\n d\n"  # 10 context, 11 added, 12 and 13 context
+    g = StatefulGlab(diff_pages=[[{"old_path": "src/a.py", "new_path": "src/a.py", "diff": patch}]])
+    picked = chk._pick(gitlab.GitLab(g), 7)
+    assert picked["path"] == "src/a.py" and picked["added"] == 11 and picked["context"] in (10, 12, 13)
+    assert picked["removed"] == 11  # the old-side number of the removed line
+
+
+def test_round_1_comments_on_an_added_line_and_on_a_context_line_and_says_so():
+    patch = "@@ -10,3 +10,4 @@\n a\n+b\n c\n d\n"
+    g, lines = StatefulGlab(diff_pages=[[{"old_path": "src/a.py", "new_path": "src/a.py", "diff": patch}]]), []
+    assert chk.run_checks(gitlab.GitLab(g), 7, lines.append) is True
+    positions = [b["position"] for m, p, b in g.writes() if p.endswith("/discussions")][:2]
+    assert [("old_line" in x) for x in positions] == [False, True]  # added: new_line only; context: both
+    assert "added" in lines[0] and "context" in lines[0]
+
+
+def test_a_diff_with_no_added_line_is_a_clear_failed_setup():
+    patch = "@@ -1,2 +1,2 @@\n a\n b\n"
+    lines: list[str] = []
+    g = StatefulGlab(diff_pages=[[{"old_path": "x.py", "new_path": "x.py", "diff": patch}]])
+    assert chk.run_checks(gitlab.GitLab(g), 7, lines.append) is False
+    assert lines == ["FAIL setup the merge request diff has no added line to comment on"]
+    assert not g.writes()
+
+
+def test_the_approval_must_have_its_own_open_discussion():
+    class ThirdRejected(StatefulGlab):  # GitLab refuses the approval's position: its finding goes in the note
+        def answer(self, method, path, body):
+            if method == "POST" and path.endswith("/discussions") and self.attempts == 2:
+                self.attempts += 1
+                return subprocess.CompletedProcess([], 1, "", "400 line_code can't be blank")
+            return super().answer(method, path, body)
+    lines: list[str] = []
+    assert chk.run_checks(gitlab.GitLab(ThirdRejected()), 7, lines.append) is False
+    assert lines[-1].startswith("FAIL step 4")
 
 
 def test_a_merge_request_without_a_diff_is_a_failed_setup():

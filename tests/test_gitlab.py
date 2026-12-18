@@ -22,7 +22,9 @@ class FakeGlab:
     CONTEXT = {10: 10, 12: 11, 13: 12}  # new line -> old line of the unchanged lines of PATCH
 
     def __init__(self, mrs=None, diff_pages=None, discussions=None, reject_lines=(), fail=None, fail_discussion_at=None,
-                 discussion_error=None, hide_notes_list=False):
+                 discussion_error=None, hide_notes_list=False, keep_discussions=False):
+        self.keep_discussions = keep_discussions  # posted discussions are listed back, with their body and position
+        self.kept: list[dict] = []
         self.discussion_error = discussion_error  # (stderr, stdout) for every discussion post
         self.hide_notes_list = hide_notes_list  # the notes endpoint lists nothing: the note is found in the discussions
         self.note_list: list[dict] = []
@@ -65,7 +67,7 @@ class FakeGlab:
             return "".join(json.dumps(pg) for pg in self.diff_pages)  # glab prints pages one after the other
         if p.endswith("/discussions") and method == "GET":
             singles = [[{"id": f"n{n['id']}", "individual_note": True, "notes": [n]} for n in self.note_list]]
-            return "".join(json.dumps(pg) for pg in [*(self.discussions or [[]]), *singles])
+            return "".join(json.dumps(pg) for pg in [*(self.discussions or [[]]), *([self.kept] if self.keep_discussions else []), *singles])
         if p.endswith("/discussions") and method == "POST":
             pos = body.get("position")
             self.attempts += 1
@@ -81,6 +83,8 @@ class FakeGlab:
                 return subprocess.CompletedProcess([], 1, "", "glab: 400 Bad request - line_code is invalid (HTTP 400)")
             self.n += 1
             self.created.append(pos["new_line"] if pos else 0)
+            self.kept.append({"id": f"d{self.n}", "notes": [{"id": 1000 + self.n, "body": body["body"], "position": pos,
+                                                              "resolvable": True, "resolved": False}]})
             return {"id": f"d{self.n}", "notes": [{"id": 1000 + self.n}]}
         if p.endswith("/notes") and "/discussions/" not in p and method == "GET":
             return "" if self.hide_notes_list else json.dumps(self.note_list)
@@ -493,6 +497,11 @@ def test_http_status_of_the_shapes_glab_prints():
     assert forge.http_status("something odd at 400") is None
 
 
+def test_http_status_takes_the_leading_status_before_a_later_http_text():
+    assert forge.http_status("glab: 502 Bad Gateway: upstream said (HTTP 400)") == 502
+    assert forge.http_status("glab: 500 Server Error\n<html>HTTP 422</html>") == 500
+
+
 # a post that is on the merge request is never posted again ------------------------------------------------------
 
 MARKER = "<!-- review-uid:u1 -->"
@@ -572,3 +581,41 @@ def test_replies_and_resolves_skip_a_round_whose_note_never_posted(proj, tmp_pat
     assert review_post.resolve_on_approve(proj, "p", "T-1", "feat", host(g)) == {"resolved": 0}
     assert not [c for c in g.writes() if "/discussions/" in c[1]]  # no reply, no resolve
     assert actions(proj).count("review reply skipped") == 1 and actions(proj).count("review resolve skipped") == 1
+
+
+# a human comment that quotes the marker is not the round ---------------------------------------------------------
+
+def test_a_note_that_quotes_the_marker_is_not_the_round():
+    g = FakeGlab()
+    g.note_list = [{"id": 901, "body": f"> {MARKER}\n\nplease explain"},
+                   {"id": 902, "body": f"see {MARKER} thanks"},
+                   {"id": 903, "body": f"{MARKER}\n\nand more text after it"}]
+    g.discussions = [[{"id": "x", "notes": [{"id": 5, "body": "Verdict\n\nbody"}, {"id": 6, "body": f"> {MARKER}\n\nreply"}]}]]
+    assert host(g).find_posted(7, REVIEW, "u1", {}) is None
+
+
+def test_the_real_note_wins_over_a_later_quote_of_it():
+    g = FakeGlab()
+    gitlab.GitLab(g, cwd="/repo").post_review(7, REVIEW, "u1")
+    real = g.note_list[0]["id"]
+    g.note_list.insert(0, {"id": 999, "body": f"> {MARKER}\n\nplease explain"})  # newest first
+    found = host(g).find_posted(7, REVIEW, "u1", {})
+    assert found and found["review_id"] == real
+
+
+# a round adopted after every row write failed still knows its discussions ----------------------------------------
+
+def test_an_adopted_round_rebuilds_its_discussion_ids_from_the_mr(proj, tmp_path, monkeypatch):
+    g = FakeGlab(keep_discussions=True)
+    real = review_post._save
+
+    def down(*a, **k):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(review_post, "_save", down)
+    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
+    assert out["outcome"] == "failed" and out["posted"] is True and len(g.notes) == 1
+    monkeypatch.setattr(review_post, "_save", real)
+    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
+    assert out == {"outcome": "posted", "pr": 7} and len(g.notes) == 1 and g.created == [11, 12, 13]
+    assert sorted(json.loads(rows(proj)[0]["comments"]).values()) == [1001, 1002, 1003]
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", host(g), pushed=True) == {"replied": 3}
