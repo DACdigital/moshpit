@@ -20,19 +20,46 @@ def data_dir_of(conn: sqlite3.Connection) -> Path | None:
     return None
 
 
-def load(data_dir: Path | str | None) -> dict:
-    if not data_dir:
-        return {}
-    path = Path(data_dir) / FILE
-    try:
-        doc = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError):
-        return {}
-    return doc if isinstance(doc, dict) else {}
-
-
 class ConfigError(ValueError):
     pass
+
+
+def _reason(e: Exception) -> str:
+    """The exception type and a short reason. Never the path or a snippet of the file: the text reaches API
+    replies, the audit log and pushed events."""
+    name = type(e).__name__
+    if isinstance(e, yaml.YAMLError):
+        mark = getattr(e, "problem_mark", None)
+        problem = getattr(e, "problem", None) or "invalid YAML"
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+        return f"{name}: {problem}{where}"
+    if isinstance(e, UnicodeDecodeError):
+        return f"{name}: {e.reason}"
+    if isinstance(e, OSError):
+        return f"{name}: {e.strerror or 'cannot be read'}"
+    return name
+
+
+def _read(data_dir: Path | str | None) -> tuple[bool, object]:
+    """(found, parsed document). A missing file is (False, None). A file that cannot be read, decoded or parsed
+    raises ConfigError naming the file, so no caller sees a bare UnicodeDecodeError, OSError or YAMLError."""
+    if not data_dir:
+        return False, None
+    path = Path(data_dir) / FILE
+    try:
+        if not path.exists():
+            return False, None
+        return True, yaml.safe_load(path.read_text())
+    except FileNotFoundError:
+        return False, None
+    except Exception as e:  # unreadable, not UTF-8, or not YAML: do not guess what the file meant
+        raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from e
+
+
+def load(data_dir: Path | str | None) -> dict:
+    """The parsed file, {} when it is missing or not a mapping. Raises ConfigError when it cannot be read."""
+    doc = _read(data_dir)[1]
+    return doc if isinstance(doc, dict) else {}
 
 
 def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool:
@@ -40,15 +67,9 @@ def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool
     Unlike the other sections this one is ON when the file, the project or the section is missing, so a
     project switches it off on purpose. It does not depend on the git host. Raises ConfigError for a value
     that is not a mapping with a boolean `enabled`."""
-    if not data_dir:
+    found, doc = _read(data_dir)  # unreadable or unparsable raises: an unknown file must not turn posting on
+    if not found:
         return True
-    path = Path(data_dir) / FILE
-    if not path.exists():
-        return True
-    try:
-        doc = yaml.safe_load(path.read_text())
-    except Exception as e:  # unreadable or unparsable: do not guess, an unknown file must not turn posting on
-        raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e
     proj = doc.get(project_id) if isinstance(doc, dict) else None
     if not isinstance(proj, dict) or proj.get("review_posting") is None:  # a null section counts as missing
         return True
@@ -66,6 +87,7 @@ def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool
 
 
 def section(data_dir: Path | str | None, project_id: str, key: str) -> dict | None:
+    """One project's section, None when it is missing or empty. Raises ConfigError when the file cannot be read."""
     proj = load(data_dir).get(project_id)
     val = proj.get(key) if isinstance(proj, dict) else None
     return val if isinstance(val, dict) and val else None

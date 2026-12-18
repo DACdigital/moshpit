@@ -226,6 +226,7 @@ class PlaneSync:
         self.rate_limit_s = 65.0
         self.status: dict[str, str] = {}  # project -> "ok", "off", "disabled: ...", "failed"
         self._disabled: set[str] = set()
+        self._config_audited: dict[str, str] = {}  # project -> the config error last audited
         self._states: dict[str, States] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._dirty: dict[str, set[str]] = {}
@@ -276,7 +277,11 @@ class PlaneSync:
             if not pid or kind not in ("task", "plan"):
                 continue
             with contextlib.suppress(Exception):
-                if self._cfg(pid):
+                try:
+                    on = bool(self._cfg(pid))
+                except config.ConfigError:
+                    on = True  # the sync itself audits the unreadable file
+                if on:
                     self.schedule(pid, ev.get("task_id") or "plan")
 
     def schedule(self, pid: str, key: str) -> None:
@@ -305,10 +310,22 @@ class PlaneSync:
             log.warning("plane sync disabled: no plane MCP server")
             self._audit(pid, "plane sync disabled", {"reason": "no plane MCP server"})
 
+    def _config_failed(self, pid: str, e: Exception) -> dict:
+        self.status[pid] = "failed"
+        log.warning("plane sync failed: %s", e)
+        if self._config_audited.get(pid) != str(e):  # once per distinct message, not once per event
+            self._config_audited[pid] = str(e)
+            self._audit(pid, "plane sync failed", {"error": str(e)[:200], "attempts": 0})
+        return {"status": "failed", "error": str(e)[:200]}
+
     async def sync_project(self, pid: str) -> dict:
         """Create or update the Plane objects of the project. Idempotent. Failures are retried with backoff
         and end in an audit entry, never in an exception."""
-        cfg = self._cfg(pid)
+        try:
+            cfg = self._cfg(pid)
+        except config.ConfigError as e:
+            return self._config_failed(pid, e)
+        self._config_audited.pop(pid, None)  # the config reads again: the next outage is audited afresh
         if not cfg:
             self.status[pid] = "off"
             return {"status": "off"}
@@ -342,7 +359,10 @@ class PlaneSync:
     async def dry_run(self, pid: str, cfg: dict | None = None) -> dict:
         """What a sync would write, without writing: runs on a copy of the database with writes recorded."""
         import tempfile
-        cfg = cfg or self._cfg(pid)  # a cfg can be given to plan a sync that is still off
+        try:
+            cfg = cfg or self._cfg(pid)  # a cfg can be given to plan a sync that is still off
+        except config.ConfigError as e:
+            return self._config_failed(pid, e)
         if not cfg:
             return {"status": "off"}
         with tempfile.TemporaryDirectory() as tmp:

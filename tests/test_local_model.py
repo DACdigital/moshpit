@@ -66,6 +66,164 @@ def test_endpoints_come_from_integrations_yaml(tmp_path):
     assert models.endpoints(tmp_path, "other") == {} and models.endpoints(None, "demo") == {}
 
 
+def test_an_unreadable_config_is_a_clear_refusal_not_a_crash(tmp_path, repo, monkeypatch):
+    from moshpit.integrations import config
+    from moshpit.runs.manager import local_target
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "integrations.yaml").write_bytes(b"demo:\n  models: \xff\xfe\x00bad\n")
+    with pytest.raises(config.ConfigError, match="integrations.yaml"):
+        models.endpoints(data, "demo")
+    with pytest.raises(RunError) as e:
+        local_target("local:box/qwen", "demo", data, "backend-dev")
+    assert e.value.code == "MODEL_REFUSED" and "integrations.yaml" in e.value.message
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    (tmp_path / "integrations.yaml").write_bytes(b"demo:\n  models: \xff\xfe\x00bad\n")
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        bad = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "L", "model": "local:box/q"})
+        assert bad.status_code == 422 and bad.json()["error"]["code"] == "MODEL_REFUSED"
+        assert "integrations.yaml" in bad.json()["error"]["message"]
+
+
+def test_a_broken_config_refuses_only_local_models(tmp_path, repo, monkeypatch):
+    from moshpit.runs.manager import local_target
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "integrations.yaml").write_text("demo: [unclosed\n")
+    for seat in (None, "", "sonnet", "opus"):
+        assert local_target(seat, "demo", data, "backend-dev") is None
+    with pytest.raises(RunError) as e:
+        local_target("local:box/qwen", "demo", data, "backend-dev")
+    assert e.value.code == "MODEL_REFUSED"
+
+
+def test_seat_agent_runs_and_create_agent_works_with_a_broken_config(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "integrations.yaml").write_text("demo: [unclosed\n")
+    tid = env.task()
+    run(env.mgr.start_run("demo", "A-05", tid))  # a seat agent starts as before
+    set_model(env.conn, "A-05", "local:box/qwen")
+    with pytest.raises(RunError) as e:
+        run(env.mgr.start_run("demo", "A-05", env.task()))
+    assert e.value.code == "MODEL_REFUSED" and "integrations.yaml" in e.value.message
+    env.close()
+
+
+def test_a_queued_local_agent_fails_visibly_when_the_config_breaks_before_the_launch(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    write_cfg(tmp_path / "data", {"box": BOX})
+    set_model(env.conn, "A-05", "local:box/qwen")
+    tid = env.task()
+    can_start = env.mgr._can_start
+    monkeypatch.setattr(env.mgr, "_can_start", lambda e: False)  # hold the run in the queue
+
+    async def go():
+        assert (await env.mgr.start_run("demo", "A-05", tid))["state"] == "queued"
+        (tmp_path / "data" / "integrations.yaml").write_text("demo: [unclosed\n")  # breaks after the check
+        monkeypatch.setattr(env.mgr, "_can_start", can_start)
+        await env.mgr._drain()
+
+    run(go())
+    agent = env.conn.execute("SELECT status, step FROM agent WHERE project_id = 'demo' AND id = 'A-05'").fetchone()
+    assert agent["status"] == "failed" and "integrations.yaml" in agent["step"]
+    row = env.conn.execute("SELECT status, exit_reason FROM run WHERE project_id = 'demo' AND agent_id = 'A-05'").fetchone()
+    assert row["status"] == "failed" and not env.mgr.queued()
+    env.close()
+
+
+def test_a_failing_fail_start_does_not_stop_the_drain(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    t1, t2 = env.task(), env.task()
+    can_start = env.mgr._can_start
+    monkeypatch.setattr(env.mgr, "_can_start", lambda e: False)  # hold both runs in the queue
+
+    async def go():
+        for aid, tid in (("A-05", t1), ("A-04", t2)):
+            assert (await env.mgr.start_run("demo", aid, tid))["state"] == "queued"
+        monkeypatch.setattr(env.mgr, "_can_start", can_start)
+
+        async def boom(e):
+            raise RuntimeError("cannot launch")
+
+        failed, scheduled = [], []
+
+        def fail_start(e, kind, message):
+            failed.append(e.agent_id)
+            if len(failed) == 1:
+                raise RuntimeError("cannot record the failure")
+
+        monkeypatch.setattr(env.mgr, "_launch", boom)
+        monkeypatch.setattr(env.mgr, "_fail_start", fail_start)
+        monkeypatch.setattr(env.mgr, "_schedule_drain", lambda: scheduled.append(True))
+        await env.mgr._drain()
+        assert len(failed) == 2 and not env.mgr.queue  # the second queued run was still handled
+        assert scheduled  # and the drain was rescheduled
+
+    run(go())
+    env.close()
+
+
+def test_create_agent_with_a_seat_model_works_with_a_broken_config(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    (tmp_path / "integrations.yaml").write_text("demo: [unclosed\n")
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.ok(client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "S", "model": "sonnet"}), 201)
+        bad = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "L", "model": "local:box/q"})
+        assert bad.status_code == 422 and bad.json()["error"]["code"] == "MODEL_REFUSED"
+
+
+def test_dispatcher_does_not_block_a_seat_agent_on_a_broken_config(ready3):
+    f = ready3
+    data = f.c.app.state.runs.data_dir
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "integrations.yaml").write_text("demo: [unclosed\n")
+    s = f.ok(f.get("/build/dispatcher"))
+    assert s["next"] is not None and not [w for w in s["waiting"] if "integrations.yaml" in w["reason"]]
+
+
+def test_config_error_text_has_no_path_and_no_file_content(tmp_path, repo, monkeypatch):
+    from moshpit.integrations import config
+    secret = "http://10.0.0.5:8000/SECRET_TOKEN_VAR"
+    cases = {}
+    d1 = tmp_path / "isdir"
+    (d1 / "integrations.yaml").mkdir(parents=True)  # a directory in place of the file
+    cases["directory"] = d1
+    d2 = tmp_path / "yaml"
+    d2.mkdir()
+    (d2 / "integrations.yaml").write_text(f"demo:\n  models: {{endpoints: {{box: {{url: \"{secret}\n  : [\n")
+    cases["yaml"] = d2
+    for name, d in cases.items():
+        with pytest.raises(config.ConfigError) as e:
+            config.load(d)
+        msg = str(e.value)
+        assert "integrations.yaml" in msg and str(tmp_path) not in msg and "/" not in msg.replace("integrations.yaml", ""), (name, msg)
+        assert "SECRET_TOKEN_VAR" not in msg and "10.0.0.5" not in msg, (name, msg)
+        with pytest.raises(RunError) as r:
+            from moshpit.runs.manager import local_target
+            local_target("local:box/q", "demo", d, "backend-dev")
+        assert str(tmp_path) not in r.value.message and "SECRET_TOKEN_VAR" not in r.value.message
+    assert "line" in _yaml_msg(d2) and "column" in _yaml_msg(d2)
+    (tmp_path / "api").mkdir()
+    client, f = make_api(tmp_path / "api", repo, monkeypatch)
+    (tmp_path / "api" / "integrations.yaml").mkdir(parents=True, exist_ok=True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        bad = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "L", "model": "local:box/q"})
+        assert bad.status_code == 422 and str(tmp_path) not in bad.text
+
+
+def _yaml_msg(d):
+    from moshpit.integrations import config
+    try:
+        config.load(d)
+    except config.ConfigError as e:
+        return str(e)
+    return ""
+
+
 # context fit -----------------------------------------------------------------------------------
 
 def test_context_fit_refuses_a_role_that_does_not_fit():
