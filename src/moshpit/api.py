@@ -71,7 +71,7 @@ class CreateProject(BaseModel):
     id: str | None = None
     create_repo: bool = False
     project_type: str | None = None
-    share: float | None = Field(None, gt=0, le=100)
+    share: float | None = Field(default=None, gt=0, le=100)
     first_message: str | None = None
     sources: list["WizardSource"] = Field(default_factory=list, max_length=50)
 

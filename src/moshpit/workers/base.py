@@ -121,7 +121,7 @@ class WorkerAdapter(Protocol):
     async def send(self, handle: RunHandle, text: str) -> None: ...
     async def answer(self, handle: RunHandle, request_id: str, decision: Decision) -> None: ...
     async def interrupt(self, handle: RunHandle) -> None: ...
-    async def stop(self, handle: RunHandle) -> None: ...
+    async def stop(self, handle: RunHandle, reason: str = "stopped") -> None: ...
     def events(self, handle: RunHandle) -> AsyncIterator[WorkerEvent]: ...
 
 
@@ -149,6 +149,11 @@ class GateClient(Protocol):
         """Lead agent hands an open approval to the human (moshpit_escalate)."""
         ...
 
+    async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *,
+                     project_id: str) -> dict:
+        """Lead agent answers an open question approval (moshpit_answer)."""
+        ...
+
 
 class UnwiredGate:
     """Default until the gate engine is wired: refuses everything, so nothing runs unchecked."""
@@ -162,4 +167,8 @@ class UnwiredGate:
         raise RuntimeError("The gate engine is not wired yet.")
 
     async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str) -> dict:
+        raise RuntimeError("The gate engine is not wired yet.")
+
+    async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *,
+                     project_id: str) -> dict:
         raise RuntimeError("The gate engine is not wired yet.")

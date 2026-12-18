@@ -14,6 +14,7 @@ Triggers are cheap SQL checks after task, test and review events. Each fires onc
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -208,13 +209,13 @@ def prompt(conn, project: dict, triggers: list[dict], note: str | None = None) -
     out += ["", "## Goal, brief and architecture", discovery.documents_text(conn, project)]
     ch = discovery.read_challenge(repo)
     out += ["", "## Challenge round"]
-    out += [f"### {name} (verdict: {ch[k]['verdict']})\n{ch[k]['text']}" for k, (_, name) in discovery.CHALLENGES.items()
-            if ch.get(k)] or ["(none yet)"]
+    out += [f"### {name} (verdict: {e['verdict']})\n{e['text']}" for k, (_, name) in discovery.CHALLENGES.items()
+            if (e := ch.get(k))] or ["(none yet)"]
     v = discovery.state(conn, project).get("verdict")
     out += ["", "## Verdict"]
     out += [f"Best we can ship: {'yes' if v['best'] else 'no'}. {v['summary']}"] + \
         [f"- tradeoff: {t}" for t in v.get("tradeoffs") or []] if v else ["(none yet)"]
-    tasks = {r["item_id"]: [] for r in conn.execute("SELECT DISTINCT item_id FROM task WHERE project_id = ?", (pid,))}
+    tasks: dict[Any, list[str]] = {r["item_id"]: [] for r in conn.execute("SELECT DISTINCT item_id FROM task WHERE project_id = ?", (pid,))}
     for t in conn.execute("SELECT id, item_id, title, status FROM task WHERE project_id = ? ORDER BY rowid", (pid,)):
         tasks.setdefault(t["item_id"], []).append(f"{t['id']} [{t['status']}] {t['title']}")
     out += ["", "## Progress"]

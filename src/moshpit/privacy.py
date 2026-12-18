@@ -58,7 +58,7 @@ def neutral_actor(value: str | None) -> str:
     """The actor id to record: `value` if it is neutral, else "po". Warns once per rejected value."""
     if not is_personal(value):
         return (value or "").strip()
-    if (value or "").strip() and value not in _warned:
+    if value and value.strip() and value not in _warned:
         _warned.add(value)
         log.warning("actor %r looks personal; using %r instead", "<hidden>", NEUTRAL)
     return NEUTRAL

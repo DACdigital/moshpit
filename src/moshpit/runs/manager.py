@@ -15,7 +15,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import audit, db, models
 from moshpit.digest import lead_prompt
@@ -280,6 +280,11 @@ class _Live:
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
+
+    @property
+    def run_handle(self) -> RunHandle:
+        """The worker handle of a run that has started. Callers reach it only after the start."""
+        return cast(RunHandle, self.handle)
 
     @property
     def run_id(self) -> str:
@@ -736,9 +741,10 @@ class RunManager:
         extra = self._named_servers(repo, setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
-        local_env, warning = {}, None
+        local_env: dict[str, str] = {}
+        warning: str | None = None
         if target:
-            Path(seat.config_dir).mkdir(parents=True, exist_ok=True)
+            Path(cast(str, seat.config_dir)).mkdir(parents=True, exist_ok=True)
             local_env, warning = models.local_env(target[0], target[1])
         tools = _Tools(self, live)
         budget = setup["budget"]
@@ -882,7 +888,7 @@ class RunManager:
             point, action = "risky", {"tool": d["tool"], "input": d["input"]}
         decision = await self._ask_gate(live, point, action, {"request_id": d["request_id"]})
         try:
-            await self.adapter.answer(live.handle, d["request_id"], decision)
+            await self.adapter.answer(live.run_handle, d["request_id"], decision)
         except UnknownRequest:
             pass
 
@@ -974,7 +980,7 @@ class RunManager:
             seat["poll_error"] = "unknown seat"
             return False
         try:
-            windows = await self.adapter.usage(target)
+            windows = await cast(Any, self.adapter).usage(target)  # optional: not every adapter polls usage
         except Exception as ex:
             seat["poll_error"] = type(ex).__name__
             log.warning("usage poll of seat %s failed: %s", seat_key, type(ex).__name__)
@@ -1069,7 +1075,7 @@ class RunManager:
             lv.paused, lv.cut = True, lv.turn_active
             self._set_agent(lv.project_id, lv.agent_id, status="paused", step="rate limit")
             with contextlib.suppress(Exception):
-                await self.adapter.interrupt(lv.handle)
+                await self.adapter.interrupt(lv.run_handle)
         self._event_all(runs, "rate_limit", {"status": "paused", "resets_at": resets_at})
         if "resume:" + seat_key not in self._timers or self._timers["resume:" + seat_key].done():
             self._timers["resume:" + seat_key] = asyncio.create_task(self._resume_seat(seat_key))
@@ -1127,14 +1133,14 @@ class RunManager:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
-            await self.adapter.stop(live.handle, "completed")
+            await self.adapter.stop(live.run_handle, "completed")
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
             return
         if live.handoff_wanted:
             if live.note_path:
-                await self.adapter.stop(live.handle, "handoff")
+                await self.adapter.stop(live.run_handle, "handoff")
             elif live.handoff_attempts < 2:
                 live.handoff_attempts += 1
                 await self._send(live, HANDOFF_PROMPT)
@@ -1170,7 +1176,7 @@ class RunManager:
             await asyncio.sleep(self.done_grace)
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
-                await self.adapter.stop(live.handle, "completed")
+                await self.adapter.stop(live.run_handle, "completed")
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
@@ -1186,7 +1192,7 @@ class RunManager:
             await self._send(live, "Continue. " + (d.message or "Finish the task, then call moshpit_done."))
         else:
             self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
-            await self.adapter.stop(live.handle, "stopped")
+            await self.adapter.stop(live.run_handle, "stopped")
 
     async def _finish(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
@@ -1283,7 +1289,7 @@ class RunManager:
             if not d.allow:
                 self._set_agent(live.project_id, live.agent_id, status="stuck", step="task too big")
                 return
-        note = Path(live.note_path).read_text()
+        note = Path(cast(str, live.note_path)).read_text()
         with self._db() as c:
             n = db.next_id(c, live.project_id, "run:" + live.agent_id)
             c.commit()
@@ -1336,7 +1342,7 @@ class RunManager:
     async def _send(self, live: _Live, text: str) -> None:
         live.turn_active = True
         try:
-            await self.adapter.send(live.handle, text)
+            await self.adapter.send(live.run_handle, text)
         except Exception:
             live.turn_active = False
             raise
@@ -1375,13 +1381,14 @@ class RunManager:
         except RuntimeError:
             return self._queue(lv, text)
         self._set_agent(pid, lv.agent_id, status="running", step=None)
+        return None
 
     def outbox(self, pid: str, run_id: str) -> list[dict]:
         lv = self._live(pid, run_id)
         return [dict(m) for m in lv.outbox]
 
-    async def broadcast(self, pid: str, text: str, skip_agents: set[str] = frozenset(),
-                        skip_runs: set[str] = frozenset()) -> list[str]:
+    async def broadcast(self, pid: str, text: str, skip_agents: AbstractSet[str] = frozenset(),
+                        skip_runs: AbstractSet[str] = frozenset()) -> list[str]:
         """Send a message to every live run of the project except the skipped agents and runs. Returns run ids."""
         sent = []
         for (p, rid), lv in list(self.live.items()):
@@ -1395,7 +1402,7 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
-        await self.adapter.interrupt(lv.handle)
+        await self.adapter.interrupt(lv.run_handle)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
@@ -1406,7 +1413,7 @@ class RunManager:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        await self.adapter.interrupt(lv.handle)
+        await self.adapter.interrupt(lv.run_handle)
         # The interrupt is done. If the turn end is not handled yet, the queue goes out there; else send now.
         if lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active:
             self._queue(lv, text)  # the turn is cut already: keep the message for the resume or the turn end
@@ -1417,14 +1424,14 @@ class RunManager:
     async def stop(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
         lv.exit_reason = "stopped"
-        await self.adapter.stop(lv.handle, "stopped")
+        await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_all(self) -> None:
         for lv in list(self.live.values()):
             if lv.handle:
                 lv.exit_reason = "stopped"
                 with contextlib.suppress(Exception):
-                    await self.adapter.stop(lv.handle, "stopped")
+                    await self.adapter.stop(lv.run_handle, "stopped")
         for t in self._timers.values():
             t.cancel()
 
@@ -1440,7 +1447,7 @@ class RunManager:
             if lv.handle:
                 lv.exit_reason = "stopped"
                 with contextlib.suppress(Exception):
-                    await self.adapter.stop(lv.handle, "stopped")
+                    await self.adapter.stop(lv.run_handle, "stopped")
                     stopped.append({"project_id": pid, "run_id": rid})
         return {"stopped": stopped, "dropped_from_queue": [{"project_id": e.project_id, "run_id": e.run_id}
                                                            for e in queued]}
@@ -1471,7 +1478,7 @@ class RunManager:
             queued = next((e for e in self.queue if e.project_id == pid and e.run_id == run_id), None)
             if not row and not queued:
                 raise RunError(404, "RUN_NOT_FOUND", f"run '{run_id}' not found")
-            out = dict(row) if row else {"id": run_id, "project_id": pid, "agent_id": queued.agent_id,
+            out = dict(row) if row else {"id": run_id, "project_id": pid, "agent_id": cast(_Entry, queued).agent_id,
                                          "status": "running"}
             events = [{**dict(r), "payload": json.loads(r["payload"])} for r in c.execute(
                 "SELECT * FROM run_event WHERE project_id = ? AND run_id = ? AND seq > ? ORDER BY seq",
@@ -1522,7 +1529,7 @@ class _Tools:
                 lv.outbox.remove(m)
                 self.m._event(lv, None, "system", {"event": "message_withdrawn", "id": m["id"]})
             return reply
-        task = lv.asks.get(question)
+        task: Any = lv.asks.get(question)  # moshpit puts bookkeeping attributes on the task
         if task is None:
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
@@ -1546,10 +1553,11 @@ class _Tools:
     def _late_text(question: str, reply: str) -> str:
         return f"Answer to your question \"{question[:300]}\": {reply}"
 
-    def _late_answer(self, question: str, task: asyncio.Task) -> None:
+    def _late_answer(self, question: str, task: Any) -> None:
         """The ask timed out and the agent did not collect the answer with a second call: send it."""
         lv = self.lv
-        if lv.asks.get(question) is not task or getattr(task, "waiting", 0) or task.cancelled() or task.exception():
+        current = lv.asks.get(question) is task
+        if not current or getattr(task, "waiting", None) or task.cancelled() or task.exception():
             return
         lv.asks.pop(question, None)
         reply = ask_reply(task.result())

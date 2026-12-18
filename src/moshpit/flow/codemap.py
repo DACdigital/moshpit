@@ -40,7 +40,8 @@ def code_map(repo: str, ref: str, max_chars: int = MAX_CHARS) -> str:
             lines.append(f"{f}: {'; '.join(names)}" if names else f)
         else:
             lines.append(f)
-    text, used = [], 0
+    text: list[str] = []
+    used = 0
     for line in lines:
         if used + len(line) + 1 > max_chars:
             text.append(f"... and {len(lines) - len(text)} more files")

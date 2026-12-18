@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, cast
 
 import anyio
 
@@ -393,10 +393,12 @@ class FlowService:
             prompts = {r: self.discovery_prompt(c, p, r, text) for r in roles if not live[r]}
             if discovery.state(c, p)["stage"] == "not_started":
                 discovery.set_state(c, p, self.bus, stage="working")
-        run_ids, started = {}, []
+        run_ids: dict[str, str] = {}
+        started = []
         for r in roles:
-            if live[r]:
-                run_ids[r] = live[r]
+            running = live[r]
+            if running:
+                run_ids[r] = running
                 self._bg(self._deliver(pid, r, text), "send message", pid)
             else:
                 run_ids[r] = (await self._start(pid, r, prompts[r]))["id"]
@@ -410,8 +412,8 @@ class FlowService:
 
     async def attached(self, pid: str, info: dict) -> None:
         """Tell the live Discovery agents about a new attachment (best effort) and log it in the chat."""
-        runs = {r: self.live_run(pid, r) for r in discovery.DOC_OF_ROLE}
-        runs = {r: v for r, v in runs.items() if v}
+        found = {r: self.live_run(pid, r) for r in discovery.DOC_OF_ROLE}
+        runs = {r: v for r, v in found.items() if v}
         if not runs:
             return
         with self.conn() as c:
@@ -845,7 +847,7 @@ class FlowService:
                            f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
                        "not. An item left out is refused unless its id is in plan.remove."]
-            if (note or "").strip():
+            if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is:", note.strip()]
         return await self._start(pid, "planner", "\n".join(prompt))
@@ -1325,7 +1327,7 @@ class FlowService:
 
     def scenarios_rejected(self, c, a: dict) -> dict:
         pid = a["project_id"]
-        item = (a["payload"] or {}).get("item_id")
+        item: Any = (a["payload"] or {}).get("item_id")
         s = acceptance.get_set(c, pid, item)
         if not s:
             return {}
@@ -1509,8 +1511,8 @@ class FlowService:
         role = approvals._agent_role(c, p["id"], a["agent_id"])
         if pl.get("questions"):
             qs = [q.get("question") or q.get("text") or "" for q in pl["questions"]]
-            ans = a["answer"] if isinstance(a["answer"], dict) else {}
-            pairs = [(q, str(ans.get(q, ""))) for q in qs if ans.get(q) not in (None, "")] or \
+            given = a["answer"] if isinstance(a["answer"], dict) else {}
+            pairs = [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
                 [("; ".join(qs), po.answer_text(a["answer"]))]
         else:
             pairs = [(pl["question"], po.answer_text(a["answer"]))]
@@ -1586,7 +1588,7 @@ class FlowService:
         pl = a.get("payload")
         pl = json.loads(pl) if isinstance(pl, str) else (pl or {})
         note = (a.get("decision_note") or "").strip()
-        who = a.get("decider_kind")
+        who: Any = a.get("decider_kind")
         by = {"human": "human", "mcp": f"po agent {a.get('decided_by') or 'moshpit'}",
               "auto": "moshpit (automatic by gate policy)"}.get(who, "lead (autonomous)")
         authority = {"human": "product owner", "mcp": "mcp_can_decide (turned on by a human for this project)",
@@ -1733,7 +1735,7 @@ class FlowService:
                 raise ValueError("at most 3 proposals per advisor run")
             res = approvals.raise_gate(c, self.bus, pid, "proposal", f"{kind.capitalize()}: {payload['title']}"[:200],
                                        role="advisor", agent_id=agent_id, run_id=run_id, payload=payload)
-        return res.approval
+        return cast(dict, res.approval)
 
     def request_dependency(self, pid: str, agent_id: str, run_id: str, task_id: str, package: str, version: str,
                            reason: str, dev: bool) -> dict:
@@ -1744,7 +1746,7 @@ class FlowService:
                                        f"Add dependency {payload['package']}=={payload['version']}"
                                        + (" (dev)" if dev else ""), agent_id=agent_id, run_id=run_id,
                                        task_id=task_id, payload=payload)
-        return res.approval
+        return cast(dict, res.approval)
 
     async def install_dependency(self, pid: str, a: dict) -> None:
         """Install an approved package into the project's .venv, outside the agent sandbox, and tell the agent."""

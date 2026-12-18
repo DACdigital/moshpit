@@ -32,7 +32,7 @@ def default_db_path() -> Path:
 
 
 log = logging.getLogger("moshpit.db")
-_live = weakref.WeakSet()  # connections of this process, to find the one a thread is writing on
+_live: "weakref.WeakSet[Connection]" = weakref.WeakSet()  # connections of this process, to find the one a thread is writing on
 _live_lock = threading.Lock()
 _stamp = 0
 
@@ -189,7 +189,9 @@ def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()[0]
         if all(m in sql for m in markers):
             continue
-        create = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \(.*?\n\);", schema, re.S).group(0)
+        found = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \(.*?\n\);", schema, re.S)
+        assert found is not None
+        create = found.group(0)
         cols = ", ".join(r["name"] for r in conn.execute(f"PRAGMA table_info({table})"))
         conn.executescript(f"ALTER TABLE {table} RENAME TO {table}_old;\n{create}\n"
                            f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {table}_old;\nDROP TABLE {table}_old;")
