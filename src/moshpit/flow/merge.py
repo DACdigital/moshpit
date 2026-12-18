@@ -14,6 +14,7 @@ from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.integrations import push
 from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.safe_read import read_text_safe
 
 
 class MergeConflict(GateError):
@@ -26,7 +27,7 @@ def keep_branches(conn, project: dict, actor_type: str, actor_id: str) -> bool:
     """True when the project turned off branch deletion AND names a live decision that allows it. Otherwise the
     setting is ignored and a warning goes to the audit log."""
     try:
-        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
         cfg = data.get("branches") or {}
         if not isinstance(cfg, dict) or cfg.get("delete_merged") is not False:
             return False

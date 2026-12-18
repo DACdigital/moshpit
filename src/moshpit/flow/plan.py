@@ -14,6 +14,7 @@ from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
+from moshpit.safe_read import read_text_safe
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
@@ -404,7 +405,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
     path = repo / ".moshpit" / "roadmap.yaml"
-    doc = yaml.safe_load(path.read_text()) if path.exists() else None
+    doc = yaml.safe_load(read_text_safe(path, default=""))
     if doc:
         for m in doc.get("milestones") or []:
             for node in ([m] if kind == "milestone" and m.get("id") == target else
@@ -429,7 +430,7 @@ def spec_diff(repo: Path | str, rel: str, max_chars: int = 20000) -> str:
         out = git(repo, "diff", "--no-color", "HEAD", "--", rel, check=False).stdout
         if not out:  # not tracked yet
             f = Path(repo) / rel
-            out = "".join("+" + line for line in f.read_text().splitlines(keepends=True)) if f.is_file() else ""
+            out = "".join("+" + line for line in read_text_safe(f).splitlines(keepends=True)) if f.is_file() else ""
     else:
         shas = git(repo, "log", "-n", "2", "--format=%H", "--", rel, check=False).stdout.split()
         if len(shas) == 2:

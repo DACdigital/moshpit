@@ -13,6 +13,7 @@ import yaml
 
 from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
+from moshpit.safe_read import read_text_safe
 
 ATTRIBUTION = re.compile(
     r"^\s*(co-authored-by:.*(claude|anthropic|openai|chatgpt|gpt-|copilot|gemini|cursor|codeium|\bai\b)"
@@ -29,7 +30,7 @@ def attribution_rule_on(project: dict) -> bool:
     """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
     user config, else off."""
     try:
-        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
         value = (data.get("hygiene") or {}).get("no_ai_attribution")
     except (OSError, ValueError, yaml.YAMLError, AttributeError, KeyError, TypeError):  # ValueError: not UTF-8
         value = None
@@ -54,7 +55,9 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
     files = [f for f in _git(repo, "diff", "--name-only", "--diff-filter=AMR", f"{base}...{branch}").splitlines() if f]
     blockers += [f"build output committed: {f}" for f in files if BYTECODE.search(f)]
     if guard_acceptance:
-        from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
+        from moshpit.flow.acceptance import (
+            protected_files,  # imported late: acceptance imports the flow
+        )
         blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
     path = None
     for line in _git(repo, "diff", "-U0", "--no-color", f"{base}...{branch}").splitlines():

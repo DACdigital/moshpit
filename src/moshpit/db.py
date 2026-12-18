@@ -13,6 +13,8 @@ from datetime import datetime, UTC
 from importlib import resources
 from pathlib import Path
 
+from moshpit.safe_read import read_text_safe
+
 SCHEMA_VERSION = 18
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -124,7 +126,7 @@ def init_db(path: Path | str) -> None:
         if current > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {current} is newer than this moshpit ({SCHEMA_VERSION})")
         if current < SCHEMA_VERSION:
-            schema = resources.files("moshpit").joinpath("schema.sql").read_text()
+            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
             conn.executescript(schema)
             _add_columns(conn)
             _widen_checks(conn, schema)

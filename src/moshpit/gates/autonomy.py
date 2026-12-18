@@ -9,6 +9,7 @@ from moshpit.gates import approvals
 from moshpit.flow.gitio import identity_args
 from moshpit.gates.errors import GateError
 from moshpit.privacy import git_env
+from moshpit.safe_read import ReadError, read_text_safe
 
 MODES = ("supervised", "autonomous")
 
@@ -17,7 +18,7 @@ def _commit_gates_file(repo: Path, autonomy: str) -> str | None:
     """Set `autonomy:` in .moshpit/gates.yaml and commit it. Returns the new commit, or None on failure."""
     f = repo / ".moshpit" / "gates.yaml"
     try:
-        text = f.read_text()
+        text = read_text_safe(f)
         new, n = re.subn(r"^autonomy:.*$", f"autonomy: {autonomy}", text, count=1, flags=re.M)
         if not n:
             new = f"autonomy: {autonomy}\n{text}"
@@ -29,7 +30,7 @@ def _commit_gates_file(repo: Path, autonomy: str) -> str | None:
                         "--", ".moshpit/gates.yaml"], check=True, capture_output=True, env=git_env())
         return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
                               text=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, ReadError, subprocess.CalledProcessError):
         return None
 
 
