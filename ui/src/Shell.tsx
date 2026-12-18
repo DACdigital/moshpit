@@ -135,6 +135,7 @@ export default function Shell() {
     ['design', 'image', 'Design', 'Album art'],
     ['crew', 'users', 'Crew', 'The band'],
     ['compare', 'compare', 'Compare', 'Side by side'],
+    ['roadmap', 'list', 'Roadmap', 'The setlist order'],
     ['outcomes', 'play', 'Outcomes', 'The live show'],
     ['runs', 'activity', 'Runs', 'Sets'],
     ['gates', 'sliders', 'Gates', 'Crowd control'],

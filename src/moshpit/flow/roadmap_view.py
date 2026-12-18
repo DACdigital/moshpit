@@ -1,0 +1,279 @@
+"""The roadmap as the PO reads it: phases in order (Now, Next, Later), priority inside each, what waits for what.
+
+Read-only. Built from `plan.get_roadmap` plus acceptance results. Progress counts task state and passed
+scenarios only; the view has no hours and no dates.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import sqlite3
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
+
+from moshpit import audit
+from moshpit.flow import acceptance, plan, po
+from moshpit.flow.gitio import REPO_LOCK, commit_paths, git
+from moshpit.flow.gitio import head as commit_head
+from moshpit.flow.routes import Conn, _proj
+from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_data
+from moshpit.safe_read import read_text_safe
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/v1/projects/{pid}")
+
+LANES = ("now", "next", "later")
+
+
+def _blockers(conn: sqlite3.Connection, pid: str, item: dict) -> list[dict]:
+    """Why this item cannot move: items it waits for, a human step, a stuck task, a blocking question."""
+    out = [{"kind": "item", "ref": ref, "text": f"after {ref}"} for ref in item["held_by"]]
+    if item["status"] == "waits_for_human":
+        out.append({"kind": "human", "ref": item["id"], "text": "waits for you to mark it done"})
+    for t in item["tasks"]:
+        if t["status"] == "stuck":
+            out.append({"kind": "stuck", "ref": t["id"], "text": f"{t['id']} is stuck"})
+    ids = {t["id"] for t in item["tasks"]}
+    for a in conn.execute("SELECT id, task_id, payload FROM approval WHERE project_id = ? AND gate = 'question'"
+                          " AND status = 'open'", (pid,)):
+        if a["task_id"] in ids and json.loads(a["payload"] or "{}").get("blocking"):
+            out.append({"kind": "question", "ref": a["id"], "text": "a blocking question is open"})
+    return out
+
+
+def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int) -> dict:
+    sc = acceptance.item_view(conn, data_dir, pid, it["id"])["totals"]
+    live = [t for t in it["tasks"] if t["status"] != "cancelled"]
+    return {"id": it["id"], "title": it["title"], "priority": priority, "status": it["status"],
+            "after": it["after"], "human_step": it["human_done"], "blocked_by": _blockers(conn, pid, it),
+            "tasks_done": sum(t["status"] == "done" for t in live), "tasks_total": len(live),
+            "scenarios": {"pass": sc["pass"], "fail": sc["fail"], "not_run": sc["not_run"]}}
+
+
+def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
+    phases, open_n = [], 0
+    for position, m in enumerate(plan.get_roadmap(conn, pid)["milestones"], 1):
+        items = [_item(conn, data_dir, pid, it, n) for n, it in enumerate(m["items"], 1)]
+        done_n = sum(i["tasks_done"] + i["scenarios"]["pass"] for i in items)
+        total_n = sum(i["tasks_total"] + sum(i["scenarios"].values()) for i in items)
+        if m["status"] == "done":
+            lane = "done"
+        else:
+            lane = LANES[min(open_n, len(LANES) - 1)]
+            open_n += 1
+        unmet = [i for i in m["after"] if not plan.item_done(conn, pid, i)]
+        phases.append({
+            "id": m["id"], "name": m["name"], "position": position, "lane": lane, "after": m["after"],
+            "blocked_by": [{"kind": "item", "ref": i, "text": f"after {i}"} for i in unmet], "items": items,
+            "progress": {"tasks_done": sum(i["tasks_done"] for i in items),
+                         "tasks_total": sum(i["tasks_total"] for i in items),
+                         "scenarios_pass": sum(i["scenarios"]["pass"] for i in items),
+                         "scenarios_total": sum(sum(i["scenarios"].values()) for i in items),
+                         "pct": round(100 * done_n / total_n) if total_n else 0}})
+    return {"phases": phases}
+
+
+@router.get("/roadmap/view")
+def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    return build(c, request.app.state.runs.data_dir, pid)
+
+
+# Reorder -------------------------------------------------------------------------------
+
+class Reorder(BaseModel):
+    kind: Literal["milestone", "item"]
+    id: str = Field(min_length=1, max_length=100)
+    position: int = Field(ge=1, le=1000)  # 1 = first
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+def _siblings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> tuple[str, list[str], str | None]:
+    """(table, sibling ids in order, milestone id of an item). Raises 404 for an unknown target."""
+    if kind == "milestone":
+        rows = conn.execute("SELECT id FROM milestone WHERE project_id = ? ORDER BY position", (pid,)).fetchall()
+        ids = [r["id"] for r in rows]
+        mid = None
+    else:
+        row = conn.execute("SELECT milestone_id FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, target)).fetchone()
+        mid = row["milestone_id"] if row else None
+        rows = conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ? ORDER BY position",
+                            (pid, mid)).fetchall()
+        ids = [r["id"] for r in rows]
+    if target not in ids:
+        raise GateError(404, "NOT_FOUND", f"no {kind} {target}")
+    return ("milestone" if kind == "milestone" else "roadmap_item"), ids, mid
+
+
+def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> str:
+    try:
+        doc = yaml.safe_load(read_text_safe(path))
+        milestones = doc["milestones"]
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+        raise GateError(409, "ROADMAP_FILE_UNREADABLE", plan.ROADMAP_UNREADABLE)
+    rank = {i: n for n, i in enumerate(new_order)}
+    if kind == "milestone":
+        doc["milestones"] = sorted(milestones, key=lambda m: rank.get(m.get("id"), len(rank)))
+    else:
+        for m in milestones:
+            if m.get("id") == mid:
+                m["items"] = sorted(m.get("items") or [], key=lambda i: rank.get(i.get("id"), len(rank)))
+    return yaml.safe_dump(scrub_data(doc), sort_keys=False)
+
+
+def _warnings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> list[str]:
+    """Dependencies the new order contradicts and that involve the moved thing. A warning, never a block."""
+    ms = plan.get_roadmap(conn, pid)["milestones"]
+    key: dict[str, tuple[int, int]] = {}  # item -> (phase rank, item rank)
+    owner: dict[str, str] = {}
+    for mn, m in enumerate(ms):
+        for n, it in enumerate(m["items"]):
+            key[it["id"]], owner[it["id"]] = (mn, n), m["id"]
+    out = []
+    for mn, m in enumerate(ms):
+        for dep in m["after"]:
+            if dep in key and key[dep][0] > mn and (target in (m["id"], owner[dep]) if kind == "milestone" else False):
+                out.append(f"{m['id']} waits for {dep}, but {dep} is now in a later phase ({owner[dep]}).")
+        for it in m["items"]:
+            for dep in it["after"]:
+                if dep in key and key[dep] > key[it["id"]] and (
+                        target in (it["id"], dep) if kind == "item" else target in (m["id"], owner[dep])):
+                    out.append(f"{it['id']} waits for {dep}, but {dep} is now later in the order.")
+    return out
+
+
+def _commit_db(conn: sqlite3.Connection) -> None:
+    conn.commit()
+
+
+def _restore(repo: Path, rels: list[str], saved: dict[Path, bytes | None], commit: str | None) -> bool:
+    """Put the files and git back as they were before the move: no commit of ours, no staged leftovers.
+    Every step is tried even if an earlier one failed. Returns False if any step failed (logged)."""
+    ok = True
+
+    def step(what: str, fn) -> None:
+        nonlocal ok
+        try:
+            fn()
+        except Exception:
+            ok = False
+            log.exception("roadmap reorder undo step failed: %s", what)
+
+    if commit:
+        def drop_commit() -> None:
+            if commit_head(repo) == commit:
+                git(repo, "reset", "-q", "--soft", "HEAD~1", check=False)
+        step("drop commit", drop_commit)
+    step("unstage", lambda: git(repo, "reset", "-q", "--", *rels, check=False))
+    for f, old in saved.items():
+        step(f"restore {f.name}", (lambda f=f: f.unlink(missing_ok=True)) if old is None
+             else (lambda f=f, old=old: f.write_bytes(old)))
+    return ok
+
+
+def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id: str) -> dict:
+    """The PO moves a phase, or an item inside its phase. The file, the database and a decision change together or
+    not at all. HTTP only: not an MCP tool, so an agent can propose a move but never apply it.
+
+    Call it with the project lock held (`put_order` does). Order of work: the steps that can be undone first
+    (roadmap.yaml, database rows in an open transaction, decisions.md written but not committed), then one git
+    commit of both files, then the database commit. A failure anywhere restores the files, drops the commit if one
+    was made and rolls the database back. The audit row comes last and is best effort."""
+    pid, repo = project["id"], Path(project["repo_path"])
+    # Same lock order as set_after and write_plan: the database write lock first, then REPO_LOCK.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        table, ids, mid = _siblings(conn, pid, body.kind, body.id)
+        reason = body.reason.strip()
+        if not reason:
+            raise GateError(422, "REASON_REQUIRED", "say why: the reason is recorded as a decision")
+        if body.position > len(ids):
+            raise GateError(422, "BAD_POSITION", f"position is 1 to {len(ids)}")
+        new = [i for i in ids if i != body.id]
+        new.insert(body.position - 1, body.id)
+        if new == ids:
+            raise GateError(409, "NO_CHANGE", f"{body.id} is already at position {body.position}; nothing was recorded")
+    except BaseException:
+        conn.rollback()
+        raise
+    path = repo / ".moshpit" / "roadmap.yaml"
+    rels = [".moshpit/roadmap.yaml", po.FILE]
+    with REPO_LOCK:
+        saved: dict[Path, bytes | None] = {}
+        commit: str | None = None
+        tmp = path.with_name("roadmap.yaml.tmp")
+        try:
+            text = _yaml_text(path, body.kind, new, mid)  # read inside the lock: no change lands between read and write
+            saved = {path: path.read_bytes(),
+                     po.path(repo): po.path(repo).read_bytes() if po.path(repo).exists() else None}
+            try:
+                tmp.write_text(text, encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                raise GateError(500, "ROADMAP_WRITE_FAILED", "roadmap.yaml could not be written, so the order was not changed")
+            for n, i in enumerate(new, 1):
+                where = "id = ?" if body.kind == "milestone" else "id = ? AND milestone_id = ?"
+                conn.execute(f"UPDATE {table} SET position = ? WHERE project_id = ? AND {where}",
+                             (n, pid, i, *([mid] if mid else [])))
+            warnings = _warnings(conn, pid, body.kind, body.id)
+            where_txt = f"{body.id} to position {body.position}" + (f" of {mid}" if mid else "")
+            d = po.add(conn, project, f"Move {body.kind} {where_txt}?", f"Moved. The order is now: {', '.join(new)}.",
+                       kind="reorder", by="human", context=reason, asked_by="PO", commit=False)
+            commit = commit_paths(repo, rels, f"Reorder roadmap ({d['id']})")
+            _commit_db(conn)
+        except BaseException as e:
+            conn.rollback()
+            restored = _restore(repo, rels, saved, commit)
+            if not isinstance(e, Exception) or (isinstance(e, GateError) and restored):
+                raise
+            if not isinstance(e, GateError):
+                log.exception("roadmap reorder failed")
+            if restored:
+                raise GateError(500, "REORDER_FAILED", "the order was not changed")
+            raise GateError(500, "REORDER_FAILED", "the order was not changed, but undoing the move failed too: "
+                            "roadmap.yaml, decisions.md and git state may need manual repair")
+    try:  # last and best effort: the move is done, a missing audit row must not undo it or fail the request
+        audit.record(conn, pid, "reordered roadmap", body.kind, body.id,
+                     {"position": body.position, "order": new, "decision": d["id"], "commit": commit},
+                     actor_type="human", actor_id=actor_id)
+        _commit_db(conn)
+    except Exception:
+        conn.rollback()
+        log.warning("roadmap reorder %s done, but the audit row could not be written", d["id"], exc_info=True)
+    return {"kind": body.kind, "id": body.id, "order": new, "decision": d["id"], "commit": commit, "warnings": warnings}
+
+
+# One move at a time per project: two clicks at once must not interleave file, database and git.
+_locks: dict[str, list] = {}  # project -> [lock, users]; removed when the last user leaves
+
+
+@asynccontextmanager
+async def _project_lock(pid: str):
+    entry = _locks.setdefault(pid, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _locks.pop(pid, None)
+
+
+@router.put("/roadmap/order")
+async def put_order(pid: str, body: Reorder, request: Request, c: sqlite3.Connection = Conn):
+    """The PO reorders phases or the items of a phase. Each move is recorded as a decision (D-number).
+    The response has `warnings` for a move that contradicts an `after` dependency; it is allowed."""
+    project = await run_in_threadpool(_proj, request, c, pid)
+    async with _project_lock(pid):
+        return await run_in_threadpool(reorder, c, project, body, actor_id=request.app.state.actor)

@@ -23,8 +23,9 @@ from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
-from moshpit.privacy import neutral_actor, scrub_paths
+from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
+from moshpit.privacy import neutral_actor, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
@@ -239,6 +240,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine
     install_run_routes(app, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
     install_flow_routes(app, dispatch_auto=dispatch_auto)
+    app.include_router(roadmap_view_router)
     install_compare_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)

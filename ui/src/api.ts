@@ -121,6 +121,19 @@ export interface ScenarioView {
   evidence: { screenshot: string[]; video: string[]; trace: string[] }
   by_viewport?: Record<string, { screenshot: string[]; video: string[]; trace: string[] }>
 }
+export type RoadmapBlocker = { kind: 'item' | 'human' | 'stuck' | 'question'; ref: string; text: string }
+export type RoadmapItem = {
+  id: string; title: string; priority: number; status: string; after: string[]; human_step: boolean
+  blocked_by: RoadmapBlocker[]; tasks_done: number; tasks_total: number; scenarios: { pass: number; fail: number; not_run: number }
+}
+export type RoadmapPhase = {
+  id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
+  progress: { tasks_done: number; tasks_total: number; scenarios_pass: number; scenarios_total: number; pct: number }
+  items: RoadmapItem[]
+}
+export type RoadmapView = { phases: RoadmapPhase[] }
+export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
+
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
   approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null
@@ -199,6 +212,8 @@ export const api = {
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
+  roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
+  reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
   queue: () => get<{ cap: number | null; running: number }>('/v1/queue'),
 
