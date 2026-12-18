@@ -436,6 +436,20 @@ def test_question_bank_prompt_follows_the_project_type(tmp_path, repo, monkeypat
     assert [t["id"] for t in types] == ["generic", "ai", "llm", "integration", "mobile", "small"]
 
 
+def test_a_question_bank_that_cannot_be_read_is_a_clean_error(tmp_path):
+    d = discovery.ddir(tmp_path)
+    d.mkdir(parents=True)
+    (d / "question-bank.yaml").write_bytes(b"api_key: hunter2 \xff\xfe")
+    with pytest.raises(GateError) as e:
+        discovery.read_bank(tmp_path)
+    assert e.value.status == 422 and e.value.code == "BANK_UNREADABLE"
+    assert "question-bank.yaml cannot be read" in e.value.message
+    assert str(tmp_path) not in e.value.message and "hunter2" not in e.value.message
+    (d / "question-bank.yaml").unlink()
+    (d / "question-bank.yaml").mkdir()
+    assert discovery.read_bank(tmp_path) == discovery.read_bank(None)     # a directory is not the project's file: the template serves
+
+
 def test_tools_refuse_the_wrong_role_and_the_wrong_stage(flow):
     f = flow
     out = {}
