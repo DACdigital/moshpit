@@ -1,6 +1,7 @@
 """Posting review rounds on a GitLab merge request. A fake runner stands in for `glab`: no network, no glab."""
 
 import json
+import sqlite3
 import subprocess
 from urllib.parse import unquote
 
@@ -18,7 +19,13 @@ REVIEW = {"verdict": "changes", "summary": "Two things to fix.", "findings": [
 class FakeGlab:
     """Answers glab api calls from state, like a small GitLab. Records every call."""
 
-    def __init__(self, mrs=None, diff_pages=None, discussions=None, reject_lines=(), fail=None, fail_discussion_at=None):
+    CONTEXT = {10: 10, 12: 11, 13: 12}  # new line -> old line of the unchanged lines of PATCH
+
+    def __init__(self, mrs=None, diff_pages=None, discussions=None, reject_lines=(), fail=None, fail_discussion_at=None,
+                 discussion_error=None, hide_notes_list=False):
+        self.discussion_error = discussion_error  # (stderr, stdout) for every discussion post
+        self.hide_notes_list = hide_notes_list  # the notes endpoint lists nothing: the note is found in the discussions
+        self.note_list: list[dict] = []
         self.calls: list[tuple[str, str, dict]] = []  # (method, path, body)
         self.argvs: list[list[str]] = []
         self.mrs = [{"iid": 7}] if mrs is None else mrs
@@ -38,6 +45,8 @@ class FakeGlab:
         path = unquote(argv[2])
         body = json.loads(stdin) if stdin else {}
         self.calls.append((method, path, body))
+        if "--input" in argv:  # a JSON body must say so, or GitLab reads `position` as form data
+            assert argv[argv.index("-H") + 1] == "Content-Type: application/json"
         for key, stderr in self.fail.items():
             if key in f"{method} {path}":
                 return subprocess.CompletedProcess(argv, 1, "", stderr)
@@ -55,20 +64,30 @@ class FakeGlab:
         if p.endswith("/diffs"):
             return "".join(json.dumps(pg) for pg in self.diff_pages)  # glab prints pages one after the other
         if p.endswith("/discussions") and method == "GET":
-            return "".join(json.dumps(pg) for pg in (self.discussions or [[]]))
+            singles = [[{"id": f"n{n['id']}", "individual_note": True, "notes": [n]} for n in self.note_list]]
+            return "".join(json.dumps(pg) for pg in [*(self.discussions or [[]]), *singles])
         if p.endswith("/discussions") and method == "POST":
             pos = body.get("position")
             self.attempts += 1
             if self.attempts == self.fail_discussion_at:
                 return subprocess.CompletedProcess([], 1, "", "HTTP 502")
+            if self.discussion_error:
+                return subprocess.CompletedProcess([], 1, self.discussion_error[1], self.discussion_error[0])
             if pos and pos["new_line"] in self.reject_lines:
                 return subprocess.CompletedProcess([], 1, "", "400 line_code can't be blank for /home/zed/x")
+            if pos and pos["new_line"] in self.CONTEXT and pos.get("old_line") != self.CONTEXT[pos["new_line"]]:
+                return subprocess.CompletedProcess([], 1, "", "glab: 400 Bad request - line_code is invalid (HTTP 400)")
+            if pos and pos["new_line"] not in self.CONTEXT and "old_line" in pos:
+                return subprocess.CompletedProcess([], 1, "", "glab: 400 Bad request - line_code is invalid (HTTP 400)")
             self.n += 1
             self.created.append(pos["new_line"] if pos else 0)
             return {"id": f"d{self.n}", "notes": [{"id": 1000 + self.n}]}
+        if p.endswith("/notes") and "/discussions/" not in p and method == "GET":
+            return "" if self.hide_notes_list else json.dumps(self.note_list)
         if p.endswith("/notes") and "/discussions/" not in p:
             self.n += 1
             self.notes.append(body)
+            self.note_list.append({"id": 900 + self.n, "body": body["body"]})
             return {"id": 900 + self.n}
         if "/discussions/" in p and p.endswith("/notes"):
             return {"id": 5000}
@@ -103,7 +122,7 @@ def test_verdict_and_summary_go_as_a_note_and_findings_on_lines_as_discussions_w
     assert len(disc_calls) == 1
     pos = disc_calls[0][2]["position"]
     assert pos == {"position_type": "text", "base_sha": "b" * 8, "start_sha": "s" * 8, "head_sha": "h" * 8,
-                   "old_path": "src/a.py", "new_path": "src/a.py", "new_line": 12}
+                   "old_path": "src/a.py", "new_path": "src/a.py", "new_line": 12, "old_line": 11}  # line 12 is unchanged
     assert disc_calls[0][2]["body"] == "**Blocking.** Off by one."
     assert len(g.notes) == 1 and g.notes[0]["body"].startswith("Verdict: changes requested")
     assert "Consider a shorter name." in g.notes[0]["body"] and "Off by one." not in g.notes[0]["body"]
@@ -409,3 +428,146 @@ def test_replies_reach_the_discussions_recorded_before_a_failed_note(proj, tmp_p
     g.fail = {}
     g.discussions = [[disc("d1", 1001), disc("d2", 1002), disc("d3", 1003)]]
     assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", host(g), pushed=True) == {"replied": 3}
+
+
+# a position on a context line, the JSON header, the HTTP status -------------------------------------------------
+
+def one_finding(line):
+    return {"verdict": "changes", "summary": "s", "findings": [
+        {"severity": "blocking", "file": "src/a.py", "line": line, "text": "f"}]}
+
+
+def test_a_context_line_gets_both_old_and_new_line_an_added_line_only_new_line():
+    g = FakeGlab()  # the fake answers 400 for a context line without the right old_line, and for old_line on an added line
+    context = gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(13))
+    added = gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(11))
+    assert context["comments"] == {0: 1001} and added["comments"] == {0: 1002}
+    positions = [c[2]["position"] for c in g.writes() if c[1].endswith("/discussions")]
+    assert (positions[0]["new_line"], positions[0]["old_line"]) == (13, 12)
+    assert positions[1]["new_line"] == 11 and "old_line" not in positions[1]
+
+
+def test_json_bodies_carry_a_content_type_header():
+    g = FakeGlab(discussions=[[disc("d1", 1001)]])
+    gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(11))
+    gitlab.GitLab(g).reply(7, 1001, "x")
+    gitlab.GitLab(g).resolve_threads(7, [1001])
+    with_body = [a for a in g.argvs if "--input" in a]
+    assert len(with_body) == 4  # discussion, note, reply, resolve
+    assert all(a[a.index("-H") + 1] == "Content-Type: application/json" for a in with_body)
+
+
+@pytest.mark.parametrize("stderr, stdout", [
+    ("glab: 422 Unprocessable Entity (HTTP 422)", ""),
+    ("HTTP 400", ""),
+    ("glab: HTTP 400 Bad Request", ""),
+    ("", '{"message":"400 Bad request - line_code is invalid"}'),
+    ("glab: error", '{"message":"422 Unprocessable Entity","status":422}'),
+])
+def test_a_rejection_in_any_glab_shape_moves_the_finding_to_the_note(stderr, stdout):
+    g = FakeGlab(discussion_error=(stderr, stdout))
+    posted = gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(11))
+    assert posted["comments"] == {} and "`src/a.py:11`" in g.notes[0]["body"]
+
+
+@pytest.mark.parametrize("stderr, stdout", [
+    ("glab: 500 Internal Server Error (HTTP 500): expected 400 items, got 422", ""),
+    ("HTTP 502", ""),
+    ("", '{"message":"500 Internal Server Error: line 400"}'),
+    ("something odd happened at 400", ""),  # no status in a known shape
+    ("", ""),
+])
+def test_any_other_error_stops_the_round_so_a_retry_can_continue(stderr, stdout):
+    g = FakeGlab(discussion_error=(stderr, stdout))
+    with pytest.raises(forge.ForgeError):
+        gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(11))
+    assert not g.notes  # no note: the finding was not moved
+
+
+def test_http_status_of_the_shapes_glab_prints():
+    assert forge.http_status("glab: 422 Unprocessable Entity (HTTP 422)") == 422
+    assert forge.http_status("HTTP 400") == 400
+    assert forge.http_status('{"message":"400 Bad request - x"}') == 400
+    assert forge.http_status("glab: 500 Internal Server Error (HTTP 500): expected 400 items") == 500
+    assert forge.http_status("something odd at 400") is None
+
+
+# a post that is on the merge request is never posted again ------------------------------------------------------
+
+MARKER = "<!-- review-uid:u1 -->"
+
+
+def fail_row_write(monkeypatch, times=None):
+    """The write of the finished round (review id set) raises, `times` times or always."""
+    real, left = review_post._save, [times]
+
+    def save(conn, pid, tid, uid, pr, review_id, comments, blocking):
+        if review_id is not None and (left[0] is None or left[0] > 0):
+            if left[0] is not None:
+                left[0] -= 1
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, pid, tid, uid, pr, review_id, comments, blocking)
+    monkeypatch.setattr(review_post, "_save", save)
+    return real
+
+
+def test_the_summary_note_ends_with_a_hidden_marker_without_ai_words_or_paths():
+    g = FakeGlab()
+    gitlab.GitLab(g, cwd="/repo").post_review(7, REVIEW, "u1")
+    assert g.notes[0]["body"].endswith(MARKER) and "/" not in MARKER.replace("<!--", "").replace("-->", "")
+
+
+def test_a_database_failure_after_the_note_does_not_post_a_second_note(proj, tmp_path, monkeypatch):
+    g = FakeGlab()
+    real = fail_row_write(monkeypatch)
+    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
+    assert out["outcome"] == "failed" and out["posted"] is True and len(g.notes) == 1
+    monkeypatch.setattr(review_post, "_save", real)
+    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
+    assert out == {"outcome": "posted", "pr": 7}
+    assert len(g.notes) == 1 and g.created == [11, 12, 13]  # adopted: no second summary, no second discussion
+    row = rows(proj)[0]
+    assert row["github_review_id"] == g.note_list[0]["id"] and len(json.loads(row["comments"])) == 3
+
+
+def test_a_summary_found_only_in_the_discussions_is_adopted_too(proj, tmp_path, monkeypatch):
+    g = FakeGlab(hide_notes_list=True)
+    real = fail_row_write(monkeypatch)
+    review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
+    monkeypatch.setattr(review_post, "_save", real)
+    assert review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))["outcome"] == "posted"
+    assert len(g.notes) == 1
+
+
+def test_the_row_write_after_the_post_is_tried_twice(proj, tmp_path, monkeypatch):
+    g = FakeGlab()
+    fail_row_write(monkeypatch, times=1)
+    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
+    assert out == {"outcome": "posted", "pr": 7} and len(g.notes) == 1
+    assert rows(proj)[0]["github_review_id"] is not None
+
+
+def test_a_failed_row_write_of_a_discussion_is_logged_not_swallowed(proj, tmp_path, monkeypatch, caplog):
+    real = review_post._save
+
+    def save(conn, pid, tid, uid, pr, review_id, *a):
+        if review_id is None:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, pid, tid, uid, pr, review_id, *a)
+    monkeypatch.setattr(review_post, "_save", save)
+    with caplog.at_level("ERROR"):
+        out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(FakeGlab()))
+    assert out["outcome"] == "posted"
+    assert any("disk I/O error" in (r.exc_text or "") for r in caplog.records)
+
+
+# a partial row is not a posted round ----------------------------------------------------------------------------
+
+def test_replies_and_resolves_skip_a_round_whose_note_never_posted(proj, tmp_path):
+    g = FakeGlab(fail={"POST projects/:id/merge_requests/7/notes": "HTTP 502"})
+    review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))  # partial: no note
+    g.discussions = [[disc("d1", 1001), disc("d2", 1002), disc("d3", 1003)]]
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", host(g), pushed=True) == {"replied": 0}
+    assert review_post.resolve_on_approve(proj, "p", "T-1", "feat", host(g)) == {"resolved": 0}
+    assert not [c for c in g.writes() if "/discussions/" in c[1]]  # no reply, no resolve
+    assert actions(proj).count("review reply skipped") == 1 and actions(proj).count("review resolve skipped") == 1

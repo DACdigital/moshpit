@@ -326,3 +326,125 @@ def test_null_review_posting_counts_as_missing(tmp_path):
     from moshpit.integrations import config
     write_cfg(tmp_path, "p:\n  review_posting:\n")
     assert config.review_posting_enabled(tmp_path, "p") is True
+
+
+# a post that is on the host is never posted again ----------------------------------------------------------------
+
+class StatefulGh:
+    """A small GitHub behind the gh runner: reviews are kept, so a second post would show."""
+
+    def __init__(self):
+        self.reviews: list[dict] = []
+
+    def __call__(self, argv, stdin=None, cwd=None):
+        import subprocess
+        path = argv[2]
+        if path.endswith("/pulls/5/files"):
+            out = [[{"filename": "a.py", "patch": "@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n"}]]
+        elif "--method" in argv and path.endswith("/pulls/5/reviews"):
+            body = json.loads(stdin)
+            self.reviews.append({"id": 70 + len(self.reviews) + 1, "body": body["body"], "comments": body["comments"]})
+            out = {"id": self.reviews[-1]["id"]}
+        elif path.endswith("/pulls/5/reviews"):
+            out = [[{"id": r["id"], "body": r["body"]} for r in self.reviews]]
+        elif "/reviews/" in path and path.endswith("/comments"):
+            rid = int(path.split("/reviews/")[1].split("/")[0])
+            r = next(x for x in self.reviews if x["id"] == rid)
+            out = [[{"id": 600 + rid + i, "path": c["path"], "line": c["line"]} for i, c in enumerate(r["comments"])]]
+        else:
+            raise AssertionError(f"unexpected call {argv}")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(out), "")
+
+
+def fail_row_write(monkeypatch, times=None):
+    import sqlite3
+    real, left = review_post._save, [times]
+
+    def save(conn, pid, tid, uid, pr, review_id, comments, blocking):
+        if review_id is not None and (left[0] is None or left[0] > 0):
+            if left[0] is not None:
+                left[0] -= 1
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, pid, tid, uid, pr, review_id, comments, blocking)
+    monkeypatch.setattr(review_post, "_save", save)
+    return real
+
+
+def test_a_database_failure_after_the_review_does_not_post_it_again(proj, tmp_path, monkeypatch):
+    gh = StatefulGh()
+    real = fail_row_write(monkeypatch)
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", forge.GitHub(gh, cwd="/repo"))
+    assert out["outcome"] == "failed" and out["posted"] is True and len(gh.reviews) == 1
+    assert gh.reviews[0]["body"].endswith("<!-- review-uid:u1 -->")
+    monkeypatch.setattr(review_post, "_save", real)
+    # find_pr goes through `gh pr list`: the stateful fake does not answer it, so the host is wrapped
+    host = forge.GitHub(gh, cwd="/repo")
+    host.find_pr = lambda branch: 5  # type: ignore[method-assign]
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", host)
+    assert out == {"outcome": "posted", "pr": 5} and len(gh.reviews) == 1  # adopted, not posted again
+    row = proj.execute("SELECT * FROM review_post WHERE review_uid = 'u1'").fetchone()
+    assert row["github_review_id"] == 71 and sorted(json.loads(row["comments"])) == ["0", "1", "2"]
+
+
+def test_the_row_write_after_the_review_is_tried_twice(proj, tmp_path, monkeypatch):
+    gh = StatefulGh()
+    fail_row_write(monkeypatch, times=1)
+    host = forge.GitHub(gh, cwd="/repo")
+    host.find_pr = lambda branch: 5  # type: ignore[method-assign]
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", host)
+    assert out == {"outcome": "posted", "pr": 5} and len(gh.reviews) == 1
+    assert proj.execute("SELECT github_review_id FROM review_post").fetchone()[0] == 71
+
+
+# the audit after a post is best effort and runs again --------------------------------------------------------------
+
+def fail_audit_once(monkeypatch, action="posted review"):
+    real, left = review_post.audit.record, [1]
+
+    def record(conn, pid, act, *a, **k):
+        if act == action and left[0]:
+            left[0] -= 1
+            raise RuntimeError("audit is down")
+        return real(conn, pid, act, *a, **k)
+    monkeypatch.setattr(review_post.audit, "record", record)
+
+
+def test_a_failed_success_audit_is_redone_and_the_approval_still_resolves(proj, tmp_path, monkeypatch):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # comment 501
+    fail_audit_once(monkeypatch)
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", f)
+    assert out["outcome"] == "posted" and f.resolved == [(5, [501])]  # resolve does not wait for the audit
+    assert audits(proj).count("posted review") == 1  # the first round's; the approval's audit failed
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", f)  # retry
+    assert out["outcome"] == "posted" and len(f.posted) == 2  # not posted again
+    assert audits(proj).count("posted review") == 2  # the missing audit is written now
+    assert proj.execute("SELECT audited FROM review_post WHERE review_uid = 'u2'").fetchone()[0] == 1
+    post_round_again = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", f)
+    assert post_round_again["outcome"] == "posted" and audits(proj).count("posted review") == 2  # and only once
+
+
+def test_a_retry_after_a_failed_audit_resolves_when_the_first_call_could_not(proj, tmp_path, monkeypatch):
+    f = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
+    real = f.resolve_threads
+
+    def down(pr, ids):
+        raise forge.ForgeError("HTTP 502")
+    f.resolve_threads = down  # type: ignore[method-assign]
+    fail_audit_once(monkeypatch)
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", f)
+    f.resolve_threads = real  # type: ignore[method-assign]
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", f)
+    assert out["resolved"] == 1 and f.resolved == [(5, [501])]
+
+
+# a partial row (no host review id) is not a posted round -------------------------------------------------------------
+
+def test_reply_and_resolve_skip_a_partial_row_with_one_audit_row_each(proj, tmp_path):
+    review_post._save(proj, "p", "T-1", "u1", 5, None, {0: 501}, [])  # what a failed round leaves
+    f = FakeForge()
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", f, pushed=True) == {"replied": 0}
+    assert review_post.resolve_on_approve(proj, "p", "T-1", "feat", f) == {"resolved": 0}
+    assert f.replies == [] and f.resolved == []
+    assert audits(proj).count("review reply skipped") == 1 and audits(proj).count("review resolve skipped") == 1
