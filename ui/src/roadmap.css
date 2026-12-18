@@ -1,0 +1,24 @@
+/* Roadmap screen. Phone first: one column, 44px touch targets. */
+.roadmap .phase { display: flex; flex-direction: column; gap: 8px; }
+.roadmap .phase-h, .roadmap .item-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.roadmap .phase-h h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.roadmap .grow { flex: 1; }
+.roadmap .lane-done { opacity: .7; }
+.roadmap .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.roadmap .item { border-top: 1.5px solid var(--seam-soft); padding-top: 8px; }
+.roadmap .item-t { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.roadmap .prio { width: 28px; height: 28px; border-radius: 50%; display: inline-grid; place-items: center; border: 1.5px solid var(--seam); font: 700 13px/1 var(--cond); flex: none; }
+.roadmap .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.roadmap .chip { white-space: normal; height: auto; min-height: 28px; padding: 4px 10px; }
+.roadmap .mover { display: inline-flex; gap: 6px; flex: none; }
+.roadmap .mv { min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; padding: 0; }
+.roadmap .mv.up .i { transform: rotate(-90deg); }
+.roadmap .mv.down .i { transform: rotate(90deg); }
+.roadmap .reason { display: flex; flex-direction: column; gap: 8px; }
+.roadmap .reason label { display: flex; flex-direction: column; gap: 4px; }
+.roadmap .reason textarea { width: 100%; box-sizing: border-box; font-size: 16px; }
+.roadmap .reason .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.roadmap .reason .btn { min-height: 44px; }
+.roadmap .rbar { height: 10px; border-radius: 5px; background: var(--well); border: 1.5px solid var(--ink-hard); overflow: hidden; }
+.roadmap .rbar i { display: block; height: 100%; background: var(--gold); }
+.roadmap .chip, .roadmap .pill { font-size: 12px; }

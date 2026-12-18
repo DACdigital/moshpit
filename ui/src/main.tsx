@@ -9,6 +9,7 @@ import ProjectHome from './screens/ProjectHome'
 import Approvals from './screens/Approvals'
 import SpecReview from './screens/SpecReview'
 import Outcomes from './screens/Outcomes'
+import Roadmap from './screens/Roadmap'
 import Inbox from './screens/Inbox'
 import Discovery from './screens/Discovery'
 import DesignReview from './screens/DesignReview'
@@ -31,6 +32,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/p/:pid" element={<ProjectHome />} />
             <Route path="/p/:pid/approvals" element={<Approvals />} />
             <Route path="/p/:pid/spec-review" element={<SpecReview />} />
+            <Route path="/p/:pid/roadmap" element={<Roadmap />} />
             <Route path="/p/:pid/outcomes" element={<Outcomes />} />
             <Route path="/p/:pid/outcomes/:item" element={<Outcomes />} />
             <Route path="/p/:pid/inbox" element={<Inbox />} />

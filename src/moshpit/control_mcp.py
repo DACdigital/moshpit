@@ -233,7 +233,7 @@ def install(app: FastAPI) -> MCPServer:
     async def decisions(project_id: str) -> dict:
         """The decisions file of the project (what the PO decided, with replaced answers marked)."""
         with conn() as c:
-            return {"items": po.list_decisions(need_project(c, project_id)["repo_path"])}
+            return {"items": po.for_agents(po.list_decisions(need_project(c, project_id)["repo_path"]))}
 
     @tool
     async def proposals(project_id: str) -> dict:
