@@ -141,7 +141,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v5 adds project.mcp_can_decide and approval.draft_answer. v7 adds after_items to milestone and roadmap_item.
     v8 adds project.sandbox_hosts. v9 adds task.owns. v10 adds roadmap_item.human_done and item_mark.
     v11 adds dispatch_state and dispatch_hold (new tables only). v12 adds run.model and the local run
-    metering columns."""
+    metering columns. v20 adds the run context token and window columns."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -159,7 +159,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("review_post", "blocking", "TEXT NOT NULL DEFAULT '[]'"),  # v18
                                 ("review_post", "replied_ids", "TEXT NOT NULL DEFAULT '[]'"),
                                 ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
-                                ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER")):
+                                ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER"),
+                                ("run", "context_peak_window", "INTEGER")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     if "doc" not in cols("brief_section"):

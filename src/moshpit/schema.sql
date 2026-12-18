@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS run (
   context_tokens INTEGER,
   context_peak_tokens INTEGER,
   context_window INTEGER,
+  context_peak_window INTEGER,
   worker_version TEXT,
   definition_commit TEXT,
   setup_hash TEXT,

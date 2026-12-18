@@ -2,7 +2,7 @@
 
 Run: uv run python tools/context_report.py <moshpit.db> <project id> [run id prefix ...]
 Prints one markdown table per role group (Discovery, Design, Build, other) and the re-read files.
-Peak and window are absolute token counts, read from the run row (schema 20 and later). A run stored before that
+Peak and window are absolute token counts (the window is the one the peak was read against), read from the run row (schema 20 and later). A run stored before that
 falls back to the turn_end events (window = max_tokens), and prints "window unknown" when it has neither.
 Peak % is the stored share.
 Reads the database read-only.
@@ -49,7 +49,7 @@ def report(db: str, pid: str, prefixes: list[str]) -> str:
         rereads += [f"{run['id']}: {f} x{n}" for f, n in sorted(again.items())]
         stored = run.keys()  # a database older than schema 20 has no token columns
         peak_tokens = (run["context_peak_tokens"] if "context_peak_tokens" in stored else None) or max(ctx, default=0)
-        window = (run["context_window"] if "context_window" in stored else None) or window  # the stored value wins
+        window = (run["context_peak_window"] if "context_peak_window" in stored else None) or window  # the window of the peak; the stored value wins
         window_text = f"{window:,}" if window else "window unknown"  # never guess a window
         top = ", ".join(f"{k} {v}" for k, v in tools.most_common(4))
         groups[PHASE.get(role, "Other")].append(

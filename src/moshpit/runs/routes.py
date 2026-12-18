@@ -43,7 +43,10 @@ async def start_run(pid: str, body: StartRun, request: Request):
 
 
 def _k(n: int) -> str:
-    return f"{round(n / 1000)}k" if n >= 1000 else str(n)
+    """Whole thousands, halves round up: 1500 is 2k. A million or more is `1M` or `1.5M`."""
+    if n >= 999_500:
+        return f"{int(n / 100_000 + 0.5) / 10:g}M"
+    return f"{int(n / 1000 + 0.5)}k" if n >= 1000 else str(n)
 
 
 def context_label(fraction: float | None, tokens: int | None, window: int | None) -> str | None:
@@ -162,7 +165,7 @@ async def list_runs(pid: str, request: Request, status: str | None = None, limit
 async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
     run = _mgr(request).get_run(pid, rid, after_seq)
     return {**run, "context_label": context_label(run.get("context_used"), run.get("context_tokens"), run.get("context_window")),
-            "context_peak_label": context_label(run.get("context_peak"), run.get("context_peak_tokens"), run.get("context_window"))}
+            "context_peak_label": context_label(run.get("context_peak"), run.get("context_peak_tokens"), run.get("context_peak_window"))}
 
 
 @router.post("/projects/{pid}/runs/{rid}/messages", status_code=202)
