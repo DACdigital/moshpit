@@ -9,19 +9,21 @@ never the content, so no real data ends up in logs.
 
 import argparse
 import asyncio
-import os
-from pathlib import Path
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
                               PermissionResultDeny, ResultMessage, SystemMessage, ToolResultBlock, ToolUseBlock,
                               UserMessage)
 
+try:
+    from tools._env import wipe_env
+except ModuleNotFoundError as e:  # run directly as a script, tools/ is on sys.path
+    if e.name not in ("tools", "tools._env"):
+        raise  # a real error inside _env.py, not the package layout
+    from _env import wipe_env  # type: ignore[no-redef]
+
 def use_seat_login() -> None:
     """Make the SDK use the seat login in ~/.claude, not an API key or an outer Claude Code session."""
-    for k in list(os.environ):
-        if k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")):
-            del os.environ[k]
-    os.environ["CLAUDE_CONFIG_DIR"] = str(Path.home() / ".claude")
+    wipe_env()
 
 
 WANTED = ("discord", "estimate", "drive", "gmail")

@@ -193,9 +193,19 @@ def design_flow(flow):
     return flow
 
 
+@pytest.fixture
+def chrome_flow(tmp_path, repo, monkeypatch):
+    """Like design_flow, with the real Chrome: the one place that checks the pictures themselves."""
+    client, f = make_api(tmp_path, repo, monkeypatch, real_render=True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        yield f
+
+
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
-def test_mockup_is_rendered_to_png(design_flow):
-    f = design_flow
+def test_mockup_is_rendered_to_png(chrome_flow):
+    f = chrome_flow
 
     async def designer(client, text, tools):
         out = await tools.design_write("home", MOCKUP, "Home")

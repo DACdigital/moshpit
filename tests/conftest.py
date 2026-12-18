@@ -19,6 +19,16 @@ def _no_user_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_load_warning_dedup():
+    """usage_by_role logs a project.yaml load problem once per process; every test starts with an empty record."""
+    from moshpit.runs import routes
+
+    routes._load_warned.clear()
+    yield
+    routes._load_warned.clear()
+
+
 def init_repo(path):
     """A git repo on branch main with one commit."""
     path.mkdir()

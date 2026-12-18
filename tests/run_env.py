@@ -12,6 +12,7 @@ from moshpit.template import write_template
 from moshpit.workers.base import AuthStatus, Decision
 from moshpit.workers.claude import ClaudeAdapter
 from tests.fakes import FakeSDK
+from tests.waiting import until_async
 
 
 class FakeGate:
@@ -104,10 +105,5 @@ class Env:
         for _ in range(n):
             await asyncio.sleep(0)
 
-    async def until(self, cond, timeout=30.0):  # long enough for a loaded machine; returns as soon as cond holds
-        loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
-        while not cond():
-            if loop.time() > end:
-                raise AssertionError("condition not met in time")
-            await asyncio.sleep(0.005)
+    async def until(self, cond, timeout=None, what="condition"):
+        return await until_async(cond, what, timeout)
