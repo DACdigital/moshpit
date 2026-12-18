@@ -11,11 +11,12 @@ import yaml
 from moshpit.safe_read import read_text_safe
 
 DEFAULT = "default"
+MAX_BYTES = 1_000_000  # a bigger project.yaml is treated as unset here
 
 
 def _configured(repo_path: str) -> str | None:
     try:
-        data = yaml.safe_load(read_text_safe(Path(repo_path) / ".moshpit" / "project.yaml")) or {}
+        data = yaml.safe_load(read_text_safe(Path(repo_path) / ".moshpit" / "project.yaml", max_bytes=MAX_BYTES)) or {}
         value = data.get("seat_owner")
     except (OSError, ValueError, yaml.YAMLError, AttributeError):  # ValueError: not UTF-8
         return None

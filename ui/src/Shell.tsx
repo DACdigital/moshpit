@@ -26,7 +26,8 @@ const ago = (sec: number): string => (sec < 90 ? `${Math.round(sec)}s` : sec < 5
 
 function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const pick = (k: 'five_hour' | 'seven_day') => {
-    const all = (seats || []).map((s) => win(s[k])).filter((w) => w.u !== null)
+    // with metering off nothing marks a reading as old, so a reading kept from before the restart is not shown
+    const all = (seats || []).filter((s) => !(s.restored && s.metering === false)).map((s) => win(s[k])).filter((w) => w.u !== null)
     return all.length ? all.reduce((a, b) => ((b.u as number) > (a.u as number) ? b : a)) : { u: null as number | null, reset: null }
   }
   const five = pick('five_hour'), week = pick('seven_day')

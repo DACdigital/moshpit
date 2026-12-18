@@ -1841,37 +1841,50 @@ class RunManager:
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
-            self._restore_readings(c)  # only reads: no write lock is held
+            try:
+                self._restore_readings(c)  # only reads: no write lock is held
+            except Exception:  # display-only: the recovered state is already committed
+                log.exception("could not restore the last seat readings")
 
     RESTORE_RUNS = 200  # newest runs looked at for the last seat reading; each looks up its events by primary key
 
     def _restore_readings(self, c: sqlite3.Connection) -> None:
         """Keep the last seat windows seen in run events as `last_seen` (shown with their age, never used as live:
-        the pause thresholds, the dispatcher and the stale rule read only `windows` and `read_at`)."""
+        the pause thresholds, the dispatcher and the stale rule read only `windows` and `read_at`).
+        A run whose events cannot be read or parsed is skipped; the walk covers at most RESTORE_RUNS runs."""
         rows = c.execute("SELECT r.project_id, r.id, a.seat_user_id FROM run r"
                          " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                          " ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?", (self.RESTORE_RUNS,)).fetchall()
+        keys: dict[tuple[str, str | None], str | None] = {}  # one project.yaml read per project and agent seat
         keyed = []
         for r in rows:
-            try:
-                keyed.append((seat_rule.key(c, r["project_id"], r["seat_user_id"]), r))
-            except Exception:  # no owner yet: nothing to show
-                continue
+            ident = (r["project_id"], r["seat_user_id"])
+            if ident not in keys:
+                try:
+                    keys[ident] = seat_rule.key(c, *ident)
+                except Exception:  # no owner yet: nothing to show
+                    keys[ident] = None
+            if keys[ident] is not None:
+                keyed.append((cast(str, keys[ident]), r))
         known = {k for k, _ in keyed}
         for key, r in keyed:
-            if known <= self.seats.keys():  # every seat with runs has a reading: stop walking
+            if known <= self.seats.keys():  # every seat that has runs has a reading: stop early
                 break
             if key in self.seats:
                 continue
-            ev = c.execute("SELECT ts, payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'rate_limit'"
-                           " AND json_extract(payload, '$.windows') IS NOT NULL AND json_extract(payload, '$.windows') != '{}'"
-                           " ORDER BY seq DESC LIMIT 1", (r["project_id"], r["id"])).fetchone()
-            if ev is None:
-                continue
             try:
+                ev = c.execute("SELECT ts, payload FROM run_event WHERE project_id = ? AND run_id = ?"
+                               " AND kind = 'rate_limit' AND json_extract(payload, '$.windows') IS NOT NULL"
+                               " AND json_extract(payload, '$.windows') != '{}' ORDER BY seq DESC LIMIT 1",
+                               (r["project_id"], r["id"])).fetchone()
+                if ev is None:
+                    continue
                 windows = json.loads(ev["payload"])["windows"]
                 at = datetime.fromisoformat(ev["ts"]).timestamp()
-            except (ValueError, TypeError, KeyError):
+            except (sqlite3.Error, ValueError, TypeError, KeyError):  # a broken event of this run: try the next run
+                log.warning("skipped the rate_limit events of run %s/%s: unreadable", r["project_id"], r["id"])
+                continue
+            if not isinstance(windows, dict) or not all(isinstance(w, dict) for w in windows.values()):
                 continue
             self.seats[key] = {"windows": {}, "last_seen": {"windows": windows, "at": at, "ts": ev["ts"]}}
 
