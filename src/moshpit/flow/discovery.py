@@ -17,6 +17,7 @@ from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
+from moshpit.safe_read import read_text_safe
 
 # key: (title, required). Keys are unique across both documents.
 BRIEF = {
@@ -68,7 +69,7 @@ def rel(*parts: str) -> str:
 def settings(repo: Path | str) -> DiscoveryDef:
     """The `discovery:` block of project.yaml (defaults when missing or invalid)."""
     try:
-        data = yaml.safe_load((Path(repo) / ".moshpit" / "project.yaml").read_text()) or {}
+        data = yaml.safe_load(read_text_safe(Path(repo) / ".moshpit" / "project.yaml")) or {}
         return DiscoveryDef(**(data.get("discovery") or {}))
     except Exception:
         return DiscoveryDef()
@@ -118,7 +119,7 @@ def read_sections(repo: Path | str, doc: str) -> dict[str, str]:
     by_title = {t: k for k, (t, _) in DOCS[doc].items()}
     out: dict[str, list[str]] = {}
     cur = None
-    for line in path.read_text().splitlines():
+    for line in read_text_safe(path).splitlines():
         m = re.match(r"^## (.+?)\s*$", line)
         if m and m.group(1) in by_title:
             cur = by_title[m.group(1)]
@@ -212,7 +213,7 @@ def read_estimate(repo: Path | str) -> dict | None:
     f = estimate_path(repo)
     if not f.exists():
         return None
-    data = yaml.safe_load(f.read_text())
+    data = yaml.safe_load(read_text_safe(f))
     return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
@@ -341,7 +342,7 @@ def read_challenge(repo: Path | str) -> dict[str, dict | None]:
         return out
     cur: str | None = None
     buf: dict[str, list[str]] = {}
-    for line in f.read_text().splitlines():
+    for line in read_text_safe(f).splitlines():
         m = re.match(r"^## (\S+)\s*$", line)
         if m and m.group(1) in CHALLENGES:
             cur = m.group(1)
@@ -530,9 +531,9 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
     f = ddir(repo) / "question-bank.yaml" if repo else None
     if f is None or not f.is_file():
         from importlib import resources
-        text = resources.files("moshpit").joinpath("template", "default", "discovery", "question-bank.yaml").read_text()
+        text = read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "question-bank.yaml"))
     else:
-        text = f.read_text()
+        text = read_text_safe(f)
     return (yaml.safe_load(text) or {}).get("types", [])
 
 

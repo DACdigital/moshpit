@@ -62,7 +62,7 @@ def audit_of(f, actor_type=None):
 
 def raise_human_gate(f, gate="merge", payload=None):
     r = f.post("/approvals", {"gate": gate, "title": "Please decide", "payload": payload or {}})
-    return f.ok(r, 201)["approval"]
+    return f.ok(r, 201)
 
 
 # token -------------------------------------------------------------------------------------------
@@ -208,7 +208,7 @@ def test_decide_is_refused_by_default_on_human_gates_and_po_questions(mc):
     f, m = mc
     merge = raise_human_gate(f)
     q = raise_human_gate(f, "question", {"blocking": True, "question": "Which colour?"})
-    lead = f.ok(f.post("/approvals", {"gate": "spec", "title": "A spec", "action": "x"}), 201)["approval"]
+    lead = f.ok(f.post("/approvals", {"gate": "spec", "title": "A spec", "action": "x"}), 201)
     for a, outcome in ((merge, "approve"), (q, "answer"), (lead, "approve")):
         err, text = m.call("decide", project_id="demo", approval_id=a["id"], outcome=outcome, reason="looks fine",
                            answer="Blue" if outcome == "answer" else None)

@@ -13,6 +13,7 @@ import yaml
 
 from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
+from moshpit.safe_read import read_text_safe
 
 ATTRIBUTION = re.compile(
     r"^\s*(co-authored-by:.*(claude|anthropic|openai|chatgpt|gpt-|copilot|gemini|cursor|codeium|\bai\b)"
@@ -50,7 +51,7 @@ def attribution_rule_on(project: dict) -> bool:
     """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
     user config, else off."""
     try:
-        data = yaml.safe_load((Path(project["repo_path"]) / ".moshpit" / "project.yaml").read_text()) or {}
+        data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
         value = (data.get("hygiene") or {}).get("no_ai_attribution")
     except (OSError, ValueError, yaml.YAMLError, AttributeError, KeyError, TypeError):  # ValueError: not UTF-8
         value = None

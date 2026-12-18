@@ -6,6 +6,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from moshpit.safe_read import ReadError, read_text_safe
+
 SLUG = r"^[a-z0-9][a-z0-9-]*$"
 Status = Literal["proposed", "active", "retired"]
 GateName = Literal["phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency"]
@@ -192,7 +194,9 @@ class Definition(BaseModel):
 
 def _read_yaml(path: Path) -> dict:
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(read_text_safe(path))
+    except ReadError as e:
+        raise LoadError([str(e)]) from None
     except yaml.YAMLError as e:
         raise LoadError([f"{path.name}: invalid YAML: {e}"]) from e
     if not isinstance(data, dict):
@@ -201,7 +205,10 @@ def _read_yaml(path: Path) -> dict:
 
 
 def _read_front_matter(path: Path) -> tuple[dict, str]:
-    text = path.read_text()
+    try:
+        text = read_text_safe(path)
+    except ReadError as e:
+        raise LoadError([f"{path.parent.name}/{e}"]) from None
     if not text.startswith("---"):
         raise LoadError([f"{path.parent.name}/{path.name}: missing YAML front matter (file must start with ---)"])
     parts = text.split("---", 2)
@@ -303,7 +310,12 @@ def load_definition(repo: Path | str) -> Definition:
                     problems.append(f"agents/{f.name}: id '{a.id}' must match the file name")
                 agents[a.id] = a
 
-    rule_sets = {f.stem: f.read_text().strip() for f in sorted((root / "rules").glob("*.md"))}
+    rule_sets: dict[str, str] = {}
+    for f in sorted((root / "rules").glob("*.md")):
+        try:
+            rule_sets[f.stem] = read_text_safe(f).strip()
+        except ReadError as e:
+            problems.append(f"rules/{e}")
 
     if problems:
         raise LoadError(problems)

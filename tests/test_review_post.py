@@ -299,14 +299,14 @@ def test_other_read_errors_never_reach_the_caller_and_are_audited(proj, tmp_path
     assert n == 3 and f.calls == 0
 
 
-def test_exists_raising_is_a_config_error_not_an_escape(tmp_path, monkeypatch):
+def test_open_raising_is_a_config_error_not_an_escape(tmp_path, monkeypatch):
     from pathlib import Path
 
     from moshpit.integrations import config
 
-    def boom(self):
-        raise PermissionError("no stat")
-    monkeypatch.setattr(Path, "exists", boom)
+    def boom(self, *a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(Path, "open", boom)
     with pytest.raises(config.ConfigError, match="integrations.yaml"):
         config.review_posting_enabled(tmp_path, "p")
 

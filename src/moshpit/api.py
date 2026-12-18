@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Annotated, Iterator, Literal
 
 import yaml
 from fastapi import Depends, FastAPI, Query, Request
@@ -25,7 +25,7 @@ from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import neutral_actor, scrub_paths
 from moshpit.flow.routes import install as install_flow_routes
-from moshpit.gates import approvals
+from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
 from moshpit.gates.routes import install as install_gate_routes
@@ -92,6 +92,8 @@ class CreateTask(BaseModel):
     description: str = ""
     phase_id: str | None = None
     item_id: str | None = None
+    role: str | None = Field(default=None, min_length=1)
+    owns: list[Annotated[str, Field(min_length=1)]] | None = None
 
 
 class CreateAgent(BaseModel):
@@ -369,14 +371,20 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         phase = body.phase_id or p["current_phase"]
         if not conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = ?", (pid, phase)).fetchone():
             raise ApiError(422, "UNKNOWN_PHASE", f"phase '{phase}' does not exist")
+        if body.owns is not None:
+            tasks.clean_owns(body.owns)  # size and shape limits first: nothing slow runs under the lock
+        db.begin_write(conn)  # check and insert are one step: a second caller waits here and then sees this task
+        owns = tasks.check_new_task(conn, pid, body.role, body.owns)
         tid = f"T-{db.next_id(conn, pid, 'task')}"
         conn.execute(
             "INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, branch,"
-            " created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " created_by, created_at, role_id, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, tid, db.new_uid(), body.item_id, phase, body.title, body.description,
-             WorktreeManager.branch_for(tid), app.state.actor, db.now()),
+             WorktreeManager.branch_for(tid), app.state.actor, db.now(), body.role,
+             json.dumps(owns) if owns is not None else None),
         )
-        audit.record(conn, pid, "created task", "task", tid, {"title": body.title, "phase": phase},
+        audit.record(conn, pid, "created task", "task", tid,
+                     {"title": body.title, "phase": phase, "role": body.role, "owns": owns},
                      actor_id=app.state.actor)
         conn.commit()
         return dict(conn.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone())

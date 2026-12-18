@@ -26,6 +26,7 @@ from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
 from moshpit.integrations.config import ConfigError
 from moshpit.runs import transcript
+from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
@@ -978,7 +979,11 @@ class RunManager:
         if not names:
             return {}
         path = repo / ".moshpit" / "mcp.json"
-        known = json.loads(path.read_text()).get("servers", {}) if path.exists() else {}
+        try:
+            text = read_text_safe(path, default=None)
+        except ReadError as e:
+            raise RunError(422, "MCP_CONFIG_UNREADABLE", str(e)) from None
+        known = json.loads(text).get("servers", {}) if text is not None else {}
         missing = [n for n in names if n not in known]
         if missing:
             raise RunError(422, "UNKNOWN_MCP_SERVER", f"MCP server(s) not defined in .moshpit/mcp.json: {missing}")
@@ -1574,7 +1579,12 @@ class RunManager:
             if not d.allow:
                 self._set_agent(live.project_id, live.agent_id, status="stuck", step="task too big")
                 return None
-        note = Path(cast(str, live.note_path)).read_text()
+        try:
+            note = read_text_safe(Path(cast(str, live.note_path)))
+        except ReadError as err:  # a damaged or missing note: no fresh session, and the run says why
+            self._set_agent(live.project_id, live.agent_id, status="stuck", step="handoff note unreadable")
+            self._event(live, None, "error", {"kind": "handoff", "message": str(err)})
+            return None
         with self._db() as c:
             n = db.next_id(c, live.project_id, "run:" + live.agent_id)
             c.commit()
@@ -1920,7 +1930,7 @@ class _Tools:
             raise FileNotFoundError(f"no file {path}")
         if f.stat().st_size > HTML_TEXT_MAX:
             raise ValueError(f"the file is larger than {HTML_TEXT_MAX // 1000} kB")
-        return html_to_text(f.read_text(errors="replace")) or "(no visible text)"
+        return html_to_text(read_text_safe(f, errors="replace")) or "(no visible text)"
 
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str:
         if self.lv.role_id != "advisor":
