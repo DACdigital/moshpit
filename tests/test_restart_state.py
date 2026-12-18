@@ -3,6 +3,7 @@
 import contextlib
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -206,10 +207,132 @@ def test_stuck_and_paused_agents_are_left_alone(started):
         assert (agent_of(c, paused)["status"], agent_of(c, paused)["step"]) == ("paused", "by hand")
 
 
-def test_a_running_agent_whose_latest_run_failed_becomes_failed(started):
+def two_running_runs(conn):
+    """Two agents, each with a running run: what a crash leaves."""
+    a1, a2 = [r[0] for r in conn.execute("SELECT id FROM agent WHERE project_id = 'demo' ORDER BY id LIMIT 2")]
+    for a in (a1, a2):
+        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (a,))
+        conn.run_row(f"{a}.1", a, "running")
+    conn.commit()
+    return a1, a2
+
+
+def run_states(conn):
+    return [tuple(r) for r in conn.execute("SELECT id, status, exit_reason FROM run ORDER BY id")]
+
+
+def test_an_error_after_the_first_write_rolls_it_back_and_a_retry_works(started, monkeypatch):
+    conn = started
+    with started.restart() as c:
+        a1, a2 = two_running_runs(conn)
+        real, calls = db.now, []
+
+        def now():
+            calls.append(1)
+            if len(calls) == 2:  # the second run's update: the first run is already written
+                raise RuntimeError("boom")
+            return real()
+        monkeypatch.setattr(db, "now", now)
+        with pytest.raises(RuntimeError):
+            c.app.state.runs.recover()
+        assert len(calls) == 2
+        monkeypatch.undo()
+        assert [s for _, s, _ in run_states(conn)] == ["running", "running"]  # run 1 is not left interrupted
+        assert agent_of(c, a1)["status"] == "running" and agent_of(c, a2)["status"] == "running"
+        c.app.state.runs.recover()  # the retry
+        assert [s for _, s, _ in run_states(conn)] == ["interrupted", "interrupted"]
+        assert agent_of(c, a1)["status"] == "paused" and agent_of(c, a2)["status"] == "paused"
+
+
+def test_a_writer_between_the_select_and_the_update_is_not_overwritten(started, monkeypatch):
+    """Another writer finishes both runs after recover read them. With the write lock taken first it waits for
+    recover and the runs end finished. Without the lock recover would turn them back into interrupted."""
+    import threading
+    conn = started
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    with started.restart() as c:
+        two_running_runs(conn)
+        real, calls = db.now, []
+
+        def other_writer():
+            w = db.connect(path)
+            try:
+                db.begin_write(w)  # waits while recover holds the lock
+                w.execute("UPDATE run SET status = 'finished', exit_reason = 'completed'")  # the only two runs
+                w.commit()
+            finally:
+                w.close()
+        t = threading.Thread(target=other_writer)
+
+        def now():
+            calls.append(1)
+            if len(calls) == 1:  # recover has its list of running runs and is about to write
+                t.start()
+                t.join(0.5)  # a free writer is done well before this; a blocked one is not
+            return real()
+        monkeypatch.setattr(db, "now", now)
+        c.app.state.runs.recover()
+        t.join(10)
+        assert not t.is_alive()
+        assert [(s, e) for _, s, e in run_states(conn)] == [("finished", "completed")] * 2
+
+
+def test_an_error_while_restoring_readings_keeps_the_recovered_state(started, monkeypatch):
+    conn = started
+    with started.restart() as c:
+        a1, a2 = two_running_runs(conn)
+        mgr = c.app.state.runs
+
+        def boom(_c):
+            raise RuntimeError("boom")
+        monkeypatch.setattr(mgr, "_restore_readings", boom)
+        mgr.recover()  # display-only: an error here is logged, not raised
+        monkeypatch.undo()
+        assert agent_of(c, a1)["status"] == "paused" and agent_of(c, a2)["status"] == "paused"  # committed before
+
+
+def raw_rate_limit(conn, rid, seq, text):
+    conn.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
+                 " VALUES ('demo', ?, ?, ?, ?, 'rate_limit', ?, ?)", (rid, seq, f"raw-{rid}-{seq}", ago(2), text, ago(2)))
+
+
+def test_a_malformed_rate_limit_payload_does_not_stop_startup(started):
     conn = started
     agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
     conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (agent,))
+    conn.run_row(f"{agent}.1", agent, "running", started_at=ago(60))
+    conn.event(f"{agent}.1", 1, "rate_limit", ago(20), {"status": "allowed", "windows": WINDOWS})
+    conn.run_row(f"{agent}.2", agent, "finished", started_at=ago(10), ended_at=ago(5))  # newer, with a broken event
+    raw_rate_limit(conn, f"{agent}.2", 1, "{not json")
+    with conn.restart() as c:  # create_app did not raise
+        assert agent_of(c, agent)["status"] == "paused"  # the recovered state is kept
+        assert c.get(f"{P}/runs/{agent}.1").json()["status"] == "interrupted"
+        resp = c.get("/v1/usage/meter")
+        assert resp.status_code == 200
+        s = next(x for x in resp.json()["seats"] if x["seat"] == c.seat)
+        assert s["restored"] is True and s["five_hour"]["utilization"] == 0.95  # the older good run still restored
+
+
+@pytest.mark.parametrize("windows", ["oops", ["x"], 5, {"five_hour": "oops"}])
+def test_windows_that_are_not_a_dict_of_dicts_are_not_restored(started, windows):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (agent,))
+    conn.run_row(f"{agent}.1", agent, "running")
+    conn.event(f"{agent}.1", 1, "rate_limit", ago(20), {"status": "allowed", "windows": windows})
+    with conn.restart() as c:
+        assert agent_of(c, agent)["status"] == "paused"
+        resp = c.get("/v1/usage/meter")  # no AttributeError on the way out
+        assert resp.status_code == 200
+        assert all(x["seat"] != c.seat for x in resp.json()["seats"])
+        assert c.app.state.runs.seats.get(c.seat) is None
+
+
+@pytest.mark.parametrize("status", ["starting", "waiting", "running"])
+def test_an_agent_whose_latest_run_failed_becomes_failed(started, status):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE agent SET status = ?, step = 'x' WHERE project_id = 'demo' AND id = ?", (status, agent))
     conn.run_row(f"{agent}.1", agent, "finished", started_at=ago(90), ended_at=ago(80))
     conn.run_row(f"{agent}.2", agent, "failed", started_at=ago(30), ended_at=ago(20), exit_reason="error")
     with conn.restart() as c:
@@ -217,58 +340,35 @@ def test_a_running_agent_whose_latest_run_failed_becomes_failed(started):
         assert a["status"] == "failed" and a["step"] is None
 
 
-def leftovers(conn):
-    """Two agents that were running and a running run: what a crash leaves."""
-    a1, a2 = [r[0] for r in conn.execute("SELECT id FROM agent WHERE project_id = 'demo' ORDER BY id LIMIT 2")]
-    for a in (a1, a2):
-        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (a,))
-    conn.run_row(f"{a1}.1", a1, "running")
-    conn.commit()
-    return a1, a2
-
-
-def test_an_error_in_recover_changes_nothing_and_a_retry_works(started, monkeypatch):
-    conn = started
-    a1, a2 = leftovers(conn)
-    with started.restart() as c:  # a clean start first, then the same leftovers again and a crash inside recover
-        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo'")
-        conn.execute("UPDATE run SET status = 'running', exit_reason = NULL, ended_at = NULL WHERE project_id = 'demo'")
-        conn.commit()
-        before = snapshot(conn)
-        monkeypatch.setattr(db, "now", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
-        with pytest.raises(RuntimeError):
-            c.app.state.runs.recover()
-        monkeypatch.undo()
-        assert snapshot(conn) == before  # rolled back: no half-recovered state
-        c.app.state.runs.recover()
-        assert agent_of(c, a1)["status"] == "paused" and agent_of(c, a2)["status"] == "done"
-
-
-def test_recover_waits_for_a_concurrent_writer(started):
-    import threading
-    import time
-    conn = started
+def test_a_restored_reading_never_replaces_a_fresher_one(started):
+    seed_rate_limit(started, minutes=20)
     with started.restart() as c:
-        a1, _ = leftovers(conn)
-        db.begin_write(conn)  # another writer holds the lock
-        threading.Timer(0.4, conn.commit).start()
-        t0 = time.monotonic()
-        c.app.state.runs.recover()
-        assert time.monotonic() - t0 >= 0.3  # it waited, it did not read around the writer
-        assert agent_of(c, a1)["status"] == "paused"
-
-
-def test_an_error_while_restoring_readings_keeps_the_recovered_state(started, monkeypatch):
-    conn = started
-    with started.restart() as c:
-        a1, a2 = leftovers(conn)
         mgr = c.app.state.runs
+        fresh = {"five_hour": {"utilization": 0.1, "resets_at": 4_000_000_000, "status": "allowed"}}
+        mgr.seats[c.seat] = {"windows": fresh, "read_at": mgr._clock()}
+        mgr.recover()
+        assert mgr.seats[c.seat]["windows"] == fresh and "last_seen" not in mgr.seats[c.seat]
 
-        def boom(_c):
-            raise RuntimeError("boom")
-        monkeypatch.setattr(mgr, "_restore_readings", boom)
-        with pytest.raises(RuntimeError):
-            mgr.recover()
-        monkeypatch.undo()
-        assert agent_of(c, a1)["status"] == "paused" and agent_of(c, a2)["status"] == "done"  # already committed
+
+def test_the_seat_is_looked_up_once_per_project_and_agent_seat(started, monkeypatch):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    for i in range(1, 6):
+        conn.run_row(f"{agent}.{i}", agent, "finished", started_at=ago(60 - i), ended_at=ago(5))
+    with conn.restart() as c:
+        calls, real = [], seat_rule.key
+        monkeypatch.setattr(seat_rule, "key", lambda *a: (calls.append(a), real(*a))[1])
+        c.app.state.runs._restore_readings(conn)
+        assert len(calls) == 1  # five runs, one agent: project.yaml is read once
+
+
+def test_a_huge_project_yaml_is_not_read_for_the_seat(started):
+    conn = started
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
+    cfg = Path(repo) / ".moshpit" / "project.yaml"
+    cfg.parent.mkdir(exist_ok=True)
+    cfg.write_text("seat_owner: someone\n")
+    assert seat_rule.owner(conn, "demo")["id"] == "someone"
+    cfg.write_text("seat_owner: someone\n# " + "x" * 1_200_000 + "\n")
+    assert seat_rule.owner(conn, "demo")["id"] != "someone"  # over the size cap: treated as unset
 
