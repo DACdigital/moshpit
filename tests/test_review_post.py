@@ -304,7 +304,7 @@ def test_open_raising_is_a_config_error_not_an_escape(tmp_path, monkeypatch):
 
     from moshpit.integrations import config
 
-    def boom(self):
+    def boom(self, *a, **k):
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(Path, "open", boom)
     with pytest.raises(config.ConfigError, match="integrations.yaml"):
