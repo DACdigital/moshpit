@@ -263,7 +263,7 @@ MOSHPIT_LIVE=1 uv run pytest tests/test_live_smoke.py -s   # one tiny real sessi
 Dependency and secret checks:
 
 - `uv run deptry src tools` fails on imports that are not declared in `pyproject.toml` and on declared packages nobody imports. It runs as a hook and in CI. Declare a new direct import; do not rely on a package that arrives through another one.
-- `.github/workflows/audit.yml` runs on every pull request and every Monday, apart from the tests: `uv sync --locked`, `uv audit`, `npm audit --audit-level=high` in `ui/`, and `zizmor` on the workflows.
+- `.github/workflows/audit.yml` runs on every pull request and every Monday, apart from the tests: `uv sync --locked`, `uv audit`, `npm audit --audit-level=high` in `ui/`, a `gitleaks` scan of the full git history (binary from the pinned release, checksum checked), and `zizmor` on the workflows.
 - Pin every GitHub Action to a full commit SHA with the version in a trailing comment.
 - Hooks `gitleaks`, `check-added-large-files` (600 KB) and `check-merge-conflict` run before each commit.
 
