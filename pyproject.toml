@@ -63,10 +63,3 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
-
-# Baseline: 87 errors in these modules. Remove a module from the list once fixed.
-[[tool.mypy.overrides]]
-module = [
-    "moshpit.runs.manager",
-]
-ignore_errors = true
