@@ -261,3 +261,67 @@ def test_phase_runs_get_the_po_decisions(build):
     again = f.until(lambda: [t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning")][1:],
                     "second planning prompt")[0]
     assert "There is already a plan" in again and "Cancel a booking" in again
+
+
+def test_a_proposal_a_decision_already_covers_is_dropped_and_read_at_post_time(build):
+    f = build
+    flow = f.c.app.state.flow
+    args = ("demo", "A-01", "R-9", PROPOSAL["kind"], PROPOSAL["title"], PROPOSAL["why"], PROPOSAL["effect_goal"],
+            PROPOSAL["effect_cost"], PROPOSAL["effect_risk"], PROPOSAL["changes"], PROPOSAL["confidence"])
+    with flow.conn() as c:                                   # recorded after the advisor run began, before it posts
+        d = po.add(c, flow.project(c, "demo"), "Cut: cut the booking list from phase 1", "Rejected: keep it",
+                    kind="proposal rejected", by="human")
+        c.commit()
+    out = flow.propose(*args)
+    assert out["known"]["id"] == d["id"] and not f.get("/inbox").json()["proposals"]   # no gate raised
+    other = flow.propose(*args[:4], "Cut the cancel flow", *args[5:])                   # another topic still goes through
+    assert other["gate"] == "proposal"
+
+
+def test_covering_decision_matches_normalized_topic_not_replaced_ones(build):
+    f = build
+    flow = f.c.app.state.flow
+    assert po.covering_decision(f.repo, "Cut the list") is None
+    with flow.conn() as c:
+        p = flow.project(c, "demo")
+        old = po.add(c, p, "Cut: Cut the list", "Rejected: no", kind="proposal rejected", by="human")
+        assert po.covering_decision(f.repo, "  cut THE list?")["id"] == old["id"]    # prefix, case, spacing, ?
+        assert po.covering_decision(f.repo, "Cut the lists") is None                  # exact, not fuzzy
+        po.add(c, p, "Cut: Cut the list", "Yes", kind="proposal accepted", by="human", replaces=old["id"])
+        c.commit()
+    assert po.covering_decision(f.repo, "Cut the list")["answer"] == "Yes"            # the live one only
+
+
+def test_covering_decision_respects_the_kind_prefix(build):
+    f = build
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        p = flow.project(c, "demo")
+        add = po.add(c, p, "Add: the export", "Rejected: no", kind="proposal rejected", by="human")
+        c.commit()
+    assert po.covering_decision(f.repo, "the export", "cut") is None           # the kind as the propose call gives it
+    assert po.covering_decision(f.repo, "the export", "add")["id"] == add["id"]
+    assert po.covering_decision(f.repo, "Cut: the export") is None             # another kind is a new proposal
+    assert po.covering_decision(f.repo, "Pivot: the export") is None
+    assert po.covering_decision(f.repo, "add: THE export?")["id"] == add["id"]  # same kind covered
+    with flow.conn() as c:
+        q = po.add(c, flow.project(c, "demo"), "Should we ship the report?", "Yes", by="human")
+        c.commit()
+    assert po.covering_decision(f.repo, "Cut: Should we ship the report")["id"] == q["id"]  # a question covers any kind
+    with flow.conn() as c:
+        own = po.add(c, flow.project(c, "demo"), "Cut: Add: x", "Rejected", kind="proposal rejected", by="human")
+        c.commit()
+    assert po.covering_decision(f.repo, "Cut: Add: x")["id"] == own["id"]      # a title with its own prefix
+
+
+def test_an_unreadable_decisions_file_covers_nothing_and_is_logged(build, caplog):
+    f = build
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        po.add(c, flow.project(c, "demo"), "Cut: the list", "No", kind="proposal rejected", by="human")
+        c.commit()
+    po.path(f.repo).write_bytes(b"\xff\xfe\x00 not utf-8 \xc3\x28")
+    with caplog.at_level("WARNING"):
+        assert po.covering_decision(f.repo, "Cut: the list") is None
+        assert po.find_answer(f.repo, "Anything?") is None
+    assert "decisions" in caplog.text
