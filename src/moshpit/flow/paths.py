@@ -7,7 +7,7 @@ import posixpath
 import re
 
 _DRIVE = re.compile(r"^[A-Za-z]:")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 MAX_OWNS = 200
 MAX_ENTRY = 500
 

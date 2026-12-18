@@ -238,3 +238,9 @@ def test_overlong_owns_entry_is_refused_naming_the_limit(client, project):
 def test_control_characters_in_owns_are_refused(client, project, bad):
     r = make_task(client, owns=[bad])
     assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_OWNS", repr(bad)
+
+
+@pytest.mark.parametrize("bad", ["src/a\u2028b", "src/a\u2029b", "src/a\x85b", "src/a\x9fb"])
+def test_unicode_line_separators_and_c1_controls_in_owns_are_refused(client, project, bad):
+    r = make_task(client, owns=[bad])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_OWNS", repr(bad)
