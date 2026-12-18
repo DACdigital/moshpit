@@ -2,6 +2,7 @@
 the database (the replan's planner run and its proposal), so it ends by itself and survives a restart."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -168,6 +169,41 @@ def test_only_the_items_the_replan_names_are_blocked(build):
     assert probe(f, "R-1").status_code == 200
     assert_blocked(f.post(f"/tasks/{ids['List bookings']}/transition", {"to": "cancelled"}), r.aid)
     assert f.post(f"/tasks/{ids['Cancel a booking']}/transition", {"to": "cancelled"}).status_code == 200
+    r.release()
+
+
+def _order_state(f):
+    """What a reorder would change: the database holds, roadmap.yaml and the repo head."""
+    from moshpit.flow.gitio import git
+
+    with f.c.app.state.flow.conn() as c:
+        rows = [tuple(r) for r in c.execute("SELECT id, after_items FROM roadmap_item ORDER BY id")]
+        rows += [tuple(r) for r in c.execute("SELECT id, after_items FROM milestone ORDER BY id")]
+        repo = c.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
+    yaml_text = (Path(repo) / ".moshpit" / "roadmap.yaml").read_text()
+    return rows, yaml_text, git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_a_reorder_of_a_blocked_item_or_its_milestone_is_refused_and_changes_nothing(build):
+    f = build
+    r = begin(f)  # the note names R-2, which is in milestone M1 with R-1
+    before = _order_state(f)
+    blocked = f.c.put(f.p + "/roadmap/item/R-2/after", json={"after": ["R-1"]})
+    assert_blocked(blocked, r.aid)
+    assert "R-2" in blocked.text
+    assert_blocked(f.c.put(f.p + "/roadmap/milestone/M1/after", json={"after": ["R-1"]}), r.aid)
+    assert _order_state(f) == before
+    r.release()
+
+
+def test_a_reorder_of_an_item_the_replan_does_not_block_still_works(build):
+    f = build
+    r = begin(f)
+    before = _order_state(f)
+    ok = f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": ["R-2"]})
+    assert ok.status_code == 200, ok.text
+    after = _order_state(f)
+    assert after != before and ("R-1", '["R-2"]') in after[0]
     r.release()
 
 
