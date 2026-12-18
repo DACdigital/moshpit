@@ -71,3 +71,39 @@ def test_never_prints_content(proj: Path, capsys: pytest.CaptureFixture[str]) ->
 
 def test_bad_project(tmp_path: Path) -> None:
     assert lead_usage.main([str(tmp_path / "missing-xyz")]) == 2
+
+
+def test_dash_leading_project_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                   capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    proj = tmp_path / ".claude" / "projects" / "-home-me-projects-app"
+    proj.mkdir(parents=True)
+    (proj / "ffff6666.jsonl").write_text(
+        json.dumps(_a("d1", "2026-12-01T10:00:00Z", "claude-sonnet-5-5", 10, 90, 0, 7)) + "\n")
+    assert lead_usage.main(["--json", "--", "-home-me-projects-app"]) == 0
+    assert [d["session"] for d in json.loads(capsys.readouterr().out)] == ["ffff6666"]
+
+
+def test_zero_usage_calls_count_but_not_context(tmp_path: Path) -> None:
+    rows = [
+        _a("z1", "2026-12-01T10:00:00Z", "claude-opus-5-5", 0, 0, 0, 0),
+        _a("z2", "2026-12-01T10:01:00Z", "claude-opus-5-5", 2, 1000, 500, 20),
+        _a("z3", "2026-12-01T10:02:00Z", "claude-opus-5-5", 2, 1500, 100, 30),
+    ]
+    (tmp_path / "cccc3333.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    (r,) = lead_usage.summarize(lead_usage.collect(tmp_path, [], None, None))
+    assert r["calls"] == 3
+    assert (r["context_min"], r["context_median"], r["context_max"]) == (1502, 1552, 1602)
+    assert r["prefix"] == 1502
+
+
+def test_share_uses_unrounded_costs(tmp_path: Path) -> None:
+    # Each call costs a few millionths of a dollar, so the rounded totals are 0.00.
+    (tmp_path / "dddd4444.jsonl").write_text(
+        json.dumps(_a("t1", "2026-12-01T10:00:00Z", "claude-opus-5-5", 1, 0, 0, 1)) + "\n")
+    (tmp_path / "eeee5555.jsonl").write_text(
+        json.dumps(_a("t2", "2026-12-01T10:00:00Z", "claude-sonnet-5-5", 1, 0, 0, 1)) + "\n")
+    rows = {r["session"]: r for r in lead_usage.summarize(lead_usage.collect(tmp_path, [], None, None))}
+    assert rows["dddd4444"]["cost_usd"] == 0.0
+    assert rows["dddd4444"]["cost_share_pct"] == 62.5
+    assert rows["eeee5555"]["cost_share_pct"] == 37.5

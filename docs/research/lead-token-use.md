@@ -7,7 +7,9 @@ Numbers come from `tools/lead_usage.py` run on the lead transcripts in `~/.claud
 uv run python tools/lead_usage.py ~/.claude/projects/<project dir> [--session ID] [--since DAY] [--until DAY] [--json]
 ```
 
-Cost uses API list prices (table `PRICES` in the tool, checked 2026-12-18; cache read 0.1x, cache write 1.25x or 2x). Treat dollar figures as relative weights, not an invoice. Seat plans count tokens, not dollars.
+A project dir name that starts with a dash (for example `-home-me-projects-app`) must come after `--`, with the options before it: `uv run python tools/lead_usage.py --json -- -home-me-projects-app`. The full path form above avoids this.
+
+Costs are in USD at assumed list prices (table `PRICES` in the tool, set 2026-12-18; cache read 0.1x, cache write 1.25x or 2x). The rates still need checking against current API pricing. Treat dollar figures as relative weights, not an invoice. Seat plans count tokens, not dollars.
 
 ## Before and after
 
@@ -19,16 +21,17 @@ Cost uses API list prices (table `PRICES` in the tool, checked 2026-12-18; cache
 | Output tokens | 102k | 72k |
 | Context per call: median / min / max | 141k / 66k / 207k | 146k / 49k / 238k |
 | Fixed prefix (context after a restart or compaction) | 66k | 49k |
-| Cost at list price | 19.9 | 9.1 |
-| Cost per call | 0.096 | 0.067 |
+| Cost at assumed list price (USD) | 19.9 | 9.1 |
+| Cost per call (USD) | 0.096 | 0.067 |
 
 Notes:
 
 - The window match is exact: 208 calls, 29.24M cache-read, median 141k, min 66k, max 207k.
 - The same 208 old calls priced as Sonnet would cost 11.9. So the model switch is worth about 40% on price. The rest of the gap (9.1 vs 11.9) is fewer calls (135 vs 208). Cost per call is not lower: 0.067 now vs 0.057 for the old calls at Sonnet price.
 - Context per call did not improve. The Sonnet lead has a smaller prefix (49k vs 66k) but had no compaction in 135 calls, so its context grew to 238k.
-- The whole old Opus session (3,487 calls over 4 days) cost 470 at list price, 96% of everything in this project dir. It compacted 16 times, each time back to a floor of about 62k to 77k. Peak before compaction was about 366k, so the typical call carried 200k+.
+- The whole old Opus session (3,487 calls over 4 days) cost 470 at list price, 96% of everything in this project dir. It compacted 16 times, each time back to a floor of about 62k to 77k. Peak before compaction was about 366k, so calls late in a window carried 200k+. The median over all calls is 141k (table above).
 - Session `dcf0b74f` is an earlier copy of the current session (100 shared calls). Do not add the two together.
+- "Prefix" is the context of the first call with usage in each session and model. In a resumed session it is not a clean prefix.
 
 ## Where the tokens go
 
@@ -77,5 +80,5 @@ Suggested order: 1 and 2 first (large, cheap to do), then 3 after measuring the 
 
 - The transcript has per-call token counts but not a split of the prefix. The prefix parts above (tools, skills, instructions) are character counts from the attachments, not exact tokens.
 - Compaction replay is a simulation on one session of 135 calls. Check it again after the change with `tools/lead_usage.py`.
-- Dollar figures use list prices. Check `PRICES` in the tool before quoting them.
+- Dollar figures use the assumed list prices in `PRICES`. Check them in the tool before quoting them.
 - Calls from sub-agents (sidechains) are not counted unless `--sidechains` is given.
