@@ -80,6 +80,23 @@ def find_answer(repo: Path | str, question: str) -> dict | None:
     return None
 
 
+_KIND_PREFIX = re.compile(r"^(change|add|cut|pivot):\s*", re.I)
+
+
+def covering_decision(repo: Path | str, title: str) -> dict | None:
+    """The live decision that already covers an advisor proposal: the same topic once case, spacing, a trailing
+    question mark and the proposal kind prefix are ignored. Exact match on the stored text, no fuzzy matching.
+    Read from the file now, so a decision recorded a moment ago counts."""
+    want = norm(_KIND_PREFIX.sub("", _one_line(title)))
+    for d in list_decisions(repo):
+        if d["replaced_by"] or d["kind"] not in ("question", "proposal accepted", "proposal rejected"):
+            continue
+        q = d["question"] if d["kind"] == "question" else _KIND_PREFIX.sub("", d["question"])
+        if norm(q) == want:
+            return d
+    return None
+
+
 def _render(d: dict) -> str:
     lines = [f"### {d['id']}: {_one_line(d['question'], 500)}"]
     for label, key in FIELDS.items():

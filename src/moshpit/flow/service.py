@@ -1471,6 +1471,18 @@ class FlowService:
             known = po.find_answer(p["repo_path"], q)
             if known:
                 return {"known": known}
+            open_ = next((a for a in approvals.list_approvals(c, pid, "open")
+                          if a["gate"] == "question" and po.norm(a["payload"].get("question", "")) == po.norm(q)), None)
+            if open_:  # a repeat is a reminder: fold it into the open question, no second gate
+                pl = open_["payload"]
+                notes = [*pl.get("reminder_notes", []), (ctx or "(no note)")[:500]][-10:]
+                pl.update({"reminders": int(pl.get("reminders", 0)) + 1, "reminder_notes": notes,
+                           "blocking": bool(pl.get("blocking")) or bool(blocking)})
+                approvals._update(c, pid, open_["id"], payload=db.dumps(pl))
+                audit.record(c, pid, "folded reminder", "approval", open_["id"], {"agent": agent_id, "run": run_id},
+                             actor_type="agent", actor_id=agent_id)
+                c.commit()
+                return {"approval": {**open_, "payload": pl}, "folded": True}
             payload = {"question": q, "context": ctx, "options": opts, "recommendation": (recommendation or "").strip()[:2000],
                        "blocking": bool(blocking)}
             res = approvals.raise_gate(c, self.bus, pid, "question", f"PO: {q}"[:200], role=role, task_id=task_id,
@@ -1729,6 +1741,12 @@ class FlowService:
                 effect_cost: str, effect_risk: str, changes: str, confidence: str) -> dict:
         payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence)
         with self.conn() as c:
+            known = po.covering_decision(self.project(c, pid)["repo_path"], payload["title"])  # read now, not at run start
+            if known:
+                audit.record(c, pid, "dropped proposal", "decision", known["id"], {"title": payload["title"]},
+                             actor_type="agent", actor_id=agent_id)
+                c.commit()
+                return {"known": known}
             n = c.execute("SELECT COUNT(*) AS n FROM approval WHERE project_id = ? AND gate = 'proposal' AND run_id = ?",
                           (pid, run_id)).fetchone()["n"]
             if n >= 3:
