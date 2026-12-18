@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - name: Install Python from pyproject
         run: uv python install
@@ -47,4 +49,9 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Run tests
+        # pytest-randomly shuffles the order; the header prints the seed
+        # ("Using --randomly-seed=N"). Rerun a failure with that seed.
         run: uv run pytest -q -p no:cacheprovider
+      - name: Flake guard (changed tests, 5 runs, no retries)
+        if: github.event_name == 'pull_request'
+        run: scripts/flake-guard.sh 5

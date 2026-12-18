@@ -260,6 +260,15 @@ uv run pytest tests/test_flow_e2e.py # one project from Discovery to a merged ta
 MOSHPIT_LIVE=1 uv run pytest tests/test_live_smoke.py -s   # one tiny real session (uses the seat)
 ```
 
+Tests run in random order (`pytest-randomly`, on by default). The first line of the pytest output shows the seed: `Using --randomly-seed=N`. CI prints it too. To rerun a failure in the same order:
+
+```
+uv run pytest --randomly-seed=N      # same order as the failed run
+uv run pytest -p no:randomly         # fixed order, randomly off
+```
+
+On a pull request, CI also runs every added or changed test file 5 times in a row (`scripts/flake-guard.sh`, no retries). One failure in any run fails the job. Run it locally with `scripts/flake-guard.sh`. It compares with `origin/main`. This adds about 5 times the run time of the changed test files to a PR; a PR with no test changes adds nothing.
+
 The design docs, lessons and decisions are in the separate docs repo: `docs/concept.md`, `docs/spec/` and `docs/m5/`.
 
 Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/worker-brief-template.md).
