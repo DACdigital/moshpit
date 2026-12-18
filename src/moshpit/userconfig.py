@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from moshpit.safe_read import read_text_safe
+
 
 def path() -> Path:
     env = os.environ.get("MOSHPIT_CONFIG")
@@ -19,7 +21,7 @@ def path() -> Path:
 
 def load() -> dict:
     try:
-        data = yaml.safe_load(path().read_text())
+        data = yaml.safe_load(read_text_safe(path()))
     except (OSError, ValueError, yaml.YAMLError):  # ValueError: not UTF-8
         return {}
     return data if isinstance(data, dict) else {}

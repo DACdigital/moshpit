@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -107,13 +108,54 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
         t.start()
     seen = until(lambda: len(names := [p.name for p in wts.iterdir() if p.name.startswith("_merge-T-1-")]) == 2
                  and "_merge-T-1-dead" not in names and names, "two scratch worktrees, the stale one gone",
-                 observe=lambda: [p.name for p in wts.iterdir()])
+                 observe=lambda: ([p.name for p in wts.iterdir()], [(r["reason"], r.get("log_tail")) for r in res]))
     gate.write_text("go")
     for t in ts:
         t.join(30)
     assert [r["ok"] for r in res] == [True, True]
     assert len(seen) == 2 and len(set(seen)) == 2 and "_merge-T-1-dead" not in seen
     assert not stale.exists() and not any(wts.iterdir())
+
+
+def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch):
+    """Two checks on one repo: git's add, remove and prune of the worktree list take turns.
+    Every worktree command is slowed down, so without the per-repo lock the two checks overlap at once."""
+    run_git(repo, "checkout", "-q", "-b", "task-x")
+    (repo / "x.txt").write_text("x\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "x")
+    run_git(repo, "checkout", "-q", "main")
+    wts = tmp_path / "wts"
+    wts.mkdir()
+    task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
+    project = {"repo_path": str(repo), "main_branch": "main", "test_command": None}
+    real_run = subprocess.run
+    guard = threading.Lock()
+    state = {"in_flight": 0, "most": 0, "ops": 0}
+
+    def slow_run(cmd, *a, **kw):
+        if "worktree" not in cmd:
+            return real_run(cmd, *a, **kw)
+        with guard:
+            state["in_flight"] += 1
+            state["ops"] += 1
+            state["most"] = max(state["most"], state["in_flight"])
+        try:
+            time.sleep(0.2)  # the window in which the other check's command would run
+            return real_run(cmd, *a, **kw)
+        finally:
+            with guard:
+                state["in_flight"] -= 1
+
+    monkeypatch.setattr(checks.subprocess, "run", slow_run)
+    res = []
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(30)
+    assert [r["ok"] for r in res] == [True, True]
+    assert state["ops"] >= 6 and state["most"] == 1  # prune, add, remove for each check; never two at a time
 
 
 # Background work after the commit -----------------------------------------------------------

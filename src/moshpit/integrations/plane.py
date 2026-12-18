@@ -20,6 +20,7 @@ from pathlib import Path
 from moshpit import audit, db
 from moshpit.flow import plan
 from moshpit.integrations import config
+from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger("moshpit.plane")
 
@@ -140,7 +141,7 @@ class DryApi(PlaneApi):
 
 def load_server(config_path: str | Path, name: str) -> dict:
     try:
-        doc = json.loads(Path(config_path).expanduser().read_text())
+        doc = json.loads(read_text_safe(Path(config_path).expanduser()))
     except (OSError, ValueError):
         raise NoPlaneServer("MCP config not readable") from None
     servers = doc.get("mcpServers") if isinstance(doc, dict) else None
