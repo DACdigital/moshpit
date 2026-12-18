@@ -99,17 +99,31 @@ def test_post_lock_runs_one_user_at_a_time_and_is_dropped_when_the_last_leaves(b
 
     svc = build_flow.c.app.state.flow
     events = []
+    inside = []  # how many users of t1 are inside at each entry
+    present_while_others_wait = []
+    late = []
 
     async def user(n, key):
         async with svc._post_lock(*key):
             events.append(("in", key, n))
+            if key == ("p", "t1"):
+                inside.append(sum(1 for e in events if e[1] == key and e[0] == "in")
+                              - sum(1 for e in events if e[1] == key and e[0] == "out"))
+            if n == 1 and key == ("p", "t1"):
+                # user 0 has left, user 2 still waits: the lock entry must still be there, and a user
+                # who arrives now (3) must queue on the same lock, not get a fresh one
+                present_while_others_wait.append(key in svc._post_locks)
+                late.append(asyncio.create_task(user(3, key)))
             await asyncio.sleep(0.01)  # a second user of the same task must wait here
             events.append(("out", key, n))
 
     async def go():
         await asyncio.gather(*(user(n, ("p", "t1")) for n in range(3)), user(9, ("p", "t2")))
+        await asyncio.gather(*late)
 
     asyncio.run(go())
     t1 = [e for e in events if e[1] == ("p", "t1")]
-    assert [e[0] for e in t1] == ["in", "out"] * 3  # never two users inside at once
+    assert [e[0] for e in t1] == ["in", "out"] * 4  # never two users inside at once, the late one included
+    assert inside == [1, 1, 1, 1]
+    assert present_while_others_wait == [True]
     assert svc._post_locks == {}  # nothing kept for the finished tasks
