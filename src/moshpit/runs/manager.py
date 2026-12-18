@@ -1410,13 +1410,14 @@ class RunManager:
             await self.lead_exit_hook(live.project_id, run_id, reason)
         except Exception as ex:
             print(f"moshpit: lead exit hook for {run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
-        left = self.lead_orphans.pop(live.project_id, [])
-        taken = live.orphan_ids - {m["id"] for m in left}
-        if taken:
-            self._event(live, None, "system", {"event": "message_carried", "ids": sorted(taken, key=lambda i: int(i[1:]))})
-        if left:
-            self._event(live, None, "system", {"event": "messages_undelivered",
-                                               "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
+        finally:  # also when cancelled (stop_all): the orphans are reported or handed on, never dropped
+            left = self.lead_orphans.pop(live.project_id, [])
+            taken = live.orphan_ids - {m["id"] for m in left}
+            if taken:
+                self._event(live, None, "system", {"event": "message_carried", "ids": sorted(taken, key=lambda i: int(i[1:]))})
+            if left:
+                self._event(live, None, "system", {"event": "messages_undelivered",
+                                                   "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
 
     async def _hand_over(self, live: _Live) -> None:
         """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their

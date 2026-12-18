@@ -1388,6 +1388,16 @@ def _check_reported(seen):
     assert seen["orphans"] == []
 
 
+def test_orphans_are_reported_undelivered_when_the_exit_hook_is_cancelled(env, monkeypatch):
+    def cancelled_hook(lead):
+        async def hook(pid, rid, reason):
+            asyncio.current_task().cancel()  # stop_all cancels the exit timers: here, in the middle of the hook
+            await asyncio.sleep(10)
+        env.mgr.lead_exit_hook = hook
+
+    _check_reported(_orphans_scenario(env, monkeypatch, cancelled_hook))
+
+
 def test_orphans_are_reported_undelivered_when_auto_start_is_off(env, monkeypatch):
     _check_reported(_orphans_scenario(env, monkeypatch, lambda lead: setattr(lead, "auto_start", False)))
 
