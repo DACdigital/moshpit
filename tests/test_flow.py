@@ -1092,6 +1092,9 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
     """While moshpit ran the merge check, home said "All quiet". A running check is work in progress."""
     f = build_flow
     flow = f.c.app.state.flow
+    # a fixture agent can still be live after setup (more so under load); with one running, home says "agents are
+    # on it" and not the merge check. Start from a quiet home so the merge check is the only work in progress.
+    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait", "home quiet before the check starts")
     flow.checking[("demo", "T-1")] = "merge check"
     try:
         nxt = f.get("/next").json()
@@ -1099,8 +1102,6 @@ def test_home_counts_a_running_merge_check_as_busy(build_flow):
         assert nxt["waiting_on"] == "agents" and nxt["stalled"] == []
     finally:
         flow.checking.clear()
-    # under load a fixture run can still be live for a moment: wait for it rather than read once (flaky in full suites)
-    f.until(lambda: f.get("/next").json()["action"]["kind"] != "wait", "home no longer waiting")
 
 
 def test_a_human_done_item_holds_its_milestone_until_a_human_marks_it(build_flow):

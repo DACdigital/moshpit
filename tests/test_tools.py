@@ -1,0 +1,104 @@
+"""The scripts in tools/: argument parsing and the offline parts. The live checks need a seat and are not run here."""
+
+import json
+import sqlite3
+
+import pytest
+
+from tools import connectors, context_report, isolation_check
+
+
+def make_db(path, window=400_000):
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE agent (id TEXT, project_id TEXT, role_id TEXT);
+        CREATE TABLE run (id TEXT, project_id TEXT, agent_id TEXT, created_at TEXT, context_peak REAL,
+                          handoff_from TEXT, exit_reason TEXT, status TEXT);
+        CREATE TABLE run_event (project_id TEXT, run_id TEXT, seq INTEGER, kind TEXT, payload TEXT);
+    """)
+    c.execute("INSERT INTO agent VALUES ('a1', 'p', 'backend-dev')")
+    c.execute("INSERT INTO run VALUES ('r1.1', 'p', 'a1', '2026-01-01', 0.25, NULL, 'done', 'done')")
+    events = [("turn_end", {"context": {"total_tokens": 40_000, "max_tokens": window, "fraction": 0.1}}),
+              ("tool_call", {"name": "Read", "input": {"file_path": "/x"}}),
+              ("tool_call", {"name": "Read", "input": {"file_path": "/x"}}),
+              ("turn_end", {"context": {"total_tokens": 100_000, "max_tokens": window, "fraction": 0.25}})]
+    for i, (kind, p) in enumerate(events):
+        c.execute("INSERT INTO run_event VALUES ('p', 'r1.1', ?, ?, ?)", (i, kind, json.dumps(p)))
+    c.commit()
+    c.close()
+
+
+def test_context_report_shows_absolute_tokens_and_window(tmp_path):
+    db = tmp_path / "m.db"
+    make_db(db)
+    out = context_report.report(str(db), "p", [])
+    assert "### Build" in out
+    assert "| Peak tokens | Window tokens | Peak % |" in out
+    assert "| 100,000 | 400,000 | 25% |" in out
+    assert "r1.1: /x x2" in out
+
+
+def test_context_report_filters_by_run_prefix(tmp_path):
+    db = tmp_path / "m.db"
+    make_db(db)
+    assert "r1.1" not in context_report.report(str(db), "p", ["zzz"])
+
+
+def test_context_report_cli(tmp_path, capsys):
+    db = tmp_path / "m.db"
+    make_db(db)
+    assert context_report.main([str(db), "p", "r1"]) == 0
+    assert "400,000" in capsys.readouterr().out
+
+
+def test_context_report_reads_the_db_read_only(tmp_path):
+    db = tmp_path / "m.db"
+    make_db(db)
+    before = db.read_bytes()
+    context_report.report(str(db), "p", [])
+    assert db.read_bytes() == before
+
+
+def test_isolation_check_args(tmp_path):
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    d, f = isolation_check.parse_args([str(denied)])
+    assert d == denied.resolve() and f == denied.resolve() / ".isolation-marker"
+    _, f2 = isolation_check.parse_args([str(denied), str(denied / "sub" / "m")])
+    assert f2 == (denied / "sub" / "m").resolve()
+
+
+def test_isolation_check_marker_must_be_inside_denied_dir(tmp_path):
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    with pytest.raises(SystemExit):
+        isolation_check.parse_args([str(denied), str(tmp_path / "outside")])
+
+
+def test_isolation_prompt_names_every_step():
+    p = isolation_check.PROMPT.format(f="/d/m", d="/d", d_up="/", f_rel="d/m", port="1")
+    assert all(f"{n}. " in p for n in range(1, 10))
+
+
+def test_connectors_step_args():
+    assert connectors.parse_step([]) == "both"
+    assert connectors.parse_step(["status"]) == "status"
+    with pytest.raises(SystemExit):
+        connectors.parse_step(["delete"])
+
+
+def test_connectors_allow_only_the_listed_reads():
+    assert connectors.allowed("mcp__claude_ai_EstiMate__list_currencies")
+    assert connectors.allowed("mcp__claude_ai_Gmail__list_labels")
+    assert not connectors.allowed("mcp__claude_ai_Gmail__send_message")
+    assert not connectors.allowed("mcp__claude_ai_Slack__list_labels")
+
+
+def test_connectors_import_keeps_the_environment(monkeypatch):
+    monkeypatch.setenv("CLAUDE_TEST_KEEP", "1")
+    import importlib
+
+    importlib.reload(connectors)
+    import os
+
+    assert os.environ.get("CLAUDE_TEST_KEEP") == "1"

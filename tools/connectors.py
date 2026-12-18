@@ -1,23 +1,28 @@
 """Can an SDK session on the seat use the claude.ai connectors (Discord, EstiMate, Drive, Gmail)?
 
+Run: uv run python tools/connectors.py [list|status|read|both]
+
 Run 1 lists the connector servers and their status. Run 2 makes one read-only call per connector.
 Only read-only tools are allowed. The script prints tool names, error flags and result sizes,
 never the content, so no real data ends up in logs.
 """
 
+import argparse
 import asyncio
 import os
-import sys
 from pathlib import Path
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
                               PermissionResultDeny, ResultMessage, SystemMessage, ToolResultBlock, ToolUseBlock,
                               UserMessage)
 
-for k in list(os.environ):
-    if k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")):
-        del os.environ[k]
-os.environ["CLAUDE_CONFIG_DIR"] = str(Path.home() / ".claude")
+def use_seat_login() -> None:
+    """Make the SDK use the seat login in ~/.claude, not an API key or an outer Claude Code session."""
+    for k in list(os.environ):
+        if k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")):
+            del os.environ[k]
+    os.environ["CLAUDE_CONFIG_DIR"] = str(Path.home() / ".claude")
+
 
 WANTED = ("discord", "estimate", "drive", "gmail")
 READ_ONLY = {  # one harmless read per connector: (server keyword, tool)
@@ -99,8 +104,19 @@ async def read_calls() -> None:
                 print(f"  cost ${m.total_cost_usd or 0:.4f}")
 
 
-async def main() -> None:
-    step = sys.argv[1] if len(sys.argv) > 1 else "both"
+STEPS = ("list", "status", "read", "both")
+
+
+def parse_step(argv: list[str] | None = None) -> str:
+    ap = argparse.ArgumentParser(description="Check which claude.ai connectors a seat session can use.")
+    ap.add_argument("step", nargs="?", default="both", choices=STEPS,
+                    help="list: servers with a model call; status: servers, no model call; read: one read-only call "
+                         "per connector; both: list and read (default)")
+    return ap.parse_args(argv).step
+
+
+async def main(step: str) -> None:
+    use_seat_login()
     if step in ("list", "both"):
         print("run 1: connector servers")
         await list_servers()
@@ -112,5 +128,5 @@ async def main() -> None:
         await read_calls()
 
 
-if __name__ == "__main__":  # never on import (pytest collects spike/ otherwise)
-    asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main(parse_step()))
