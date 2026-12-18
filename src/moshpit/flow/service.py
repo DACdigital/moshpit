@@ -96,6 +96,7 @@ class FlowService:
         self._watch: asyncio.Task | None = None
         self._watch_q = None
         self._replans: dict[str, str] = {}  # project -> proposal id of the open replan
+        self._replan_agent: dict[str, str] = {}  # project -> the planner agent that does the replan
         self.review_queue: list[tuple[str, str]] = []  # (project, task) waiting for a free reviewer
         self.review_poll_s = 5.0
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
@@ -853,7 +854,17 @@ class FlowService:
                            "owns list and spec as it is:", note.strip()]
         return await self._start(pid, "planner", "\n".join(prompt))
 
+    def refuse_during_replan(self, pid: str, what: str) -> None:
+        """A hand edit of the roadmap or its tasks waits while a replan runs: the planner rewrites them."""
+        running = self._replans.get(pid)
+        if running:
+            raise GateError(409, "REPLAN_RUNNING", f"{what}: the plan is being replanned for {running}; wait until the "
+                            "replan is done")
+
     async def plan_write(self, pid: str, agent_id: str, plan_doc: dict) -> str:
+        by = self._replan_agent.get(pid)
+        if self._replans.get(pid) and by and by != agent_id:  # only the planner of the replan writes the plan
+            self.refuse_during_replan(pid, "plan_write")
         with self.conn() as c:
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id)
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
@@ -861,6 +872,7 @@ class FlowService:
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
 
     async def assign(self, pid: str, tid: str, agent_id: str | None = None) -> dict:
+        self.refuse_during_replan(pid, f"assign {tid}")
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
             if t["status"] != "ready":
@@ -1892,6 +1904,7 @@ class FlowService:
             "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
             "moshpit_task_cancel(task_id, reason). Then call moshpit_done."])
         run = await self._start(pid, "planner", text)
+        self._replan_agent[pid] = run["agent_id"]
         return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}."
 
     async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
@@ -1915,6 +1928,7 @@ class FlowService:
             c.commit()
         if self._replans.get(pid) == aid:
             self._replans.pop(pid, None)
+            self._replan_agent.pop(pid, None)
         publish(self.bus, pid, "advisor", event="applied", approval_id=aid)
         return f"ok. {aid} is applied."
 

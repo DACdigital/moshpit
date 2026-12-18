@@ -47,9 +47,9 @@ def parse_covers(covers) -> list[int]:
 
 
 def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
-    """Every numbered criterion of the spec is covered by exactly one task. An item whose tasks name no covers is
-    left alone (one task then covers all of it); once a task names covers, the whole item must add up."""
-    if not any(t.get("covers") not in (None, "", []) for t in item_tasks):
+    """Every numbered criterion of the spec is covered by exactly one task. A one-task item with no covers is
+    covered by that task as a whole; with more tasks, the covers of all of them must add up."""
+    if len(item_tasks) == 1 and item_tasks[0].get("covers") in (None, "", []):
         return
     crit = criteria_numbers(spec)
     owner: dict[int, list[str]] = {}

@@ -117,3 +117,48 @@ def test_a_decision_shows_its_replan_and_cannot_be_edited_while_it_runs(build_fl
     assert r.status_code == 409 and r.json()["error"]["code"] == "REPLAN_RUNNING" and "AP-1" in r.text
     flow._replans.pop("demo")
     assert f.post(f"/decisions/{d['id']}/override", {"answer": "The long one"}).status_code == 201
+
+
+def test_a_multi_task_item_without_covers_is_refused_and_names_the_criteria(build_flow):
+    f = build_flow
+    out = write(f, [doc([task("Show hint"), task("Log hint")])])
+    assert out[0].startswith("ERROR") and "no task" in out[0]
+    assert "1, 2, 3, 4" in out[0] and "R-1" in out[0]
+    assert tasks_of(f) == {}
+
+
+def replanning(f, aid="AP-1", agent="planner-1"):
+    flow = f.c.app.state.flow
+    flow._replans["demo"] = aid
+    flow._replan_agent = {"demo": agent}
+    return flow
+
+
+def test_a_replan_blocks_set_after_with_a_409(build_flow):
+    f = build_flow
+    write(f, [doc([task("Hints")])])
+    flow = replanning(f)
+    r = f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": []})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REPLAN_RUNNING" and "AP-1" in r.text
+    flow._replans.pop("demo")
+    assert f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": []}).status_code == 200
+
+
+def test_a_replan_blocks_assign_and_cancel_of_tasks_with_a_409(build_flow):
+    f = build_flow
+    write(f, [doc([task("Hints")])])
+    tid = tasks_of(f)["Hints"]["id"]
+    flow = replanning(f)
+    for r in (f.post(f"/tasks/{tid}/assign", {}), f.post(f"/tasks/{tid}/transition", {"to": "cancelled"})):
+        assert r.status_code == 409 and r.json()["error"]["code"] == "REPLAN_RUNNING" and "AP-1" in r.text
+    assert tasks_of(f)["Hints"]["status"] != "cancelled"
+    flow._replans.pop("demo")
+    assert f.post(f"/tasks/{tid}/transition", {"to": "cancelled"}).status_code == 200
+
+
+def test_plan_write_by_another_agent_is_refused_while_a_replan_runs(build_flow):
+    f = build_flow
+    replanning(f, agent="someone-else")
+    out = write(f, [doc([task("Hints")])])
+    assert out[0].startswith("ERROR") and "replanned for AP-1" in out[0]
+    assert tasks_of(f) == {}

@@ -180,6 +180,9 @@ def put_mcp_can_decide(pid: str, body: SetMcpCanDecide, request: Request, conn: 
 @router.post("/tasks/{tid}/transition")
 def task_transition(pid: str, tid: str, body: Transition, request: Request, conn: sqlite3.Connection = Conn):
     _check_project(conn, pid)
+    flow = getattr(request.app.state, "flow", None)
+    if body.to == "cancelled" and flow:  # the planner of a replan cancels tasks itself; a hand cancel waits
+        flow.refuse_during_replan(pid, f"cancel {tid}")
     return tasks.transition(conn, request.app.state.bus, pid, tid, body.to, actor_id=request.app.state.actor,
                             note=body.note)
 
