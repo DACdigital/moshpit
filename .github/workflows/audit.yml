@@ -41,4 +41,4 @@ jobs:
           npm ci --ignore-scripts
           npm audit --audit-level=high
       - name: Workflow audit
-        run: uvx zizmor --no-progress .github/workflows
+        run: uvx zizmor==1.33.1 --no-progress .github/workflows
