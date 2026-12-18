@@ -1039,7 +1039,10 @@ def test_messages_queued_for_a_paused_seat_stay_queued_for_the_new_lead_and_go_o
         seen["while_paused"] = " ".join(new_lead_prompts(env))
         seen["queued"] = [m["text"] for m in env.mgr.outbox("demo", "A-01.2")]
         seen["undelivered"] = undelivered(env)
+        env.mgr.live[("demo", "A-01.2")].paused = True
         paused["on"] = False
+        env.mgr.seats["default"] = {"windows": {}, "fails": 1, "paused_until": env.now}
+        await env.mgr._resume_seat("default")
         await env.until(lambda: "PAUSED-MSG-2" in " ".join(new_lead_prompts(env)))
         seen["text"] = "\n".join(new_lead_prompts(env))
         await env.mgr.stop_all()
@@ -1174,3 +1177,172 @@ def test_a_new_lead_that_crashes_while_the_old_one_stops_calls_the_exit_hook_onc
     assert seen["calls"] == ["A-01.2"]
     assert seen["restarts"] == 1
     assert len(env.q("SELECT 1 FROM audit_event WHERE action = 'restarted lead'")) == 1
+
+
+# queued messages never depend on a timer ----------------------------------------------------------
+
+async def paused_handoff(env, crew, monkeypatch):
+    """The handoff ends with two messages queued for the new lead while its seat is paused. Returns (flag, new lead)."""
+    flag = {"on": False}
+    await env.until(lambda: crew.lead_prompts)
+    await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+
+    async def on_switch(new_id, error):
+        await env.mgr.send_message("demo", "A-01.1", "PAUSED-MSG-1")
+        await env.mgr.send_message("demo", "A-01.1", "PAUSED-MSG-2")
+        flag["on"] = True
+        env.mgr.live[("demo", new_id)].paused = True
+
+    monkeypatch.setattr(env.mgr, "seat_paused", lambda k: flag["on"])
+    await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch)
+    await env.until(lambda: ("demo", "A-01.1") not in env.mgr.live)
+    await env.settle()
+    return flag, env.mgr.live[("demo", "A-01.2")]
+
+
+async def resume(env, flag, nl):
+    flag["on"] = False
+    env.mgr.seats[nl.seat_key] = {"windows": {}, "fails": 1, "paused_until": env.now}
+    await env.mgr._resume_seat(nl.seat_key)
+    await env.settle()
+
+
+def test_messages_for_a_paused_seat_go_out_on_resume_however_long_it_lasts(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        flag, nl = await paused_handoff(env, crew, monkeypatch)
+        for _ in range(5):  # far past the old 10 minute give-up
+            await asyncio.sleep(0.05)
+        env.sleeps.clear()
+        await resume(env, flag, nl)
+        seen["text"] = "\n".join(new_lead_prompts(env))
+        seen["queued"] = env.mgr.outbox("demo", "A-01.2")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["text"].index("PAUSED-MSG-1") < seen["text"].index("PAUSED-MSG-2")
+    assert seen["queued"] == []
+
+
+def test_a_message_sent_after_a_queue_goes_behind_it(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        flag, nl = await paused_handoff(env, crew, monkeypatch)
+        flag["on"], nl.paused = False, False  # free again, but nothing flushed the queue yet
+        await env.mgr.send_message("demo", "A-01.2", "LATER-MSG")
+        await env.settle()
+        seen["text"] = "\n".join(new_lead_prompts(env))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    t = seen["text"]
+    assert t.index("PAUSED-MSG-1") < t.index("PAUSED-MSG-2") < t.index("LATER-MSG")
+
+
+def test_a_take_back_with_a_paused_seat_ends_the_dead_run_and_frees_its_slot_at_once(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+    real_sleep = env.mgr._sleep
+
+    async def slow_sleep(s):  # a poll of the paused seat would wait here
+        if s == 5.0:
+            await asyncio.Event().wait()
+        await real_sleep(s)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        monkeypatch.setattr(env.mgr, "_sleep", slow_sleep)
+        flag = {"on": False}
+        monkeypatch.setattr(env.mgr, "seat_paused", lambda k: flag["on"])
+
+        async def on_switch(new_id, error):
+            if new_id:
+                await env.mgr.send_message("demo", "A-01.1", "DURING-ONSWITCH")
+                flag["on"] = True
+                await crash_run(env, new_id)
+                await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+                await asyncio.sleep(0.05)
+
+        await asyncio.wait_for(env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch), 5)
+        seen["status"] = env.q("SELECT status FROM run WHERE id = 'A-01.2'")[0]["status"]
+        seen["live"] = env.mgr.lead_runs("demo")
+        flag["on"] = False
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["status"] != "running"
+    assert seen["live"] == [("demo", "A-01.1")]
+
+
+def test_a_new_lead_that_dies_after_the_old_one_ended_hands_its_queue_to_the_replacement(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        env.mgr.lead_exit_hook = lead.on_lead_exit
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        release = hold_handoff_stop(monkeypatch, env)
+        t = asyncio.create_task(env.mgr.handoff_now("demo", "A-01.1", lambda: "note"))
+        await env.until(lambda: ("demo", "A-01.2") in env.mgr.live and env.mgr.live[("demo", "A-01.1")].stopping)
+        await env.mgr.send_message("demo", "A-01.1", "ORPHAN-MSG-1")
+        await env.mgr.send_message("demo", "A-01.1", "ORPHAN-MSG-2")
+        await crash_run(env, "A-01.2")
+        await env.until(lambda: ("demo", "A-01.2") not in env.mgr.live)
+        release.set()
+        await t
+        await env.until(lambda: env.mgr.lead_runs("demo") not in ([], [("demo", "A-01.1")]))
+        await env.settle()
+        seen["prompts"] = "\n".join(p for c in env.sdk.clients[2:] for p in c.prompts)
+        seen["undelivered"] = undelivered(env)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["prompts"].index("ORPHAN-MSG-1") < seen["prompts"].index("ORPHAN-MSG-2")
+    assert seen["undelivered"] == []
+
+
+def test_message_ids_are_unique_per_lead_agent_across_a_take_back(env):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        env.mgr.lead_exit_hook = lead.on_lead_exit
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+
+        async def on_switch(new_id, error):
+            if new_id:
+                await env.mgr.send_message("demo", "A-01.1", "TO-OLD")
+                env.mgr.live[("demo", new_id)].turn_active = True  # a turn runs: the message is queued
+                await env.mgr.send_message("demo", new_id, "TO-NEW")
+                await crash_run(env, new_id)
+                await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+                await asyncio.sleep(0.05)
+
+        await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        rows = env.q("SELECT payload FROM run_event WHERE kind = 'system' AND payload LIKE '%message_queued%'")
+        seen["ids"] = [json.loads(r["payload"])["id"] for r in rows]
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert len(seen["ids"]) >= 2 and len(seen["ids"]) == len(set(seen["ids"]))

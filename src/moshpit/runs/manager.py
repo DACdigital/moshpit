@@ -292,7 +292,6 @@ class _Live:
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
-    msg_seq: int = 0
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
@@ -374,6 +373,8 @@ class RunManager:
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
+        self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
+        self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
 
@@ -457,8 +458,16 @@ class RunManager:
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             text = prompt or lead_prompt(c, project_id)
             c.commit()
+        orphans = self.lead_orphans.pop(project_id, [])
+        if orphans:  # queued for a lead that died: the new lead gets them, in order
+            text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
-        return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
+        try:
+            return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
+        except Exception:
+            if orphans:
+                self.lead_orphans[project_id] = orphans + self.lead_orphans.get(project_id, [])
+            raise
 
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit") -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
@@ -1232,15 +1241,18 @@ class RunManager:
             seat["notice"] = {**seat["notice"], "level": "resumed", "at": db.now()}
             if self.bus:
                 self.bus.publish({"project_id": None, "run_id": None, "kind": "seat", "seat": seat_key, **seat["notice"]})
-        paused = [lv for lv in self.live.values() if lv.seat_key == seat_key and lv.paused]
+        paused = [lv for lv in self.live.values() if lv.seat_key == seat_key and lv.handle and (lv.paused or lv.outbox)]
         for lv in paused:
             await self._sleep(self._jitter(0.0, self.jitter_max_s))  # do not wake all agents at once
             if (lv.project_id, lv.run_id) not in self.live:
                 continue
-            lv.paused = False
-            self._set_agent(lv.project_id, lv.agent_id, status="running", step=None)
-            self._event(lv, None, "rate_limit", {"status": "resumed"})
-            if lv.cut:
+            if lv.paused:
+                lv.paused = False
+                self._set_agent(lv.project_id, lv.agent_id, status="running", step=None)
+                self._event(lv, None, "rate_limit", {"status": "resumed"})
+            if lv.outbox and not lv.cut and not lv.turn_active and not lv.exit_reason:
+                await self._flush_outbox(lv)  # queued for this run while the seat was paused: never wait for a timer
+            elif lv.cut:
                 lv.cut = False
                 queued, lv.outbox = lv.outbox, []
                 try:
@@ -1341,6 +1353,7 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self.live.pop((live.project_id, live.run_id), None)
+        live.handed = []
         old = self._predecessor_to_keep(live, status)
         if old:  # the fresh lead died while the old one is still live: the old one stays the lead
             old.successor, old.handoff_wanted, old.note_builder, old.note_path = None, False, None, None
@@ -1348,7 +1361,7 @@ class RunManager:
                             session_id=old.handle.session_id if old.handle else None)
             await self._take_back(old, live)
         if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
-            self._report_undelivered(live)
+            self._keep_or_report(live, status == "failed")
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
@@ -1389,40 +1402,51 @@ class RunManager:
 
     async def _hand_over(self, live: _Live) -> None:
         """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their
-        text. Only when the fresh run is gone are they reported."""
+        text. They stay in its queue until sent: at once, at the end of its turn, or when its seat resumes."""
         nl = self.live.get((live.project_id, live.successor or ""))
         if not live.outbox or not nl or nl.exit_reason:
-            self._report_undelivered(live)
+            died = self._successor_failed(live) if not nl else nl.exit_reason not in ("stopped", "interrupted")
+            self._keep_or_report(live, died)
             return
         items, live.outbox = live.outbox, []
         for m in items:
             self._queue(nl, m["text"])
         self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in items]})
-        t = asyncio.create_task(self._flush_when_free(nl))
-        nl.gate_tasks.add(t)
-        t.add_done_callback(nl.gate_tasks.discard)
+        self._flush_in_background(nl)
 
-    async def _flush_when_free(self, lv: _Live, tries: int = 120, wait_s: float = 5.0) -> None:
-        """Send a run's queue once its seat is free and no turn runs. A running turn flushes at its end."""
-        for _ in range(tries):
-            if (lv.project_id, lv.run_id) not in self.live or not lv.outbox or lv.turn_active or lv.exit_reason:
-                return
-            if not (lv.paused or self.seat_paused(lv.seat_key)):
-                await self._flush_outbox(lv)
-                return
-            await self._sleep(wait_s)
+    def _keep_or_report(self, live: _Live, died: bool) -> None:
+        """A lead that crashed leaves its queue to the replacement the exit hook starts; any other run reports it."""
+        if live.lead and died and live.outbox and self.lead_exit_hook and not live.shadow:
+            self.lead_orphans.setdefault(live.project_id, []).extend(live.outbox)
+            self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in live.outbox]})
+            live.outbox = []
+            return
+        self._report_undelivered(live)
+
+    def _flush_in_background(self, lv: _Live) -> None:
+        t = asyncio.create_task(self._flush_if_free(lv))
+        lv.gate_tasks.add(t)
+        t.add_done_callback(lv.gate_tasks.discard)
+
+    async def _flush_if_free(self, lv: _Live) -> None:
+        """Send a run's queue now if its seat is free and no turn runs. Otherwise it stays queued: a turn end or the
+        resume of the seat sends it. No timer."""
+        if (lv.project_id, lv.run_id) not in self.live or not lv.outbox or lv.turn_active or lv.exit_reason:
+            return
+        if not (lv.paused or self.seat_paused(lv.seat_key)):
+            await self._flush_outbox(lv)
 
     async def _take_back(self, old: _Live, dead: _Live) -> None:
         """The fresh lead died after it went live and the old one stays: its messages go back to the old lead, in the
-        order they came (carried, then those of the overlap, then those sent to the fresh run)."""
+        order they came (carried, then those of the overlap, then those sent to the fresh run). Message ids are
+        unique per lead agent, so they keep their ids."""
         moved, dead.outbox = dead.outbox, []
         old.outbox = [*old.handed, *old.outbox, *moved]
         old.handed = []
         if old.on_abandon:
             with contextlib.suppress(Exception):
                 await old.on_abandon(dead.run_id, "the fresh lead died after it went live")
-        if old.outbox and not old.turn_active:
-            await self._flush_when_free(old)
+        self._flush_in_background(old)  # never awaited here: the dead run must end first
 
     def _predecessor_to_keep(self, live: _Live, status: str) -> _Live | None:
         """The old lead of a handoff whose fresh run failed after it went live, while the old one still runs and the
@@ -1555,8 +1579,9 @@ class RunManager:
             live.outbox = []
 
     def _queue(self, live: _Live, text: str) -> dict:
-        live.msg_seq += 1
-        m = {"id": f"m{live.msg_seq}", "text": text, "at": db.now()}
+        key = (live.project_id, live.agent_id)
+        self._msg_seq[key] = self._msg_seq.get(key, 0) + 1
+        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now()}
         live.outbox.append(m)
         self._event(live, None, "system", {"event": "message_queued", "id": m["id"], "text": text,
                                            "position": len(live.outbox)})
@@ -1597,7 +1622,9 @@ class RunManager:
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
-        if lv.turn_active or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
+        if lv.outbox and not lv.turn_active and self.switching.get(pid) != run_id:
+            await self._flush_outbox(lv)  # an older queue goes out first: order is kept
+        if lv.turn_active or lv.outbox or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
             return self._queue(lv, text)
         try:
             await self._send(lv, text)
