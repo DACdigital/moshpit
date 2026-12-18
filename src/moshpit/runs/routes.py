@@ -4,6 +4,7 @@ import asyncio
 from contextlib import closing
 import logging
 import sqlite3
+import time
 from datetime import datetime, UTC
 from pathlib import Path
 
@@ -67,6 +68,21 @@ def context_label(fraction: float | None, tokens: int | None, window: int | None
     return f"{pct} ({_k(tokens)} of {_k(window)})"
 
 
+def context_age_s(mgr: RunManager, c, pid: str, run_id: str) -> float | None:
+    """Seconds since the last context reading of a run that is not live (the stored value is then a past reading).
+    The reading time is the last turn end that carried a context; None for a live run or one with no reading."""
+    if mgr.run_state(pid, run_id) is not None:
+        return None
+    ev = c.execute("SELECT ts FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'turn_end'"
+                   " AND json_extract(payload, '$.context') IS NOT NULL ORDER BY seq DESC LIMIT 1", (pid, run_id)).fetchone()
+    if ev is None:
+        return None
+    try:
+        return max(0.0, time.time() - datetime.fromisoformat(ev["ts"]).timestamp())
+    except ValueError:
+        return None
+
+
 def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: int = 100) -> dict:
     """Newest first: run id, agent, status and live state. Queued runs come first with status `queued`."""
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
@@ -88,6 +104,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             u = use.get(r["id"])
             calls = u["calls"] if u else 0
             items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
+                          "context_age_s": context_age_s(mgr, c, pid, r["id"]),
                           "state": mgr.run_state(pid, r["id"]) or r["status"], "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
                           "avg_context": round(u["csum"] / calls) if u and calls else 0,
@@ -170,8 +187,11 @@ async def list_runs(pid: str, request: Request, status: str | None = None, limit
 
 @router.get("/projects/{pid}/runs/{rid}")
 async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
-    run = _mgr(request).get_run(pid, rid, after_seq)
-    return {**run, "context_label": context_label(run.get("context_used"), run.get("context_tokens"), run.get("context_window")),
+    mgr = _mgr(request)
+    run = mgr.get_run(pid, rid, after_seq)
+    with mgr._db() as c:
+        age = context_age_s(mgr, c, pid, rid)
+    return {**run, "context_age_s": age, "context_label": context_label(run.get("context_used"), run.get("context_tokens"), run.get("context_window")),
             "context_peak_label": context_label(run.get("context_peak"), run.get("context_peak_tokens"), run.get("context_peak_window"))}
 
 

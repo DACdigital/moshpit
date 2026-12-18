@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
@@ -1313,6 +1314,7 @@ class RunManager:
         await self._sleep(wait)
         seat["paused_until"] = None
         seat["windows"] = {}  # the old readings are stale after the reset
+        seat.pop("last_seen", None)
         seat["read_at"] = None
         if self.metering:
             self._poll_soon(seat_key, force=True)  # do not stay stale until the next loop tick
@@ -1823,9 +1825,49 @@ class RunManager:
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 c.execute("UPDATE run SET status = 'interrupted', exit_reason = 'interrupted', ended_at = ?"
                           " WHERE project_id = ? AND id = ?", (db.now(), r["project_id"], r["id"]))
-                c.execute("UPDATE agent SET status = 'paused' WHERE project_id = ? AND id = ?",
-                          (r["project_id"], r["agent_id"]))
+                building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
+                                     " ORDER BY id LIMIT 1", (r["project_id"], r["agent_id"])).fetchone()
+                step = "interrupted by restart" + (f" (task {building['id']} is still building)" if building else "")
+                c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
+                          (step, r["project_id"], r["agent_id"]))
+            # No run is live now: no agent may stay starting, running or waiting (a queued start is lost too).
+            # Its latest run says where it goes back to. Tasks are left as they are.
+            back = {"interrupted": "paused", "failed": "failed"}
+            for a in c.execute("SELECT project_id, id FROM agent WHERE status IN ('starting','running','waiting')").fetchall():
+                last = c.execute("SELECT status FROM run WHERE project_id = ? AND agent_id = ?"
+                                 " ORDER BY started_at DESC, rowid DESC LIMIT 1", (a["project_id"], a["id"])).fetchone()
+                status = back.get(last["status"] if last else "", "done")
+                c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
+                          (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
+            self._restore_readings(c)
             c.commit()
+
+    RESTORE_RUNS = 200  # newest runs looked at for the last seat reading; each looks up its events by primary key
+
+    def _restore_readings(self, c: sqlite3.Connection) -> None:
+        """Keep the last seat windows seen in run events as `last_seen` (shown with their age, never used as live:
+        the pause thresholds, the dispatcher and the stale rule read only `windows` and `read_at`)."""
+        rows = c.execute("SELECT r.project_id, r.id, a.seat_user_id FROM run r"
+                         " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                         " ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?", (self.RESTORE_RUNS,)).fetchall()
+        for r in rows:
+            try:
+                key = seat_rule.key(c, r["project_id"], r["seat_user_id"])
+            except Exception:  # no owner yet: nothing to show
+                continue
+            if key in self.seats:
+                continue
+            ev = c.execute("SELECT ts, payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'rate_limit'"
+                           " AND json_extract(payload, '$.windows') IS NOT NULL AND json_extract(payload, '$.windows') != '{}'"
+                           " ORDER BY seq DESC LIMIT 1", (r["project_id"], r["id"])).fetchone()
+            if ev is None:
+                continue
+            try:
+                windows = json.loads(ev["payload"])["windows"]
+                at = datetime.fromisoformat(ev["ts"]).timestamp()
+            except (ValueError, TypeError, KeyError):
+                continue
+            self.seats[key] = {"windows": {}, "last_seen": {"windows": windows, "at": at, "ts": ev["ts"]}}
 
     # reads -----------------------------------------------------------------------------------
 
@@ -1864,11 +1906,15 @@ class RunManager:
         out = []
         for key, s in sorted(self.seats.items()):
             w = s.get("windows", {})
+            seen = s.get("last_seen") if not w else None  # from before the restart: shown with its age, not live
+            reading = self._meter_reading(key)
+            if seen:
+                w, reading = seen["windows"], {"age_s": max(0.0, self._clock() - seen["at"]), "stale": True}
             out.append({"seat": key, "five_hour": w.get("five_hour"), "seven_day": w.get("seven_day"),
-                        "paused_until": s.get("paused_until"), "updated_at": s.get("updated_at"),
-                        "source": s.get("source"), "notice": s.get("notice"),
+                        "paused_until": s.get("paused_until"), "updated_at": seen["ts"] if seen else s.get("updated_at"),
+                        "source": "restart" if seen else s.get("source"), "restored": bool(seen), "notice": s.get("notice"),
                         "warn_at": self.warn_at, "pause_at": self.pause_at,
-                        **self._meter_reading(key), "metering": self.metering, "polled_at": s.get("polled_at"),
+                        **reading, "metering": self.metering, "polled_at": s.get("polled_at"),
                         "poll_error": s.get("poll_error"), "stale_after_s": self.stale_s})
         return out
 
