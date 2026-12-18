@@ -118,7 +118,7 @@ def test_meter_reading_survives_a_restart_with_its_age(started):
         s = next(x for x in seats if x["seat"] == c.seat)
         assert s["five_hour"]["utilization"] == 0.95 and s["seven_day"]["utilization"] == 0.4
         assert 20 * 60 - 5 <= s["age_s"] <= 20 * 60 + 30
-        assert s["restored"] is True and s["stale"] is True
+        assert s["restored"] is True  # the stale flag follows the rule: see the two tests below
 
 
 def test_a_restored_reading_does_not_pause_or_unpause_anything(started):
@@ -133,4 +133,86 @@ def test_a_restored_reading_does_not_pause_or_unpause_anything(started):
         mgr.seats[c.seat]["read_at"] = mgr._clock()
         s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
         assert s["five_hour"]["utilization"] == 0.1 and not s.get("restored")  # a fresh reading replaces it
+
+
+def test_a_restored_seat_is_not_stale_when_metering_is_off(started):
+    seed_rate_limit(started, minutes=20)
+    with started.restart() as c:
+        assert not c.app.state.runs.metering  # no polling in the test app
+        s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
+        assert s["restored"] is True and s["five_hour"]["utilization"] == 0.95  # the age is still shown
+        assert s["stale"] is False  # the stale rule is off, as for a live seat
+
+
+def test_a_restored_seat_is_stale_when_the_rule_is_on(started):
+    seed_rate_limit(started, minutes=20)
+    with started.restart() as c:
+        mgr = c.app.state.runs
+        mgr.poll_on_start = True
+        mgr.adapter.usage = lambda *a, **k: None  # type: ignore[attr-defined]
+        assert mgr.stale_rule
+        s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
+        assert s["restored"] is True and s["stale"] is True
+
+
+def test_a_queued_run_has_a_null_context_age(started):
+    with started.restart() as c:
+        mgr = c.app.state.runs
+        mgr.queued = lambda pid=None: [{"project_id": "demo", "run_id": "A-01.9", "agent_id": "A-01", "position": 1}]  # type: ignore[method-assign]
+        item = next(r for r in c.get(f"{P}/runs").json()["items"] if r["id"] == "A-01.9")
+        assert "context_age_s" in item and item["context_age_s"] is None
+
+
+def test_a_live_run_has_a_null_context_age(started):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    conn.run_row(f"{agent}.1", agent, "finished", ended_at=ago(5))
+    conn.event(f"{agent}.1", 1, "turn_end", ago(12), {"context": {"fraction": 0.5}})
+    with conn.restart() as c:
+        assert c.get(f"{P}/runs/{agent}.1").json()["context_age_s"] is not None
+        c.app.state.runs.run_state = lambda pid, rid: "running"  # type: ignore[method-assign]
+        assert c.get(f"{P}/runs/{agent}.1").json()["context_age_s"] is None
+        listed = next(r for r in c.get(f"{P}/runs").json()["items"] if r["id"] == f"{agent}.1")
+        assert listed["context_age_s"] is None
+
+
+def snapshot(conn):
+    return ([tuple(r) for r in conn.execute("SELECT id, status, step FROM agent ORDER BY project_id, id")],
+            [tuple(r) for r in conn.execute("SELECT id, status, exit_reason FROM run ORDER BY project_id, id")],
+            [tuple(r) for r in conn.execute("SELECT id, status FROM task ORDER BY project_id, id")])
+
+
+def test_recover_twice_gives_the_same_result(started):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (agent,))
+    conn.run_row(f"{agent}.1", agent, "running")
+    with conn.restart() as c:
+        c.app.state.runs.recover()
+        first = snapshot(conn)
+        c.app.state.runs.recover()
+        assert snapshot(conn) == first
+        assert agent_of(c, agent)["status"] == "paused"
+
+
+def test_stuck_and_paused_agents_are_left_alone(started):
+    conn = started
+    stuck, paused = [r[0] for r in conn.execute("SELECT id FROM agent WHERE project_id = 'demo' ORDER BY id LIMIT 2")]
+    conn.execute("UPDATE agent SET status = 'stuck', step = 'needs a human' WHERE project_id = 'demo' AND id = ?", (stuck,))
+    conn.execute("UPDATE agent SET status = 'paused', step = 'by hand' WHERE project_id = 'demo' AND id = ?", (paused,))
+    conn.run_row(f"{stuck}.1", stuck, "finished", ended_at=ago(5))
+    with conn.restart() as c:
+        assert (agent_of(c, stuck)["status"], agent_of(c, stuck)["step"]) == ("stuck", "needs a human")
+        assert (agent_of(c, paused)["status"], agent_of(c, paused)["step"]) == ("paused", "by hand")
+
+
+def test_a_running_agent_whose_latest_run_failed_becomes_failed(started):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (agent,))
+    conn.run_row(f"{agent}.1", agent, "finished", started_at=ago(90), ended_at=ago(80))
+    conn.run_row(f"{agent}.2", agent, "failed", started_at=ago(30), ended_at=ago(20), exit_reason="error")
+    with conn.restart() as c:
+        a = agent_of(c, agent)
+        assert a["status"] == "failed" and a["step"] is None
 
