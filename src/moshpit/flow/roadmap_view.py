@@ -25,6 +25,7 @@ from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_data
+from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/projects/{pid}")
@@ -114,7 +115,7 @@ def _siblings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> tup
 
 def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> str:
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(read_text_safe(path))
         milestones = doc["milestones"]
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
         raise GateError(409, "ROADMAP_FILE_UNREADABLE",
