@@ -7,7 +7,7 @@
 # A connector kind uses a claude.ai connector of the seat user. Its tools are named
 # mcp__claude_ai_<Server_Name>__<tool>; `server` is a word in that server name (case does not matter).
 # To add a connector: connect it in claude.ai, list its tool names with
-#   uv run python spike/connectors.py status
+#   uv run python tools/connectors.py status
 # then add a kind with its read tools only.
 #
 # `hosts` guess the kind of a pasted link; an entry may carry a path (docs.google.com/spreadsheets),

@@ -1,10 +1,12 @@
 """Context use per run, from a moshpit database: tokens per turn and peak, handoffs, file reads and re-reads.
 
-Run: uv run python spike/context_report.py <moshpit.db> <project id> [run id prefix ...]
+Run: uv run python tools/context_report.py <moshpit.db> <project id> [run id prefix ...]
 Prints one markdown table per role group (Discovery, Design, Build, other) and the re-read files.
+Peak and window are absolute token counts (window = max_tokens of the turn_end events); Peak % is the stored share.
 Reads the database read-only.
 """
 
+import argparse
 import json
 import sqlite3
 import sys
@@ -24,12 +26,13 @@ def report(db: str, pid: str, prefixes: list[str]) -> str:
     for run in c.execute("SELECT * FROM run WHERE project_id = ? ORDER BY created_at", (pid,)):
         if prefixes and not any(run["id"].startswith(p) for p in prefixes):
             continue
-        ctx, reads, tools, handoffs, chars = [], Counter(), Counter(), 0, 0
+        ctx, reads, tools, handoffs, chars, window = [], Counter(), Counter(), 0, 0, 0
         for e in c.execute("SELECT kind, payload FROM run_event WHERE project_id = ? AND run_id = ? ORDER BY seq",
                            (pid, run["id"])):
             p = json.loads(e["payload"] or "{}")
             if e["kind"] == "turn_end" and p.get("context"):
                 ctx.append(p["context"]["total_tokens"])
+                window = max(window, p["context"].get("max_tokens") or 0)
             elif e["kind"] == "tool_call":
                 tools[p.get("name")] += 1
                 if p.get("name") in ("Read", "NotebookRead"):
@@ -44,20 +47,30 @@ def report(db: str, pid: str, prefixes: list[str]) -> str:
         top = ", ".join(f"{k} {v}" for k, v in tools.most_common(4))
         groups[PHASE.get(role, "Other")].append(
             f"| {run['id']} | {role} | {len(ctx)} | {' '.join(f'{t // 1000}k' for t in ctx[-8:])} | "
-            f"{round((run['context_peak'] or 0) * 100)}% | {handoffs}{' (from ' + run['handoff_from'] + ')' if run['handoff_from'] else ''} | "
+            f"{max(ctx, default=0):,} | {window:,} | {round((run['context_peak'] or 0) * 100)}% | {handoffs}{' (from ' + run['handoff_from'] + ')' if run['handoff_from'] else ''} | "
             f"{sum(reads.values())} / {len(reads)} | {sum(again.values()) - len(again)} | {chars // 1000}k | {top} | "
             f"{run['exit_reason'] or run['status']} |")
     out = []
     for g in ("Discovery", "Design", "Build", "Other"):
         if groups.get(g):
             out += [f"### {g}", "",
-                    "| Run | Role | Turns | Context per turn (last 8) | Peak | Handoffs | Reads / files | Re-reads "
-                    "| Tool result text | Top tools | End |",
-                    "|---|---|---|---|---|---|---|---|---|---|---|", *groups[g], ""]
+                    "| Run | Role | Turns | Context per turn (last 8) | Peak tokens | Window tokens | Peak % | Handoffs "
+                    "| Reads / files | Re-reads | Tool result text | Top tools | End |",
+                    "|---|---|---|---|---|---|---|---|---|---|---|---|---|", *groups[g], ""]
     if rereads:
         out += ["Re-read files:", "", *[f"- {r}" for r in rereads], ""]
     return "\n".join(out)
 
 
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Context use per run, from a moshpit database (read-only).")
+    ap.add_argument("db", help="path to moshpit.db")
+    ap.add_argument("project", help="project id")
+    ap.add_argument("run_prefix", nargs="*", help="only runs whose id starts with one of these")
+    a = ap.parse_args(argv)
+    print(report(a.db, a.project, a.run_prefix))
+    return 0
+
+
 if __name__ == "__main__":
-    print(report(sys.argv[1], sys.argv[2], sys.argv[3:]))
+    sys.exit(main())
