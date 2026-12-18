@@ -3,7 +3,7 @@
 Guards: the `origin` URL must equal the configured remote, the branch must be on the allow list, and the
 argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh."""
 
-import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -12,7 +12,7 @@ from pathlib import Path
 from moshpit import audit, db
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.integrations import config
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import git_env, scrub_paths
 
 TIMEOUT_S = 120
 
@@ -21,10 +21,12 @@ class PushRefused(Exception):
     pass
 
 
-def build_argv(branch: str) -> list[str]:
-    """The one place that builds the push command (after `git -C <repo>`)."""
+def build_argv(branch: str, remote: str = "origin", src: str | None = None) -> list[str]:
+    """The one place that builds the push command (after `git -C <repo> -c core.hooksPath=/dev/null`).
+    `src` is the commit to push (default: the branch itself); `remote` is the URL or name."""
     ref = f"refs/heads/{branch}"
-    argv = ["push", "origin", f"{ref}:{ref}"]
+    argv = ["-c", "push.pushOption=", "-c", "push.gpgSign=false", "push", "--no-follow-tags",
+            "--recurse-submodules=no", remote, f"{src or ref}:{ref}"]
     for a in argv:
         if a in ("-f", "--force") or a.startswith("--force") or a.startswith("+") or ":+" in a:
             raise PushRefused(f"forbidden push argument: {a}")
@@ -37,6 +39,10 @@ def branch_allowed(entries, branch: str) -> bool:
     if not isinstance(entries, (list, tuple)):
         raise config.ConfigError("push.branches must be a list of branch names")
     allowed = False
+    if any(c in "*?[:~^ \\" or ord(c) < 32 or ord(c) == 127 for c in branch):
+        for e in entries:  # a bad entry is still a config error
+            branch_allowed([e], "x")
+        return False
     for e in entries:
         if not isinstance(e, str) or not e or e.startswith("/") or any(c in e[:-2 if e.endswith("/*") else None] for c in "*?["):
             raise config.ConfigError(f"push.branches entry {e!r}: use an exact branch name or a pattern ending in '/*'")
@@ -52,8 +58,8 @@ def _git(repo, *args, env=None):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, timeout=TIMEOUT_S)
 
 
-def _url_problem(repo, remote) -> str | None:
-    url = _git(repo, "remote", "get-url", "--push", "--all", "origin")
+def _url_problem(repo, remote, env=None) -> str | None:
+    url = _git(repo, "remote", "get-url", "--push", "--all", "origin", env=env)
     urls = [u.strip() for u in url.stdout.splitlines() if u.strip()] if url.returncode == 0 else []
     if not urls or any(u != remote for u in urls):
         return f"origin pushes to '{', '.join(urls) or 'not set'}', not the configured remote"
@@ -63,7 +69,9 @@ def _url_problem(repo, remote) -> str | None:
 def _env(cfg) -> dict:
     """The non-interactive env: git never prompts, ssh uses only the configured key."""
     key = str(Path(str(cfg["key"])).expanduser())
-    return {**os.environ, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
+    # No identity or GIT_CONFIG_* variables, and no forge or product tokens: git and ssh never need them.
+    base = {k: v for k, v in git_env().items() if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_"))}
+    return {**base, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit: str, *, actor_type: str,
@@ -163,8 +171,26 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
     return {"outcome": outcome, **detail}
 
 
+_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_NOT_FF = "not a fast-forward of the remote branch; moshpit never forces a push"
+
+
+def _valid_task_id(task_id: str) -> bool:
+    return (isinstance(task_id, str) and _TASK_ID.fullmatch(task_id) is not None and ".." not in task_id
+            and not task_id.endswith((".", ".lock")))
+
+
+def _task_env(cfg) -> dict:
+    """The env of the task push: no repo-external git config, English output, no forge or product tokens."""
+    return {**_env(cfg), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"}
+
+
 def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
-    """The guarded push of one task branch, no database. Returns (outcome, reason)."""
+    """The guarded push of one task branch, no database. Returns (outcome, reason).
+
+    The repo's own .git/config is not trusted (an agent can write it): the push goes to the configured URL
+    given on the command line (so remote.<name>.* is not read), with an explicit `<sha>:refs/heads/<branch>`
+    refspec and flags that switch off tags, submodules and push options. A url.*.insteadOf rewrite is refused."""
     repo = project["repo_path"]
     remote = str(cfg.get("remote") or "") if cfg else ""
     if not cfg or not remote or not cfg.get("key"):
@@ -174,48 +200,64 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
     except config.ConfigError as e:
         return "refused", f"push.branches is invalid: {e}"
     if not allowed:
-        return "refused", "branch not allowed by the push allow list"
-    bad = _url_problem(repo, remote)
+        return "skipped", "branch not allowed"
+    env = _task_env(cfg)
+    bad = _url_problem(repo, remote, env)
     if bad:
         return "refused", bad
+    if _git(repo, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$", env=env).returncode == 0:
+        return "refused", "the repo config rewrites remote URLs (url.*.insteadOf)"
     ref = f"refs/heads/{branch}"
-    local = _git(repo, "rev-parse", "--verify", ref)
+    local = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
     if local.returncode != 0:
         return "failed", f"local branch '{branch}' not found"
-    tracked = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
-    if tracked.returncode == 0:
-        if tracked.stdout.strip() == local.stdout.strip():
+    sha = local.stdout.strip()
+    # Whether the forge has the commit is asked of the forge; a tracking ref may be stale.
+    ls = _git(repo, "ls-remote", remote, ref, env=env)
+    if ls.returncode != 0:
+        return "failed", (ls.stderr or ls.stdout).strip()[-300:]
+    for line in ls.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == ref and parts[0] == sha:
             return "skipped", "no new commits"
-        if _git(repo, "merge-base", "--is-ancestor", tracked.stdout.strip(), ref).returncode != 0:
-            return "refused", "not a fast-forward of the remote branch; moshpit never forces a push"
-    argv = build_argv(branch)
-    r = _git(repo, "-c", "core.hooksPath=/dev/null", *argv, env={**_env(cfg), "LC_ALL": "C"})
+    argv = build_argv(branch, remote, sha)
+    r = _git(repo, "-c", "core.hooksPath=/dev/null", *argv, env=env)
     if r.returncode == 0:
         return "ok", ""
     err = (r.stderr or r.stdout).strip()
     if "non-fast-forward" in err or "fetch first" in err or "[rejected]" in err:
-        return "refused", "not a fast-forward of the remote branch; moshpit never forces a push"
+        return "refused", _NOT_FF
     return "failed", err[-300:]
 
 
 def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str) -> dict:
     """Push local `task/<task_id>` with the guards of the main push, fast-forward only. Never raises.
-    Writes one `forge push` audit row. Returns {ok, outcome, reason}; outcome is ok, skipped, failed or refused."""
+    Writes one `forge push` audit row. Returns {ok, outcome, reason}; outcome is ok, skipped, failed or refused.
+    If the caller has a transaction open, nothing is pushed and nothing is written: outcome failed."""
+    if conn.in_transaction:  # the audit write needs the lock; a rollback would drop the caller's work
+        return {"ok": False, "outcome": "failed", "reason": "a database transaction is open; nothing was pushed"}
     branch = f"task/{task_id}"
+    repo = str(project.get("repo_path") or "")
     try:
-        cfg = config.section(config.data_dir_of(conn), project["id"], "push")
-        with REPO_LOCK:  # git only; no database lock is held across the network call
-            outcome, reason = _task_push(project, cfg, branch)
+        if not _valid_task_id(task_id):
+            outcome, reason = "refused", "task id is not a plain name"
+        else:
+            cfg = config.section(config.data_dir_of(conn), project["id"], "push")
+            with REPO_LOCK:  # git only; no database lock is held across the network call
+                outcome, reason = _task_push(project, cfg, branch)
     except Exception as e:  # incl. the timeout and an unreadable integrations.yaml
         outcome, reason = "failed", f"{type(e).__name__}: {e}"
+    if repo:
+        reason = reason.replace(repo, "<repo>")
     reason = scrub_paths(reason)
     try:
         db.begin_write(conn)
-        audit.record(conn, project["id"], "forge push", "task", task_id,
+        audit.record(conn, project["id"], "forge push", "task", str(task_id),
                      {"task": task_id, "step": "push", "outcome": outcome, "reason": reason},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()
-    except Exception as e:
+    except Exception as e:  # the push outcome stands; only the row is missing
         conn.rollback()
-        outcome, reason = "failed", scrub_paths(f"audit write failed: {type(e).__name__}")
+        note = scrub_paths(f"audit write failed: {type(e).__name__}")
+        reason = f"{reason}; {note}" if reason else note
     return {"ok": outcome in ("ok", "skipped"), "outcome": outcome, "reason": reason}

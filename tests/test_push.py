@@ -129,7 +129,7 @@ def test_argv_never_forces():
             argv = push.build_argv(b)
         except push.PushRefused:
             continue
-        assert argv == ["push", "origin", f"refs/heads/{b}:refs/heads/{b}"]
+        assert argv[-2:] == ["origin", f"refs/heads/{b}:refs/heads/{b}"] and "push" in argv
         assert not any(a.startswith(("+", "--force", "-f")) or ":+" in a for a in argv)
     assert "--force-with-lease" not in " ".join(push.build_argv("main"))
 
@@ -146,7 +146,7 @@ def test_real_command_has_no_force_and_sets_ssh_command(env, monkeypatch):
     monkeypatch.setattr(push.subprocess, "run", spy)
     env.run(env.commit())
     (cmd, e), = seen
-    assert cmd[-3:] == ["push", "origin", "refs/heads/main:refs/heads/main"]
+    assert cmd[-2:] == ["origin", "refs/heads/main:refs/heads/main"] and "push" in cmd
     assert not any(a in ("-f", "--force") or a.startswith(("--force", "+")) for a in cmd)
     assert e["GIT_SSH_COMMAND"].startswith("ssh -i ") and "fake_deploy" in e["GIT_SSH_COMMAND"]
     assert not e["GIT_SSH_COMMAND"].startswith("ssh -i ~") and e["GIT_SSH_COMMAND"].endswith("-o IdentitiesOnly=yes")
