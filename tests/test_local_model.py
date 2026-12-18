@@ -98,12 +98,15 @@ def test_a_broken_config_refuses_only_local_models(tmp_path, repo, monkeypatch):
     assert e.value.code == "MODEL_REFUSED"
 
 
-def test_seat_agent_runs_and_create_agent_works_with_a_broken_config(tmp_path, repo, monkeypatch):
+def test_a_broken_config_refuses_every_start_clearly_seat_and_local(tmp_path, repo, monkeypatch):
+    """integrations.yaml now holds the credentials choice (seat or API key), so a broken file must refuse every
+    start rather than silently bill the owner's seat."""
     env = Env(tmp_path, repo, monkeypatch)
     (tmp_path / "data").mkdir(exist_ok=True)
     (tmp_path / "data" / "integrations.yaml").write_text("demo: [unclosed\n")
-    tid = env.task()
-    run(env.mgr.start_run("demo", "A-05", tid))  # a seat agent starts as before
+    with pytest.raises(RunError) as e:  # the auth section cannot be read: fail closed, no run on the seat
+        run(env.mgr.start_run("demo", "A-05", env.task()))
+    assert e.value.code == "AUTH_CONFIG" and e.value.status == 422 and "integrations.yaml" in e.value.message
     set_model(env.conn, "A-05", "local:box/qwen")
     with pytest.raises(RunError) as e:
         run(env.mgr.start_run("demo", "A-05", env.task()))
@@ -424,3 +427,17 @@ def test_health_check_never_runs_on_the_event_loop():
     assert asyncio.run(on_loop()) is False  # never checked yet: treated as down, no blocking call
     d._health_seen["http://x"] = (0.0, True)
     assert asyncio.run(on_loop()) is True  # stale result is used on the loop; run_pass refreshes it in a thread
+
+
+def test_the_project_reply_carries_a_standing_config_error_while_the_file_is_broken(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        assert f.ok(client.get("/v1/projects/demo"))["config_error"] is None
+        data = client.app.state.runs.data_dir
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "integrations.yaml").write_text("demo: [unclosed\n")
+        msg = f.ok(client.get("/v1/projects/demo"))["config_error"]
+        assert "integrations.yaml" in msg and msg.endswith("Fix integrations.yaml and start again.")
+        (data / "integrations.yaml").write_text("demo: {}\n")
+        assert f.ok(client.get("/v1/projects/demo"))["config_error"] is None

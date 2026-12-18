@@ -4,6 +4,11 @@ main_branch: main
 worktree_dir: .worktrees
 # setup_command: uv sync
 template: default
+# Build-time agents run on the Claude seat of seat_owner (a user id; unset: the first user). The product's own
+# runtime calls use an API key per project, set under `auth` in integrations.yaml outside this repo; the key
+# is read from the env var named in `key_env`, which must start with MOSHPIT_PRODUCT_ (any other name is refused).
+# Never put seat credentials in this repo.
+# seat_owner: <user id>
 phases:
   - id: discovery
     name: Discovery
@@ -26,5 +31,5 @@ discovery:
   overhead: { pm: 0.20, qa: 0.15, risk: 0.15 }  # pm and risk up to 0.30 with big unknowns
   max_task_hours: 40
 limits:
-  max_parallel_agents: 30
+  max_parallel_agents: 30  # per project; set it for this project only
   queue_at: 0.85
