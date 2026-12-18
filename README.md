@@ -127,7 +127,10 @@ my-project:
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
   - When the builder reports a fix, every comment of the earlier rounds, blocking or advisory, gets a "Fixed in <sha>" reply (or "Fixed in the next push" when the commit is not on the remote yet). Each comment is answered once, also after a retry. An approving review resolves the threads of the earlier rounds.
   - Text is posted without AI attribution and without home paths.
-  - Only GitHub is supported for now, through `gh`. Another host, no pull request, or `enabled: false` means nothing is posted. Each round then gets one audit entry.
+  - GitHub is supported through `gh`, and GitLab merge requests through `glab`. The same `review_posting` switch covers both. Another host, no pull or merge request, or `enabled: false` means nothing is posted. Each round then gets one audit entry.
+  - A remote is GitLab when its host name starts with `gitlab` (`gitlab.com`, `gitlab.<company>`). A self-hosted GitLab with another name (for example `git.<company>`) is not recognised, so nothing is posted there. `glab` must be logged in to that host.
+  - On GitLab the verdict and summary are one note on the merge request; each finding on a line of the diff is its own discussion thread (position from the latest merge request version). A finding whose line is not in the diff, or whose position GitLab rejects, goes in the note. A fix reply is a reply on the thread; an approving review resolves the open threads of the earlier rounds, not its own.
+  - GitLab has no single review call, so the order is: the discussions first, each recorded in the database as soon as it exists, then the note. If a call fails midway, the round is audited as failed; posting the same round again continues with the missing discussions and the note, and never repeats the ones that exist. A round that is already posted is not posted again.
   - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.

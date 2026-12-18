@@ -1,7 +1,7 @@
 """Post a review round on a pull request.
 
 `Forge` is the small interface a git host must offer; `GitHub` implements it by shelling out to `gh`.
-Another host (GitLab) adds one more class. The runner that calls `gh` and the host check are injected, so tests
+`GitLab` (integrations/gitlab.py) does the same through `glab`. The runner that calls `gh` and the host check are injected, so tests
 never touch the network.
 
 The same account cannot approve its own pull request, so the verdict is written in the review body and the
@@ -253,7 +253,21 @@ def _github_url(url: str) -> bool:
     return bool(re.match(r"^(git@github\.com:|(https?|ssh|git)://([^@/]+@)?github\.com[/:])", url.strip()))
 
 
+def _gitlab_url(url: str) -> bool:
+    """GitLab is a host whose name starts with "gitlab": gitlab.com and self-hosted gitlab.<company> names. A
+    differently named self-hosted GitLab is not recognised (no host list exists in integrations.yaml yet)."""
+    return bool(re.match(r"^(\w[\w.-]*@gitlab[\w.-]*:|(https?|ssh|git)://([^@/]+@)?gitlab[\w.-]*[/:])", url.strip(), re.I))
+
+
 def for_remote(url: str, runner: Runner = default_runner, cwd: str | Path | None = None,
-               is_github: Callable[[str], bool] = _github_url) -> Forge | None:
+               is_github: Callable[[str], bool] = _github_url,
+               is_gitlab: Callable[[str], bool] = _gitlab_url) -> Forge | None:
     """The forge for an origin URL, or None when the host is not supported (then nothing is posted)."""
-    return GitHub(runner, cwd) if url and is_github(url) else None
+    if not url:
+        return None
+    if is_github(url):
+        return GitHub(runner, cwd)
+    if is_gitlab(url):
+        from moshpit.integrations.gitlab import GitLab  # gitlab.py imports this module
+        return GitLab(runner, cwd)
+    return None

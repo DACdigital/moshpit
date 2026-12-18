@@ -32,6 +32,18 @@ def _skip(conn, pid, tid, uid, outcome: str, detail: dict) -> dict:
     return {"outcome": outcome, **detail}
 
 
+def _save(conn, pid, tid, uid, pr, review_id, comments: dict, blocking: list) -> None:
+    """Insert the round's row, or update it when an earlier try left a partial one (review_id NULL). Replies and
+    resolves are asked for again, so comments added by a retry are answered; answered ones are skipped by id."""
+    conn.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, comments, blocking,"
+                 " created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(review_uid) DO UPDATE SET"
+                 " github_review_id = excluded.github_review_id, comments = excluded.comments,"
+                 " blocking = excluded.blocking, replied = 0, resolved = 0",
+                 (pid, uid, tid, pr, review_id, json.dumps({str(k): v for k, v in comments.items()}),
+                  json.dumps(blocking), db.now()))
+    conn.commit()
+
+
 def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str, review: dict, branch: str,
                host: forge.Forge | None) -> dict:
     """Save the review to a file, then post it from that file on the pull request of `branch`. With
@@ -45,10 +57,27 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
         path = forge.save_review(data_dir, pid, tid, uid, review)
         if host is None:
             return _skip(conn, pid, tid, uid, "no_forge", {})
+        prior = conn.execute("SELECT pr, github_review_id, comments FROM review_post WHERE review_uid = ?", (uid,)).fetchone()
+        if prior and prior["github_review_id"] is not None:  # this round is on the PR already: never post it twice
+            return {"outcome": "posted", "pr": prior["pr"]}
         pr = host.find_pr(branch)
         if pr is None:
             return _skip(conn, pid, tid, uid, "no_pr", {"branch": branch})
-        posted = host.post_review(pr, forge.load_review(path))
+        if getattr(host, "resumable", False):
+            # A host without an atomic review (GitLab) posts one comment at a time. Each is recorded when it exists,
+            # so a retry of this round (same uid) continues with the missing ones.
+            known = {int(k): v for k, v in json.loads(prior["comments"]).items()} if prior else {}
+
+            def record(index: int, comment_id: int) -> None:
+                known[index] = comment_id
+                try:
+                    _save(conn, pid, tid, uid, pr, None, known, [])
+                except Exception:
+                    pass  # still in `known`; the round's final record below tries again
+
+            posted = host.post_review(pr, forge.load_review(path), done=dict(known), on_comment=record)  # type: ignore[call-arg]
+        else:
+            posted = host.post_review(pr, forge.load_review(path))
     except Exception as e:
         return _skip(conn, pid, tid, uid, "failed", {"error": _err(e)})
     # The review is on the PR now: whatever happens next, the round counts as posted and is never posted twice.
@@ -56,9 +85,7 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     findings = review.get("findings") or []
     blocking = [v for k, v in comments.items() if int(k) < len(findings) and findings[int(k)].get("severity") == "blocking"]
     try:
-        conn.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, comments, blocking,"
-                     " created_at) VALUES (?,?,?,?,?,?,?,?)",
-                     (pid, uid, tid, pr, posted["review_id"], json.dumps(comments), json.dumps(blocking), db.now()))
+        _save(conn, pid, tid, uid, pr, posted["review_id"], comments, blocking)
         audit.record(conn, pid, "posted review", "task", tid,
                      {"review": uid, "pr": pr, "comments": len(comments),
                       "comment_ids_unknown": bool(posted.get("unknown_comments"))}, actor_type="moshpit", actor_id="moshpit")

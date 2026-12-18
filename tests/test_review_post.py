@@ -179,8 +179,8 @@ def test_unknown_comment_ids_still_record_the_round_as_posted(proj, tmp_path):
 def test_a_database_failure_after_the_post_is_not_a_reason_to_post_again(proj, tmp_path):
     f = FakeForge()
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)
-    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # same uid: insert fails
-    assert out["outcome"] == "failed" and out["posted"] is True
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # same uid: already posted
+    assert out["outcome"] == "posted" and len(f.posted) == 1
 
 
 def test_audit_error_text_has_no_home_path(proj, tmp_path):
