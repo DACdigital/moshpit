@@ -225,3 +225,141 @@ def test_a_decision_of_the_proposal_shows_its_replan_and_cannot_be_overridden(bu
     f.until(lambda: not flow.live_run("demo", "planner"), "planner ended")
     asyncio.run(flow.proposal_applied("demo", "A-01", r.aid, "done"))
     assert f.post(f"/decisions/{d['id']}/override", {"answer": "The long one"}).status_code == 201
+
+
+# the window between the `replan started` row and the `replan run` row ----------------------------------------------
+
+
+def gated_replan(f):
+    """A replan whose planner start waits (no `replan run` row yet). `.open()` fails the start like a busy agent."""
+    plan(f)
+    flow = f.c.app.state.flow
+    real = flow._start
+    state = {"go": False}
+
+    async def slow(pid, role, prompt):
+        if role == "planner":
+            while not state["go"]:
+                await asyncio.sleep(0.02)
+            raise GateError(409, "AGENT_BUSY", "all agents with role 'planner' are busy")
+        return await real(pid, role, prompt)
+    flow._start = slow
+    r = Replan(f)
+
+    def started():
+        with flow.conn() as c:
+            return c.execute("SELECT detail FROM audit_event WHERE action = 'started replan'").fetchone()
+    f.until(started, "replan started row")
+    with flow.conn() as c:
+        planner = c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'").fetchone()["id"]
+    r.fail_start = lambda: state.update(go=True)
+    r.planner = planner
+    return r
+
+
+def has_row(f, action):
+    with f.c.app.state.flow.conn() as c:
+        return c.execute("SELECT 1 FROM audit_event WHERE action = ?", (action,)).fetchone() is not None
+
+
+def cancel(f, agent, title="List bookings"):
+    tid = next(t["id"] for t in f.get("/tasks").json()["items"] if t["title"] == title)
+    return asyncio.run(f.c.app.state.flow.task_cancel("demo", agent, tid, "cut"))
+
+
+def test_the_planner_can_cancel_a_task_before_its_run_row_is_written(build):
+    f = build
+    r = gated_replan(f)
+    assert cancel(f, r.planner).startswith("ok")  # after `replan started`, before `replan run`
+    r.fail_start()
+    f.until(lambda: has_row(f, "replan not started"), "replan not started row")
+    with pytest.raises(GateError) as e:
+        cancel(f, r.planner, "Cancel a booking")
+    assert e.value.status == 409 and e.value.code == "NO_REPLAN"
+
+
+def audit_row(f, action, aid, detail="{}", ts=None):
+    from moshpit import db
+    with f.c.app.state.flow.conn() as c:
+        c.execute("INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id,"
+                  " detail, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (db.new_uid(), "demo", ts or db.now(), "agent", "lead", action, "approval", aid, detail, ts or db.now()))
+        c.commit()
+
+
+def ended_replan(f):
+    """An approved proposal whose replan run is over: only a hand-written `replan started` row opens a window."""
+    plan(f)
+    r = Replan(f)
+    f.until(lambda: r.tools is not None, "planner started")
+    r.release()
+    f.until(lambda: not f.c.app.state.flow.live_run("demo", "planner"), "planner ended")
+    with f.c.app.state.flow.conn() as c:
+        agent = c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'").fetchone()["id"]
+    return r, agent
+
+
+def test_another_planner_cannot_cancel_during_the_window(build):
+    f = build
+    r = gated_replan(f)
+    with pytest.raises(GateError) as e:
+        cancel(f, "another-planner")
+    assert e.value.code == "NO_REPLAN"
+    assert cancel(f, r.planner).startswith("ok")
+    r.fail_start()
+
+
+def test_a_started_row_without_a_planner_opens_no_window(build):
+    f = build
+    r, agent = ended_replan(f)
+    audit_row(f, "started replan", r.aid, '{"note": "x"}')  # written before the planner was named
+    with pytest.raises(GateError) as e:
+        cancel(f, agent)
+    assert e.value.code == "NO_REPLAN"
+
+
+def test_a_started_row_older_than_the_limit_opens_no_window(build):
+    from datetime import UTC, datetime, timedelta
+
+    from moshpit.flow import replan
+    f = build
+    r, agent = ended_replan(f)
+    detail = '{"planner": "%s"}' % agent
+    old = (datetime.now(UTC) - timedelta(seconds=replan.START_LIMIT_S + 30)).isoformat(timespec="seconds")
+    audit_row(f, "started replan", r.aid, detail, ts=old)
+    with pytest.raises(GateError) as e:
+        cancel(f, agent)
+    assert e.value.code == "NO_REPLAN"
+    audit_row(f, "started replan", r.aid, detail)  # a fresh one opens it
+    assert cancel(f, agent).startswith("ok")
+
+
+def test_a_cancelled_start_writes_replan_not_started(build):
+    f = build
+    r, agent = ended_replan(f)
+    flow = f.c.app.state.flow
+
+    async def cancelled(pid, role, prompt):
+        raise asyncio.CancelledError
+    flow._start = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(flow.replan("demo", "lead", r.aid, NOTE))
+    with flow.conn() as c:
+        last = c.execute("SELECT action FROM audit_event WHERE project_id = 'demo' AND action LIKE 'replan%'"
+                         " ORDER BY id DESC LIMIT 1").fetchone()
+    assert last["action"] == "replan not started"
+    with pytest.raises(GateError):
+        cancel(f, agent)
+
+
+def test_one_dispatcher_pass_reads_the_replan_state_once(build):
+    f = build
+    r = begin(f)
+    flow = f.c.app.state.flow
+    calls = []
+    real = flow.replan_state
+    flow.replan_state = lambda c, pid: (calls.append(1), real(c, pid))[1]
+    out = asyncio.run(flow.dispatcher.run_pass("demo"))
+    assert len(out["started"]) + len(out["waiting"]) >= 2
+    assert len(calls) == 1
+    r.release()

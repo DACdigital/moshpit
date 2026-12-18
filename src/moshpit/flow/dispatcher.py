@@ -290,13 +290,14 @@ class Dispatcher:
                                      actor_type="moshpit", actor_id=ACTOR)
                 c.commit()
             started, waiting = [], [r for r in plan_ if r["reason"]]
+            with self.flow.conn() as c:  # once per pass: the state covers every item
+                replanning = self.flow.replan_state(c, pid)
             for row in plan_:
                 if not row["agent_id"]:
                     continue
                 with self.flow.conn() as c:  # a manual start since evaluate() may have taken the task
                     still = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?",
                                       (pid, row["task_id"])).fetchone()
-                    replanning = self.flow.replan_state(c, pid)
                 if not still or still["status"] != "ready":
                     continue
                 if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it

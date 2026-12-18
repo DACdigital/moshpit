@@ -860,7 +860,7 @@ class FlowService:
                        "not. An item left out is refused unless its id is in plan.remove."]
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
-                           "owns list and spec as it is:", note.strip()]
+                           "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
         return await self._start(pid, "planner", "\n".join(prompt))
 
     def replan_state(self, c, pid: str) -> dict | None:
@@ -1884,7 +1884,8 @@ class FlowService:
                 f"Risk: {pl.get('effect_risk')}\nWhat changes: {pl.get('changes')}\n"
                 + (f"PO note: {a['decision_note']}\n" if a.get("decision_note") else "") +
                 f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), "
-                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes, then call "
+                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
+                f"roadmap item you change by its exact id), then call "
                 f"moshpit_proposal_applied({a['id']}, note). Do not change anything the proposal does not cover.")
 
     def _approved_proposal(self, c, pid: str, aid: str) -> dict:
@@ -1916,7 +1917,9 @@ class FlowService:
                 raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None
             open_tasks = [f"- {t['id']} [{t['status']}] {t['title']} (item {t['item_id']})" for t in c.execute(
                 "SELECT * FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled') ORDER BY rowid", (pid,))]
-            audit.record(c, pid, replan.STARTED, "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)
+            planner = self.pick_agent(c, pid, "planner")  # the agent _start picks next: only it may cancel in the window
+            audit.record(c, pid, replan.STARTED, "approval", aid, {"note": note, "planner": planner}, actor_type="agent",
+                         actor_id=agent_id)
             items = replan.named_items(c, pid, note)
             c.commit()
         text = "\n".join([
@@ -1925,11 +1928,12 @@ class FlowService:
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
             "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
-            "moshpit_task_cancel(task_id, reason). Then call moshpit_done."])
+            "moshpit_task_cancel(task_id, reason). Name every roadmap item you change by its exact id. "
+            "Then call moshpit_done."])
         try:
             run = await self._start(pid, "planner", text)
-        except Exception:
-            with self.conn() as c:  # the replan never began: nothing is blocked
+        except (Exception, asyncio.CancelledError):
+            with self.conn() as c:  # the replan never began (a cancelled start too): nothing is blocked
                 audit.record(c, pid, replan.NOT_STARTED, "approval", aid, {}, actor_type="agent", actor_id=agent_id)
                 c.commit()
             raise
@@ -1942,7 +1946,7 @@ class FlowService:
     async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
         with self.conn() as c:
             st = self.replan_state(c, pid)
-            aid = st["proposal"] if st else replan.starting(c, pid)  # the planner may be quicker than the run row
+            aid = st["proposal"] if st else replan.starting(c, pid, agent_id)  # the planner may be quicker than the run row
             if not aid:
                 raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
             t = tasks.get(c, pid, tid)
