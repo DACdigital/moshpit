@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from moshpit import db
 from moshpit.handoff import HandoffConfig, build_handoff, check_trigger, read_config
 from moshpit.integrations.config import ConfigError
 from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
@@ -391,6 +392,199 @@ def test_a_failed_start_does_not_change_the_model(env, monkeypatch):
 
     asyncio.run(go())
     assert env.agent("A-01")["model"] is None
+
+
+def break_second_start(monkeypatch, env, before=None):
+    """The second SDK client fails in connect(): a real failing start, through _drive, _finish and the queue."""
+    from tests.fakes import FakeClient
+    real = FakeClient.connect
+
+    async def connect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            if before:
+                before()
+            raise RuntimeError("connect failed")
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "connect", connect)
+
+
+async def queue_texts(env, run_id, texts):
+    lv = env.mgr.live[("demo", run_id)]
+    await env.until(lambda: not lv.turn_active)  # the first turn is over
+    lv.turn_active = True
+    for t in texts:
+        await env.mgr.send_message("demo", run_id, t)
+    lv.turn_active = False
+    return lv
+
+
+def test_a_start_that_fails_leaves_the_agent_row_and_the_restart_budget_alone(env, monkeypatch):
+    crew = Crew(env)
+    break_second_start(monkeypatch, env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["restarts"] = list(lead._restarts["demo"])
+        seen["agent"] = env.agent("A-01")
+        assert env.mgr.lead_runs("demo")[0][1] == "A-01.1"
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert env.run("A-01.2")["status"] == "failed"  # the new run really failed through _finish
+    assert seen["restarts"] == []
+    assert env.q("SELECT id FROM audit_event WHERE action = 'restarted lead'") == []
+    assert seen["agent"]["status"] != "failed" and seen["agent"]["step"] != "queued"
+    assert seen["agent"]["session_id"] == env.run("A-01.1")["session_id"]
+    assert len(env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'")) == 1
+
+
+def test_a_start_that_cannot_queue_leaves_the_agent_row_and_the_messages_alone(env, monkeypatch):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        tid = env.task("Work")
+        await env.mgr.start_run("demo", "A-05", tid)  # lead and worker are live
+        env.conn.execute("UPDATE project SET max_parallel_agents = 1")  # the cap is full, also with the overlap
+        env.conn.commit()
+        await queue_texts(env, "A-01.1", ["first message", "second message"])
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        seen["agent"] = env.agent("A-01")
+        seen["queued"] = [m["text"] for m in env.mgr.outbox("demo", "A-01.1")]
+        seen["queue"] = list(env.mgr.queue)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] != "starting" and seen["agent"]["step"] != "queued"
+    assert seen["queued"] == ["first message", "second message"]  # the content, in order, on the old lead
+    assert seen["queue"] == []
+    assert len(env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'")) == 1
+    assert env.q("SELECT id FROM audit_event WHERE action = 'restarted lead'") == []
+
+
+def test_messages_stay_on_the_old_lead_when_the_new_one_does_not_start(env, monkeypatch):
+    crew = Crew(env)
+    break_second_start(monkeypatch, env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await queue_texts(env, "A-01.1", ["approve AP-7", "watch T-1"])
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["queued"] = [m["text"] for m in env.mgr.outbox("demo", "A-01.1")]
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["queued"] == ["approve AP-7", "watch T-1"]
+    assert not [e for e in env.events("A-01.1", "system") if e.get("event") == "message_carried"]
+
+
+def test_messages_move_to_the_new_lead_in_order_when_it_is_live(env):
+    crew = Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await queue_texts(env, "A-01.1", ["approve AP-7", "watch T-1"])
+        env.now += 1000
+        await merged(lead, 3)
+        await env.until(lambda: len(crew.lead_prompts) == 2)
+        await env.settle()
+        seen["prompt"] = crew.lead_prompts[1]
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    p = seen["prompt"]
+    assert p.index("approve AP-7") < p.index("watch T-1")
+    carried = [e for e in env.events("A-01.1", "system") if e.get("event") == "message_carried"]
+    assert len(carried) == 1 and carried[0]["ids"] == ["m1", "m2"]
+    assert not [e for e in env.events("A-01.1", "system") if e.get("event") == "messages_undelivered"]
+
+
+def test_a_full_project_cap_does_not_stop_the_handoff(env):
+    crew = Crew(env)
+    env.conn.execute("UPDATE project SET max_parallel_agents = 1")  # the lead alone fills it
+    env.conn.commit()
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.until(lambda: len(crew.lead_prompts) == 2)
+        await env.settle()
+        seen["live"] = env.mgr.lead_runs("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["live"] == [("demo", "A-01.2")]
+    assert env.run("A-01.1")["exit_reason"] == "handoff"
+    assert env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'") == []
+
+
+def test_a_full_global_cap_does_not_stop_the_handoff(env):
+    crew = Crew(env)
+    env.mgr.global_cap = 1
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.until(lambda: len(crew.lead_prompts) == 2)
+        await env.settle()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert env.run("A-01.2")["handoff_from"] == "A-01.1"
+
+
+def test_the_model_restore_does_not_overwrite_a_change_made_in_between(env, monkeypatch):
+    crew = Crew(env)
+    break_second_start(monkeypatch, env, before=lambda: set_model_sync(env, "opus"))
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert env.agent("A-01")["model"] == "opus"  # set by a person during the launch: kept
+
+
+def set_model_sync(env, model):
+    c = db.connect(env.db_path)
+    c.execute("UPDATE agent SET model = ? WHERE project_id = 'demo' AND id = 'A-01'", (model,))
+    c.commit()
+    c.close()
 
 
 def test_min_age_zero_cannot_cause_a_restart_loop_and_is_audited_once(env):

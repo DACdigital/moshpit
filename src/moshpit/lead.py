@@ -318,9 +318,9 @@ class LeadAgent:
                                  {"reason": reason, "model": model, "from": run_id, "context_tokens": tokens},
                                  actor_type="moshpit", actor_id="moshpit")
                 else:
-                    if not explicit:  # the lead keeps what it had
-                        conn.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?",
-                                     (agent["model"], project_id, agent["id"]))
+                    if not explicit:  # the lead keeps what it had, unless someone changed the model since build()
+                        conn.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ? AND model = ?",
+                                     (agent["model"], project_id, agent["id"], model))
                     self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
                     audit.record(conn, project_id, "lead handoff failed", "run", run_id,
                                  {"reason": reason, "error": error, "retry_after_s": handoff.FAIL_BACKOFF_S},

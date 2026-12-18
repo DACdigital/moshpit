@@ -247,6 +247,7 @@ class _Entry:
     handoff_from: str | None = None
     handoff_note_ref: str | None = None
     resuming: bool = False  # resumes after a gate or a handoff: goes first after the lead
+    predecessor: str | None = None  # a handoff that starts before this run ends: the live run it replaces
     lead: bool = False
     task_created: tuple = ("", 0)  # (created_at, rowid) of the task: oldest task first
     seq: int = 0
@@ -274,6 +275,8 @@ class _Live:
     note_builder: Callable[[], str] | None = None  # moshpit builds the handoff file at the switch, not before
     on_switch: Callable[[str | None, str | None], Any] | None = None  # async (new run id, error)
     successor: str | None = None  # the run that already took over; this run only has to end
+    shadow: bool = False  # starts next to a live predecessor: it does not write the shared agent row until it is live
+    carried: list[dict] = field(default_factory=list)  # queued messages copied into the successor's first prompt
     paused: bool = False
     turn_active: bool = False
     cut: bool = False  # a turn was cut by the rate-limit pause and needs a nudge
@@ -510,12 +513,17 @@ class RunManager:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(builder())
             live.note_path = str(path)
-            new_id = await self._handoff_run(live)
+            new_id = await self._handoff_run(live, overlap=True)
             if new_id and (live.project_id, new_id) not in self.live:  # queued or failed to start: not live
                 self.queue[:] = [e for e in self.queue if e.run_id != new_id]
                 error, new_id = "the fresh session did not start", None
         except Exception as ex:
             error = f"{type(ex).__name__}: {ex}"[:300]
+        if new_id:  # live: only now the messages leave this run's queue
+            gone = {m["id"] for m in live.carried}
+            live.outbox = [m for m in live.outbox if m["id"] not in gone]
+            self._event(live, None, "system", {"event": "message_carried", "ids": sorted(gone, key=lambda i: int(i[1:]))})
+        live.carried = []
         if new_id is None:
             error = error or "the fresh session was not started"
             live.handoff_wanted, live.note_builder, live.note_path = False, None, None
@@ -614,7 +622,8 @@ class RunManager:
             await self._launch(entry)
             return self.get_run(entry.project_id, entry.run_id)
         self.queue.append(entry)
-        self._set_agent(entry.project_id, entry.agent_id, status="starting", step="queued")
+        if not self._overlaps(entry):
+            self._set_agent(entry.project_id, entry.agent_id, status="starting", step="queued")
         self._schedule_drain()
         return self.get_run(entry.project_id, entry.run_id)
 
@@ -697,17 +706,22 @@ class RunManager:
         except Exception:  # noqa: BLE001
             pass
 
+    def _overlaps(self, e: _Entry) -> bool:
+        """True when `e` replaces a run that is still live: the two share the agent row for a while."""
+        return e.predecessor is not None and (e.project_id, e.predecessor) in self.live
+
     def _can_start(self, e: _Entry) -> bool:
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
-        active = sum(1 for k in self.live if k[0] == e.project_id) + self._launching
+        extra = 1 if self._overlaps(e) else 0  # the successor of a live lead gets one more slot for the overlap
+        active = sum(1 for k in self.live if k[0] == e.project_id) + self._launching - extra
         if self.stale_block(e.seat_key):  # unknown usage: ask for a reading, the poll drains the queue
             with contextlib.suppress(RuntimeError):
                 self._poll_soon(e.seat_key)
                 self._retry_stale(e.seat_key)
             return False
-        return (active < p["max_parallel_agents"] and len(self.live) + self._launching < self.global_cap
+        return (active < p["max_parallel_agents"] and len(self.live) + self._launching - extra < self.global_cap
                 and not self.seat_paused(e.seat_key) and self.utilization(e.seat_key) < p["queue_at"])
 
     def _running(self, pid: str) -> int:
@@ -837,7 +851,9 @@ class RunManager:
                          {"agent": e.agent_id, "seat": seat.user_id, "auth_mode": seat.auth, "model": setup["model"]},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
-        self._set_agent(e.project_id, e.agent_id, status="starting", step=None, started_at=db.now(), ended_at=None)
+        live.shadow = self._overlaps(e)
+        if not live.shadow:
+            self._set_agent(e.project_id, e.agent_id, status="starting", step=None, started_at=db.now(), ended_at=None)
         if self.poll_on_start and not target:
             self._poll_soon(e.seat_key)
         self.live[(e.project_id, e.run_id)] = live
@@ -855,7 +871,8 @@ class RunManager:
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(), db.now()))
             c.commit()
         self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
-        self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
+        if not self._overlaps(e):  # the live predecessor still owns the agent row
+            self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
 
     def _seat(self, c, agent: dict) -> Seat:
         uid = agent["seat_user_id"]
@@ -892,6 +909,7 @@ class RunManager:
                 live.turn_active = True
                 live.handle = await self.adapter.start(live.spec)
             live.ready.set()
+            live.shadow = False  # live: the agent row is this run's now
             self._set_run(live.project_id, live.run_id, session_id=live.handle.session_id)
             self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id)
             async for ev in self.adapter.events(live.handle):
@@ -1275,7 +1293,7 @@ class RunManager:
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
-                if not live.successor:  # the agent row already belongs to the fresh run
+                if not live.successor and not live.shadow:  # else the agent row belongs to another run
                     self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
                 break
             except sqlite3.OperationalError:
@@ -1293,7 +1311,7 @@ class RunManager:
                 await self._handoff_run(live)
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
-        elif live.lead and status == "failed" and self.lead_exit_hook:
+        elif live.lead and status == "failed" and self.lead_exit_hook and not live.shadow:
             self._timers["lead-exit:" + live.run_id] = asyncio.create_task(
                 self.lead_exit_hook(live.project_id, live.run_id, reason))
         await self._drain()
@@ -1340,8 +1358,10 @@ class RunManager:
             self._event(live, None, "usage", d)
             self._record_usage(live, d)
 
-    async def _handoff_run(self, live: _Live) -> str | None:
-        """Start the run that takes over from `live`. Its id, or None when the gate refused (task too big)."""
+    async def _handoff_run(self, live: _Live, overlap: bool = False) -> str | None:
+        """Start the run that takes over from `live`. Its id, or None when the gate refused (task too big).
+        With `overlap` the fresh run starts while `live` still runs: the queued messages are copied into its prompt
+        and stay in `live.outbox` (and in `live.carried`) until the caller sees the fresh run live."""
         with self._db() as c:
             row = c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?",
                             (live.project_id, live.task_id)).fetchone() if live.task_id else None
@@ -1361,7 +1381,7 @@ class RunManager:
             if not d.allow:
                 self._set_agent(live.project_id, live.agent_id, status="stuck", step="task too big")
                 return None
-        note =Path(cast(str, live.note_path)).read_text()
+        note = Path(cast(str, live.note_path)).read_text()
         with self._db() as c:
             n = db.next_id(c, live.project_id, "run:" + live.agent_id)
             c.commit()
@@ -1377,10 +1397,15 @@ class RunManager:
         if live.outbox:  # messages that came during the handoff go to the new session
             prompt += "\n\nMessages sent to the earlier session that it did not see:\n\n" + \
                 "\n\n".join(m["text"] for m in live.outbox)
-            self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in live.outbox]})
-            live.outbox = []
+            if overlap:
+                live.carried = list(live.outbox)
+            else:
+                self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in live.outbox]})
+                live.outbox = []
         e = self._entry(live.project_id, live.agent_id, f"{live.agent_id}.{n}", prompt, task, live.lead, agent)
         e.handoff_from, e.handoff_note_ref, e.resuming = live.run_id, live.note_path, True
+        if overlap:
+            e.predecessor = live.run_id
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
         await self._enqueue(e, live.setup["mode"])
         return e.run_id
