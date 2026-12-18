@@ -15,6 +15,7 @@ from moshpit.flow.render import find_chrome
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, flow  # noqa: F401  (fixtures)
+from tests.waiting import until
 
 META = '<meta name="viewport" content="width=device-width, initial-scale=1">'
 GOOD = f"<!doctype html><html><head>{META}<style>body{{margin:0;font-size:16px}}" \
@@ -255,18 +256,24 @@ def test_opt_out_needs_a_decision_about_mobile_that_is_not_replaced(tmp_path, co
 
 # review fixes ------------------------------------------------------------------------------------
 
-def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch):
+def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     import os
     import subprocess
-    import time
     monkeypatch.setattr(mobilecheck, "STOP_GRACE_S", 0.5)
-    code = "import signal,time;signal.signal(signal.SIGTERM, signal.SIG_IGN);time.sleep(60)"
-    proc = subprocess.Popen(f"python3 -c '{code}'", shell=True, start_new_session=True)
-    time.sleep(0.5)
+    ready = tmp_path / "ignoring-sigterm"
+    code = f"import signal,time,pathlib;signal.signal(signal.SIGTERM, signal.SIG_IGN);pathlib.Path('{ready}').touch();time.sleep(60)"
+    proc = subprocess.Popen(f"python3 -c \"{code}\"", shell=True, start_new_session=True)
+    until(ready.exists, "the server ignores SIGTERM")
     mobilecheck._stop(proc)
-    time.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.killpg(proc.pid, 0)
+
+    def group_gone():
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    until(group_gone, "the process group is gone")
 
 
 def test_the_start_failure_keeps_the_app_output_and_has_its_own_hint(monkeypatch, tmp_path):

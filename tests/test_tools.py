@@ -8,7 +8,9 @@ import pytest
 from tools import connectors, context_report, isolation_check
 
 
-def make_db(path, window=400_000):
+def make_db(path, turns=((40_000, 100_000), (120_000, 400_000), (60_000, 200_000))):
+    """Peak total is in the middle turn and max_tokens differs per turn, so first/last-turn or
+    first/last-window mistakes change the numbers. context_peak is the max per-turn fraction (0.4)."""
     c = sqlite3.connect(path)
     c.executescript("""
         CREATE TABLE agent (id TEXT, project_id TEXT, role_id TEXT);
@@ -17,11 +19,14 @@ def make_db(path, window=400_000):
         CREATE TABLE run_event (project_id TEXT, run_id TEXT, seq INTEGER, kind TEXT, payload TEXT);
     """)
     c.execute("INSERT INTO agent VALUES ('a1', 'p', 'backend-dev')")
-    c.execute("INSERT INTO run VALUES ('r1.1', 'p', 'a1', '2026-01-01', 0.25, NULL, 'done', 'done')")
-    events = [("turn_end", {"context": {"total_tokens": 40_000, "max_tokens": window, "fraction": 0.1}}),
-              ("tool_call", {"name": "Read", "input": {"file_path": "/x"}}),
-              ("tool_call", {"name": "Read", "input": {"file_path": "/x"}}),
-              ("turn_end", {"context": {"total_tokens": 100_000, "max_tokens": window, "fraction": 0.25}})]
+    peak = max(t / m for t, m in turns)
+    c.execute("INSERT INTO run VALUES ('r1.1', 'p', 'a1', '2026-01-01', ?, NULL, 'done', 'done')", (peak,))
+    events = []
+    for i, (total, mx) in enumerate(turns):
+        events.append(("turn_end", {"context": {"total_tokens": total, "max_tokens": mx, "fraction": total / mx}}))
+        if i == 0:
+            events += [("tool_call", {"name": "Read", "input": {"file_path": "/x"}}),
+                       ("tool_call", {"name": "Read", "input": {"file_path": "/x"}})]
     for i, (kind, p) in enumerate(events):
         c.execute("INSERT INTO run_event VALUES ('p', 'r1.1', ?, ?, ?)", (i, kind, json.dumps(p)))
     c.commit()
@@ -34,7 +39,7 @@ def test_context_report_shows_absolute_tokens_and_window(tmp_path):
     out = context_report.report(str(db), "p", [])
     assert "### Build" in out
     assert "| Peak tokens | Window tokens | Peak % |" in out
-    assert "| 100,000 | 400,000 | 25% |" in out
+    assert "| 120,000 | 400,000 | 40% |" in out
     assert "r1.1: /x x2" in out
 
 
