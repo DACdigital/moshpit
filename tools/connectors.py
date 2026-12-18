@@ -9,19 +9,19 @@ never the content, so no real data ends up in logs.
 
 import argparse
 import asyncio
-import os
-from pathlib import Path
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
                               PermissionResultDeny, ResultMessage, SystemMessage, ToolResultBlock, ToolUseBlock,
                               UserMessage)
 
+try:
+    from tools._env import wipe_env
+except ImportError:  # run directly as a script, tools/ is on sys.path
+    from _env import wipe_env
+
 def use_seat_login() -> None:
     """Make the SDK use the seat login in ~/.claude, not an API key or an outer Claude Code session."""
-    for k in list(os.environ):
-        if k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")):
-            del os.environ[k]
-    os.environ["CLAUDE_CONFIG_DIR"] = str(Path.home() / ".claude")
+    wipe_env()
 
 
 WANTED = ("discord", "estimate", "drive", "gmail")
