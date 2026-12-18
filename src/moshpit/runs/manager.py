@@ -1247,8 +1247,6 @@ class RunManager:
             await self._sleep(self._jitter(0.0, self.jitter_max_s))  # do not wake all agents at once
             if (lv.project_id, lv.run_id) not in self.live:
                 continue
-            if self.seat_paused(seat_key):
-                break  # the seat paused again during the wait: the next resume sends everything
             if lv.paused:
                 lv.paused = False
                 self._set_agent(lv.project_id, lv.agent_id, status="running", step=None)
