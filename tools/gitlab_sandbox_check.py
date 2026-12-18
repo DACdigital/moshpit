@@ -9,7 +9,7 @@ Each step prints one PASS or FAIL line. Tokens, home paths and note bodies are n
 
 Run: uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project-id <id> --mr-iid <iid>
 All three are required. `glab` must be logged in to that host. The merge request must change at least one file
-(two lines of its diff get the comments). Use a sandbox project: the script writes notes and resolves threads.
+(one added and one unchanged line of its diff get the comments; with no added line the check stops at setup). Use a sandbox project: the script writes notes and resolves threads.
 """
 
 import argparse
@@ -38,13 +38,35 @@ def _notes(g: GitLab, pr: int) -> list[dict]:
     return g._glab(f"projects/:id/merge_requests/{pr}/notes", paginate=True)
 
 
-def _lines(g: GitLab, pr: int, count: int) -> tuple[str, list[int]] | None:
-    """A file of the merge request and `count` of its new-side lines that are in the diff."""
+def _pick(g: GitLab, pr: int) -> dict | None:
+    """From the first file of the merge request that has an added line: one added line, one unchanged (context) line and,
+    when the diff has one, the old-side number of a removed line. None when no file has an added line. A removed line
+    has no new-side number, so the poster never comments on it: it is only reported."""
     files = g._glab(f"projects/:id/merge_requests/{pr}/diffs", paginate=True)
-    diff = forge.diff_lines([{"filename": f.get("new_path"), "patch": f.get("diff")} for f in files])
-    for path, lines in diff.items():
-        if len(lines) >= count:
-            return path, sorted(lines)[:count]
+    for f in files:
+        patch = f.get("diff") or ""
+        lines = list(forge._patch_lines(patch))
+        added = [n for n, old in lines if old is None]
+        context = [n for n, old in lines if old is not None]
+        if added and context:
+            removed = [ln for ln in patch.splitlines() if ln.startswith("-") and not ln.startswith("---")]
+            return {"path": f.get("new_path"), "added": added[0], "context": context[0],
+                    "removed": _removed_old_line(patch) if removed else None}
+    return None
+
+
+def _removed_old_line(patch: str) -> int | None:
+    old = 0
+    for ln in patch.splitlines():
+        m = re.match(r"@@ -(\d+)(?:,\d+)? \+\d+", ln)
+        if m:
+            old = int(m.group(1))
+        elif ln.startswith("\\"):
+            continue
+        elif ln.startswith("-"):
+            return old
+        elif old:
+            old += 1
     return None
 
 
@@ -63,7 +85,9 @@ def _post_once(g: GitLab, pr: int, review: dict, uid: str) -> dict:
 
 
 def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str | None = None) -> bool:
-    """The four steps. Returns True when every step passed. Output: one line per step, counts only."""
+    """The four steps. Returns True when every step passed. Output: one line per step, counts only. Step 4 resolves
+    the threads of round 1 by their ids, as the review flow does, and checks the approval's own thread stays open; the
+    flow's `exclude_uid` rule itself (resolve_on_approve) is covered by the unit tests, not here."""
     ok = True
     state: dict = {}
 
@@ -78,12 +102,13 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
             say(f"FAIL step {n} {name} ({type(e).__name__}{f', HTTP {status}' if status else ''})")
 
     uid1, uid2 = f"sandbox-{secrets.token_hex(4)}", f"sandbox-{secrets.token_hex(4)}"
-    picked = _lines(g, pr, 3)
+    picked = _pick(g, pr)
     if picked is None:
-        say("FAIL setup the merge request diff has no file with three lines to comment on")
+        say("FAIL setup the merge request diff has no added line to comment on")
         return False
-    path, lines = picked
-    round1 = _round("changes", "Sandbox check, round 1.", path, lines[:2], extra_body=True)
+    path, added, context = picked["path"], picked["added"], picked["context"]
+    removed = f"old line {picked['removed']} removed (reported, not commented)" if picked["removed"] else "no removed line"
+    round1 = _round("changes", "Sandbox check, round 1.", path, [added, context], extra_body=True)
 
     def step1() -> str:
         posted = _post_once(g, pr, round1, uid1)
@@ -92,7 +117,8 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
             raise AssertionError("expected two inline discussions")
         if not any(forge.marker(uid1) in (n.get("body") or "") for n in _notes(g, pr)):
             raise AssertionError("summary note not found")
-        return f"{len(posted['comments'])} inline findings, 1 in the note"
+        return (f"{len(posted['comments'])} inline findings: new line {added} added, new line {context} context; {removed}; "
+                f"1 in the note")
 
     def step2() -> str:
         before = len(_notes(g, pr))
@@ -113,8 +139,10 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
         return "2 replies"
 
     def step4() -> str:
-        round2 = _round("approve", "Sandbox check, approval.", path, lines[2:3], extra_body=False)
+        round2 = _round("approve", "Sandbox check, approval.", path, [added], extra_body=False)
         own = _post_once(g, pr, round2, uid2)
+        if not own["comments"]:
+            raise AssertionError("the approval's finding is not a discussion, so its own thread cannot be checked")
         n = g.resolve_threads(pr, list(state["r1"]["comments"].values()))
         threads = {d["notes"][0]["id"]: d["notes"][0] for d in g._discussions(pr) if d.get("notes")}
         resolved = sum(1 for cid in state["r1"]["comments"].values() if threads.get(cid, {}).get("resolved"))

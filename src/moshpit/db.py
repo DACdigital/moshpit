@@ -162,7 +162,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
-                conn.execute("UPDATE review_post SET audited = 1")
+                conn.execute("UPDATE review_post SET audited = 1 WHERE github_review_id IS NOT NULL")
     if "doc" not in cols("brief_section"):
         conn.executescript("""
             ALTER TABLE brief_section RENAME TO brief_section_v2;

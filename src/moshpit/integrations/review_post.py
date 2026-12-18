@@ -229,7 +229,14 @@ def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str
                          actor_type="moshpit", actor_id="moshpit")
             conn.commit()
     except Exception as e:
-        audit.record(conn, pid, "review resolve failed", "task", tid, {"error": _err(e)},
-                     actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
+        try:
+            audit.record(conn, pid, "review resolve failed", "task", tid, {"error": _err(e)},
+                         actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        except Exception:
+            log.exception("audit of the failed resolve failed")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
     return {"resolved": n}

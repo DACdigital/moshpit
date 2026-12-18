@@ -40,10 +40,7 @@ def http_status(text: str | None) -> int | None:
     whose `status` is a number or whose `message` starts with the status. A bare number somewhere in the text is not a
     status."""
     s = (text or "").strip()
-    m = _STATUS_TEXT.search(s)
-    if m:
-        return int(m.group(1))
-    m = _STATUS_LEAD.match(s)
+    m = _STATUS_LEAD.match(s) or _STATUS_TEXT.search(s)  # the leading status first: later text may quote another
     if m:
         return int(m.group(1))
     start = s.find("{")
@@ -64,6 +61,12 @@ def http_status(text: str | None) -> int | None:
 def marker(uid: str) -> str:
     """The hidden line that ends a posted review body: how a retry finds a round that is on the host already."""
     return f"<!-- review-uid:{uid} -->"
+
+
+def ends_with_marker(body: str | None, uid: str) -> bool:
+    """True when the marker is the last line of the body, alone on it. A comment that only quotes it is not the round."""
+    lines = (body or "").rstrip().splitlines()
+    return bool(lines) and lines[-1] == marker(uid)
 
 
 class Forge(Protocol):
@@ -262,7 +265,7 @@ class GitHub:
     def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
         """The review of round `uid` when the pull request has it (its body holds the marker), else None."""
         for r in self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews"):
-            if marker(uid) in (r.get("body") or ""):
+            if ends_with_marker(r.get("body"), uid):
                 return self._with_comments(pr, r["id"], split_findings(review, self.cwd)[0])
         return None
 
