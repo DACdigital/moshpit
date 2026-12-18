@@ -14,10 +14,15 @@ check does not try to model bash. It fails closed: anything bash could expand or
   abbreviations). A value glued to an option is accepted only for options that take a value. `uniq` takes at most
   one operand. Nothing is listed that writes a file or runs a program.
 * Paths: an argument that is absolute, starts with `~`, or has a `..` segment goes to the gate. Then every
-  path-like word is resolved with `os.path.realpath` against the workdir and gated when it leaves the real
-  workdir, so a symlink that points outside is gated. `cd` is always gated: the shell keeps its directory between
-  Bash calls, so an accepted command must never change it (the agent uses paths). The CLI is also told to start
-  every Bash call in the project directory (see `clean_env`). `diff` is gated when an operand is a directory: it
+  path-like word is resolved against the workdir and gated when it leaves the real workdir, so a symlink that
+  points outside is gated. The walk is bounded: at most 512 candidate paths per command, and a gate above 40
+  symlink expansions in one path or 4096 components in the whole command, so a tree of committed links cannot
+  stall the caller. `cd` is always gated: an accepted command must never change the shell's directory. The
+  boundary that makes the root-relative check true is the prefix the adapter puts on every accepted command,
+  `builtin cd -- <realpath(workdir)> && <command>`, so each command runs in the worktree root whatever the shell's
+  directory was. `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` (see `clean_env`) is defence in depth only. For
+  read-only roles the adapter's PreToolUse hook denies `cd`, `pushd`, `popd` and `chdir` outright (`uses_cd`).
+  `diff` is gated when an operand is a directory: it
   compares same-named files inside and follows links there. Options that follow links (grep -R, rg -L,
   find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
   Accepted limit: a link changed between the check and the run (the sandbox is the second line).
@@ -41,6 +46,10 @@ KEYWORDS = {"for", "while", "until", "if", "elif", "else", "fi", "case", "esac",
 MAX_COMMAND = 8192
 MAX_WORDS = 256
 MAX_COMPONENTS = 64
+MAX_PATHS = 512  # candidate paths per command
+MAX_LINKS = 40  # symlink expansions per path, like ELOOP
+MAX_STEPS = 4096  # path components walked per command
+CD_WORDS = {"cd", "pushd", "popd", "chdir"}
 PLAIN = set("-_./=:,@+%")
 QUOTE_BAD = set("$`\\")
 # An option that is not listed here sends the command to the gate. Nothing is listed that writes a file or runs
@@ -228,21 +237,55 @@ def _candidates(cmd: str, w: str) -> set[str]:
     return out
 
 
-def _inside(root: str, p: str) -> bool:
-    real = os.path.realpath(os.path.join(root, p))
-    return real == root or real.startswith(root + os.sep)
+def uses_cd(command: str) -> bool:
+    """True when `cd`, `pushd`, `popd` or `chdir` is a word of the command once quotes and backslashes are removed
+    (`c''d`, `"cd"`, `c\\d`, `eval cd`, `$(cd a)`). A deny, not a gate: read-only roles never move the shell."""
+    text = re.sub(r"[\"'\\]", "", command)
+    return any(w in CD_WORDS for w in re.split(r"[^A-Za-z0-9_.\-/]+", text))
+
+
+def _resolve(root: str, p: str, budget: list[int]) -> str | None:
+    """The real path of `p` under `root` (already real), walking the components by hand. None when the walk needs
+    more than MAX_LINKS symlink expansions, or the command as a whole more than MAX_STEPS components (`budget`)."""
+    todo = p.split("/")[::-1]
+    cur, links = root, 0
+    while todo:
+        budget[0] -= 1
+        if budget[0] < 0:
+            return None
+        c = todo.pop()
+        if c in ("", "."):
+            continue
+        if c == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, c)
+        if os.path.islink(nxt):
+            links += 1
+            if links > MAX_LINKS:
+                return None
+            target = os.readlink(nxt)
+            if target.startswith("/"):
+                cur = "/"
+            todo.extend(target.split("/")[::-1])
+        else:
+            cur = nxt
+    return cur
 
 
 def _paths_ok(parts: list[list[str]], root: str) -> bool:
     """Resolve every path-like word against the workdir (no `cd` gets here); none may leave the real workdir, and
-    `diff` may not name a directory."""
-    for words in parts:
-        for w in words[1:]:
-            for p in _candidates(words[0], w):
-                if not _inside(root, p):
-                    return False
-                if words[0] == "diff" and os.path.isdir(os.path.join(root, p)):
-                    return False
+    `diff` may not name a directory. At most MAX_PATHS candidates, and a bounded walk (see `_resolve`)."""
+    cands = [(words[0], p) for words in parts for w in words[1:] for p in _candidates(words[0], w)]
+    if len(cands) > MAX_PATHS:
+        return False
+    budget = [MAX_STEPS]
+    for cmd, p in cands:
+        real = _resolve(root, p, budget)
+        if real is None or not (real == root or real.startswith(root + os.sep)):
+            return False
+        if cmd == "diff" and os.path.isdir(real):
+            return False
     return True
 
 

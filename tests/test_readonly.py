@@ -385,3 +385,28 @@ def test_html_text_tool_replaces_bad_bytes_and_reports_an_unreadable_file_withou
         assert str(e.value).startswith("locked.html cannot be read: PermissionError") and str(wd) not in str(e.value)
     finally:
         (wd / "locked.html").chmod(0o644)
+
+
+def _symlink_tree(root, n=2040, reps=20):
+    os.symlink(".", os.path.join(root, "B"))
+    os.symlink("B/" * n, os.path.join(root, "A"))
+    return "cat " + " ".join("A/%d=A/%d" % (i, i + 1) for i in range(reps - 1))
+
+
+def test_a_symlink_tree_is_resolved_in_bounded_time(tmp_path):
+    cmd = _symlink_tree(str(tmp_path))
+    assert len(cmd) < 8192 and len(cmd.split()) < 256
+    t = time.perf_counter()
+    _ro.read_only_bash(cmd, str(tmp_path))  # the verdict may be either; the time may not
+    assert time.perf_counter() - t < 0.1
+    assert not _ro.read_only_bash(cmd, str(tmp_path))  # fail closed above 40 link expansions
+
+
+def test_the_bounded_walk_still_resolves_normal_links(tmp_path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "f").write_text("x")
+    os.symlink("d", tmp_path / "ok")
+    os.symlink("/", tmp_path / "out")
+    assert _ro.read_only_bash("cat ok/f", str(tmp_path))
+    assert not _ro.read_only_bash("cat out/etc/passwd", str(tmp_path))
+    assert not _ro.read_only_bash("cat " + " ".join("f%d" % i for i in range(600)), str(tmp_path))

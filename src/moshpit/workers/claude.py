@@ -9,6 +9,7 @@ import contextlib
 import fnmatch
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import uuid
@@ -36,7 +37,7 @@ from moshpit.db import now
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import read_only_bash
+from moshpit.workers.readonly import read_only_bash, uses_cd
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -67,8 +68,8 @@ _env_lock = asyncio.Lock()
 def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, str]:
     """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user."""
     env = {k: v for k, v in base.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")) and k != "CDPATH"}
-    # The CLI keeps the shell's directory between Bash calls unless told to return to the project directory after
-    # each one. The read-only guard resolves paths against the workdir, so every call must start there.
+    # Defence in depth only: the CLI returns to the project directory after each Bash call. The boundary is the
+    # `builtin cd -- <workdir> && ...` prefix on every accepted read-only command (see `in_root`).
     env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
     config_dir = (seat.config_dir if seat else None) or base.get("CLAUDE_CONFIG_DIR")
     if config_dir:
@@ -224,6 +225,15 @@ def bash_uses_remote(command: str) -> bool:
     return False
 
 
+NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
+
+
+def in_root(tool_input: dict, workdir: str) -> dict:
+    """The command with a prefix that returns to the real worktree root first: the boundary of the read-only check."""
+    return {**tool_input, "command": f"builtin cd -- {shlex.quote(os.path.realpath(workdir))} && "
+                                     f"{tool_input.get('command') or ''}"}
+
+
 MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only reviewed changes may touch. Bash here "
                       "may only read, and the edit tools are off. Write through your moshpit tools.")
 
@@ -372,6 +382,9 @@ class ClaudeAdapter:
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}
+                if spec.mode == "plan" and uses_cd(command):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": NO_CD_DENY}}
                 hit = bash_reads_denied(command, spec.deny_read)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -614,11 +627,14 @@ class ClaudeAdapter:
             path = read_target(tool, tool_input)
             if path and not inside(sess.spec.workdir, path):
                 return PermissionResultDeny(message="Outside your workdir: read only files of this project.")
+        if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
+            # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
+            return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
         if tool.startswith("mcp__moshpit__") or tool in sess.always_allow \
                 or tool_allowed(sess.spec.allowed_tools, tool, tool_input):
+            if tool == "Bash" and sess.spec.mode == "plan":  # a read-only role never depends on the shell's directory
+                return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
             return PermissionResultAllow()
-        if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
-            return PermissionResultAllow()  # plain reads; the deny-read hook and the sandbox hold the paths
         data: dict[str, Any]
         if tool == "AskUserQuestion":
             kind, data = "question", {"questions": _questions(tool_input)}

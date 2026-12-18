@@ -472,3 +472,92 @@ def test_merge_check_send_back_says_rebase_on_local_main():
     for reason in ("conflict", "tests_fail"):
         text = merge_check_message({"reason": reason, "files": ["a.py"]}, "main")
         assert "git rebase main" in text and "never fetch or pull" in text
+
+
+CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "git diff | cd a", "ls\ncd a",
+            "git diff && eval c''d a", "git diff && builtin cd a", "git diff && $(echo cd) a", "(cd a)",
+            "git diff; \"cd\" a", "git diff && c\\d a", "git diff && { cd a; }", "git diff && command cd a"]
+
+
+def _plan_hook(tmp_path, allowed):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=allowed))
+        await collect(a, h)
+        return h, sdk.clients[0]
+
+    h, c = asyncio.run(go())
+    return a, h, c, c.options.hooks["PreToolUse"][0].hooks[0]
+
+
+@pytest.mark.parametrize("cmd", CD_FORMS)
+def test_read_only_role_hook_denies_every_cd_form(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
+    out = asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+def test_read_only_role_hook_lets_other_commands_and_build_roles_through(tmp_path):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
+    for cmd in ("git diff", "cat x | head", "echo abcd pushdown cdrom", "ls a/cd"):
+        assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == {
+            "continue_": True}, cmd
+    sdk = FakeSDK()
+    ad = ClaudeAdapter(sdk)
+
+    async def go():
+        hh = await ad.start(spec(tmp_path, mode="build"))
+        await collect(ad, hh)
+        return sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0]
+
+    bhook = asyncio.run(go())
+    assert asyncio.run(bhook({"tool_name": "Bash", "tool_input": {"command": "cd sub && pytest"}}, "t", None)) == {
+        "continue_": True}
+
+
+def test_after_a_cd_attempt_reads_stay_in_the_root_and_run_with_the_prefix(tmp_path):
+    import shlex
+    root = tmp_path / "wt"
+    (root / "a").mkdir(parents=True)
+    (root / "x").write_text("ROOT\n")
+    (tmp_path / "out.txt").write_text("OUT\n")
+    (root / "a" / "x").symlink_to("../../out.txt")
+    a, h, c, hook = _plan_hook(root, ["Read", "Bash(git diff*)"])
+
+    async def go():
+        out = {"hook": await hook({"tool_name": "Bash", "tool_input": {"command": "cd .."}}, "t1", None)}
+        for k, cmd in (("cd", "cd .."), ("up", "cat ../x")):
+            t = asyncio.create_task(c.call_tool_gate("Bash", {"command": cmd}))
+            await asyncio.sleep(0.05)
+            out[k] = t.done()  # a call that waits for a human is not accepted
+            t.cancel()
+        out["x"] = await c.call_tool_gate("Bash", {"command": "cat x | head -1 && ls"})
+        return out
+
+    out = asyncio.run(go())
+    assert out["hook"]["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["cd"] is False and out["up"] is False
+    assert isinstance(out["x"], PermissionResultAllow)
+    prefix = f"builtin cd -- {shlex.quote(os.path.realpath(root))} && "
+    updated = out["x"].updated_input["command"]
+    assert updated == prefix + "cat x | head -1 && ls"
+    import subprocess
+    run = subprocess.run(["bash", "-c", "cd a && " + prefix + "cat x"], cwd=root, capture_output=True, text=True)
+    assert run.stdout == "ROOT\n"
+    run = subprocess.run(["bash", "-c", "cd a && cat x"], cwd=root, capture_output=True, text=True)
+    assert run.stdout == "OUT\n"  # the same command without the prefix reads outside: this is what the prefix stops
+
+
+def test_main_checkout_read_runs_with_the_prefix_too(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, main_checkout=True, allowed_tools=["Read"]))
+        await collect(a, h)
+        return await sdk.clients[0].call_tool_gate("Bash", {"command": "git status"})
+
+    r = asyncio.run(go())
+    assert r.updated_input["command"].endswith(" && git status") and r.updated_input["command"].startswith("builtin cd -- ")
