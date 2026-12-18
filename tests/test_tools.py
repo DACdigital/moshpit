@@ -1,11 +1,14 @@
 """The scripts in tools/: argument parsing and the offline parts. The live checks need a seat and are not run here."""
 
 import json
+import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 from tools import connectors, context_report, isolation_check
+from tools._env import wipe_env
 
 
 def make_db(path, turns=((40_000, 100_000), (120_000, 400_000), (60_000, 200_000))):
@@ -107,3 +110,15 @@ def test_connectors_import_keeps_the_environment(monkeypatch):
     import os
 
     assert os.environ.get("CLAUDE_TEST_KEEP") == "1"
+
+
+def test_wipe_env_drops_agent_vars_and_points_config_home(monkeypatch):
+    """A seat must not inherit an outer login: the ANTHROPIC_/CLAUDE_/CLAUDECODE vars go, and the config dir
+    points at the seat login in ~/.claude."""
+    env = dict(os.environ)
+    env.update({"ANTHROPIC_API_KEY": "fake", "ANTHROPIC_BASE_URL": "http://outer.example",
+                "CLAUDECODE": "1", "CLAUDE_CONFIG_DIR": "/outer/config"})
+    monkeypatch.setattr(os, "environ", env)
+    wipe_env()
+    assert not [k for k in env if k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")) and k != "CLAUDE_CONFIG_DIR"]
+    assert env["CLAUDE_CONFIG_DIR"] == str(Path.home() / ".claude")
