@@ -223,9 +223,9 @@ def api(tmp_path, repo, monkeypatch):
 
 def write_both(tmp_path, doc):
     """The one file lives in the run manager's data dir."""
-    for d in (tmp_path / "data",):
-        d.mkdir(exist_ok=True)
-        (d / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"seats": doc}}))
+    d = tmp_path / "data"
+    d.mkdir(exist_ok=True)
+    (d / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"seats": doc}}))
 
 
 def test_rest_project_has_the_default_seats(api):

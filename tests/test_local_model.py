@@ -399,7 +399,7 @@ def test_api_returns_the_model_of_each_agent(tmp_path, repo, monkeypatch):
     write_cfg(client.app.state.runs.data_dir, {"box": BOX})  # the one integrations.yaml: the run manager's data dir
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        agents ={a["id"]: a for a in f.ok(client.get("/v1/projects/demo/agents"))["items"]}
+        agents = {a["id"]: a for a in f.ok(client.get("/v1/projects/demo/agents"))["items"]}
         assert agents["A-05"]["runs_on"] == "seat" and agents["A-05"]["model"] in ("sonnet", "opus", "haiku")
         ok = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Local", "model": "local:box/qwen"})
         assert ok.status_code == 201

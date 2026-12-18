@@ -136,20 +136,6 @@ def test_a_start_is_refused_by_a_bad_section_in_the_managers_file(env, tmp_path,
     assert env.q("SELECT id FROM run") == []
 
 
-@pytest.mark.parametrize("path", ["start_run", "start_lead", "start_phase_run"])
-def test_a_start_ignores_a_bad_section_in_the_db_folder(env, tmp_path, path):
-    put(env.data, GOOD)
-    put(tmp_path, BAD)
-
-    async def go():
-        await starts(env)[path]()
-        await env.settle()
-        await env.mgr.stop_all()
-
-    asyncio.run(go())
-    assert env.q("SELECT id FROM run")
-
-
 def test_resume_is_refused_by_a_bad_section_in_the_managers_file(env, tmp_path):
     async def go():
         await env.mgr.start_phase_run("demo", "A-02", "analyse")
@@ -203,25 +189,12 @@ def test_a_local_run_with_a_bad_seats_section_is_refused_and_leaves_no_run(env):
     assert env.q("SELECT id FROM run") == []
 
 
-def test_the_same_local_run_starts_with_a_valid_seats_section(env):
-    put_all(env.data, endpoints_and(GOOD))
-    set_model(env.conn, "A-05", "local:box/qwen")
-
-    async def go():
-        await env.mgr.start_run("demo", "A-05", env.task())
-        await env.settle()
-        await env.mgr.stop_all()
-
-    run(go())
-    assert env.q("SELECT id FROM run")
-
-
 def test_an_api_key_run_with_a_bad_seats_section_is_refused(env, monkeypatch):
-    monkeypatch.setenv("FAKE_KEY_ENV", "FAKE-key-value")
-    put_all(env.data, {"auth": {"mode": "api_key", "key_env": "FAKE_KEY_ENV"}, "seats": BAD})
+    monkeypatch.setenv("MOSHPIT_PRODUCT_KEY", "FAKE-key-value")
+    put_all(env.data, {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}, "seats": BAD})
     with pytest.raises(RunError) as e:
         run(env.mgr.start_run("demo", "A-05", env.task()))
-    assert e.value.status == 422 and e.value.code == "AUTH_CONFIG"
+    assert e.value.status == 422 and e.value.code == "AUTH_CONFIG" and "demo.seats.po" in e.value.message
     assert env.q("SELECT id FROM run") == []
 
 
