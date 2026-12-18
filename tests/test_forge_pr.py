@@ -11,7 +11,7 @@ from moshpit.flow import forge_flow
 from moshpit.integrations import forge, forge_config
 from moshpit.integrations.config import data_dir_of
 
-TOKEN = "ghp_secretsecretsecret123456"
+TOKEN = "FAKE-forge-token"
 OK = object()
 
 

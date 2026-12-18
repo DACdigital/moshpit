@@ -8,7 +8,7 @@ import yaml
 from moshpit import audit
 from moshpit.integrations import forge_config
 
-TOKEN = "ghp_secretsecretsecret123456"
+TOKEN = "FAKE-forge-token"
 
 
 @pytest.fixture
