@@ -1,49 +1,39 @@
-"""Prove that lint-imports catches a forbidden import, and that the real contracts hold."""
+"""Prove that the repo import contracts catch a violation on a copy of the real package."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-LINT_IMPORTS = str(Path(sys.executable).parent / "lint-imports")
 REPO = Path(__file__).resolve().parent.parent
-
-CONFIG = """[importlinter]
-root_package = toypkg
-
-[importlinter:contract:leaf]
-name = leaf must not import core
-type = forbidden
-source_modules = toypkg.leaf
-forbidden_modules = toypkg.core
-"""
+LINT_IMPORTS = str(Path(sys.executable).parent / "lint-imports")
 
 
-def _toy(tmp_path: Path, leaf_source: str) -> subprocess.CompletedProcess[str]:
-    pkg = tmp_path / "toypkg"
-    pkg.mkdir()
-    (pkg / "__init__.py").write_text("")
-    (pkg / "core.py").write_text("VALUE = 1\n")
-    (pkg / "leaf.py").write_text(leaf_source)
-    (tmp_path / "setup.ini").write_text(CONFIG)
+def _lint(tmp_path: Path, injection: str | None) -> subprocess.CompletedProcess[str]:
+    shutil.copytree(
+        REPO / "src" / "moshpit",
+        tmp_path / "moshpit",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    shutil.copy(REPO / "pyproject.toml", tmp_path / "pyproject.toml")
+    if injection:
+        with (tmp_path / "moshpit" / "integrations" / "config.py").open("a") as f:
+            f.write(f"\n{injection}\n")
     return subprocess.run(
-        [LINT_IMPORTS, "--config", "setup.ini"],
+        [LINT_IMPORTS],
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        env={"PYTHONPATH": str(tmp_path), "PATH": str(Path(sys.executable).parent)},
     )
 
 
-def test_forbidden_import_fails(tmp_path):
-    result = _toy(tmp_path, "from toypkg import core\n")
+def test_copy_of_package_passes(tmp_path):
+    result = _lint(tmp_path, None)
+    assert result.returncode == 0, result.stdout
+
+
+def test_integrations_importing_runs_fails(tmp_path):
+    result = _lint(tmp_path, "from moshpit.runs import manager  # noqa: F401")
     assert result.returncode != 0
     assert "BROKEN" in result.stdout
-
-
-def test_clean_package_passes(tmp_path):
-    result = _toy(tmp_path, "X = 2\n")
-    assert result.returncode == 0, result.stdout
-
-
-def test_repo_contracts_hold():
-    result = subprocess.run([LINT_IMPORTS], cwd=REPO, capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout
