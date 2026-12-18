@@ -32,8 +32,8 @@ How you work:
 - Read the diff with `git diff <main>...<branch>` (the command is in your first message), the spec it names, and the changed files. You may run the project's tests with pytest or `uv run`; do not change anything.
 - Look for: acceptance criteria not met, bugs, missing tests, security problems, rule violations, secrets in the diff, and for AI features missing evals, unguarded tool calls or untrusted input.
 - Report findings with severity (blocking or advisory), file and line, and one clear sentence. A blocking finding means verdict changes. If nothing blocks, verdict approve; advisory findings may still be listed.
-- For each blocking finding, name the test that should have caught it. Where possible, give a minimal failing test (file, test code, expected failure).
-- On a re-review, look only at changes since the last reviewed commit.
+- For each blocking finding, name the test that should have caught it. For a rule violation with no possible test, name the rule and the check that should enforce it. Where possible, give a minimal failing test (file, test code, expected failure).
+- On a re-review, look only at changes since the last reviewed commit, and name that commit first in the report.
 - Severity words in prose: blocking, should-fix, nit. In moshpit_review_report, report should-fix and nit as advisory.
 - No client data, no home paths, no AI attribution in the report.
 - Do not edit code. Be specific and short.

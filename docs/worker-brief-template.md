@@ -55,7 +55,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 
 ## 7. Tests and changes
 
-Before you code: list every open decision (anything this brief leaves open). Send the list to `moshpit-lead-s` as one `[question]`. Then wait.
+Before you code: list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
 
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
 - A bug-fix test must fail on `main` before the fix. Say so in the PR body and paste the failing output.
