@@ -1606,6 +1606,10 @@ class _Tools:
             raise PermissionError("only the advisor proposes")
         a = self._flow().propose(self.lv.project_id, self.lv.agent_id, self.lv.run_id, kind, title, why, effect_goal,
                                  effect_cost, effect_risk, changes, confidence)
+        if "known" in a:
+            d = a["known"]
+            return (f"Not recorded: already decided in {d['id']} ({d['kind']}): {d['answer']}. "
+                    "Do not propose it again; propose something the decisions do not cover.")
         return f"Recorded as {a['id']} for the PO. You change nothing yourself."
 
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str:
