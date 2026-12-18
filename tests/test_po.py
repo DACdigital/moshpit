@@ -221,3 +221,21 @@ def test_a_repeated_open_question_is_folded_into_the_open_gate(build):
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'folded reminder' AND object_id = ?", q["id"])
     other = flow.ask_po("demo", "A-06", "x", listing, "frontend-dev", "Another subject?", "", [], None, False)
     assert other["approval"]["id"] != q["id"]                          # a different subject is a new gate
+
+
+def test_a_folded_question_from_another_run_is_told_the_answer(build):
+    f = build
+    f.script.on.update({"backend-dev": asker(True), "frontend-dev": asker(True)})
+    f.c.app.state.runs.idle_nudge = True
+    f.plan_and_approve_specs(PLAN2)
+    f.ok(f.post("/build/dispatch"))
+    q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
+    f.until(lambda: f.get("/inbox").json()["questions"][0]["payload"].get("reminders"), "second asker folded")
+    assert len(f.get("/inbox").json()["questions"]) == 1
+    assert len(f.get("/inbox").json()["questions"][0]["payload"]["folded_runs"]) == 1
+    f.ok(f.decide(q["id"], "answer", answer="Yes, at once"))
+
+    def told():
+        return [c for c in f.sdk.clients if "Yes, at once" in (getattr(c, "answer_text", None) or "")]
+
+    f.until(lambda: len(told()) == 2, "both askers told")

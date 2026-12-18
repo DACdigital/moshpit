@@ -1476,7 +1476,10 @@ class FlowService:
             if open_:  # a repeat is a reminder: fold it into the open question, no second gate
                 pl = open_["payload"]
                 notes = [*pl.get("reminder_notes", []), (ctx or "(no note)")[:500]][-10:]
-                pl.update({"reminders": int(pl.get("reminders", 0)) + 1, "reminder_notes": notes,
+                folded = pl.get("folded_runs", [])
+                if run_id and run_id != open_["run_id"] and run_id not in folded:
+                    folded = [*folded, run_id]  # another run waits on this gate too: tell it when it is decided
+                pl.update({"reminders": int(pl.get("reminders", 0)) + 1, "reminder_notes": notes, "folded_runs": folded,
                            "blocking": bool(pl.get("blocking")) or bool(blocking)})
                 approvals._update(c, pid, open_["id"], payload=db.dumps(pl))
                 audit.record(c, pid, "folded reminder", "approval", open_["id"], {"agent": agent_id, "run": run_id},
@@ -1510,10 +1513,11 @@ class FlowService:
                      actor_type="agent" if a["decider_kind"] == "lead" else "human", actor_id=a["decided_by"] or self.actor)
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
-        if a["run_id"]:
-            self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
-                        f"The PO answered your question {a['id']} ({d['id']}): {pl.get('question')}\nAnswer: {answer}\n"
-                        "Go on with the task.")
+        for rid in dict.fromkeys([a["run_id"], *pl.get("folded_runs", [])]):
+            if rid:
+                self._later(self._tell_asker, p["id"], rid, a["id"],
+                            f"The PO answered your question {a['id']} ({d['id']}): {pl.get('question')}\nAnswer: {answer}\n"
+                            "Go on with the task.")
         return {"decision": d["id"]}
 
     def stuck_answered(self, c, a: dict) -> dict:
@@ -1563,10 +1567,12 @@ class FlowService:
         audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
         c.commit()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
-        row = c.execute("SELECT run_id FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
-        if row and row["run_id"]:
-            self._later(self._tell_asker, pid, row["run_id"], old["approval_id"],
-                        f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
+        row = c.execute("SELECT run_id, payload FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
+        if row:
+            for rid in dict.fromkeys([row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])]):
+                if rid:
+                    self._later(self._tell_asker, pid, rid, old["approval_id"],
+                                f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
         return d
 
     def record_cover(self, c, a: dict, covers: str, *, by: str) -> dict:
@@ -1741,7 +1747,7 @@ class FlowService:
                 effect_cost: str, effect_risk: str, changes: str, confidence: str) -> dict:
         payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence)
         with self.conn() as c:
-            known = po.covering_decision(self.project(c, pid)["repo_path"], payload["title"])  # read now, not at run start
+            known = po.covering_decision(self.project(c, pid)["repo_path"], payload["title"], kind)  # read now, not at run start
             if known:
                 audit.record(c, pid, "dropped proposal", "decision", known["id"], {"title": payload["title"]},
                              actor_type="agent", actor_id=agent_id)

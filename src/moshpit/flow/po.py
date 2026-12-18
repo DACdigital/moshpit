@@ -13,6 +13,7 @@ Every task prompt and the lead digest carry them, so an answered question is not
 A replaced decision gets `- Replaced by: D-5`.
 """
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ from moshpit import db
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
+
+log = logging.getLogger(__name__)
 
 FILE = ".moshpit/decisions.md"
 HEAD = "# Decisions\n\nAnswers of the product owner. Newest first. Agents: do not ask these again.\n"
@@ -71,10 +74,19 @@ def list_decisions(repo: Path | str) -> list[dict]:
     return parse(f.read_text()) if f.is_file() else []
 
 
+def _readable_decisions(repo: Path | str) -> list[dict]:
+    """The decisions for a read that must never fail the flow: an unreadable file counts as no decisions."""
+    try:
+        return list_decisions(repo)
+    except (OSError, UnicodeError) as e:
+        log.warning("decisions file unreadable, treated as empty: %s", e)
+        return []
+
+
 def find_answer(repo: Path | str, question: str) -> dict | None:
     """The live (not replaced) answer to the same question, if any."""
     q = norm(question)
-    for d in list_decisions(repo):
+    for d in _readable_decisions(repo):
         if d["kind"] == "question" and not d["replaced_by"] and norm(d["question"]) == q:
             return d
     return None
@@ -83,16 +95,30 @@ def find_answer(repo: Path | str, question: str) -> dict | None:
 _KIND_PREFIX = re.compile(r"^(change|add|cut|pivot):\s*", re.I)
 
 
-def covering_decision(repo: Path | str, title: str) -> dict | None:
-    """The live decision that already covers an advisor proposal: the same topic once case, spacing, a trailing
-    question mark and the proposal kind prefix are ignored. Exact match on the stored text, no fuzzy matching.
-    Read from the file now, so a decision recorded a moment ago counts."""
-    want = norm(_KIND_PREFIX.sub("", _one_line(title)))
-    for d in list_decisions(repo):
+def _kind_and_topic(text: str) -> tuple[str, str]:
+    """('cut', 'the list') for "Cut: the list"; ('', ...) without a kind prefix. The prefix is taken off once."""
+    t = _one_line(text)
+    m = _KIND_PREFIX.match(t)
+    return (m.group(1).lower(), norm(t[m.end():])) if m else ("", norm(t))
+
+
+def covering_decision(repo: Path | str, title: str, kind: str = "") -> dict | None:
+    """The live decision that already covers an advisor proposal: the same kind and the same topic once case,
+    spacing and a trailing question mark are ignored. A stored proposal decision must match the kind ("Add: X"
+    never covers "Cut: X"); a question decision has no kind and covers the topic under any kind. Exact match on
+    the text, no fuzzy matching. `kind` is the proposal kind when the title has no prefix; with no kind at all
+    the topic alone is compared. Read from the file now, so a decision recorded a moment ago counts."""
+    prefixed, topic = _kind_and_topic(title)
+    kind = (kind or prefixed).lower()
+    for d in _readable_decisions(repo):
         if d["replaced_by"] or d["kind"] not in ("question", "proposal accepted", "proposal rejected"):
             continue
-        q = d["question"] if d["kind"] == "question" else _KIND_PREFIX.sub("", d["question"])
-        if norm(q) == want:
+        if d["kind"] == "question":
+            if norm(d["question"]) == topic:
+                return d
+            continue
+        k, t = _kind_and_topic(d["question"])
+        if t == topic and (not kind or k == kind):
             return d
     return None
 
