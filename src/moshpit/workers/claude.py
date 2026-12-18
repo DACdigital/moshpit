@@ -39,7 +39,6 @@ from moshpit.workers import connectors
 from moshpit.workers.readonly import read_only_bash
 from moshpit.workers.base import (
     AuthStatus,
-    Capabilities,
     Decision,
     RunHandle,
     RunSpec,
@@ -304,10 +303,6 @@ class ClaudeAdapter:
         self._factory = client_factory
         self._sessions: dict[str, _Session] = {}
         self.version = cli_version
-
-    def capabilities(self) -> Capabilities:
-        return Capabilities(plan_mode=True, permission_requests=True, questions=True, resume=True,
-                            interrupt=True, usage_cost=True, rate_limit_events=True, seats=True)
 
     async def check(self, seat: Seat | None) -> AuthStatus:
         """`claude auth status` with the seat's config dir. Never reads the token."""
