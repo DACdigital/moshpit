@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
@@ -508,8 +509,10 @@ ROADMAP_UNREADABLE = ("roadmap.yaml cannot be read, so the order was not changed
                       "Ask the planner to write the plan again.")
 
 
-def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str) -> dict:
-    """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits."""
+def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str,
+              guard: Callable[[sqlite3.Connection, set[str]], None] | None = None) -> dict:
+    """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits.
+    `guard(conn, items)` runs inside the write transaction, before any write, with the items the change touches."""
     pid, repo = project["id"], Path(project["repo_path"])
     table = {"milestone": "milestone", "item": "roadmap_item"}[kind]
     if not conn.execute(f"SELECT 1 FROM {table} WHERE project_id = ? AND id = ?", (pid, target)).fetchone():
@@ -518,6 +521,9 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     own = {i for i, m in items.items() if m == target} if kind == "milestone" else {target}
     _check_after(after, set(items), own, f"{kind} {target}")
     db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order)
+    if guard:  # read under the write lock: a state that changes after this point waits for our commit
+        guard(conn, {target} if kind == "item" else
+              {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
     path = repo / ".moshpit" / "roadmap.yaml"

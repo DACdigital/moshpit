@@ -43,8 +43,14 @@ class Replan:
         self.go = True
 
 
-def begin(f, note=NOTE, wait=True):
-    plan(f)
+PLAN3 = {"milestones": PLAN2["milestones"] + [{"id": "M2", "name": "Later", "items": [
+    {"id": "R-3", "title": "Report", "spec": "Context: an invented booking toy.\n\n1. A report is shown.",
+     "tasks": [{"title": "Show a report", "owns": ["show_a_report.py"], "description": "Write report.py.", "role": "backend-dev"}]},
+]}]}
+
+
+def begin(f, note=NOTE, wait=True, doc=PLAN2):
+    plan(f, doc)
     r = Replan(f, note)
     if wait:
         f.until(lambda: r.tools is not None or r.err, "the replan started")
@@ -184,15 +190,95 @@ def _order_state(f):
     return rows, yaml_text, git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
-def test_a_reorder_of_a_blocked_item_or_its_milestone_is_refused_and_changes_nothing(build):
+@pytest.mark.parametrize("kind,target", [("item", "R-2"), ("milestone", "M1")])
+def test_a_reorder_of_a_blocked_item_or_its_milestone_is_refused_and_changes_nothing(build, kind, target):
     f = build
-    r = begin(f)  # the note names R-2, which is in milestone M1 with R-1
+    r = begin(f, doc=PLAN3)  # the note names R-2, which is in milestone M1; R-3 is in M2
     before = _order_state(f)
-    blocked = f.c.put(f.p + "/roadmap/item/R-2/after", json={"after": ["R-1"]})
+    blocked = f.c.put(f.p + f"/roadmap/{kind}/{target}/after", json={"after": ["R-3"]})
     assert_blocked(blocked, r.aid)
     assert "R-2" in blocked.text
-    assert_blocked(f.c.put(f.p + "/roadmap/milestone/M1/after", json={"after": ["R-1"]}), r.aid)
     assert _order_state(f) == before
+    r.release()
+
+
+def test_a_reorder_of_an_item_of_another_milestone_is_not_blocked_by_the_replan(build):
+    f = build
+    r = begin(f, doc=PLAN3)
+    ok = f.c.put(f.p + "/roadmap/milestone/M2/after", json={"after": ["R-1"]})
+    assert ok.status_code == 200, ok.text
+    r.release()
+
+
+# the reorder when no replan runs, and when one starts between the request and the write ---------------------------
+
+
+def _hold_replan_back(f, r):
+    """The replan exists but its proposal is not approved yet, so none runs. Returns a function that starts it."""
+    flow = f.c.app.state.flow
+
+    def set_status(status):
+        with flow.conn() as c:
+            c.execute("UPDATE approval SET status = ? WHERE id = ?", (status, r.aid))
+            c.commit()
+    set_status("open")
+    return lambda: set_status("approved")
+
+
+def _before_begin_write(monkeypatch, hook):
+    """Run `hook` once, in the request, just before the reorder takes the database write lock."""
+    from moshpit import db
+
+    real, fired = db.begin_write, []
+
+    def begin_write(conn):
+        if not fired:
+            fired.append(1)
+            hook()
+        real(conn)
+    monkeypatch.setattr(db, "begin_write", begin_write)
+    return fired
+
+
+def test_a_reorder_when_no_replan_runs_is_written(build):
+    f = build
+    plan(f, PLAN3)
+    before = _order_state(f)
+    ok = f.c.put(f.p + "/roadmap/item/R-2/after", json={"after": ["R-3"]})
+    assert ok.status_code == 200, ok.text
+    after = _order_state(f)
+    assert after != before and ("R-2", '["R-3"]') in after[0] and after[2] != before[2]
+
+
+@pytest.mark.parametrize("kind,target", [("item", "R-2"), ("milestone", "M1")])
+def test_a_replan_that_starts_between_the_request_and_the_write_refuses_and_changes_nothing(build, monkeypatch, kind, target):
+    f = build
+    r = begin(f, doc=PLAN3)
+    start = _hold_replan_back(f, r)
+    before = _order_state(f)
+    fired = _before_begin_write(monkeypatch, start)  # the replan starts after the route began, before the write lock
+    res = f.c.put(f.p + f"/roadmap/{kind}/{target}/after", json={"after": ["R-3"]})
+    assert fired
+    assert_blocked(res, r.aid)
+    assert _order_state(f) == before
+    r.release()
+
+
+def test_the_replan_check_of_a_reorder_runs_inside_the_write_transaction(build, monkeypatch):
+    f = build
+    r = begin(f, doc=PLAN3)
+    start = _hold_replan_back(f, r)
+    flow = f.c.app.state.flow
+    seen = []
+    real = flow.refuse_during_replan
+
+    def spy(c, pid, what, items=None):
+        seen.append(c.in_transaction)
+        return real(c, pid, what, items)
+    monkeypatch.setattr(flow, "refuse_during_replan", spy)
+    start()
+    assert_blocked(f.c.put(f.p + "/roadmap/item/R-2/after", json={"after": ["R-3"]}), r.aid)
+    assert seen == [True]  # the database write lock was held when the replan state was read
     r.release()
 
 

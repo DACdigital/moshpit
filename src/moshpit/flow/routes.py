@@ -362,10 +362,11 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
 def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: SetAfter, request: Request,
               c: sqlite3.Connection = Conn):
     """Tasks of this milestone or item start only after the named items are done (a review gate)."""
-    items = ({target} if kind == "item" else
-             {r["id"] for r in c.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
-    _flow(request).refuse_during_replan(c, pid, f"set after of {kind} {target}", items)
-    return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor)
+    flow = _flow(request)
+
+    def guard(conn: sqlite3.Connection, items: set[str]) -> None:  # runs under the write lock, so no replan slips in
+        flow.refuse_during_replan(conn, pid, f"set after of {kind} {target}", items)
+    return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor, guard=guard)
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)
