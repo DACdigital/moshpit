@@ -22,6 +22,8 @@ Use only these words:
 
 In `moshpit_review_report`, blocking stays blocking; should-fix and nit are sent as advisory.
 
+Only correctness, security (including privacy), data-loss and test-quality findings, and breaks of the hard rules in AGENTS.md, block a merge. A should-fix that is not tiny (more than about 10 lines, or a new test file) becomes a follow-up item, and the PR merges. After two delta rounds the PR merges unless the open finding is security or correctness. Say for each finding whether the PR introduced it or it was there before.
+
 ## Findings
 
 - Each blocking finding names the test that should have caught it. For a rule violation with no possible test, name the rule and the check that should enforce it (script, lint or review item).
