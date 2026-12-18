@@ -8,13 +8,13 @@ from moshpit.workers.readonly import html_to_text, read_only_bash
 
 READS = [
     "cat specs/R-1.md",
-    'cd .moshpit/specs && for f in R-1 R-2 R-3; do echo "=== $f"; cat $f.md; done; ls ../design/v2; cat ../design/v2/screens.yaml',
+    "cd .moshpit/specs && cat R-1.md R-2.md | head -20 && ls design/v2 && cat design/v2/screens.yaml",
     "ls -la && head -50 roadmap.yaml | grep -n item",
     "find . -name '*.md' -type f",
     "grep -rn TODO src | sort | uniq -c",
     "git log --oneline -20",
     "git diff main -- src/app.py",
-    "wc -l src/*.py",
+    "wc -l src/a.py src/b.py",
 ]
 WRITES = [
     "",
@@ -73,17 +73,16 @@ OPTION_WRITES = [
     "find . -fls x", "find . -fprint0 x",
 ]
 STILL_READS = [
-    "echo a#b", "cat a # note", "sort -r a", "sort -n -k2 a", "sort -t o a", "sort -u a", "uniq a", "uniq -c a",
+    "sort -r a", "sort -n -k2 a", "sort -t o a", "sort -u a", "uniq a", "uniq -c a",
     "uniq", "tree -a", "tree -L 2", "file a", "file -b a", "rg x src", "rg -n -i x src", "git diff --stat",
-    "git log -p", "git show HEAD", "find . -name x -print", "do cat a", "then ls",
-    "done", "fi", "head -n5 a", "head -n 5 a", "head -20 a", "tail -c 100 a", "sort -k1,2 a", "sort -t, -k2 a",
-    "cut -d, -f1 a", "cut -d: -f1,3 a", "grep -A3 x a", "grep -e x -e y a", "grep --include=*.py x .",
+    "git log -p", "git show HEAD", "find . -name x -print", "head -n5 a", "head -n 5 a", "head -20 a", "tail -c 100 a", "sort -k1,2 a", "sort -t, -k2 a",
+    "cut -d, -f1 a", "cut -d: -f1,3 a", "grep -A3 x a", "grep -e x -e y a", "grep --include='*.py' x .",
     "grep -rn --exclude-dir=.git x .", "egrep -i x a", "fgrep -w x a", "rg --glob '*.py' x", "rg -tpy x",
-    "ls -lah --color=never", "echo --- ; echo -n x", "echo ---", "stat -c %s a", "diff -u a b", "tr -d x",
+    "ls -lah --color=never", "echo --- && echo -n x", "echo ---", "stat -c %s a", "diff -u a b", "tr -d x",
     "git log --oneline --graph --all", "git log -n 5 --author=x", "git diff --stat -w main", "git log -20",
     "git show HEAD --name-only", "git status --porcelain -b", "git ls-files -o --exclude-standard",
     "git blame -L 1,5 a", "git rev-parse --show-toplevel", "git diff -U5 a", "find . -maxdepth 2 -type d -print0",
-    "find . ( -name a -o -name b ) -not -path x",
+    "find . -name a -o -name b -not -path x",
 ]
 UNLISTED_OPTIONS = [
     "cat --made-up a", "cat -Z a", "ls --zzz", "ls -j", "head --made-up a", "tail -F a", "wc -x a",
@@ -96,6 +95,101 @@ UNLISTED_OPTIONS = [
     "git --git-dir=x log", "git -C x log", "git log -Q", "git show --made-up", "git diff --no-index a b",
     "git status --made-up", "git ls-files --made-up", "git blame --made-up a", "git rev-parse --made-up",
 ]
+
+
+# Round 2: bypasses from the review of the first round. Every one must go to the gate.
+REVIEW_BYPASSES = [
+    # 1: $'...' quoting
+    "echo $'\\'' ; touch PWNED ; #'",
+    # 2: brace expansion makes an option
+    "sort {-o,PWNED} in.txt", "find in.txt {-exec,touch,PWNED} \\;", "find victim.txt {-delete,-print}",
+    # 3: parameter expansion makes an option
+    "sort ${a:--o} PWNED in.txt", "for x in -o; do sort $x PWNED in.txt; done", "rg $x foo", "find . $x",
+    # 4: parameter expansion runs commands
+    "echo ${x:=\\$\\(touch\\ PWNED\\)} ${x@P}", "echo ${x:=a[\\$\\(touch\\ PWNED\\)]} ${a[x]}",
+    # 5: for assigns exported variables
+    "for PATH in .; do cat a; done", "for HOME in .; do git status; done",
+    # 6: uniq output file
+    "echo hi | uniq - PWNED", "uniq -- -in PWNED", "uniq a b", "uniq a -", "uniq - -",
+    # 7: tree value letter does not end the word
+    "tree -Lo 1 PWNED", "tree -L1o PWNED", "tree -Po x PWNED",
+    # 8: glob turns a file name into an option
+    "rg foo *", "sort *", "find *", "git log *", "tree *", "cat ?", "cat [a]", "cat a*",
+    # 9 and 10 are below (paths); more characters bash would interpret
+    "echo ~", "cat ~/x", "echo $HOME", "echo ${HOME}", "echo \"$HOME\"", "echo \"`id`\"", "echo \"\\x\"",
+    "echo 'a\\b'", "echo a!b", "echo #x", "echo a ;", "echo a;echo b", "echo a\rb", "echo a\x00b", "echo é",
+    "echo a\nb", "cat a || cat b", "cat a |& cat", "cat a && && cat", "cat a &&", "&& cat a", "| cat a",
+    "cat a &&& cat b", "echo (a)", "echo a<b", "echo $'a'", "echo $\"a\"", "echo {a,b}", "echo \"a\"'",
+]
+KEYWORD_COMMANDS = [
+    "for", "while", "until", "if", "case", "select", "function", "do", "done", "then", "time cat a", "coproc cat",
+    "eval cat a", "exec cat a", "source x", ". x", "export A=1", "declare A=1", "typeset A=1", "local A=1",
+    "readonly A=1", "set -e", "alias cat=rm", "command cat a", "builtin cat a", "trap x EXIT", "A=1", "A=1 cat a",
+    "cat a | time cat", "cat a && eval x", "PATH=x cat a",
+]
+OPTION_FORMS = [
+    "sort -rob", "sort -ro x", "sort -bo x", "tree -ao x", "cat -Ao", "sort --rev a", "grep --max=1 x a",
+    "git log --onel", "git log --max-c=1", "rg --glo x", "cat --show a", "ls --recurs", "grep --ignore x",
+    "cat -nofile", "wc -lofile a", "sort --made-up=1 a",
+]
+REFUSED_EVERYDAY = [  # common reads that the character allow list sends to the gate
+    "wc -l src/*.py", "git diff HEAD~1", "grep -n TODO src/*.py", "echo a#b", "cat a # note", "echo x ; echo y",
+    'cd specs && for f in R-1 R-2; do cat $f.md; done', "grep 'a$' f", "find . ( -name a -o -name b )",
+    "do cat a", "then ls", "done", "fi", "grep --include=*.py x .", "cat a || cat b",
+]
+OUTSIDE_PATHS = [
+    "cat /etc/hostname", "cd / && ls", "cat /proc/self/environ", "ls /", "ls ..", "cat ../x", "cat a/../../x",
+    "cat a/..", "cd ..", "cd a/../b", "cd /tmp", "cd", "cd -", "cd ~", "cd a b", "cd -P a", "head -n 1 /etc/passwd",
+    "find / -name x", "find .. -name x", "grep -f /etc/passwd x", "grep -f../x y .", "grep -f/etc/passwd y .",
+    "grep --file=/etc/passwd y .", "grep --file=../x y .", "git show HEAD:../x", "git log -- ../x",
+    "git log -- /etc", "diff a /etc/passwd", "stat /", "tree /", "tree ..", "rg x /", "rg x ..", "ls -d ~",
+    "echo ..", "ls --hide=/x", "cat '/etc/hostname'", "cat \"../x\"", "cat '~'", "cat ./..", "ls ./../x",
+    "file /etc/passwd", "git diff --no-index /etc/a b", "wc -l /dev/zero", "ls /*", "git ls-files ../x",
+]
+BASH_STILL_READS = [
+    "cd specs && cat R-1.md", "cat 'a b'", "echo \"two words\"", "echo 'a;b|c'", "grep 'a.*b' src",
+    "find . -name '*.md' -type f", "echo a\"b\"c", "ls -la | head -5", "git diff HEAD", "git show HEAD:a.py",
+    "git log --since=2.weeks", "cat a.md b.md", "sort -n a | uniq -c", "uniq a", "uniq -c a", "uniq -f 1",
+    "echo ''", "echo a%b", "echo a@b+c,d:e", "cat src/x/y.py", "cat ./x", "cd .moshpit/specs", "cd ./x",
+    "head -n 5 a && tail -n 5 a", "tree -L 2", "tree -a -L 2 -I x", "cat a..b", "cat ..a", "cat a.. ",
+]
+
+
+@pytest.mark.parametrize("cmd", REVIEW_BYPASSES + KEYWORD_COMMANDS + OPTION_FORMS + OUTSIDE_PATHS + REFUSED_EVERYDAY)
+def test_round_two_bypasses_and_outside_paths_go_to_the_gate(cmd):
+    assert not read_only_bash(cmd)
+
+
+@pytest.mark.parametrize("cmd", BASH_STILL_READS)
+def test_everyday_reads_inside_the_workdir_still_pass(cmd):
+    assert read_only_bash(cmd)
+
+
+def test_the_guard_fails_closed_on_any_exception(monkeypatch):
+    import moshpit.workers.readonly as ro
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ro, "_segment_ok", boom)
+    assert ro.read_only_bash("cat a") is False
+    assert ro.read_only_bash(None) is False  # type: ignore[arg-type]
+
+
+def test_nothing_the_guard_accepts_creates_or_removes_a_file(tmp_path):
+    """Run every accepted input through bash in a scratch directory: the files stay as they were."""
+    import subprocess
+
+    (tmp_path / "specs").mkdir()
+    for n in ("a", "b", "in.txt", "victim.txt", "specs/R-1.md", "-o", "--pre=sh"):
+        (tmp_path / n).write_text("x\n")
+    before = sorted(p.name for p in tmp_path.rglob("*"))
+    accepted = [c for c in READS + STILL_READS + BASH_STILL_READS if read_only_bash(c)]
+    assert accepted
+    for cmd in accepted:
+        subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, timeout=20,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)})
+        assert sorted(p.name for p in tmp_path.rglob("*")) == before, cmd
 
 
 @pytest.mark.parametrize("cmd", STILL_READS)

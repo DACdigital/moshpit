@@ -1,18 +1,35 @@
 """Bash commands that only read.
 
-A planner waited 55 minutes on a gate for `cd specs && for f in ...; do cat $f.md; done`. Commands like that go
-through without a gate. This check is deliberately narrow: listed read commands only, no redirection, no command
-substitution, no variable assignment. Which paths may be read is not decided here: the deny-read hook and the
-Bash sandbox still hold every command to the project.
+A planner waited 55 minutes on a gate for a plain read chain. Commands like that go through without a gate. The
+check does not try to model bash. It fails closed: anything bash could expand or reinterpret goes to the gate.
+
+* The whole command may use only letters, digits, space, tab and `- _ . / = : , @ + %`, plus single and double
+  quotes. Inside quotes any printable ASCII character is plain text except `$`, a backtick and a backslash.
+  Everything else goes to the gate: `$ ` \\ { } * ? [ ] ~ ! # ( ) < > ;`, `&` alone, newline, CR, NUL and non-ASCII
+  characters. So there is no glob, expansion, substitution, redirection, comment, loop or `;`.
+* Only `|` and `&&` join commands, and each side is checked on its own. `||`, `|&`, `&` and empty sides are gated.
+* The command word must be a listed read command (or `git` with a listed subcommand). Shell keywords and builtins,
+  paths to programs and a leading `NAME=value` are gated.
+* Options are checked from an allow list, letter by letter in a combined word (`-Lo`), by exact long name (no GNU
+  abbreviations). A value glued to an option is accepted only for options that take a value. `uniq` takes at most
+  one operand. Nothing is listed that writes a file or runs a program.
+* Paths: an argument that is absolute, starts with `~`, or has a `..` segment goes to the gate, and so does `cd`
+  to such a path (or `cd` without a path). Accepted limit: this is a text check. A symlink inside the worktree
+  that points outside is still followed; the deny-read hook and the Bash sandbox are the second line.
+* Any exception inside the check returns False (gate).
 """
 
-import shlex
+import re
 from html.parser import HTMLParser
 
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd", "cd",
                  "sort", "uniq", "diff", "stat", "file", "tree", "basename", "dirname", "true", "nl", "cut", "tr"}
 GIT_READ = {"log", "show", "diff", "status", "ls-files", "blame", "rev-parse"}
-SEPARATORS = {"&&", "||", ";", "|", "\n"}
+KEYWORDS = {"for", "while", "until", "if", "elif", "else", "fi", "case", "esac", "select", "function", "do", "done",
+            "then", "time", "coproc", "eval", "exec", "source", ".", "export", "declare", "typeset", "local",
+            "readonly", "set", "unset", "alias", "command", "builtin", "trap", "{", "}", "!", "[[", "in"}
+PLAIN = set("-_./=:,@+%")
+QUOTE_BAD = set("$`\\")
 # An option that is not listed here sends the command to the gate. Nothing is listed that writes a file or runs
 # another program (sort -o, --compress-program, rg --pre, tree -o, file -C, git --ext-diff, find -exec ...).
 # Per command: single-letter flags, letters that take a value (the rest of the word), long names, "-20" allowed.
@@ -73,81 +90,117 @@ FIND_OK = {"-H", "-L", "-P", "-name", "-iname", "-path", "-ipath", "-wholename",
            "-maxdepth", "-mindepth", "-newer", "-mtime", "-mmin", "-atime", "-ctime", "-size", "-perm", "-user",
            "-group", "-empty", "-print", "-print0", "-not", "-and", "-or", "-a", "-o", "-prune", "-follow",
            "-readable", "-executable", "-samefile", "-lname", "-xtype", "-depth", "-mount", "-xdev"}
-LOOP_WORDS = {"done", "fi"}
+
+
+def _split(command: str) -> list[list[str]] | None:
+    """Words of each `|` / `&&` part, or None when a character is outside the allow list."""
+    parts: list[list[str]] = []
+    words: list[str] = []
+    cur: str | None = None  # the word being read; None between words
+    quote = ""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        i += 1
+        if quote:
+            if c == quote:
+                quote = ""
+            elif not (c == "\t" or " " <= c < "\x7f") or c in QUOTE_BAD:
+                return None
+            else:
+                cur = (cur or "") + c
+        elif c in "'\"":
+            quote = c
+            cur = cur or ""
+        elif c in " \t" or c in "|&":
+            if cur is not None:
+                words.append(cur)
+                cur = None
+            if c in "|&":
+                nxt = command[i] if i < n else ""
+                if c == "|" and nxt in ("|", "&") or c == "&" and (nxt != "&" or command[i + 1:i + 2] in ("&", "|")):
+                    return None
+                i += c == "&"
+                if not words:
+                    return None
+                parts.append(words)
+                words = []
+        elif c.isascii() and (c.isalnum() or c in PLAIN):
+            cur = (cur or "") + c
+        else:
+            return None
+    if quote:
+        return None
+    if cur is not None:
+        words.append(cur)
+    if not words:
+        return None
+    return [*parts, words]
+
+
+def _path_bad(w: str) -> bool:
+    """Absolute, `~` or a `..` segment, also behind `=`, `:` or `,` and glued to a short option."""
+    if w.startswith("-") and not w.startswith("--"):
+        return "/" in w or "~" in w or ".." in w
+    return any(p.startswith(("/", "~")) or ".." in p.split("/") for p in re.split("[=:,]", w))
 
 
 def _segment_ok(words: list[str]) -> bool:
-    if not words:
-        return True
-    if words[0] in ("do", "then"):
-        return _segment_ok(words[1:])
-    if words[0] in LOOP_WORDS and len(words) == 1:
-        return True
-    if words[0] == "for":  # for NAME in WORDS ; the body comes after "do"
-        return len(words) >= 3 and words[1].isidentifier() and words[2] == "in"
-    cmd = words[0]
-    if "=" in cmd or "/" in cmd:  # VAR=value cmd, or a path to some program
+    cmd, args = words[0], words[1:]
+    if cmd in KEYWORDS or "=" in cmd or "/" in cmd or any(_path_bad(w) for w in args):
         return False
-    args = words[1:]
+    if cmd == "cd":  # one relative path: no HOME, no `-`, no option
+        return len(args) == 1 and not args[0].startswith("-")
     if cmd == "git":  # no option before the subcommand (-c, -C, --exec-path ...)
-        if not args or args[0] not in GIT_READ:
-            return False
-        return _options_ok("git", args[1:])
-    if cmd not in READ_COMMANDS:
-        return False
-    if cmd == "uniq" and sum(not w.startswith("-") for w in args) > 1:  # a second file is the output file
-        return False
-    return _options_ok(cmd, args)
+        return bool(args) and args[0] in GIT_READ and _options_ok("git", args[1:])
+    return cmd in READ_COMMANDS and _options_ok(cmd, args)
 
 
 def _options_ok(cmd: str, args: list[str]) -> bool:
-    """Every option must be on the command's list. Words that are not options (files, patterns) pass."""
+    """Every option must be on the command's list; `uniq` may have one operand (a second one is its output file)."""
     cmd = {"egrep": "grep", "fgrep": "grep"}.get(cmd, cmd)
-    if cmd not in OPTIONS:  # echo, true, pwd, cd: no option that does more than print
+    if cmd not in OPTIONS:  # echo, true, pwd: no option that does more than print
         return True
     if cmd == "find":
         return all(w in FIND_OK for w in args if w.startswith("-") and len(w) > 1)
     flags, values, longs, numeric = OPTIONS[cmd]
-    for w in args:
+    names = set(longs.split())
+    glue = cmd != "tree"  # tree reads a value from the next word and then goes on with the letters of this one
+    operands = 0
+    skip = False  # the next word is the value of the last option
+    for k, w in enumerate(args):
         if w == "--":
+            operands += len(args) - k - 1
             break
         if w == "-" or not w.startswith("-"):
-            continue
-        if w.startswith("--"):
-            if w[2:].split("=")[0] not in longs.split():
+            if skip:
+                skip = False
+            else:
+                operands += 1
+        elif w.startswith("--"):
+            if w[2:].partition("=")[0] not in names:
                 return False
         elif not (numeric and w[1:].isdigit()):
-            for ch in w[1:]:
-                if ch in values:  # the rest of the word is the option's value
+            for j, ch in enumerate(w[1:], 1):
+                if ch in values:  # the rest of the word is the option's value, or the next word is
+                    if w[j + 1:]:
+                        if not glue:
+                            return False
+                    else:
+                        skip = True
                     break
                 if ch not in flags:
                     return False
-    return True
+    return operands <= 1 if cmd == "uniq" else True
 
 
 def read_only_bash(command: str) -> bool:
     """True when every part of the command only reads."""
-    if not command or any(c in command for c in ("`", "$(", "<(", ">(", ">", "<")):
-        return False
     try:
-        lex = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|")
-        lex.whitespace_split = True
-        lex.whitespace = " \t"  # as in bash: not \r or other characters
-        lex.commenters = ""  # shlex would drop everything after a "#", even a line the shell still runs
-        tokens = list(lex)
-    except ValueError:
+        parts = _split(command)
+        return parts is not None and all(_segment_ok(p) for p in parts)
+    except Exception:  # fail closed
         return False
-    words: list[str] = []
-    for t in tokens + [";"]:
-        if t in SEPARATORS:
-            if not _segment_ok(words):
-                return False
-            words = []
-        elif set(t) <= set(";&|"):  # "&" (background) or another operator
-            return False
-        else:
-            words.append(t)
-    return True
 
 
 class _TextOf(HTMLParser):
