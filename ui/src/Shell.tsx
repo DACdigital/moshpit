@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
-import { api, errText, isMissing, type MeterSeat, type MeterWindow, type ProjectDetail } from './api'
+import { api, errText, isMissing, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
 import { useAsync, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
@@ -20,6 +20,14 @@ const resetText = (r?: number | string | null) => {
   if (!r) return 'unknown'
   const d = typeof r === 'number' ? new Date(r * 1000) : new Date(r)
   return Number.isNaN(d.getTime()) ? String(r) : d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+const SEAT_ORDER: SeatName[] = ['label', 'po', 'tech_lead', 'delivery']
+const SEAT_LABEL: Record<SeatName, string> = { label: 'Label', po: 'PO', tech_lead: 'Tech lead', delivery: 'Delivery' }
+const holderText = (h: SeatHolder): string => {
+  if (!h.kind) return 'not set'
+  const who = h.kind === 'agent' ? `agent ${h.role}` : h.kind === 'moshpit' ? 'moshpit' : `${h.kind} ${h.name}`
+  return h.source === 'default' ? `${who} (default)` : who
 }
 
 const ago = (sec: number): string => (sec < 90 ? `${Math.round(sec)}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${Math.round(sec / 3600)}h`)
@@ -185,6 +193,10 @@ export default function Shell() {
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
             {d?.seat_owner && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
+            {d?.seats && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="user" />Seats
+              <span className="hc seats" role="tooltip"><b>Project seats</b>
+                {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
+            {d?.seats && !d.seats.label.kind && <span className="chip danger" title="Nobody owns this project as the label yet. Set seats.label in integrations.yaml."><Icon name="alert" />Label not set</span>}
             {d && (
               <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
