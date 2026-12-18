@@ -1,0 +1,240 @@
+"""Fail-to-pass check: the tests a PR adds or changes must fail on the old source and pass on the new.
+
+Run: scripts/fail-to-pass.sh [--base origin/main] [--head HEAD] [--pr N | --pr-body-file FILE] [--summary FILE]
+
+1. Find the merge base of --base and --head.
+2. No change under src/: print "exempt" and stop (docs, config and test-only PRs).
+3. Find the test functions added or changed under tests/ (compared as syntax trees, so comments and spacing do not count).
+4. Run them on the base source (src/ from the merge base, everything else from head) and on the head.
+   A test should fail on base. One that passes on base does not pin the change.
+5. A test that passes on base is accepted only with a line in the PR body:
+       fail-to-pass exempt: tests/test_x.py::test_name: reason
+   Every exemption is printed in the report with its reason.
+
+The report is markdown. It goes to stdout and is appended to --summary (default $GITHUB_STEP_SUMMARY).
+Exit 0: exempt, or every test failed on base (or failed by import) and passes on head. Exit 1: a test passed on
+base without an exemption, or a test fails on head. Exit 2: the tool could not run.
+Granularity: a test function, with all its parametrized cases. A test counts as failed on base if any case failed.
+"""
+
+import argparse
+import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+EXEMPT_RE = re.compile(r"^\s*fail-to-pass exempt:\s*(\S+?):\s+(\S.*?)\s*$", re.MULTILINE)
+IMPORT_RE = re.compile(r"cannot import name|No module named")
+PYTEST = ["-q", "-p", "no:cacheprovider", "--tb=line", "--continue-on-collection-errors"]
+
+
+class ToolError(Exception):
+    pass
+
+
+def git(root: Path, *args: str, raw: bool = False) -> str | bytes:
+    p = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if p.returncode != 0:
+        raise ToolError(f"git {args[0]} failed: {p.stderr.decode(errors='replace').strip()[:200]}")
+    return p.stdout if raw else p.stdout.decode(errors="replace")
+
+
+def changed_files(root: Path, base: str, head: str) -> list[str]:
+    out = git(root, "diff", "--name-only", "--no-renames", "-z", f"{base}..{head}")
+    return [f for f in str(out).split("\0") if f]
+
+
+def show(root: Path, rev: str, path: str) -> str | None:
+    p = subprocess.run(["git", "-C", str(root), "show", f"{rev}:{path}"], capture_output=True)
+    return p.stdout.decode(errors="replace") if p.returncode == 0 else None
+
+
+def test_functions(source: str | None) -> dict[str, str]:
+    """qualified name ('Class::test_x' or 'test_x') -> syntax dump, for every test function in the module."""
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    found: dict[str, str] = {}
+
+    def walk(body, prefix):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                found[prefix + node.name] = ast.dump(node)
+            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                walk(node.body, f"{prefix}{node.name}::")
+
+    walk(tree.body, "")
+    return found
+
+
+def changed_tests(root: Path, mb: str, head: str, files: list[str]) -> list[str]:
+    """Node ids (file::name, all parametrized cases) of test functions added or changed between mb and head."""
+    ids = []
+    for f in files:
+        if not (f.startswith("tests/") and Path(f).name.startswith("test_") and f.endswith(".py")):
+            continue
+        new, old = test_functions(show(root, head, f)), test_functions(show(root, mb, f))
+        ids += [f"{f}::{name}" for name, dump in new.items() if old.get(name) != dump]
+    return ids
+
+
+def exemptions(body: str) -> dict[str, str]:
+    return {m.group(1): m.group(2) for m in EXEMPT_RE.finditer(body)}
+
+
+def case_to_id(classname: str, name: str) -> str:
+    """junit (classname 'tests.test_x.TestC', name 'test_y[p]') -> 'tests/test_x.py::TestC::test_y'."""
+    parts = classname.split(".")
+    mod = [p for p in parts if not p.startswith("Test")]
+    cls = parts[len(mod):]
+    return "/".join(mod) + ".py::" + "::".join(cls + [name.split("[")[0]])
+
+
+def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
+    """Run the node ids once. Returns id -> (outcome, detail); outcome is passed, failed, import or error."""
+    xml = cwd / ".fail-to-pass.xml"
+    env = dict(os.environ)
+    if pythonpath is not None:
+        env["PYTHONPATH"] = str(pythonpath) + os.pathsep + env.get("PYTHONPATH", "")
+    subprocess.run([sys.executable, "-m", "pytest", *PYTEST, f"--junitxml={xml}", *ids],
+                   cwd=cwd, env=env, capture_output=True)
+    if not xml.exists():
+        raise ToolError("pytest wrote no result file")
+    out: dict[str, tuple[str, str]] = {}
+    broken_files: dict[str, tuple[str, str]] = {}
+    for case in ET.parse(xml).getroot().iter("testcase"):
+        bad = case.find("failure")
+        if bad is None:
+            bad = case.find("error")
+        classname, name = case.get("classname", ""), case.get("name", "")
+        if bad is None:
+            nid = case_to_id(classname, name)
+            out.setdefault(nid, ("passed", ""))
+            continue
+        text = (bad.get("message") or "") + (bad.text or "")
+        if not classname:  # pytest reports a module that did not collect with no class name
+            kind = "import" if IMPORT_RE.search(text) else "error"
+            broken_files[name.replace(".", "/") + ".py"] = (kind, text.strip().splitlines()[0][:160] if text.strip() else "")
+            continue
+        nid = case_to_id(classname, name)
+        out[nid] = ("failed", text.strip().splitlines()[0][:160] if text.strip() else "")
+    for i in ids:
+        f = i.split("::")[0]
+        if f in broken_files:
+            out[i] = broken_files[f]
+        elif i not in out:
+            out[i] = ("error", "no result (not collected)")
+    return out
+
+
+def prepare_base_tree(root: Path, mb: str, head: str, dest: Path) -> None:
+    """head tree with src/ replaced by src/ of the merge base; build output the tests rely on is linked in."""
+    for rev, paths, target in ((head, None, dest), (mb, ["src"], dest)):
+        if paths is None:
+            data = git(root, "archive", rev, raw=True)
+        else:
+            shutil.rmtree(dest / "src", ignore_errors=True)
+            data = git(root, "archive", rev, *paths, raw=True)
+        p = subprocess.run(["tar", "-x", "-C", str(target)], input=data, capture_output=True)
+        if p.returncode != 0:
+            raise ToolError("could not unpack the git archive")
+    dist = root / "ui" / "dist"
+    if dist.is_dir() and not (dest / "ui" / "dist").exists():
+        (dest / "ui").mkdir(exist_ok=True)
+        (dest / "ui" / "dist").symlink_to(dist)
+
+
+def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = "") -> tuple[str, int]:
+    lines = ["## Fail-to-pass", ""]
+    if note:
+        lines += [note]
+        return "\n".join(lines) + "\n", 0
+    lines += [f"Merge base: `{mb[:10]}`. Tests added or changed by this PR, run on the source of the merge base and on the PR head.", ""]
+    lines += ["| Test | On base | On head |", "|---|---|---|"]
+    for r in rows:
+        base = {"failed": "failed (good)", "passed": "PASSED (suspect)", "import": "fails by import (look)",
+                "error": "error (not a test failure)"}[r["base"][0]]
+        if r["id"] in exempt:
+            base += " - exempt"
+        lines.append(f"| `{r['id']}` | {base} | {r['head'][0]} |")
+    bad = [r for r in rows if r["head"][0] != "passed"]
+    suspect = [r for r in rows if r["base"][0] in ("passed", "error") and r["id"] not in exempt]
+    imports = [r for r in rows if r["base"][0] == "import"]
+    used = [r for r in rows if r["id"] in exempt and r["base"][0] == "passed"]
+    lines.append("")
+    for r in used:
+        lines.append(f"- Exempt: `{r['id']}`: {exempt[r['id']]}")
+    unused = [i for i in exempt if i not in {r["id"] for r in rows}]
+    for i in unused:
+        lines.append(f"- Exemption not used (no such changed test): `{i}`: {exempt[i]}")
+    for r in imports:
+        lines.append(f"- Fails by import on base: `{r['id']}` ({r['base'][1]}). The test needs a name that is new in this PR. A reviewer must look.")
+    for r in suspect:
+        why = "passes on base: it does not pin the change" if r["base"][0] == "passed" else f"base run broke: {r['base'][1]}"
+        lines.append(f"- **Suspect:** `{r['id']}` {why}. Fix the test, or add a PR body line `fail-to-pass exempt: {r['id']}: <reason>`.")
+    for r in bad:
+        lines.append(f"- **Fails on head:** `{r['id']}` {r['head'][1]}")
+    failed = sum(r["base"][0] == "failed" for r in rows)
+    lines += ["", f"Result: {len(rows)} tests; {failed} failed on base; {len(suspect)} suspect; {len(imports)} fail by import; "
+                  f"{len(used)} exempt; {len(bad)} fail on head."]
+    return "\n".join(lines) + "\n", 1 if (suspect or bad) else 0
+
+
+def check(root: Path, base: str, head: str, body: str) -> tuple[str, int]:
+    mb = str(git(root, "merge-base", base, head)).strip()
+    files = changed_files(root, mb, head)
+    if not any(f.startswith("src/") for f in files):
+        return build_report(mb, [], {}, "Result: exempt. No change under `src/`, so there is nothing for a test to pin.")
+    ids = changed_tests(root, mb, head, files)
+    if not ids:
+        return build_report(mb, [], {}, "Result: nothing to check. `src/` changed but no test was added or changed. "
+                                         "The reviewer decides whether that is acceptable.")
+    exempt = exemptions(body)
+    with tempfile.TemporaryDirectory(prefix="fail-to-pass-") as tmp:
+        scratch = Path(tmp)
+        prepare_base_tree(root, mb, head, scratch)
+        on_base = run_pytest(scratch, ids, scratch / "src")
+    on_head = run_pytest(root, ids, None)
+    rows = [{"id": i, "base": on_base[i], "head": on_head[i]} for i in ids]
+    return build_report(mb, rows, exempt)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--base", default="origin/main")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--pr", help="pull request number; its body is read with gh pr view")
+    ap.add_argument("--pr-body-file", help="read the pull request body from this file")
+    ap.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"), help="append the report here")
+    ap.add_argument("--repo", default=".", help="the repository to check")
+    a = ap.parse_args(argv)
+    body = ""
+    try:
+        if a.pr_body_file:
+            body = Path(a.pr_body_file).read_text(encoding="utf-8", errors="replace")
+        elif a.pr:
+            p = subprocess.run(["gh", "pr", "view", a.pr, "--json", "body", "-q", ".body"], capture_output=True, text=True)
+            if p.returncode != 0:
+                raise ToolError("gh pr view failed; no exemptions can be read")
+            body = p.stdout
+        report, code = check(Path(a.repo).resolve(), a.base, a.head, body)
+    except ToolError as e:
+        print(f"fail-to-pass: {e}", file=sys.stderr)
+        return 2
+    print(report)
+    if a.summary:
+        with open(a.summary, "a", encoding="utf-8") as fh:
+            fh.write(report)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
