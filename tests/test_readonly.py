@@ -76,7 +76,25 @@ STILL_READS = [
     "echo a#b", "cat a # note", "sort -r a", "sort -n -k2 a", "sort -t o a", "sort -u a", "uniq a", "uniq -c a",
     "uniq", "tree -a", "tree -L 2", "file a", "file -b a", "rg x src", "rg -n -i x src", "git diff --stat",
     "git log -p", "git show HEAD", "find . -name x -print", "do cat a", "then ls",
-    "done", "fi",
+    "done", "fi", "head -n5 a", "head -n 5 a", "head -20 a", "tail -c 100 a", "sort -k1,2 a", "sort -t, -k2 a",
+    "cut -d, -f1 a", "cut -d: -f1,3 a", "grep -A3 x a", "grep -e x -e y a", "grep --include=*.py x .",
+    "grep -rn --exclude-dir=.git x .", "egrep -i x a", "fgrep -w x a", "rg --glob '*.py' x", "rg -tpy x",
+    "ls -lah --color=never", "echo --- ; echo -n x", "echo ---", "stat -c %s a", "diff -u a b", "tr -d x",
+    "git log --oneline --graph --all", "git log -n 5 --author=x", "git diff --stat -w main", "git log -20",
+    "git show HEAD --name-only", "git status --porcelain -b", "git ls-files -o --exclude-standard",
+    "git blame -L 1,5 a", "git rev-parse --show-toplevel", "git diff -U5 a", "find . -maxdepth 2 -type d -print0",
+    "find . ( -name a -o -name b ) -not -path x",
+]
+UNLISTED_OPTIONS = [
+    "cat --made-up a", "cat -Z a", "ls --zzz", "ls -j", "head --made-up a", "tail -F a", "wc -x a",
+    "grep --exclude-from=x y .", "grep --made-up x", "egrep --made-up x", "fgrep -Y x", "rg --made-up x",
+    "rg -z x", "rg --search-zip x", "rg --pre-glob '*.x' x", "sort --made-up a", "sort -T x a", "sort -S1 a",
+    "uniq --made-up a", "diff -l a b", "diff --paginate a b", "diff --to-file=x a", "stat --made-up a",
+    "file -z a", "file --uncompress a", "tree -R", "tree --made-up", "basename --made-up a", "dirname -q a",
+    "nl --made-up a", "cut --made-up a", "tr -q a b", "find . -newermt x", "find . -printf x", "find . -quit",
+    "find . --made-up", "git log --made-up", "git log --paginate", "git -p log", "git --paginate log",
+    "git --git-dir=x log", "git -C x log", "git log -Q", "git show --made-up", "git diff --no-index a b",
+    "git status --made-up", "git ls-files --made-up", "git blame --made-up a", "git rev-parse --made-up",
 ]
 
 
@@ -92,6 +110,11 @@ def test_a_single_word_that_is_not_listed_goes_to_the_gate(cmd):
 
 @pytest.mark.parametrize("cmd", BYPASSES)
 def test_chaining_substitution_redirection_and_comments_do_not_hide_a_write(cmd):
+    assert not read_only_bash(cmd)
+
+
+@pytest.mark.parametrize("cmd", UNLISTED_OPTIONS)
+def test_an_option_that_is_not_on_the_commands_list_goes_to_the_gate(cmd):
     assert not read_only_bash(cmd)
 
 
