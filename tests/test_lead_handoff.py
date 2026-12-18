@@ -535,6 +535,158 @@ def test_a_failed_switch_writes_one_error_event_with_the_scrubbed_reason(env, mo
     assert len(message) <= 300  # a short reason
 
 
+# failure injection: a switch that fails at any step leaves the agent row as it was, with one error row ------
+
+def failed_switch(env, monkeypatch, inject, during=None):
+    """Make one lead switch (3 merges) and let it fail where `inject(env, monkeypatch)` says. Returns what the
+    agent row, the live runs, the error events and the audit rows looked like before and after. `during()` runs
+    once the switch has begun (a concurrent writer)."""
+    crew = Crew(env)
+    seen: dict = {"raised": None}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        seen["before"] = env.agent("A-01")
+        inject(env, monkeypatch)
+        env.now += 1000
+        try:
+            await merged(lead, 3)
+        except Exception as ex:  # the caller of the switch sees the original error
+            seen["raised"] = ex
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["switching"] = dict(env.mgr.switching)
+        seen["wanted"], seen["note"] = lv.handoff_wanted, lv.note_path
+        seen["errors"] = env.q("SELECT run_id, payload FROM run_event WHERE project_id = 'demo' AND kind = 'error'")
+        seen["audits"] = env.q("SELECT object_id, detail FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    return seen
+
+
+def same_row(a, b):
+    """The agent rows are equal, but for the time of the last activity (a reset writes the row)."""
+    return {k: v for k, v in a.items() if k != "last_event_at"} == {k: v for k, v in b.items() if k != "last_event_at"}
+
+
+def assert_state_unchanged(seen):
+    assert same_row(seen["agent"], seen["before"])  # the row is as before the switch: nothing stuck mid-way
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert seen["wanted"] is False and seen["note"] is None
+
+
+def inject_build(env, monkeypatch):  # the note cannot be built: before any model or seat change
+    from moshpit import handoff
+
+    def broken(*a, **kw):
+        raise RuntimeError("no note")
+
+    monkeypatch.setattr(handoff, "build_handoff", broken)
+
+
+def inject_before(env, monkeypatch):  # the adapter raises before the seat is taken
+    async def broken(e):
+        raise RuntimeError("no seat")
+
+    monkeypatch.setattr(env.mgr, "_launch", broken)
+
+
+def inject_during(env, monkeypatch):  # the adapter raises while it connects
+    break_second_start(monkeypatch, env)
+
+
+def inject_after(env, monkeypatch):
+    """The adapter connects and the fresh run goes live (it takes the agent row), then its first prompt fails and it
+    is gone before the switch looks."""
+    from tests.fakes import FakeClient
+    real = FakeClient.query
+    handoff_run = env.mgr._handoff_run
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)
+        await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+    async def query(self, text):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError("prompt failed")
+        await real(self, text)
+
+    monkeypatch.setattr(FakeClient, "query", query)
+
+
+@pytest.mark.parametrize("inject, reason", [(inject_build, "no note"), (inject_before, "no seat"),
+                                            (inject_during, "connect failed"), (inject_after, "prompt failed")])
+def test_a_switch_that_fails_in_the_adapter_resets_the_agent_and_writes_one_error(env, monkeypatch, inject, reason):
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["audits"]) == 1 and reason in seen["audits"][0]["detail"]
+    assert len(seen["errors"]) == 1  # one error event for the failed switch, not one per run
+    run = "A-01.2" if inject is inject_after else "A-01.1"  # a fresh run that died holds the one error itself
+    assert seen["errors"][0]["run_id"] == run and reason in json.loads(seen["errors"][0]["payload"])["message"]
+    assert env.agent("A-01")["model"] is None  # the model that build() wrote is back to what it was
+
+
+def test_a_switch_whose_note_cannot_be_read_writes_one_error_and_does_not_stick_the_agent(env, monkeypatch):
+    from moshpit.runs import manager
+    from moshpit.safe_read import ReadError
+    real = manager.read_text_safe
+
+    def inject(env, monkeypatch):
+        def read(path, *a, **kw):
+            if str(path).endswith(".handoff.md"):
+                raise ReadError("note cannot be read: damaged")
+            return real(path, *a, **kw)
+
+        monkeypatch.setattr(manager, "read_text_safe", read)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["errors"]) == 1 and "damaged" in json.loads(seen["errors"][0]["payload"])["message"]
+    assert len(seen["audits"]) == 1
+
+
+def test_a_db_error_on_the_error_write_still_resets_the_model_and_is_not_swallowed(env, monkeypatch):
+    import sqlite3
+    real = env.mgr._event
+
+    def inject(env, monkeypatch):
+        inject_during(env, monkeypatch)
+
+        def event(live_or_pid, run_id, kind, payload=None):
+            if kind == "error":
+                raise sqlite3.OperationalError("database is locked")
+            return real(live_or_pid, run_id, kind, payload)
+
+        monkeypatch.setattr(env.mgr, "_event", event)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert isinstance(seen["raised"], sqlite3.OperationalError)  # the original error reaches the caller
+    assert same_row(seen["agent"], seen["before"]) and env.agent("A-01")["model"] is None
+    assert seen["switching"] == {} and seen["wanted"] is False
+    assert seen["errors"] == [] and len(seen["audits"]) == 1  # the one error row is the audit row
+
+
+def test_a_concurrent_model_change_survives_a_failed_switch(env, monkeypatch):
+    def inject(env, monkeypatch):
+        break_second_start(monkeypatch, env, before=lambda: set_model(env, "opus"))
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert seen["agent"]["status"] == seen["before"]["status"] and seen["agent"]["step"] == seen["before"]["step"]
+    assert seen["agent"]["model"] == "opus"  # the other writer's value is kept, not rolled back
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+
+
 def test_a_start_that_cannot_queue_leaves_the_agent_row_and_the_messages_alone(env, monkeypatch):
     crew = Crew(env)
     seen = {}

@@ -553,7 +553,8 @@ class RunManager:
 
     async def _switch_locked(self, live: _Live) -> None:
         pid = live.project_id
-        new_id, error = None, None
+        new_id, error, recorded = None, None, None
+        before = self._agent_fields(pid, live.agent_id)  # what a failed switch gives back
         try:
             builder = cast(Callable[[], str], live.note_builder)
             path = self.data_dir / "handoff" / f"lead-{pid}" / f"{live.run_id}.handoff.md"
@@ -563,7 +564,10 @@ class RunManager:
             new_id = await self._handoff_run(live, overlap=True)
             if new_id and (pid, new_id) not in self.live:  # queued or failed to start: not live
                 self.queue[:] = [e for e in self.queue if e.run_id != new_id]
+                failed_run = new_id
                 error, new_id = self._start_error.pop((pid, new_id), None) or "the fresh session did not start", None
+                recorded = self._run_error(pid, failed_run)  # it went live and died: its run has the error already
+                error = recorded or error
             elif new_id and live.exit_reason == "stopped":  # the user stopped this run (or the project) meanwhile
                 await self._stop_new_run(pid, new_id)
                 error, new_id = "stopped during the switch", None
@@ -577,16 +581,27 @@ class RunManager:
                 self._event(live, None, "system", {"event": "message_carried", "ids": sorted(gone, key=lambda i: int(i[1:]))})
         live.carried = []
         if new_id is None:
-            error = error or "the fresh session was not started"
+            error = scrub_paths(error or "the fresh session was not started")[:300]
             live.handoff_wanted, live.note_builder, live.note_path = False, None, None
-            self._event(live, None, "error", {"kind": "handoff", "message": error})
-            if live.outbox and not live.turn_active and not live.exit_reason and (pid, live.run_id) in self.live:
-                await self._flush_outbox(live)  # the kept messages go first, before anything newer
-        else:
-            live.successor = new_id
+            try:  # whatever fails here, the agent is given back and on_switch still hears of the failure
+                if not recorded:  # else the error is on record once, on the fresh run
+                    self._event(live, None, "error", {"kind": "handoff", "message": error})
+                if live.outbox and not live.turn_active and not live.exit_reason and (pid, live.run_id) in self.live:
+                    await self._flush_outbox(live)  # the kept messages go first, before anything newer
+            finally:
+                with contextlib.suppress(Exception):  # the original error, if any, is the one that reaches the caller
+                    self._reset_agent(live, before)
+                if live.on_switch:
+                    with contextlib.suppress(Exception):
+                        await live.on_switch(None, error)
+            return
+        live.successor = new_id
+        crashed = self._start_error.pop((pid, new_id), None)  # it died as it went live: say so on its own run
+        if crashed:
+            self._event(pid, new_id, "error", {"kind": "crashed", "message": crashed})
         if live.on_switch:
             with contextlib.suppress(Exception):
-                await live.on_switch(new_id, error)
+                await live.on_switch(new_id, None)
         if new_id:
             await self._forward_outbox(live, new_id)
             nl = self.live.get((pid, new_id))
@@ -595,6 +610,31 @@ class RunManager:
             elif live.successor == new_id:  # else the fresh run crashed and the handoff was given up
                 live.stopping = True
                 await self.adapter.stop(live.run_handle, "handoff")
+
+    def _agent_fields(self, pid: str, agent_id: str) -> dict[str, Any]:
+        with self._db() as c:
+            r = c.execute("SELECT status, step, session_id, ended_at FROM agent WHERE project_id = ? AND id = ?",
+                          (pid, agent_id)).fetchone()
+        return dict(r) if r else {}
+
+    def _run_error(self, pid: str, run_id: str) -> str | None:
+        with self._db() as c:
+            r = c.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
+                          " ORDER BY seq LIMIT 1", (pid, run_id)).fetchone()
+        return scrub_paths(str(json.loads(r["payload"]).get("message") or ""))[:300] or None if r else None
+
+    def _reset_agent(self, live: _Live, before: dict[str, Any]) -> None:
+        """A failed switch gives the agent row back as it was. Only if the fresh run took the row (it went live and
+        died before the switch saw it): then its session or end time is in the row. A change by someone else, with
+        the old session still there, stays."""
+        now = self._agent_fields(live.project_id, live.agent_id)
+        if before and now and (now["session_id"] != before["session_id"] or (now["ended_at"] and not before["ended_at"])):
+            self._set_agent(live.project_id, live.agent_id, **before)
+
+    def _switch_pending(self, live: _Live) -> bool:
+        """True while a switch to `live` still runs: it reports a failure of `live` itself, once."""
+        pred = live.entry.predecessor
+        return bool(pred and self.switching.get(live.project_id) == pred)
 
     async def _stop_new_run(self, pid: str, run_id: str) -> None:
         nl = self.live.get((pid, run_id))
@@ -1060,7 +1100,7 @@ class RunManager:
         except Exception as ex:  # a broken driver must not leave the run hanging
             live.exit_reason = "crashed"
             message = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
-            if live.shadow:  # a failed switch: the old lead reports it once, with the real reason
+            if live.shadow or self._switch_pending(live):  # a switch in progress reports it once, with the real reason
                 self._start_error[(live.project_id, live.run_id)] = message
             else:
                 self._event(live, None, "error", {"kind": "crashed", "message": message})
@@ -1648,6 +1688,8 @@ class RunManager:
         try:
             note = read_text_safe(Path(cast(str, live.note_path)))
         except ReadError as err:  # a damaged or missing note: no fresh session, and the run says why
+            if overlap:  # a switch: the old run goes on as it was, and the switch reports this once
+                raise
             self._set_agent(live.project_id, live.agent_id, status="stuck", step="handoff note unreadable")
             self._event(live, None, "error", {"kind": "handoff", "message": str(err)})
             return None
