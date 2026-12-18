@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from moshpit import audit
+from moshpit import audit, db
 from moshpit.flow import po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, git, head
@@ -59,12 +59,23 @@ def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_
 
 
 def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
-    """`git merge --no-ff task/<id>` in the project repo, mark the task done, remove its worktree."""
-    with REPO_LOCK:
-        return _merge_task(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id)
+    """`git merge --no-ff task/<id>` in the project repo, mark the task done, remove its worktree.
+
+    Lock order, as in every other path: the DB write lock first, then REPO_LOCK. Both are released by the
+    commit before the push and the branch clean-up, which write audit rows and so must not run under REPO_LOCK."""
+    if not conn.in_transaction:
+        db.begin_write(conn)
+    try:
+        with REPO_LOCK:
+            merged = _merge_task(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id)
+    finally:
+        if conn.in_transaction:
+            conn.rollback()  # an error before the commit: release the DB lock, keep nothing half written
+    return _after_merge(conn, bus, project, task, merged, actor_type=actor_type, actor_id=actor_id)
 
 
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
+    """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
     if task["status"] != "review":
         raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {task['status']}, not in review")
@@ -110,6 +121,13 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     except WorktreeError:
         removed = False  # the merge is done; a leftover worktree is reported, not fatal
     conn.commit()
+    return {"out": out, "merge_commit": merge_commit, "removed": removed, "keep": keep}
+
+
+def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_type: str, actor_id: str) -> dict:
+    """Publish, delete the branches, push. No REPO_LOCK and no open transaction: each audit write takes the DB lock alone."""
+    pid, tid = project["id"], task["id"]
+    out, merge_commit, removed, keep = merged["out"], merged["merge_commit"], merged["removed"], merged["keep"]
     tasks.publish_task(bus, pid, out)
     publish(bus, pid, "merge", task_id=tid, outcome="merged", commit=merge_commit)
     # Only a removed worktree frees the branch for deletion; a leftover one keeps it checked out.
