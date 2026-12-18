@@ -36,7 +36,6 @@ ARCHITECTURE = {
 DOCS = {"brief": BRIEF, "architecture": ARCHITECTURE}
 DOC_OF = {key: doc for doc, sections in DOCS.items() for key in sections}
 DOC_OF_ROLE = {"analyst": "brief", "architect": "architecture"}
-STAGES = ("not_started", "working", "challenge", "verdict", "ready")
 PRIORITIES = ("must", "should", "could")
 CHALLENGES = {"ba_on_architecture": ("analyst", "BA on architecture"),
               "architect_on_brief": ("architect", "Architect on brief")}
