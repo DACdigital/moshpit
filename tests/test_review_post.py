@@ -15,7 +15,10 @@ class FakeForge:
     def find_pr(self, branch):
         return self.pr
 
-    def post_review(self, pr, review):
+    def find_posted(self, pr, review, uid, known):
+        return None
+
+    def post_review(self, pr, review, uid=None, done=None, on_comment=None):
         if self.fail:
             raise forge.ForgeError("boom")
         self.posted.append((pr, review))
@@ -185,7 +188,7 @@ def test_a_database_failure_after_the_post_is_not_a_reason_to_post_again(proj, t
 
 def test_audit_error_text_has_no_home_path(proj, tmp_path):
     class Boom(FakeForge):
-        def post_review(self, pr, review):
+        def post_review(self, pr, review, uid=None, done=None, on_comment=None):
             raise forge.ForgeError("bad path /home/zed/x/a.py")
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", Boom())
     detail = proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'").fetchone()["detail"]
@@ -339,7 +342,9 @@ class StatefulGh:
     def __call__(self, argv, stdin=None, cwd=None):
         import subprocess
         path = argv[2]
-        if path.endswith("/pulls/5/files"):
+        if argv[1] == "pr":  # gh pr list --head <branch>
+            out = [{"number": 5}]
+        elif path.endswith("/pulls/5/files"):
             out = [[{"filename": "a.py", "patch": "@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n"}]]
         elif "--method" in argv and path.endswith("/pulls/5/reviews"):
             body = json.loads(stdin)
@@ -377,10 +382,7 @@ def test_a_database_failure_after_the_review_does_not_post_it_again(proj, tmp_pa
     assert out["outcome"] == "failed" and out["posted"] is True and len(gh.reviews) == 1
     assert gh.reviews[0]["body"].endswith("<!-- review-uid:u1 -->")
     monkeypatch.setattr(review_post, "_save", real)
-    # find_pr goes through `gh pr list`: the stateful fake does not answer it, so the host is wrapped
-    host = forge.GitHub(gh, cwd="/repo")
-    host.find_pr = lambda branch: 5  # type: ignore[method-assign]
-    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", host)
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", forge.GitHub(gh, cwd="/repo"))
     assert out == {"outcome": "posted", "pr": 5} and len(gh.reviews) == 1  # adopted, not posted again
     row = proj.execute("SELECT * FROM review_post WHERE review_uid = 'u1'").fetchone()
     assert row["github_review_id"] == 71 and sorted(json.loads(row["comments"])) == ["0", "1", "2"]

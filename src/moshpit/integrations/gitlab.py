@@ -3,25 +3,25 @@
 A merge request has no atomic review, so a round is several calls: one discussion per inline finding, then one
 note with the verdict, the summary and the findings that could not be placed on a line. Each discussion is
 reported to `on_comment` as soon as it exists, so a retry (`done`) posts only what is still missing.
-A discussion that GitLab rejects (HTTP 400 or 422, for example a position outside the diff) moves its finding to
-the note; any other error stops the round so that a retry can continue.
+A discussion that GitLab rejects (HTTP status 400 or 422 as glab prints it, for example a position outside the diff)
+moves its finding to the note; any other error, or an error whose status cannot be read, stops the round so that a
+retry can continue. The note ends with a hidden marker, so a retry finds a note that exists and does not post another.
 """
 
 import json
-import re
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
-from moshpit.integrations.forge import ForgeError, Runner, clean, default_runner, diff_lines, review_body, split_findings
+from moshpit.integrations.forge import (ForgeError, Runner, clean, context_old_lines, default_runner, diff_lines, http_status,
+                                        marker, review_body, split_findings)
 
 _MR = "projects/:id/merge_requests"
-_REJECTED = re.compile(r"\b(400|422)\b")
+_REJECTED = (400, 422)
+_JSON = ["-H", "Content-Type: application/json"]  # without it GitLab reads a nested `position` as form data
 
 
 class GitLab:
-    resumable = True  # post_review takes `done` and `on_comment`
-
     def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None):
         self.run, self.cwd = runner, cwd
 
@@ -32,10 +32,10 @@ class GitLab:
         if paginate:
             argv.append("--paginate")
         if body is not None:
-            argv += ["--input", "-"]
+            argv += [*_JSON, "--input", "-"]
         r = self.run(argv, stdin=json.dumps(body) if body is not None else None, cwd=self.cwd)
         if r.returncode != 0:
-            raise ForgeError(f"glab api failed: {clean(r.stderr or r.stdout)[:300]}")
+            raise ForgeError(f"glab api failed: {clean(r.stderr or r.stdout)[:300]}", http_status(f"{r.stderr}\n{r.stdout}"))
         text = r.stdout.strip()
         out: list = []
         try:
@@ -58,25 +58,36 @@ class GitLab:
         rows = self._glab(f"{_MR}?source_branch={quote(branch, safe='')}&state=opened&per_page=1")
         return int(rows[0]["iid"]) if rows else None
 
-    def _positions(self, pr: int) -> tuple[dict | None, dict[str, str], dict[str, set[int]] | None]:
-        """(the shas of the latest MR version, new path -> old path, new-side lines of the diff), or Nones when the
-        MR cannot be read: then every finding goes in the note."""
+    def _positions(self, pr: int) -> tuple[dict | None, dict[str, str], dict[str, set[int]] | None, dict[str, dict[int, int]]]:
+        """(the shas of the latest MR version, new path -> old path, new-side lines of the diff, path -> {new line: old
+        line} of the unchanged lines), or Nones when the MR cannot be read: then every finding goes in the note."""
         try:
             versions = self._glab(f"{_MR}/{pr}/versions")
             v = versions[0]
             shas = {"base_sha": v["base_commit_sha"], "start_sha": v["start_commit_sha"], "head_sha": v["head_commit_sha"]}
             files = self._glab(f"{_MR}/{pr}/diffs", paginate=True)
         except (ForgeError, KeyError, IndexError, TypeError):
-            return None, {}, None
+            return None, {}, None, {}
         old = {f["new_path"]: f.get("old_path") or f["new_path"] for f in files if f.get("new_path")}
-        return shas, old, diff_lines([{"filename": f.get("new_path"), "patch": f.get("diff")} for f in files])
+        patches = [{"filename": f.get("new_path"), "patch": f.get("diff")} for f in files]
+        return shas, old, diff_lines(patches), context_old_lines(patches)
 
-    def post_review(self, pr: int, review: dict, done: dict[int, int] | None = None,
+    def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
+        """The summary note of round `uid`, when the MR has it (its body holds the marker): looked for in the notes and
+        in the discussions, all pages. Its discussions are the ones an earlier try recorded (`known`)."""
+        for notes in (self._glab(f"{_MR}/{pr}/notes", paginate=True),
+                      [n for d in self._discussions(pr) for n in d.get("notes") or []]):
+            for n in notes:
+                if marker(uid) in (n.get("body") or "") and n.get("id") is not None:
+                    return {"review_id": n["id"], "comments": dict(known)}
+        return None
+
+    def post_review(self, pr: int, review: dict, uid: str | None = None, done: dict[int, int] | None = None,
                     on_comment: Callable[[int, int], None] | None = None) -> dict:
         """Post the round. `done`: finding index -> note id of discussions an earlier try already posted; they are
         not posted again. Returns {review_id: id of the summary note, comments: {finding index: note id}}."""
         comments: dict[int, int] = dict(done or {})
-        shas, old_paths, diff = self._positions(pr)
+        shas, old_paths, diff, context = self._positions(pr)
         inline, rest = split_findings(review, self.cwd, diff if shas else {})
         findings = review.get("findings") or []
         rest = [f for f in rest if not any(f is findings[i] for i in comments if i < len(findings))]
@@ -86,17 +97,20 @@ class GitLab:
             assert shas is not None  # inline is empty without shas
             position = {"position_type": "text", **shas, "old_path": old_paths.get(c["path"], c["path"]),
                         "new_path": c["path"], "new_line": c["line"]}
+            old_line = context.get(c["path"], {}).get(c["line"])
+            if old_line is not None:  # an unchanged line: GitLab wants its number on both sides
+                position["old_line"] = old_line
             try:
                 d = self._glab(f"{_MR}/{pr}/discussions", "POST", {"body": c["body"], "position": position})
             except ForgeError as e:
-                if not _REJECTED.search(str(e)):
+                if e.status not in _REJECTED:
                     raise  # a transient failure: stop here, a retry posts the rest
                 rest.append(findings[c["index"]])  # GitLab did not accept the position
                 continue
             comments[c["index"]] = d["notes"][0]["id"]
             if on_comment:
                 on_comment(c["index"], comments[c["index"]])
-        note = self._glab(f"{_MR}/{pr}/notes", "POST", {"body": review_body(review, rest, self.cwd)})
+        note = self._glab(f"{_MR}/{pr}/notes", "POST", {"body": review_body(review, rest, self.cwd, uid)})
         return {"review_id": note["id"], "comments": comments}
 
     def _discussions(self, pr: int) -> list[dict]:

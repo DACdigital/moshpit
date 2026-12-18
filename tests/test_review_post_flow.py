@@ -11,7 +11,10 @@ class FakeForge:
     def find_pr(self, branch):
         return 7
 
-    def post_review(self, pr, review):
+    def find_posted(self, pr, review, uid, known):
+        return None
+
+    def post_review(self, pr, review, uid=None, done=None, on_comment=None):
         self.posted.append(review)
         n = len(self.posted)
         return {"review_id": n, "comments": {0: 100 + n} if review["findings"] else {}}

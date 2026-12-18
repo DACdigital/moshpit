@@ -422,10 +422,11 @@ def test_a_round_that_is_already_posted_is_not_posted_again(proj, tmp_path):
     assert out == {"outcome": "posted", "pr": 7} and len(g.writes()) == before
 
 
-def test_replies_reach_the_discussions_recorded_before_a_failed_note(proj, tmp_path):
+def test_replies_reach_the_discussions_once_a_retry_has_posted_the_note(proj, tmp_path):
     g = FakeGlab(fail={"POST projects/:id/merge_requests/7/notes": "HTTP 502"})
     review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
     g.fail = {}
+    review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", THREE, "feat", host(g))
     g.discussions = [[disc("d1", 1001), disc("d2", 1002), disc("d3", 1003)]]
     assert review_post.reply_fixed(proj, "p", "T-1", "abc", "feat", host(g), pushed=True) == {"replied": 3}
 
@@ -441,7 +442,7 @@ def test_a_context_line_gets_both_old_and_new_line_an_added_line_only_new_line()
     g = FakeGlab()  # the fake answers 400 for a context line without the right old_line, and for old_line on an added line
     context = gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(13))
     added = gitlab.GitLab(g, cwd="/repo").post_review(7, one_finding(11))
-    assert context["comments"] == {0: 1001} and added["comments"] == {0: 1002}
+    assert context["comments"] == {0: 1001} and added["comments"] == {0: 1003}  # 1002 is the first call's summary note
     positions = [c[2]["position"] for c in g.writes() if c[1].endswith("/discussions")]
     assert (positions[0]["new_line"], positions[0]["old_line"]) == (13, 12)
     assert positions[1]["new_line"] == 11 and "old_line" not in positions[1]
