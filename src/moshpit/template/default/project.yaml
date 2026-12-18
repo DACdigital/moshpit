@@ -5,7 +5,8 @@ worktree_dir: .worktrees
 # setup_command: uv sync
 template: default
 # Build-time agents run on the Claude seat of seat_owner (a user id; unset: the first user). The product's own
-# runtime calls use an API key per project, set under `auth` in integrations.yaml outside this repo.
+# runtime calls use an API key per project, set under `auth` in integrations.yaml outside this repo; the key
+# is read from the env var named in `key_env`, which must start with MOSHPIT_ or ANTHROPIC_.
 # Never put seat credentials in this repo.
 # seat_owner: <user id>
 phases:

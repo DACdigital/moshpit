@@ -172,7 +172,7 @@ def test_committed_credentials_file_blocks(repo):
 
 
 def test_api_key_by_env_name_and_normal_claude_files_pass(repo):
-    commit(repo, {"cfg.yaml": "auth: {mode: api_key, key_env: PRODUCT_API_KEY}\n",
+    commit(repo, {"cfg.yaml": "auth: {mode: api_key, key_env: MOSHPIT_PRODUCT_KEY}\n",
                   ".claude/settings.json": "{}\n", "docs.md": "Builders run on the owner's seat.\n"})
     assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
 
@@ -184,3 +184,28 @@ def test_template_files_carry_no_seat_credentials():
     assert files
     for p in files:
         assert hygiene.seat_credential_hits(p.read_bytes().decode("utf-8", errors="replace")) == [], p.name
+
+
+def _tricky(repo):
+    # content lines that look like diff headers: "+++ b/safe.txt" and "++ x" (a "+" line whose text is "+ x")
+    commit(repo, {"a.txt": "++ b/safe.txt\n+ x\n+++ b/safe.txt\n--- a/a.txt\n/home/someone/x\n"
+                  "token = CLAUDE_CODE_" "OAUTH_TOKEN\n"})
+
+
+def test_content_that_looks_like_a_diff_header_does_not_hide_later_lines(repo):
+    _tricky(repo)
+    text = " | ".join(hygiene.scan(str(repo), "main", "task/T-1")["blockers"])
+    assert "absolute home path in a.txt" in text and "seat credential in a.txt" in text
+    assert "safe.txt" not in text
+
+
+def test_a_plus_plus_content_line_is_scanned(repo):
+    commit(repo, {"a.txt": "+++ /home/someone/x\n++ /home/other/y\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert len([b for b in blockers if "absolute home path in a.txt" in b]) == 2
+
+
+def test_a_home_path_in_a_second_file_after_a_tricky_line_is_still_found(repo):
+    commit(repo, {"a.txt": "+++ b/zzz\n", "b.txt": "ok\n/home/someone/x\n"})
+    text = " | ".join(hygiene.scan(str(repo), "main", "task/T-1")["blockers"])
+    assert "absolute home path in b.txt" in text

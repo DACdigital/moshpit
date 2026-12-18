@@ -105,35 +105,52 @@ def local_env(ep: Endpoint, model: str, environ: Mapping[str, str] | None = None
     return env, warning
 
 
-ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+# key_env must carry one of these prefixes, so a config line cannot name HOME, a cloud secret or the seat token.
+KEY_ENV_PREFIXES = ("MOSHPIT_", "ANTHROPIC_")
+ENV_NAME = re.compile(r"^(?:" + "|".join(KEY_ENV_PREFIXES) + r")[A-Z0-9_]+$")
+
+
+class Secret(str):
+    """A str whose repr is hidden, so a dataclass or dict repr and a log line built with %r never show it."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "Secret('***')"
 
 
 def auth(data_dir: Path | str | None, project_id: str, environ: Mapping[str, str] | None = None) -> tuple[str, dict[str, str]]:
     """How the project's product runtime calls authenticate, from `auth` in integrations.yaml:
 
         <project id>:
-          auth: {mode: api_key, key_env: PRODUCT_API_KEY}
+          auth: {mode: api_key, key_env: MOSHPIT_PRODUCT_KEY}
 
-    Returns (mode, extra env). No section means "seat" and no extra env. For "api_key" the key is read from the
-    env var named in `key_env` at call time; it is never stored and never named in an error (only the var name).
-    Raises ConfigError for an unknown mode, a bad or missing `key_env`, or an env var that is not set."""
+    Returns (mode, extra env). Only a missing `auth` section means "seat" and no extra env; any other value
+    that is not a mapping with a valid `mode` fails closed. For "api_key" the key is read from the env var named
+    in `key_env` (a name starting with MOSHPIT_ or ANTHROPIC_) at call time; it is never stored, the returned
+    value has a hidden repr, and an error names only the field or the var name, never a value.
+    Raises ConfigError for a bad section, an unknown mode, a bad or missing `key_env`, or a var that is unset or blank."""
     environ = os.environ if environ is None else environ
-    sec = config.section(data_dir, project_id, "auth")
-    if sec is None:
+    proj = config.load(data_dir).get(project_id)
+    if not isinstance(proj, dict) or "auth" not in proj:
         return "seat", {}
-    mode = sec.get("mode", "seat")
+    sec = proj["auth"]
     where = f"{config.FILE}: {project_id}.auth"
+    if not isinstance(sec, dict):
+        raise config.ConfigError(f"{where} must be a mapping with a `mode`, such as {{mode: seat}}")
+    mode = sec.get("mode")
     if mode == "seat":
         return "seat", {}
     if mode != "api_key":
         raise config.ConfigError(f"{where}: mode must be 'seat' or 'api_key'")
     name = sec.get("key_env")
     if not isinstance(name, str) or not ENV_NAME.match(name):
-        raise config.ConfigError(f"{where}: key_env must be the name of an environment variable, such as PRODUCT_API_KEY")
+        raise config.ConfigError(f"{where}: key_env must be the name of an environment variable that starts with "
+                                 f"{' or '.join(KEY_ENV_PREFIXES)}, such as MOSHPIT_PRODUCT_KEY")
     key = environ.get(name)
-    if not key:
-        raise config.ConfigError(f"{where}: environment variable {name} is not set")
-    return "api_key", {"ANTHROPIC_API_KEY": key}
+    if not key or not key.strip():
+        raise config.ConfigError(f"{where}: environment variable {name} is not set or is blank")
+    return "api_key", {"ANTHROPIC_API_KEY": Secret(key)}
 
 
 def health_ok(url: str, timeout_s: float = 2.0) -> bool:

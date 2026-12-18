@@ -76,12 +76,17 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
         blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
     blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
     path = None
+    in_header = False  # between "diff --git" and the first "@@": only here do "---" and "+++" lines mean a file
     for line in _git(repo, "diff", "-U0", "--no-color", f"{base}...{branch}").splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header and line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
-        elif line.startswith("+") and path and HOME.search(line):
-            blockers.append(f"absolute home path in {path}: {line[1:].strip()[:120]}")
-        if line.startswith("+") and not line.startswith("+++") and path:
+        elif line.startswith("@@"):
+            in_header = False
+        elif line.startswith("+") and not in_header and path:
+            if HOME.search(line):
+                blockers.append(f"absolute home path in {path}: {line[1:].strip()[:120]}")
             blockers += [f"seat credential in {path}: {hit}" for hit in seat_credential_hits(line[1:])]
     return {"blockers": blockers[:50], "dependency_files": [f for f in files if is_dep_file(f)]}
 

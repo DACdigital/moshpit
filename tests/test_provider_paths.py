@@ -48,8 +48,8 @@ def test_seat_path_uses_the_seat_login_dir_and_no_keys(tmp_path, monkeypatch):
 
 
 def test_api_key_path_reads_the_key_from_the_named_env_var(tmp_path):
-    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "PRODUCT_KEY"}}})
-    mode, extra = models.auth(tmp_path, "demo", {"PRODUCT_KEY": KEY})
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}})
+    mode, extra = models.auth(tmp_path, "demo", {"MOSHPIT_PRODUCT_KEY": KEY})
     assert mode == "api_key" and extra == {"ANTHROPIC_API_KEY": KEY}
     env = start_options(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))
     assert env["ANTHROPIC_API_KEY"] == KEY and "CLAUDE_CONFIG_DIR" not in env
@@ -68,30 +68,84 @@ def test_local_path_points_at_the_endpoint_and_never_sends_the_seat_login(tmp_pa
     ({"mode": "api_key"}, "key_env"),
     ({"mode": "oauth"}, "mode"),
     ({"mode": "api_key", "key_env": "lower case!"}, "key_env"),
-    ({"mode": "api_key", "key_env": "MISSING_VAR"}, "MISSING_VAR"),
+    ({"mode": "api_key", "key_env": "MOSHPIT_MISSING_VAR"}, "MOSHPIT_MISSING_VAR"),
+    ({"mode": "api_key", "key_env": "HOME"}, "key_env"),
+    ({"mode": "api_key", "key_env": "AWS_SECRET_ACCESS_KEY"}, "key_env"),
 ])
 def test_bad_auth_config_is_refused_with_a_clear_message(tmp_path, auth, msg):
     write(tmp_path, {"demo": {"auth": auth}})
     with pytest.raises(ConfigError) as e:
-        models.auth(tmp_path, "demo", {})
-    assert msg in str(e.value) and str(tmp_path) not in str(e.value)
+        models.auth(tmp_path, "demo", {"HOME": KEY, "AWS_SECRET_ACCESS_KEY": KEY})
+    assert msg in str(e.value) and str(tmp_path) not in str(e.value) and KEY not in str(e.value)
 
 
-def test_key_value_is_in_no_error_log_or_database_row(tmp_path, repo, monkeypatch, caplog):
+@pytest.mark.parametrize("auth", ["api_key", "", [], ["seat"], 5, {}, {"key_env": "MOSHPIT_PRODUCT_KEY"}, {"mode": None},
+                                   {"mode": ""}, {"mode": "Seat"}, {"mode": ["seat"]}])
+def test_a_misconfigured_auth_section_fails_closed_naming_the_field(tmp_path, auth):
+    write(tmp_path, {"demo": {"auth": auth}})
+    with pytest.raises(ConfigError) as e:
+        models.auth(tmp_path, "demo", {"MOSHPIT_PRODUCT_KEY": KEY})
+    assert "demo.auth" in str(e.value) and KEY not in str(e.value)
+
+
+def test_only_a_missing_auth_section_means_the_seat(tmp_path):
+    write(tmp_path, {"demo": {"auth": {"mode": "seat"}}})
+    assert models.auth(tmp_path, "demo", {}) == ("seat", {})
+    write(tmp_path, {"demo": {"other": 1}})
+    assert models.auth(tmp_path, "demo", {}) == ("seat", {})
+
+
+@pytest.mark.parametrize("name", ["MOSHPIT_MOSHPIT_PRODUCT_KEY", "ANTHROPIC_MOSHPIT_PRODUCT_KEY"])
+def test_key_env_with_a_documented_prefix_is_accepted(tmp_path, name):
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": name}}})
+    assert models.auth(tmp_path, "demo", {name: KEY})[0] == "api_key"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\t\n"])
+def test_an_empty_or_blank_key_value_is_refused_naming_only_the_variable(tmp_path, value):
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}})
+    with pytest.raises(ConfigError) as e:
+        models.auth(tmp_path, "demo", {"MOSHPIT_PRODUCT_KEY": value})
+    assert "MOSHPIT_PRODUCT_KEY" in str(e.value)
+
+
+def test_the_key_has_a_redacting_repr_but_still_works_as_a_string(tmp_path):
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}})
+    _, extra = models.auth(tmp_path, "demo", {"MOSHPIT_PRODUCT_KEY": KEY})
+    assert KEY not in repr(extra) and KEY not in repr(extra["ANTHROPIC_API_KEY"])
+    s = spec(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))
+    assert KEY not in repr(s) and KEY not in str([s])
+    assert extra["ANTHROPIC_API_KEY"] == KEY and isinstance(extra["ANTHROPIC_API_KEY"], str)
+
+
+def test_key_value_is_in_no_log_database_row_or_repr(tmp_path, repo, monkeypatch, caplog):
     from fastapi.testclient import TestClient
     from moshpit.api import create_app
-    monkeypatch.setenv("PRODUCT_KEY", KEY)
-    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "PRODUCT_KEY"}}})
+    monkeypatch.setenv("MOSHPIT_PRODUCT_KEY", KEY)
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}})
     caplog.set_level(logging.DEBUG)
+    seen = []
     with TestClient(create_app(tmp_path / "api.db")) as c:
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-        models.auth(tmp_path, "demo")  # reads the real environment
-        write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "OTHER_VAR"}}})
+        mode, extra = models.auth(tmp_path, "demo")  # success path: reads the real environment
+        assert extra["ANTHROPIC_API_KEY"] == KEY  # the code path really read the key
+        s = spec(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))
+        seen += [repr(extra), str(mode), repr(s), repr(s.env), str(s.seat)]
+        env = start_options(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))
+        assert env["ANTHROPIC_API_KEY"] == KEY
+        write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_OTHER"}}})
+        with pytest.raises(ConfigError) as e:  # error path
+            models.auth(tmp_path, "demo")
+        seen.append(str(e.value))
+        monkeypatch.setenv("MOSHPIT_OTHER", "  ")
         with pytest.raises(ConfigError) as e:
             models.auth(tmp_path, "demo")
-        assert KEY not in str(e.value) and KEY not in caplog.text
-        reply = c.get("/v1/projects/demo")
-        assert KEY not in reply.text
+        seen.append(str(e.value))
+        seen.append(c.get("/v1/projects/demo").text)
     db = sqlite3.connect(tmp_path / "api.db")  # every table, the audit log included
-    assert KEY not in "\n".join(db.iterdump())
+    seen.append("\n".join(db.iterdump()))
     db.close()
+    seen.append(caplog.text)
+    assert len(seen) >= 8
+    for text in seen:
+        assert KEY not in text
