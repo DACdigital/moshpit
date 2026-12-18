@@ -37,6 +37,15 @@ def until(cond: Callable[[], Any], what: str = "condition", wait_s: float | None
         time.sleep(every)
 
 
+async def hold_open(release: Any, wait_s: float | None = None) -> None:
+    """A fake agent turn that stays live until the test sets `release` (a threading.Event, so the test thread can
+    set it). A turn of fixed length would end early on a slow machine, before the test looked at it."""
+    limit = WAIT_S if wait_s is None else wait_s
+    end = time.monotonic() + limit
+    while not release.is_set() and time.monotonic() < end:
+        await asyncio.sleep(POLL_S)
+
+
 async def until_async(cond: Callable[[], Any | Awaitable[Any]], what: str = "condition", wait_s: float | None = None, *,
                       observe: Callable[[], Any] | None = None, every: float = POLL_S / 2) -> Any:
     """`until` for tests on an event loop: it sleeps with `asyncio.sleep`, so the code under test keeps running."""

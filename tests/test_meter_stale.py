@@ -7,6 +7,7 @@ import pytest
 from tests.run_env import Env
 from tests.test_dispatcher import ready3  # noqa: F401  (fixture)
 from tests.test_runs import finish_behavior, run
+from tests.waiting import until_async
 
 
 @pytest.fixture
@@ -336,14 +337,17 @@ def test_concurrent_polls_of_one_seat_are_serialised(env):
 def test_cancel_is_not_recorded_as_a_timeout(env):
     metering(env, lambda: None)
 
+    polling = []
+
     async def hang(seat):
+        polling.append(seat)
         await asyncio.sleep(3600)
 
     env.mgr.adapter.usage = hang
 
     async def go():
         t = asyncio.create_task(env.mgr.poll_usage("default", force=True))
-        await asyncio.sleep(0.05)
+        await until_async(lambda: polling, "the poll started")
         t.cancel()
         with __import__("contextlib").suppress(asyncio.CancelledError):
             await t
