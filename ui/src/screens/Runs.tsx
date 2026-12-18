@@ -33,7 +33,7 @@ export default function Runs() {
                       <td><div className="row">{ag && <Avatar spec={specFor(role, ag)} size={28} />}<span>{ag?.stage_name ?? r.agent_id}</span>{role && <RoleTag role={role} />}</div></td>
                       <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span></td>
                       <td>{r.mode ?? ''}</td>
-                      <td className="num">{r.context_used != null ? `${ctxPct(r.context_used)}%` : ''}</td>
+                      <td className="num">{r.context_label ?? (r.context_used != null ? `${ctxPct(r.context_used)}%` : '')}</td>
                       <td className="num">{r.calls ?? ''}</td>
                       <td className="num">{r.tokens_in != null ? kn(r.tokens_in) : ''}</td>
                       <td className="num">{r.tokens_out != null ? kn(r.tokens_out) : ''}</td>
@@ -191,7 +191,8 @@ export function RunView() {
                 </dl>
               </div>
               <div className="card">
-                <div className="row" style={{ marginBottom: 6 }}><span className="lbl">Context</span><span className="grow" /><b>{ctx === null ? 'no data' : `${ctx}%`}</b></div>
+                <div className="row" style={{ marginBottom: 6 }}><span className="lbl">Context</span><span className="grow" /><b>{ctx === null ? 'no data' : (run.context_label ?? `${ctx}%`)}</b></div>
+                {run.context_peak_label && <div className="row" style={{ marginBottom: 6 }}><span className="lbl">Peak</span><span className="grow" /><b>{run.context_peak_label}</b></div>}
                 <div className="ctxmeter" role="progressbar" aria-valuenow={ctx ?? 0} aria-valuemin={0} aria-valuemax={100}><i className={(ctx ?? 0) > 80 ? 'hot' : ''} style={{ width: `${ctx ?? 0}%` }} /></div>
                 <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>How full the agent's memory is. Near the top it hands off to a fresh session.</p>
               </div>

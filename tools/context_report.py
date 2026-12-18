@@ -2,7 +2,9 @@
 
 Run: uv run python tools/context_report.py <moshpit.db> <project id> [run id prefix ...]
 Prints one markdown table per role group (Discovery, Design, Build, other) and the re-read files.
-Peak and window are absolute token counts (window = max_tokens of the turn_end events); Peak % is the stored share.
+Peak and window are absolute token counts (the window is the one the peak was read against), read from the run row (schema 20 and later). A run stored before that
+falls back to the turn_end events (window = max_tokens), and prints "window unknown" when it has neither.
+Peak % is the stored share.
 Reads the database read-only.
 """
 
@@ -45,10 +47,14 @@ def report(db: str, pid: str, prefixes: list[str]) -> str:
         role = roles.get(run["agent_id"], "?")
         again = {f: n for f, n in reads.items() if n > 1}
         rereads += [f"{run['id']}: {f} x{n}" for f, n in sorted(again.items())]
+        stored = run.keys()  # a database older than schema 20 has no token columns
+        peak_tokens = (run["context_peak_tokens"] if "context_peak_tokens" in stored else None) or max(ctx, default=0)
+        window = (run["context_peak_window"] if "context_peak_window" in stored else None) or window  # the window of the peak; the stored value wins
+        window_text = f"{window:,}" if window else "window unknown"  # never guess a window
         top = ", ".join(f"{k} {v}" for k, v in tools.most_common(4))
         groups[PHASE.get(role, "Other")].append(
             f"| {run['id']} | {role} | {len(ctx)} | {' '.join(f'{t // 1000}k' for t in ctx[-8:])} | "
-            f"{max(ctx, default=0):,} | {window:,} | {round((run['context_peak'] or 0) * 100)}% | {handoffs}{' (from ' + run['handoff_from'] + ')' if run['handoff_from'] else ''} | "
+            f"{peak_tokens:,} | {window_text} | {round((run['context_peak'] or 0) * 100)}% | {handoffs}{' (from ' + run['handoff_from'] + ')' if run['handoff_from'] else ''} | "
             f"{sum(reads.values())} / {len(reads)} | {sum(again.values()) - len(again)} | {chars // 1000}k | {top} | "
             f"{run['exit_reason'] or run['status']} |")
     out = []
