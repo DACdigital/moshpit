@@ -12,7 +12,8 @@ import re
 import shutil
 import sqlite3
 import stat
-import time
+import struct
+import zlib
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
+from moshpit.flow import render
 from moshpit.gates.client import EngineGate
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
@@ -27,13 +29,12 @@ from moshpit.template import write_template
 from tests.conftest import init_repo, run_git
 from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
 from tests.run_env import OkAdapter
+from tests.waiting import until
 
 CHECK_PY = "import add\nassert add.add(1, 2) == 3\nprint('ok')\n"
 GOOD_ADD = "def add(a, b):\n    return a + b\n"
 BAD_ADD = "def add(a, b):\n    return a - b\n"
 
-# Longest wait for an async step in the tests; raise it on a slow machine.
-WAIT_S = float(os.environ.get("MOSHPIT_TEST_WAIT_S", "30"))
 
 PLAN = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Add function", "spec": "Context: a toy.\n\n1. add(1, 2) returns 3.\n2. add(0, 0) returns 0.",
@@ -126,16 +127,8 @@ class Flow:
         return r.json()
 
     def until(self, cond, what="condition", wait_s=None):
-        """Poll until cond() is truthy. A time limit, not a try count: under load (a live server or agents on the
-        same machine) one poll can take long, and a fixed count of tries timed out at random."""
-        end = time.monotonic() + (wait_s or WAIT_S)
-        while True:
-            last = cond()
-            if last:
-                return last
-            if time.monotonic() > end:
-                raise AssertionError(f"timed out after {wait_s or WAIT_S:.0f}s: {what}")
-            time.sleep(0.02)
+        """Poll until cond() is truthy (see tests/waiting.py)."""
+        return until(cond, what, wait_s)
 
     def phase(self):
         return {x["id"]: x["status"] for x in self.get("").json()["phases"]}
@@ -247,10 +240,27 @@ async def _designer_script(client, text, tools):
         await tools.design_write("home", MOCKUP, "Home")
 
 
+def _fake_render_png(html: Path, png: Path, size=render.DESKTOP) -> None:
+    """Same contract as render.render_png: a PNG of the asked size at `png`, an old one removed first."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    png.parent.mkdir(parents=True, exist_ok=True)
+    png.unlink(missing_ok=True)
+    header = struct.pack(">IIBBBBB", size[0], size[1], 8, 2, 0, 0, 0)
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IEND", b""))
+
+
 def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
-             dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False, **flow_kw):
+             dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False,
+             real_render=False, **flow_kw):
     """Returns (TestClient context manager, Flow). Use `with` on the first.
-    `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built."""
+    `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built.
+    `real_render`: mockups are rendered by the installed Chrome. By default a fake writes the pictures: two browser
+    starts per screen took longer than any wait on a loaded machine, in tests that are not about pictures."""
+    if not real_render:
+        monkeypatch.setattr(render, "render_png", _fake_render_png)
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
     if not existing_project:

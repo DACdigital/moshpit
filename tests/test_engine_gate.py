@@ -1,7 +1,5 @@
 """The real gate engine behind the workers, with the fake SDK client and the HTTP API."""
 
-import time
-
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 from fastapi.testclient import TestClient
@@ -12,6 +10,7 @@ from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from tests.fakes import FakeSDK, init_msg, result_msg
 from tests.run_env import OkAdapter
+from tests.waiting import until
 
 P = "/v1/projects/demo"
 
@@ -45,17 +44,6 @@ def script(api, calls):
 
     api.sdk.behavior = behavior
     return results
-
-
-def until(cond, wait_s=30.0):
-    end = time.monotonic() + wait_s  # a time limit, not a try count (load-timing flakes)
-    while True:
-        v = cond()
-        if v:
-            return v
-        if time.monotonic() > end:
-            raise AssertionError("condition not met in time")
-        time.sleep(0.02)
 
 
 def open_approvals(api):

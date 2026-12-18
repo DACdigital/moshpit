@@ -5,12 +5,12 @@ Skipped when playwright, a browser or ui/dist is missing."""
 import shutil
 import socket
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -36,12 +36,7 @@ def base_url(tmp_path_factory):
     server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.05)
-    else:
-        pytest.skip("test server did not start")
+    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     t.join(timeout=5)

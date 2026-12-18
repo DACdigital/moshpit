@@ -105,6 +105,7 @@ class FlowService:
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
+        self._post_locks: dict[tuple[str, str], asyncio.Lock] = {}  # review posts and fix replies of a task, in order
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -906,7 +907,12 @@ class FlowService:
                 if sha:
                     review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
                                             pushed=review_post.sha_on_remote(p["repo_path"], sha))
-        await asyncio.to_thread(work)
+        async with self._post_lock(pid, tid):
+            await asyncio.to_thread(work)
+
+    def _post_lock(self, pid: str, tid: str) -> asyncio.Lock:
+        """A round is on the pull request before the reply to it, and before the next round: one at a time per task."""
+        return self._post_locks.setdefault((pid, tid), asyncio.Lock())
 
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
         try:
@@ -1124,7 +1130,8 @@ class FlowService:
                 data_dir = integrations_config.data_dir_of(c)
                 if data_dir:
                     review_post.post_round(c, data_dir, pid, tid, uid, review, t["branch"], self.forge_for(p))
-        await asyncio.to_thread(work)
+        async with self._post_lock(pid, tid):
+            await asyncio.to_thread(work)
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """After an approving review, ask for the merge gate without waiting for a person. The merge check and
