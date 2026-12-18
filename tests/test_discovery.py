@@ -247,6 +247,22 @@ def test_estimate_totals_overhead_and_bad_shapes(flow):
         discovery.normalize_estimate({"epics": [{"id": "E", "title": "t", "tasks": [{"title": "a", "owns": ["a.py"]}]}]})
 
 
+def test_an_estimate_that_cannot_be_read_is_a_clean_error(tmp_path):
+    d = discovery.ddir(tmp_path)
+    d.mkdir(parents=True)
+    discovery.estimate_path(tmp_path).write_bytes(b"api_key: hunter2 \xff\xfe")
+    with pytest.raises(GateError) as e:
+        discovery.read_estimate(tmp_path)
+    assert e.value.status == 422 and e.value.code == "ESTIMATE_UNREADABLE"
+    assert "estimate.yaml cannot be read" in e.value.message
+    assert str(tmp_path) not in e.value.message and "hunter2" not in e.value.message
+    discovery.estimate_path(tmp_path).unlink()
+    discovery.estimate_path(tmp_path).mkdir()
+    with pytest.raises(GateError) as e:
+        discovery.read_estimate(tmp_path)
+    assert e.value.code == "ESTIMATE_UNREADABLE" and "IsADirectoryError" in e.value.message
+
+
 def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
     f = flow
     scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))

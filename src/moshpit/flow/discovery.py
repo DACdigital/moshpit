@@ -213,7 +213,11 @@ def read_estimate(repo: Path | str) -> dict | None:
     f = estimate_path(repo)
     if not f.exists():
         return None
-    data = yaml.safe_load(read_text_safe(f))
+    try:
+        text = read_text_safe(f)
+    except ReadError as e:
+        raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None
+    data = yaml.safe_load(text)
     return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
