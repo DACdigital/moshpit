@@ -126,7 +126,8 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
 
 
 def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_type: str, actor_id: str) -> dict:
-    """Publish, delete the branches, push. No REPO_LOCK and no open transaction: each audit write takes the DB lock alone."""
+    """Publish, delete the branches, push. No REPO_LOCK. No DB write lock is held across a push: the branch-delete audit
+    row is committed before `git push`, and the push and remote delete write their audit row only after the network call."""
     pid, tid = project["id"], task["id"]
     out, merge_commit, removed, keep = merged["out"], merged["merge_commit"], merged["removed"], merged["keep"]
     tasks.publish_task(bus, pid, out)
@@ -137,6 +138,7 @@ def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_ty
                                     actor_id=actor_id) if removed else {"local": "skipped"}
     except Exception as e:
         branches = {"local": "failed", "error": f"{type(e).__name__}: {e}"[:300]}
+    conn.commit()  # the audit row above opened a write transaction; end it before the slow push
     pushed = push.push_after_merge(conn, bus, project, merge_commit, actor_type=actor_type, actor_id=actor_id)
     if branches["local"] == "deleted" and pushed.get("outcome") == "pushed":
         try:

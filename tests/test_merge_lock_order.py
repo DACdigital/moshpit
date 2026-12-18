@@ -3,9 +3,12 @@
 import threading
 import time
 
+from moshpit import db
 from moshpit.flow import merge
+from moshpit.integrations import push
 from tests.flow_env import GOOD_ADD, builder
-from tests.test_flow import manual  # noqa: F401  (fixture)
+from tests.test_branch_delete import merged_flow
+from tests.test_flow import build_flow, manual  # noqa: F401  (fixtures)
 
 
 def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, monkeypatch):
@@ -45,3 +48,35 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
     assert out["merge"].json()["effects"]["merge"]["outcome"] == "merged"
     assert f.task(tid)["status"] == "done"
     assert elapsed < 15, f"both calls should finish in seconds, took {elapsed:.1f}s"
+
+
+def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow, tmp_path, monkeypatch):
+    f = build_flow
+    real_git, in_push = push._git, threading.Event()
+
+    def slow_push(repo, *args, env=None):
+        if "push" in args and "refs/heads/main:refs/heads/main" in args:
+            in_push.set()
+            time.sleep(2)  # a push over a slow network
+        return real_git(repo, *args, env=env)
+
+    monkeypatch.setattr(push, "_git", slow_push)
+    waited: dict = {}
+
+    def writer():
+        assert in_push.wait(30)
+        time.sleep(0.2)  # inside the push
+        con = db.connect(f.c.app.state.db_path)
+        start = time.monotonic()
+        db.begin_write(con)
+        con.commit()
+        waited["s"] = time.monotonic() - start
+        con.close()
+
+    t = threading.Thread(target=writer)
+    t.start()
+    _tid, _branch, _bare, m = merged_flow(f, tmp_path, push_on=True)
+    t.join(30)
+    assert in_push.is_set()
+    assert m["branches"]["local"] == "deleted"
+    assert waited["s"] < 1.0, f"a DB writer waited {waited['s']:.2f}s behind the push"
