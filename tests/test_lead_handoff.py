@@ -78,6 +78,18 @@ def test_setting_that_cannot_be_read_is_an_error(tmp_path, body):
         read_config(tmp_path, "demo")
 
 
+def test_a_setting_file_that_is_not_utf8_or_is_a_directory_is_an_error_without_the_path(tmp_path):
+    (tmp_path / "integrations.yaml").write_bytes(b"demo:\n  lead_handoff: {model: \xff\xfe}\n")
+    with pytest.raises(ConfigError) as e:
+        read_config(tmp_path, "demo")
+    assert str(e.value).startswith("integrations.yaml cannot be read: UnicodeDecodeError")
+    (tmp_path / "integrations.yaml").unlink()
+    (tmp_path / "integrations.yaml").mkdir()
+    with pytest.raises(ConfigError) as e:
+        read_config(tmp_path, "demo")
+    assert "IsADirectoryError" in str(e.value) and str(tmp_path) not in str(e.value)
+
+
 # handoff file --------------------------------------------------------------------------------------
 
 def test_handoff_file_is_built_from_the_database(env):
@@ -267,6 +279,30 @@ def test_a_note_the_lead_saved_goes_into_the_file_capped(env):
 
     asyncio.run(go())
     assert "watch T-7 closely" in crew.lead_prompts[1]
+
+
+def test_a_note_that_cannot_be_read_stops_the_handoff_instead_of_dropping_the_note(env):
+    crew = Crew(env)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.settle()
+        await env.tools["A-01.1"].handoff("Lead note: watch T-7 closely.")
+        note = env.mgr.data_dir / "handoff" / "lead-demo" / "A-01.1.md"
+        note.write_bytes(b"watch T-7 \xff\xfe closely")  # not UTF-8
+        env.now += 1000
+        await lead.handoff("demo", "requested")
+        await env.settle()
+        assert env.mgr.lead_runs("demo")[0][1] == "A-01.1" and len(crew.lead_prompts) == 1  # the old lead stays
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    failed = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
+    assert len(failed) == 1
+    err = json.loads(failed[0]["detail"])["error"]
+    assert "A-01.1.md cannot be read: UnicodeDecodeError" in err and str(env.mgr.data_dir) not in err
 
 
 # model, failed start, loops, caps ------------------------------------------------------------------

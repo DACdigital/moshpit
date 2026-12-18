@@ -1,0 +1,1 @@
+# One `path: reason` per line. A file listed here may keep a bare .read_text( until its owner converts it.

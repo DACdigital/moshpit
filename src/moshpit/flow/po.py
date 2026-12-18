@@ -22,6 +22,7 @@ from moshpit import db
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
 
@@ -71,14 +72,14 @@ def parse(text: str) -> list[dict]:
 
 def list_decisions(repo: Path | str) -> list[dict]:
     f = path(repo)
-    return parse(f.read_text()) if f.is_file() else []
+    return parse(read_text_safe(f)) if f.is_file() else []
 
 
 def _readable_decisions(repo: Path | str) -> list[dict]:
     """The decisions for a read that must never fail the flow: an unreadable file counts as no decisions."""
     try:
         return list_decisions(repo)
-    except (OSError, UnicodeError) as e:
+    except (OSError, UnicodeError, ReadError) as e:
         log.warning("decisions file unreadable, treated as empty: %s", e)
         return []
 

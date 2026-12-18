@@ -3,6 +3,7 @@
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -79,8 +80,9 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
     def git(*args, cwd=None):
         return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, env=git_env())
 
-    _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
-    r = git("worktree", "add", "--detach", str(wt), main)
+    with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
+        _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
+        r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
     try:
@@ -131,7 +133,19 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
             return {"ok": True, "reason": "merged", **extra}
         return {"ok": True, "reason": "tests_pass", "log_tail": text[-LOG_TAIL:], **extra}
     finally:
-        git("worktree", "remove", "--force", str(wt))
+        with _repo_lock(repo):
+            git("worktree", "remove", "--force", str(wt))
+
+
+_repo_locks: dict[str, threading.Lock] = {}
+_repo_locks_guard = threading.Lock()
+
+
+def _repo_lock(repo) -> threading.Lock:
+    """One lock per repo path, for the git commands that change the repo's worktree list."""
+    key = str(Path(repo).resolve())
+    with _repo_locks_guard:
+        return _repo_locks.setdefault(key, threading.Lock())
 
 
 def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:

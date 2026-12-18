@@ -175,6 +175,7 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
     """The recorded PO decision that covers this gate, if any (gates/cover.py)."""
     from moshpit.flow import po
     from moshpit.gates import cover
+    from moshpit.safe_read import ReadError
 
     if gate not in cover.COVERABLE or (gate == "spec" and payload.get("changed")):
         return None  # a changed spec is always reviewed again
@@ -183,7 +184,7 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
         return None
     try:
         decisions = po.list_decisions(row["repo_path"])
-    except OSError:
+    except (OSError, ReadError):  # an unreadable decisions file covers nothing
         return None
     # Only covers recorded through decide count; a Covers line written into the file by hand or by a merged
     # branch has no audit row and covers nothing.

@@ -213,6 +213,21 @@ def test_a_covers_line_without_its_audit_row_covers_nothing(conn, proj):
     assert res.outcome == "pending"
 
 
+def test_an_unreadable_decisions_file_means_not_covered(conn, proj):
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    f = po.Path(proj["repo_path"]) / po.FILE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("x")
+    f.chmod(0)
+    try:
+        res = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve the spec", payload={"item_id": "T-1"})
+    finally:
+        f.chmod(0o644)
+    assert res.outcome == "pending"
+
+
 def test_a_changed_spec_is_never_covered(conn, proj):
     _recorded(conn, po.add(conn, dict(proj), "Spec I-1 is fine", "Yes", kind="gate", by="human", covers="spec I-1"))
     fresh = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve spec I-1", payload={"item_id": "I-1"})

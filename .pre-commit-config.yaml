@@ -18,3 +18,25 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: safe-reads
+        name: no bare read_text in src
+        entry: scripts/check-safe-reads.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: deptry
+        name: deptry
+        entry: uv run deptry src tools
+        language: system
+        pass_filenames: false
+        files: ^(pyproject\.toml|uv\.lock|src/|tools/)
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=600"]
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

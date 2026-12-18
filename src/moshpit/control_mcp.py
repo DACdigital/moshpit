@@ -38,6 +38,7 @@ from moshpit.gates.routes import check_covers
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import list_runs_data
+from moshpit.safe_read import read_text_safe
 
 DEFAULT_CALLER = "mcp"
 MAX_CALLER = 80
@@ -54,7 +55,7 @@ def load_token(data_dir: Path) -> str:
         return env
     f = Path(data_dir) / "mcp.token"
     if f.is_file():
-        token = f.read_text().strip()
+        token = read_text_safe(f).strip()
         if token:
             return token
     f.parent.mkdir(parents=True, exist_ok=True)

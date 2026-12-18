@@ -13,7 +13,9 @@ from datetime import datetime, UTC
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 18
+from moshpit.safe_read import read_text_safe
+
+SCHEMA_VERSION = 19
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -133,7 +135,7 @@ def init_db(path: Path | str) -> None:
         if current > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {current} is newer than this moshpit ({SCHEMA_VERSION})")
         if current < SCHEMA_VERSION:
-            schema = resources.files("moshpit").joinpath("schema.sql").read_text()
+            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
             conn.executescript(schema)
             _add_columns(conn)
             _widen_checks(conn, schema)
@@ -166,9 +168,12 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("usage_record", "calls", "INTEGER"), ("usage_record", "context_sum", "INTEGER"),
                                 ("usage_record", "context_max", "INTEGER"),  # v15: per call context
                                 ("review_post", "blocking", "TEXT NOT NULL DEFAULT '[]'"),  # v18
-                                ("review_post", "replied_ids", "TEXT NOT NULL DEFAULT '[]'")):
+                                ("review_post", "replied_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                                ("review_post", "audited", "INTEGER NOT NULL DEFAULT 0")):  # v19
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            if column == "audited":  # rows written before the column existed were audited when they were posted
+                conn.execute("UPDATE review_post SET audited = 1 WHERE github_review_id IS NOT NULL")
     if "doc" not in cols("brief_section"):
         conn.executescript("""
             ALTER TABLE brief_section RENAME TO brief_section_v2;

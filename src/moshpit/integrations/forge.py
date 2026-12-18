@@ -1,7 +1,7 @@
 """Post a review round on a pull request.
 
 `Forge` is the small interface a git host must offer; `GitHub` implements it by shelling out to `gh`.
-Another host (GitLab) adds one more class. The runner that calls `gh` and the host check are injected, so tests
+`GitLab` (integrations/gitlab.py) does the same through `glab`. The runner that calls `gh` and the host check are injected, so tests
 never touch the network.
 
 The same account cannot approve its own pull request, so the verdict is written in the review body and the
@@ -18,6 +18,7 @@ from typing import Protocol
 
 from moshpit import privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
+from moshpit.safe_read import read_text_safe
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -25,13 +26,60 @@ VERDICTS = {"approve": "approved", "changes": "changes requested"}
 
 
 class ForgeError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status  # the HTTP status the host answered, when the error text showed one
+
+
+_STATUS_TEXT = re.compile(r"\bHTTP[ /]?(?:\d(?:\.\d)? )?([1-5]\d\d)\b", re.I)  # "(HTTP 422)", "HTTP 400 Bad Request"
+_STATUS_LEAD = re.compile(r"^\s*(?:\w+: )?([1-5]\d\d)\b")  # "glab: 422 Unprocessable Entity", "400 Bad request - ..."
+
+
+def http_status(text: str | None) -> int | None:
+    """The HTTP status in what `gh` or `glab` printed, or None when no known shape shows one. Known shapes: `HTTP 422`
+    or `(HTTP 422)` anywhere; a first line that starts with the status (`glab: 422 Unprocessable Entity`); a JSON body
+    whose `status` is a number or whose `message` starts with the status. A bare number somewhere in the text is not a
+    status."""
+    s = (text or "").strip()
+    m = _STATUS_LEAD.match(s) or _STATUS_TEXT.search(s)  # the leading status first: later text may quote another
+    if m:
+        return int(m.group(1))
+    start = s.find("{")
+    if start >= 0:
+        try:
+            body, _ = json.JSONDecoder().raw_decode(s, start)
+        except ValueError:
+            return None
+        if isinstance(body, dict):
+            if isinstance(body.get("status"), int) and 100 <= body["status"] <= 599:
+                return body["status"]
+            msg = body.get("message")
+            m = _STATUS_LEAD.match(msg) if isinstance(msg, str) else None
+            return int(m.group(1)) if m else None
+    return None
+
+
+def marker(uid: str) -> str:
+    """The hidden line that ends a posted review body: how a retry finds a round that is on the host already."""
+    return f"<!-- review-uid:{uid} -->"
+
+
+def ends_with_marker(body: str | None, uid: str) -> bool:
+    """True when the marker is the last line of the body, alone on it. A comment that only quotes it is not the round."""
+    lines = (body or "").rstrip().splitlines()
+    return bool(lines) and lines[-1] == marker(uid)
 
 
 class Forge(Protocol):
     def find_pr(self, branch: str) -> int | None: ...
-    def post_review(self, pr: int, review: dict) -> dict:
-        """Returns {"review_id": int, "comments": {finding index: comment id}}."""
+    def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
+        """The round `uid` when it is on the pull request already (found by its marker), in the shape of
+        `post_review`; None when it is not. `known`: comment ids an earlier try recorded."""
+        ...
+    def post_review(self, pr: int, review: dict, uid: str, done: dict[int, int] | None = None,
+                    on_comment: Callable[[int, int], None] | None = None) -> dict:
+        """Returns {"review_id": int, "comments": {finding index: comment id}}. `done` and `on_comment` are for a host
+        that posts one comment at a time: ids already posted, and a callback for each new one."""
         ...
     def reply(self, pr: int, comment_id: int, body: str) -> None: ...
     def resolve_threads(self, pr: int, comment_ids: list[int]) -> int:
@@ -90,8 +138,10 @@ def split_findings(review: dict, root: str | Path | None = None,
     return inline, rest
 
 
-def review_body(review: dict, rest: list[dict] | None = None, root: str | Path | None = None) -> str:
-    """The verdict, the summary and the findings that are not inline comments."""
+def review_body(review: dict, rest: list[dict] | None = None, root: str | Path | None = None,
+                uid: str | None = None) -> str:
+    """The verdict, the summary and the findings that are not inline comments. With `uid` the body ends with the
+    round's hidden marker."""
     if rest is None:
         rest = split_findings(review, root)[1]
     out = [f"Verdict: {VERDICTS.get(review.get('verdict', ''), 'comment')}", "", clean(review.get("summary"))]
@@ -103,30 +153,49 @@ def review_body(review: dict, rest: list[dict] | None = None, root: str | Path |
             where = f"`{path}{':' + str(f['line']) if _has_line(f) else ''}` " if path else ""
             lines.append(f"- {_label(f)} {where}{clean(f.get('text'))}")
         out += ["", "Other findings:"] + lines
-    return "\n".join(out).strip()
+    body = "\n".join(out).strip()
+    return f"{body}\n\n{marker(uid)}" if uid else body
 
 
 def inline_comments(review: dict, root: str | Path | None = None, diff: dict[str, set[int]] | None = None) -> list[dict]:
     return split_findings(review, root, diff)[0]
 
 
+def _patch_lines(patch: str | None):
+    """(new line, old line or None) of each line of a unified diff that exists on the new side: an added line has no
+    old line, an unchanged (context) line has both."""
+    old = new = 0
+    for ln in (patch or "").splitlines():
+        m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", ln)
+        if m:
+            old, new = int(m.group(1)), int(m.group(2))
+        elif ln.startswith("\\"):
+            continue
+        elif ln.startswith("-"):
+            old += 1
+        elif new:
+            yield new, (None if ln.startswith("+") else old)
+            new += 1
+            if not ln.startswith("+"):
+                old += 1
+
+
 def diff_lines(files: list[dict]) -> dict[str, set[int]]:
     """From the PR files (with `patch`): path -> the new-side line numbers a comment can be placed on."""
     out: dict[str, set[int]] = {}
     for f in files:
-        if not f.get("filename"):
-            continue
-        lines: set[int] = out.setdefault(f["filename"], set())
-        n = 0
-        for ln in (f.get("patch") or "").splitlines():
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
-            if m:
-                n = int(m.group(1))
-            elif ln.startswith("-") or ln.startswith("\\"):
-                continue
-            elif n:
-                lines.add(n)
-                n += 1
+        if f.get("filename"):
+            out.setdefault(f["filename"], set()).update(n for n, _ in _patch_lines(f.get("patch")))
+    return out
+
+
+def context_old_lines(files: list[dict]) -> dict[str, dict[int, int]]:
+    """From the PR files: path -> {new line: old line} for the unchanged lines of the diff. GitLab needs both numbers
+    for a comment on such a line."""
+    out: dict[str, dict[int, int]] = {}
+    for f in files:
+        if f.get("filename"):
+            out.setdefault(f["filename"], {}).update({n: o for n, o in _patch_lines(f.get("patch")) if o is not None})
     return out
 
 
@@ -144,7 +213,7 @@ def save_review(data_dir: Path | str, project_id: str, task_id: str, uid: str, r
 
 
 def load_review(path: Path | str) -> dict:
-    return json.loads(Path(path).read_text())
+    return json.loads(read_text_safe(path))
 
 
 # GitHub ----------------------------------------------------------------------------------------------------------
@@ -166,7 +235,8 @@ class GitHub:
     def _gh(self, *argv: str, stdin: str | None = None):
         r = self.run(["gh", *argv], stdin=stdin, cwd=self.cwd)
         if r.returncode != 0:
-            raise ForgeError(f"gh {argv[0]} failed: {clean(r.stderr or r.stdout)[:300]}")
+            raise ForgeError(f"gh {argv[0]} failed: {clean(r.stderr or r.stdout)[:300]}",
+                             http_status(f"{r.stderr}\n{r.stdout}"))
         try:
             return json.loads(r.stdout) if r.stdout.strip() else {}
         except ValueError as e:
@@ -184,29 +254,41 @@ class GitHub:
         rows = self._gh("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1")
         return int(rows[0]["number"]) if rows else None
 
-    def _send(self, pr: int, review: dict, diff: dict[str, set[int]] | None) -> tuple[int, list[dict]]:
+    def _send(self, pr: int, review: dict, diff: dict[str, set[int]] | None,
+              uid: str | None) -> tuple[int, list[dict]]:
         cs, rest = split_findings(review, self.cwd, diff)
-        payload = {"event": "COMMENT", "body": review_body(review, rest, self.cwd),
+        payload = {"event": "COMMENT", "body": review_body(review, rest, self.cwd, uid),
                    "comments": [{k: c[k] for k in ("path", "line", "side", "body")} for c in cs]}
         rid = self._gh("api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--method", "POST", "--input", "-",
                        stdin=json.dumps(payload))["id"]
         return rid, cs
 
-    def post_review(self, pr: int, review: dict) -> dict:
+    def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
+        """The review of round `uid` when the pull request has it (its body holds the marker), else None."""
+        for r in self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews"):
+            if ends_with_marker(r.get("body"), uid):
+                return self._with_comments(pr, r["id"], split_findings(review, self.cwd)[0])
+        return None
+
+    def post_review(self, pr: int, review: dict, uid: str | None = None, done: dict[int, int] | None = None,
+                    on_comment: Callable[[int, int], None] | None = None) -> dict:
         """Post the review. Findings whose line is not in the PR diff go in the body; when GitHub still answers 422
-        the review is posted again with every finding in the body, so the round is always posted. Returns
-        {review_id, comments: {finding index: comment id}}; when the comment list cannot be read afterwards the
-        review still counts as posted, with comments {} and unknown_comments True."""
+        the review is posted again with every finding in the body, so the round is always posted. The body ends with
+        the round's marker. Returns {review_id, comments: {finding index: comment id}}; when the comment list cannot
+        be read afterwards the review still counts as posted, with comments {} and unknown_comments True."""
         try:
             diff: dict[str, set[int]] | None = diff_lines(self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/files"))
         except ForgeError:
             diff = None  # the 422 retry below covers it
         try:
-            rid, cs = self._send(pr, review, diff)
+            rid, cs = self._send(pr, review, diff, uid)
         except ForgeError as e:
-            if "422" not in str(e):
+            if e.status != 422:
                 raise
-            rid, cs = self._send(pr, review, {})  # an empty diff: every finding goes in the body
+            rid, cs = self._send(pr, review, {}, uid)  # an empty diff: every finding goes in the body
+        return self._with_comments(pr, rid, cs)
+
+    def _with_comments(self, pr: int, rid: int, cs: list[dict]) -> dict:
         ids: dict[int, int] = {}
         if not cs:
             return {"review_id": rid, "comments": ids}
@@ -253,7 +335,21 @@ def _github_url(url: str) -> bool:
     return bool(re.match(r"^(git@github\.com:|(https?|ssh|git)://([^@/]+@)?github\.com[/:])", url.strip()))
 
 
+def _gitlab_url(url: str) -> bool:
+    """GitLab is a host whose name starts with "gitlab": gitlab.com and self-hosted gitlab.<company> names. A
+    differently named self-hosted GitLab is not recognised (no host list exists in integrations.yaml yet)."""
+    return bool(re.match(r"^(\w[\w.-]*@gitlab[\w.-]*:|(https?|ssh|git)://([^@/]+@)?gitlab[\w.-]*[/:])", url.strip(), re.I))
+
+
 def for_remote(url: str, runner: Runner = default_runner, cwd: str | Path | None = None,
-               is_github: Callable[[str], bool] = _github_url) -> Forge | None:
+               is_github: Callable[[str], bool] = _github_url,
+               is_gitlab: Callable[[str], bool] = _gitlab_url) -> Forge | None:
     """The forge for an origin URL, or None when the host is not supported (then nothing is posted)."""
-    return GitHub(runner, cwd) if url and is_github(url) else None
+    if not url:
+        return None
+    if is_github(url):
+        return GitHub(runner, cwd)
+    if is_gitlab(url):
+        from moshpit.integrations.gitlab import GitLab  # gitlab.py imports this module
+        return GitLab(runner, cwd)
+    return None
