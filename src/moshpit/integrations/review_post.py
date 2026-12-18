@@ -6,6 +6,7 @@ threads that are still open (resolve_on_approve). Findings are not matched acros
 """
 
 import json
+import logging
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -13,6 +14,8 @@ from pathlib import Path
 from moshpit import audit, db
 from moshpit.integrations import config, forge
 from moshpit.privacy import git_env
+
+log = logging.getLogger(__name__)
 
 
 def origin_url(repo: str | Path) -> str:
@@ -26,16 +29,74 @@ def _err(e: Exception) -> str:
 
 
 def _skip(conn, pid, tid, uid, outcome: str, detail: dict) -> dict:
-    audit.record(conn, pid, "review not posted", "task", tid, {"review": uid, "outcome": outcome, **detail},
-                 actor_type="moshpit", actor_id="moshpit")
-    conn.commit()
+    try:
+        audit.record(conn, pid, "review not posted", "task", tid, {"review": uid, "outcome": outcome, **detail},
+                     actor_type="moshpit", actor_id="moshpit")
+        conn.commit()
+    except Exception:  # the database that failed may be the reason we are here; the caller still gets the outcome
+        log.exception("audit of the skipped review failed")
     return {"outcome": outcome, **detail}
+
+
+def _save(conn, pid, tid, uid, pr, review_id, comments: dict, blocking: list) -> None:
+    """Insert the round's row, or update it when an earlier try left a partial one. `review_id` NULL means partial:
+    the discussions are on the pull request but the round's own post (the summary note) is not known yet. Replies and
+    resolves are asked for again, so comments added by a retry are answered; answered ones are skipped by id."""
+    conn.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, comments, blocking,"
+                 " created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(review_uid) DO UPDATE SET"
+                 " github_review_id = excluded.github_review_id, comments = excluded.comments,"
+                 " blocking = excluded.blocking, replied = 0, resolved = 0",
+                 (pid, uid, tid, pr, review_id, json.dumps({str(k): v for k, v in comments.items()}),
+                  json.dumps(blocking), db.now()))
+    conn.commit()
+
+
+def _save_twice(conn, pid, tid, uid, pr, review_id, comments: dict, blocking: list) -> None:
+    """The row write after a post. A database error is tried once more: the post cannot be undone."""
+    try:
+        _save(conn, pid, tid, uid, pr, review_id, comments, blocking)
+    except Exception:
+        log.exception("review row write failed, trying once more")
+        conn.rollback()
+        _save(conn, pid, tid, uid, pr, review_id, comments, blocking)
+
+
+def _audit_posted(conn, pid, tid, uid, pr, comments: int, unknown: bool) -> None:
+    """The success audit of a posted round, best effort and written once: the row's `audited` flag says it is done, a
+    later call for the same round writes it again when it failed. Never raises."""
+    try:
+        if conn.execute("SELECT audited FROM review_post WHERE review_uid = ?", (uid,)).fetchone()["audited"]:
+            return
+        audit.record(conn, pid, "posted review", "task", tid,
+                     {"review": uid, "pr": pr, "comments": comments, "comment_ids_unknown": unknown},
+                     actor_type="moshpit", actor_id="moshpit")
+        conn.execute("UPDATE review_post SET audited = 1 WHERE review_uid = ?", (uid,))
+        conn.commit()
+    except Exception:
+        log.exception("audit of the posted review failed")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def _finish(conn, pid, tid, uid, pr, review: dict, branch: str, host: forge.Forge, comments: int,
+            unknown: bool = False) -> dict:
+    """What follows a round that is on the pull request: its audit, and for an approval the resolve of the earlier
+    rounds' threads. The two do not depend on each other, and both can run again on a later call."""
+    _audit_posted(conn, pid, tid, uid, pr, comments, unknown)
+    out = {"outcome": "posted", "pr": pr}
+    if review.get("verdict") == "approve":  # earlier rounds only: this approval's own comments stay open
+        out["resolved"] = resolve_on_approve(conn, pid, tid, branch, host, exclude_uid=uid)["resolved"]
+    return out
 
 
 def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str, review: dict, branch: str,
                host: forge.Forge | None) -> dict:
     """Save the review to a file, then post it from that file on the pull request of `branch`. With
-    `review_posting: {enabled: false}` in integrations.yaml nothing is saved or sent; the round gets one audit entry."""
+    `review_posting: {enabled: false}` in integrations.yaml nothing is saved or sent; the round gets one audit entry.
+    A round is posted once: its text ends with a hidden marker, and before posting, the pull request is searched for
+    that marker. A round found there is recorded from it, not posted again (also after a database error)."""
     try:
         if not config.review_posting_enabled(data_dir, pid):
             return _skip(conn, pid, tid, uid, "disabled", {})
@@ -45,10 +106,27 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
         path = forge.save_review(data_dir, pid, tid, uid, review)
         if host is None:
             return _skip(conn, pid, tid, uid, "no_forge", {})
+        prior = conn.execute("SELECT pr, github_review_id, comments FROM review_post WHERE review_uid = ?", (uid,)).fetchone()
+        if prior and prior["github_review_id"] is not None:  # this round is on the PR already: never post it twice
+            return _finish(conn, pid, tid, uid, prior["pr"], review, branch, host, len(json.loads(prior["comments"])))
         pr = host.find_pr(branch)
         if pr is None:
             return _skip(conn, pid, tid, uid, "no_pr", {"branch": branch})
-        posted = host.post_review(pr, forge.load_review(path))
+        # A host without an atomic review (GitLab) posts one comment at a time. Each is recorded when it exists, so a
+        # retry of this round (same uid) continues with the missing ones.
+        known = {int(k): v for k, v in json.loads(prior["comments"]).items()} if prior else {}
+
+        def record(index: int, comment_id: int) -> None:
+            known[index] = comment_id
+            try:
+                _save(conn, pid, tid, uid, pr, None, known, [])
+            except Exception:
+                log.exception("review row write failed; the comment is kept for the round's final write")
+                conn.rollback()
+
+        posted = host.find_posted(pr, forge.load_review(path), uid, known)  # on the PR already? adopt it
+        if posted is None:
+            posted = host.post_review(pr, forge.load_review(path), uid, done=dict(known), on_comment=record)
     except Exception as e:
         return _skip(conn, pid, tid, uid, "failed", {"error": _err(e)})
     # The review is on the PR now: whatever happens next, the round counts as posted and is never posted twice.
@@ -56,19 +134,10 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     findings = review.get("findings") or []
     blocking = [v for k, v in comments.items() if int(k) < len(findings) and findings[int(k)].get("severity") == "blocking"]
     try:
-        conn.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, comments, blocking,"
-                     " created_at) VALUES (?,?,?,?,?,?,?,?)",
-                     (pid, uid, tid, pr, posted["review_id"], json.dumps(comments), json.dumps(blocking), db.now()))
-        audit.record(conn, pid, "posted review", "task", tid,
-                     {"review": uid, "pr": pr, "comments": len(comments),
-                      "comment_ids_unknown": bool(posted.get("unknown_comments"))}, actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
-    except Exception as e:
+        _save_twice(conn, pid, tid, uid, pr, posted["review_id"], comments, blocking)
+    except Exception as e:  # a retry finds the round by its marker and records it then
         return _skip(conn, pid, tid, uid, "failed", {"error": _err(e), "posted": True})
-    out = {"outcome": "posted", "pr": pr}
-    if review.get("verdict") == "approve":  # earlier rounds only: this approval's own comments stay open
-        out["resolved"] = resolve_on_approve(conn, pid, tid, branch, host, exclude_uid=uid)["resolved"]
-    return out
+    return _finish(conn, pid, tid, uid, pr, review, branch, host, len(comments), bool(posted.get("unknown_comments")))
 
 
 def _posting_on(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
@@ -83,9 +152,17 @@ def _posting_on(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
         return False
 
 
-def _rows(conn, pid, tid, column):
-    return conn.execute(f"SELECT * FROM review_post WHERE project_id = ? AND task_id = ? AND {column} = 0 ORDER BY rowid",
+def _rows(conn, pid, tid, column, action: str):
+    """The posted rounds that still need `column` (replied or resolved). A partial round (no review id: its summary
+    note is not known to exist) is left alone, and the skip gets one audit row."""
+    rows = conn.execute(f"SELECT * FROM review_post WHERE project_id = ? AND task_id = ? AND {column} = 0 ORDER BY rowid",
                         (pid, tid)).fetchall()
+    partial = [r for r in rows if r["github_review_id"] is None]
+    if partial:
+        audit.record(conn, pid, action, "task", tid, {"outcome": "round_incomplete", "rounds": len(partial)},
+                     actor_type="moshpit", actor_id="moshpit")
+        conn.commit()
+    return [r for r in rows if r["github_review_id"] is not None]
 
 
 def sha_on_remote(repo: str | Path, sha: str) -> bool:
@@ -105,7 +182,7 @@ def reply_fixed(conn: sqlite3.Connection, pid: str, tid: str, sha: str, branch: 
     try:
         if host is None or not _posting_on(conn, pid, tid):
             return {"replied": 0}
-        for row in _rows(conn, pid, tid, "replied"):
+        for row in _rows(conn, pid, tid, "replied", "review reply skipped"):
             done = json.loads(row["replied_ids"])
             for cid in json.loads(row["comments"]).values():
                 if cid in done:
@@ -138,7 +215,7 @@ def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str
         if host is None or not _posting_on(conn, pid, tid):
             return {"resolved": 0}
         by_pr: dict[int, list[int]] = {}
-        rows = [r for r in _rows(conn, pid, tid, "resolved") if r["review_uid"] != exclude_uid]
+        rows = [r for r in _rows(conn, pid, tid, "resolved", "review resolve skipped") if r["review_uid"] != exclude_uid]
         for row in rows:
             by_pr.setdefault(row["pr"], []).extend(json.loads(row["comments"]).values())
         for pr, ids in by_pr.items():
@@ -152,7 +229,14 @@ def resolve_on_approve(conn: sqlite3.Connection, pid: str, tid: str, branch: str
                          actor_type="moshpit", actor_id="moshpit")
             conn.commit()
     except Exception as e:
-        audit.record(conn, pid, "review resolve failed", "task", tid, {"error": _err(e)},
-                     actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
+        try:
+            audit.record(conn, pid, "review resolve failed", "task", tid, {"error": _err(e)},
+                         actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        except Exception:
+            log.exception("audit of the failed resolve failed")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
     return {"resolved": n}

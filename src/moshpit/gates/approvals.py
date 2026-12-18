@@ -23,7 +23,6 @@ log = logging.getLogger(__name__)
 
 GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
 ANSWERABLE = ("stuck", "question")
-TERMINAL = ("approved", "rejected", "answered", "expired", "withdrawn")
 OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
 
 

@@ -203,6 +203,24 @@ def chrome_flow(tmp_path, repo, monkeypatch):
         yield f
 
 
+def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch):
+    """Chrome has written the picture and exited, but a helper process still holds its output pipes open.
+    The render is done then: it must return at once and not wait for the helper or the render time limit."""
+    import time
+    fake = tmp_path / "chrome"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
+                    "sleep 20 &\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setattr(render, "TIMEOUT_S", 4)
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    started = time.monotonic()
+    render.render_png(html, tmp_path / "a.png")  # before the fix: RenderError "Chrome timed out after 4s"
+    assert (tmp_path / "a.png").stat().st_size > 0
+    assert time.monotonic() - started < 3
+
+
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
 def test_mockup_is_rendered_to_png(chrome_flow):
     f = chrome_flow
@@ -230,7 +248,8 @@ def test_mockup_is_rendered_to_png(chrome_flow):
     assert "sandbox" in h.headers["content-security-policy"] and "Calculator" in h.text
     assert f.get("/design/v1/..%2f..%2fproject.yaml").status_code in (404, 422)
     assert f.get("/design/v1/nothing.png").json()["error"]["code"] == "FILE_NOT_FOUND"
-    assert "Design v1: home" in f.git("log", "--format=%s")
+    # the screen list is written before the commit, so the commit is a second thing to wait for
+    f.until(lambda: "Design v1: home" in f.git("log", "--format=%s"), "the design commit")
     r = f.post("/design/v1/render")
     assert r.status_code == 200 and r.json() == {"version": 1, "rendered": 1, "errors": []}
 
