@@ -1,0 +1,44 @@
+name: audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New advisories appear without any code change, so scan every Monday too.
+    - cron: "17 5 * * 1"
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Lock file matches pyproject.toml
+        run: uv sync --locked
+      - name: Python dependency audit
+        run: uv audit --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: UI dependency audit
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts
+          npm audit --audit-level=high
+      - name: Workflow audit
+        run: uvx zizmor --no-progress .github/workflows
