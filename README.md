@@ -262,4 +262,4 @@ MOSHPIT_LIVE=1 uv run pytest tests/test_live_smoke.py -s   # one tiny real sessi
 
 The design docs, lessons and decisions are in the separate docs repo: `docs/concept.md`, `docs/spec/` and `docs/m5/`.
 
-Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/worker-brief-template.md).
+Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/worker-brief-template.md). Review rules: [docs/reviewer-rubric.md](docs/reviewer-rubric.md).
