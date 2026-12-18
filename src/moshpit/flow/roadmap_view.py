@@ -5,14 +5,21 @@ scenarios only; the view has no hours and no dates.
 """
 
 import json
+import os
 import sqlite3
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+import yaml
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
 
-from moshpit import db
-from moshpit.flow import acceptance, plan
+from moshpit import audit
+from moshpit.flow import acceptance, plan, po
+from moshpit.flow.gitio import commit_paths
 from moshpit.flow.routes import Conn, _proj
+from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_data
 
 router = APIRouter(prefix="/v1/projects/{pid}")
 
@@ -71,3 +78,96 @@ def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
 def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
     _proj(request, c, pid)
     return build(c, request.app.state.runs.data_dir, pid)
+
+
+# Reorder -------------------------------------------------------------------------------
+
+class Reorder(BaseModel):
+    kind: Literal["milestone", "item"]
+    id: str = Field(min_length=1, max_length=100)
+    position: int = Field(ge=1, le=1000)  # 1 = first
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+def _siblings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> tuple[str, list[str], str | None]:
+    """(table, sibling ids in order, milestone id of an item). Raises 404 for an unknown target."""
+    if kind == "milestone":
+        rows = conn.execute("SELECT id FROM milestone WHERE project_id = ? ORDER BY position", (pid,)).fetchall()
+        ids = [r["id"] for r in rows]
+        mid = None
+    else:
+        row = conn.execute("SELECT milestone_id FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, target)).fetchone()
+        mid = row["milestone_id"] if row else None
+        rows = conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ? ORDER BY position",
+                            (pid, mid)).fetchall()
+        ids = [r["id"] for r in rows]
+    if target not in ids:
+        raise GateError(404, "NOT_FOUND", f"no {kind} {target}")
+    return ("milestone" if kind == "milestone" else "roadmap_item"), ids, mid
+
+
+def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> str:
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        milestones = doc["milestones"]
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+        raise GateError(409, "ROADMAP_FILE_UNREADABLE",
+                        "roadmap.yaml cannot be read, so the order was not changed. Ask the planner to write the plan again.")
+    rank = {i: n for n, i in enumerate(new_order)}
+    if kind == "milestone":
+        doc["milestones"] = sorted(milestones, key=lambda m: rank.get(m.get("id"), len(rank)))
+    else:
+        for m in milestones:
+            if m.get("id") == mid:
+                m["items"] = sorted(m.get("items") or [], key=lambda i: rank.get(i.get("id"), len(rank)))
+    return yaml.safe_dump(scrub_data(doc), sort_keys=False)
+
+
+def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id: str) -> dict:
+    """The PO moves a phase, or an item inside its phase. The file, the database and a decision change together or
+    not at all. HTTP only: not an MCP tool, so an agent can propose a move but never apply it."""
+    pid, repo = project["id"], Path(project["repo_path"])
+    table, ids, mid = _siblings(conn, pid, body.kind, body.id)
+    reason = body.reason.strip()
+    if not reason:
+        raise GateError(422, "REASON_REQUIRED", "say why: the reason is recorded as a decision")
+    if body.position > len(ids):
+        raise GateError(422, "BAD_POSITION", f"position is 1 to {len(ids)}")
+    new = [i for i in ids if i != body.id]
+    new.insert(body.position - 1, body.id)
+    if new == ids:
+        raise GateError(409, "NO_CHANGE", f"{body.id} is already at position {body.position}")
+    path = repo / ".moshpit" / "roadmap.yaml"
+    text = _yaml_text(path, body.kind, new, mid)
+    old_text = path.read_text(encoding="utf-8")
+    tmp = path.with_name("roadmap.yaml.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise GateError(500, "ROADMAP_WRITE_FAILED", "roadmap.yaml could not be written, so the order was not changed")
+    try:
+        for n, i in enumerate(new, 1):
+            where = "id = ?" if body.kind == "milestone" else "id = ? AND milestone_id = ?"
+            conn.execute(f"UPDATE {table} SET position = ? WHERE project_id = ? AND {where}",
+                         (n, pid, i, *([mid] if mid else [])))
+        where_txt = f"{body.id} to position {body.position}" + (f" of {mid}" if mid else "")
+        d = po.add(conn, project, f"Move {body.kind} {where_txt}?", f"Moved. The order is now: {', '.join(new)}.",
+                   kind="reorder", by="human", context=reason, asked_by="PO")
+        commit = commit_paths(repo, [".moshpit/roadmap.yaml"], f"Reorder roadmap ({d['id']})")
+        audit.record(conn, pid, "reordered roadmap", body.kind, body.id,
+                     {"position": body.position, "order": new, "decision": d["id"], "commit": commit},
+                     actor_type="human", actor_id=actor_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        path.write_text(old_text, encoding="utf-8")  # the file goes back with the database
+        raise
+    return {"kind": body.kind, "id": body.id, "order": new, "decision": d["id"], "commit": commit}
+
+
+@router.put("/roadmap/order")
+def put_order(pid: str, body: Reorder, request: Request, c: sqlite3.Connection = Conn):
+    """The PO reorders phases or the items of a phase. Each move is recorded as a decision (D-number)."""
+    return reorder(c, _proj(request, c, pid), body, actor_id=request.app.state.actor)
