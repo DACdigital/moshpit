@@ -449,6 +449,30 @@ def test_decide_reports_an_unreadable_accepted_file_without_failing_the_decision
     assert f.decide(a["id"]).status_code == 409  # decided once; the retry conflicts as it should
 
 
+def test_decide_reports_a_failed_accepted_write_and_a_failed_note_and_still_phases_on(design_flow, monkeypatch):
+    from moshpit.flow import design
+    f = design_flow
+
+    def boom(*args, **kw):
+        raise RuntimeError("git commit failed")
+
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, None)
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
+    a = f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
+    monkeypatch.setattr(design, "commit_paths", boom)
+    monkeypatch.setattr(type(f.c.app.state.flow), "_add_decision", boom)
+    done = f.ok(f.decide(a["id"], note="Go with the blue header."))
+    assert done["status"] == "approved"
+    assert "git commit failed" in done["effects"]["accepted_error"]
+    assert "git commit failed" in done["effects"]["decision_error"] and "decision" not in done["effects"]
+    assert f.phase()["build"] == "active"
+    assert f.decide(a["id"]).status_code == 409
+
+
 def test_lead_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
     import asyncio
     f = design_flow

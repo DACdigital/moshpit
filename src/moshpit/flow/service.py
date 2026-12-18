@@ -1994,17 +1994,22 @@ class FlowService:
             if phase == "design":
                 try:
                     design.write_accepted(c, p)
-                except GateError as e:  # the gate is decided; say the file was not updated instead of failing the decide
-                    log.warning("accepted design file for %s not written: %s", pid, e.message)
-                    fx["accepted_error"] = f"approved, but the accepted design file was not updated: {e.message}"[:300]
+                except Exception as e:  # the gate is decided; say the file was not updated instead of failing the decide
+                    log.exception("accepted design file for %s not written", pid)
+                    msg = e.message if isinstance(e, GateError) else str(e)
+                    fx["accepted_error"] = f"approved, but the accepted design file was not updated: {msg}"[:300]
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
-                d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
-                           by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
-                           approval_id=a["id"])
-                audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
-                             actor_id=a["decided_by"] or self.actor)
-                c.commit()
-                fx["decision"] = d["id"]
+                try:
+                    d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
+                               by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
+                               approval_id=a["id"])
+                    audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
+                                 actor_id=a["decided_by"] or self.actor)
+                    c.commit()
+                    fx["decision"] = d["id"]
+                except Exception as e:  # likewise: the sign stands, say the note was not saved
+                    log.exception("signing note for %s not saved", a.get("id"))
+                    fx["decision_error"] = f"approved, but the decision was not saved: {e}"[:300]
             self._stop_phase_runs(pid, phase)
             if self.advisor_auto:  # the advisor looks at each phase step
                 self._later(self.advisor_check, pid)
