@@ -50,13 +50,13 @@ class Phase(Strict):
 
 
 class Limits(Strict):
-    max_parallel_agents: int = Field(30, ge=1)
-    queue_at: float = Field(0.85, gt=0, le=1)
-    share: float = Field(1.0, gt=0, le=100)  # weight in the fair share across projects
+    max_parallel_agents: int = Field(default=30, ge=1)
+    queue_at: float = Field(default=0.85, gt=0, le=1)
+    share: float = Field(default=1.0, gt=0, le=100)  # weight in the fair share across projects
 
 
 class LeadSettings(Strict):
-    avg_context_max: int = Field(150_000, gt=0)  # done-check for the lead's average context per call
+    avg_context_max: int = Field(default=150_000, gt=0)  # done-check for the lead's average context per call
 
 
 ProjectType = Literal["generic", "ai", "llm", "integration", "mobile", "small"]
@@ -64,15 +64,15 @@ ProjectType = Literal["generic", "ai", "llm", "integration", "mobile", "small"]
 
 class Overhead(Strict):
     """Overhead on top of the task hours, as a fraction of them. pm and risk may reach 0.30 with big unknowns."""
-    pm: float = Field(0.20, ge=0, le=0.30)
-    qa: float = Field(0.15, ge=0, le=0.50)
-    risk: float = Field(0.15, ge=0, le=0.30)
+    pm: float = Field(default=0.20, ge=0, le=0.30)
+    qa: float = Field(default=0.15, ge=0, le=0.50)
+    risk: float = Field(default=0.15, ge=0, le=0.30)
 
 
 class Discovery(Strict):
     type: ProjectType = "generic"
     overhead: Overhead = Overhead()
-    max_task_hours: float = Field(40, gt=0, le=200)
+    max_task_hours: float = Field(default=40, gt=0, le=200)
 
 
 class HygieneSettings(Strict):

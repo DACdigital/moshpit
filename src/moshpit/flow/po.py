@@ -15,6 +15,7 @@ A replaced decision gets `- Replaced by: D-5`.
 
 import re
 from pathlib import Path
+from typing import Any
 
 from moshpit import db
 from moshpit.flow.gitio import commit_paths
@@ -53,7 +54,7 @@ def parse(text: str) -> list[dict]:
     marks = list(ENTRY_RE.finditer(text))
     for i, m in enumerate(marks):
         body = text[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(text)]
-        d = {"id": m.group(1), "question": m.group(2).strip(), "answer": "", "kind": "question", "asked_by": "",
+        d: dict[str, Any] = {"id": m.group(1), "question": m.group(2).strip(), "answer": "", "kind": "question", "asked_by": "",
              "by": "", "approval_id": None, "authority": "", "exception": "", "context": "", "replaced_by": None,
              "replaces": None, "note": "", "covers": ""}
         for line in body.splitlines():

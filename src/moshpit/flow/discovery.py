@@ -323,6 +323,7 @@ def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_t
     estimate_path(repo).write_text(yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
     commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
     view = estimate_view(conn, project)
+    assert view is not None  # the estimate was written just above
     audit.record(conn, project["id"], "wrote estimate", "estimate", "estimate",
                  {"tasks": view["totals"]["tasks"], "hours": view["totals"]["hours"], "problems": len(view["problems"]),
                   "commit": commit}, actor_type=actor_type, actor_id=actor_id)
@@ -338,7 +339,8 @@ def read_challenge(repo: Path | str) -> dict[str, dict | None]:
     f = ddir(repo) / "challenge.md"
     if not f.exists():
         return out
-    cur, buf = None, {}
+    cur: str | None = None
+    buf: dict[str, list[str]] = {}
     for line in f.read_text().splitlines():
         m = re.match(r"^## (\S+)\s*$", line)
         if m and m.group(1) in CHALLENGES:
@@ -367,8 +369,9 @@ def write_challenge(conn: sqlite3.Connection, bus, project: dict, role: str, tex
     cur[key] = {"verdict": verdict, "text": text.strip()}
     parts = ["# Challenge\n"]
     for k in CHALLENGES:
-        if cur[k]:
-            parts.append(f"## {k}\n\nVerdict: {cur[k]['verdict']}\n\n{cur[k]['text']}\n")
+        entry = cur[k]
+        if entry:
+            parts.append(f"## {k}\n\nVerdict: {entry['verdict']}\n\n{entry['text']}\n")
     ddir(repo).mkdir(parents=True, exist_ok=True)
     (ddir(repo) / "challenge.md").write_text(scrub_paths("\n".join(parts)))
     commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")

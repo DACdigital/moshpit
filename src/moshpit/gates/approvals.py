@@ -12,7 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, UTC
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from moshpit import audit, db
 from moshpit.gates import phases, tasks
@@ -250,7 +250,7 @@ def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) 
         phases.on_rejected(conn, a, actor_type, actor_id)
     elif a["gate"] == "spec" and _payload(a).get("changed"):
         p, pid = _payload(a), a["project_id"]
-        prev = p.get("previous")
+        prev: Any = p.get("previous")
         row = conn.execute("SELECT body, status FROM spec WHERE project_id = ? AND item_id = ?",
                            (pid, p["item_id"])).fetchone()
         # Restore only while the spec is still this gate's text. If it changed again, a newer gate owns it.

@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -179,7 +180,8 @@ def add_comment(conn, bus, project: dict, *, screen: str, x: float, y: float, te
 
 
 def list_comments(conn, pid: str, version: int | None = None, status: str | None = None) -> list[dict]:
-    sql, args = "SELECT * FROM design_comment WHERE project_id = ?", [pid]
+    sql = "SELECT * FROM design_comment WHERE project_id = ?"
+    args: list[Any] = [pid]
     if version:
         sql, args = sql + " AND version = ?", [*args, version]
     if status:

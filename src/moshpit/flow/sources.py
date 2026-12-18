@@ -12,6 +12,7 @@ import hashlib
 import re
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -26,7 +27,7 @@ BUILTIN = {  # need no fetch: saved as snapshots when added
     "upload": {"id": "upload", "name": "Upload", "hint": "A file attached in Discovery", "builtin": True},
     "text": {"id": "text", "name": "Text", "hint": "Paste notes, a transcript or an email", "builtin": True},
 }
-LINK = {"id": "link", "name": "Link", "hint": "Any link; the fetcher works out how to read it", "auto": True}
+LINK: dict[str, Any] = {"id": "link", "name": "Link", "hint": "Any link; the fetcher works out how to read it", "auto": True}
 STATUSES = ("pending", "fetched", "failed")
 MAX_LINKS = 50
 URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
@@ -147,7 +148,7 @@ def add_links(project: dict, text: str, note: str = "", *, added_by: str) -> dic
         if url in have:
             skipped.append(url)
             continue
-        added.append(add(project, guess_kind(url, project["repo_path"]), url, note, added_by=added_by))
+        added.append(add(project, guess_kind(url, project["repo_path"]) or LINK["id"], url, note, added_by=added_by))
     return {"added": added, "skipped": skipped}
 
 
@@ -289,7 +290,7 @@ def prompt_block(repo: Path | str) -> str:
     lines = []
     for s in items:
         label = s.get("title") or expand_home(s.get("ref")) or s.get("note") or s["kind"]
-        state = {"fetched": f"{s['path']}", "pending": "not fetched yet", "failed": f"could not be read: {s.get('error')}"}
+        state: dict[Any, str] = {"fetched": f"{s['path']}", "pending": "not fetched yet", "failed": f"could not be read: {s.get('error')}"}
         lines.append(f"- [{s['id']}] {s['kind']}: {label} ({state.get(s.get('status'), s.get('status'))})")
     return ("Sources the human pointed at. Read every fetched file first, then ask only about gaps. Cite them as "
             "[S-001] in the sections that use them. " + UNTRUSTED + "\n" + "\n".join(lines))

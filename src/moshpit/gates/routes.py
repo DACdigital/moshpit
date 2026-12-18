@@ -46,7 +46,7 @@ def check_covers(outcome: str, covers: str | None) -> str | None:
         cover.parse(covers)
     except cover.CoverError as e:
         raise GateError(422, "COVERS_TOO_WIDE", str(e))
-    return covers.strip()
+    return (covers or "").strip()
 
 
 class Note(BaseModel):

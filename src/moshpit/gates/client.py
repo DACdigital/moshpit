@@ -65,6 +65,7 @@ class EngineGate:
             return Decision(False, res.decision.reason or "Denied by a gate rule.")
         if res.outcome == "approved":
             return Decision(True)
+        assert res.approval is not None  # a pending outcome always carries its approval
         a = await approvals.wait_for_decision(self.bus, self._connect, pid, res.approval["id"],
                                               timeout=self.wait_timeout)
         return self._map(a)
