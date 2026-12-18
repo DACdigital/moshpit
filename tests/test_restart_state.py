@@ -216,3 +216,59 @@ def test_a_running_agent_whose_latest_run_failed_becomes_failed(started):
         a = agent_of(c, agent)
         assert a["status"] == "failed" and a["step"] is None
 
+
+def leftovers(conn):
+    """Two agents that were running and a running run: what a crash leaves."""
+    a1, a2 = [r[0] for r in conn.execute("SELECT id FROM agent WHERE project_id = 'demo' ORDER BY id LIMIT 2")]
+    for a in (a1, a2):
+        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (a,))
+    conn.run_row(f"{a1}.1", a1, "running")
+    conn.commit()
+    return a1, a2
+
+
+def test_an_error_in_recover_changes_nothing_and_a_retry_works(started, monkeypatch):
+    conn = started
+    a1, a2 = leftovers(conn)
+    with started.restart() as c:  # a clean start first, then the same leftovers again and a crash inside recover
+        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo'")
+        conn.execute("UPDATE run SET status = 'running', exit_reason = NULL, ended_at = NULL WHERE project_id = 'demo'")
+        conn.commit()
+        before = snapshot(conn)
+        monkeypatch.setattr(db, "now", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        with pytest.raises(RuntimeError):
+            c.app.state.runs.recover()
+        monkeypatch.undo()
+        assert snapshot(conn) == before  # rolled back: no half-recovered state
+        c.app.state.runs.recover()
+        assert agent_of(c, a1)["status"] == "paused" and agent_of(c, a2)["status"] == "done"
+
+
+def test_recover_waits_for_a_concurrent_writer(started):
+    import threading
+    import time
+    conn = started
+    with started.restart() as c:
+        a1, _ = leftovers(conn)
+        db.begin_write(conn)  # another writer holds the lock
+        threading.Timer(0.4, conn.commit).start()
+        t0 = time.monotonic()
+        c.app.state.runs.recover()
+        assert time.monotonic() - t0 >= 0.3  # it waited, it did not read around the writer
+        assert agent_of(c, a1)["status"] == "paused"
+
+
+def test_an_error_while_restoring_readings_keeps_the_recovered_state(started, monkeypatch):
+    conn = started
+    with started.restart() as c:
+        a1, a2 = leftovers(conn)
+        mgr = c.app.state.runs
+
+        def boom(_c):
+            raise RuntimeError("boom")
+        monkeypatch.setattr(mgr, "_restore_readings", boom)
+        with pytest.raises(RuntimeError):
+            mgr.recover()
+        monkeypatch.undo()
+        assert agent_of(c, a1)["status"] == "paused" and agent_of(c, a2)["status"] == "done"  # already committed
+
