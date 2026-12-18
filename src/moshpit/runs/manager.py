@@ -6,6 +6,7 @@ It talks to a WorkerAdapter and a GateClient only. See docs/spec/worker-adapter.
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import audit, db, models
+from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
@@ -227,12 +229,13 @@ def _env_stale_s() -> float:
     return v if v >= 0 else 900.0
 
 
-def _env_cap() -> int:
-    """Global cap on live runs: MOSHPIT_MAX_AGENTS, default 30."""
+def _env_cap() -> int | None:
+    """Global cap on live runs: MOSHPIT_MAX_AGENTS. Opt-in: unset (or not a number) means no global cap; the
+    per-project cap (max_parallel_agents) always applies."""
     try:
-        return max(1, int(os.environ.get("MOSHPIT_MAX_AGENTS", "30")))
-    except ValueError:
-        return 30
+        return max(1, int(os.environ["MOSHPIT_MAX_AGENTS"]))
+    except (KeyError, ValueError):
+        return None
 
 
 @dataclass
@@ -358,7 +361,7 @@ class RunManager:
         self.done_grace = float(os.environ.get("MOSHPIT_DONE_GRACE", "120"))  # stop a run with done but no turn end
         self.db_retry_s = 0.5  # back-off step when the database is busy
         self.transcripts_root: Path | None = None  # None: the seat's Claude config dir
-        self.global_cap = global_cap if global_cap is not None else _env_cap()
+        self.global_cap: int | None = global_cap if global_cap is not None else _env_cap()
         # Seat thresholds over any window that has not reset: warn once per window, pause every run on the seat
         # until the window resets, then resume on its own (MOSHPIT_WARN_AT, MOSHPIT_PAUSE_AT).
         self.warn_at = _env_share("MOSHPIT_WARN_AT", 0.75)
@@ -627,6 +630,7 @@ class RunManager:
             raise RunError(404, "AGENT_NOT_FOUND", f"agent '{agent_id}' not found")
         if agent["def_status"] != "active":
             raise RunError(409, "AGENT_NOT_ACTIVE", f"agent '{agent_id}' is {agent['def_status']}")
+        self._check_seat(c, pid, agent_id)
         role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         tid = task_id or agent["task_id"]
         task = c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone() if tid else None
@@ -637,6 +641,15 @@ class RunManager:
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
         local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
         return dict(project), agent, task, role
+
+    @staticmethod
+    def _check_seat(c, pid: str, agent_id: str) -> None:
+        """One project, one owner's seat: an agent set to another person's seat does not start. Every start path
+        reaches this through `_load` (before any side effect, and again when a queued entry launches) or
+        `_entry` (the handoff continuation)."""
+        wrong = seat_rule.mismatch(c, pid, agent_id)
+        if wrong:
+            raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
 
     def _check_free(self, pid: str, agent_id: str) -> None:
         if any(k[0] == pid and v.agent_id == agent_id for k, v in self.live.items()) or \
@@ -667,6 +680,9 @@ class RunManager:
                 pass
 
     def _entry(self, pid, agent_id, run_id, prompt, task, lead, agent) -> _Entry:
+        with self._db() as c:
+            self._check_seat(c, pid, agent_id)
+            owner_id = seat_rule.owner(c, pid)["id"]
         self._seq += 1
         with self._db() as c:
             row = c.execute("SELECT created_at, rowid FROM task WHERE project_id = ? AND id = ?",
@@ -677,7 +693,7 @@ class RunManager:
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created,
                       seq=self._seq,
-                      seat_key=f"local:{loc[0]}" if loc else agent["seat_user_id"] or "default")
+                      seat_key=f"local:{loc[0]}" if loc else agent["seat_user_id"] or owner_id)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
         if self._can_start(entry):
@@ -783,7 +799,7 @@ class RunManager:
                 self._poll_soon(e.seat_key)
                 self._retry_stale(e.seat_key)
             return False
-        return (active < p["max_parallel_agents"] and len(self.live) + self._launching - extra < self.global_cap
+        return (active < p["max_parallel_agents"] and (self.global_cap is None or len(self.live) + self._launching - extra < self.global_cap)
                 and not self.seat_paused(e.seat_key) and self.utilization(e.seat_key) < p["queue_at"])
 
     def _running(self, pid: str) -> int:
@@ -870,7 +886,15 @@ class RunManager:
             rules = [r["body"] for r in c.execute(
                 f"SELECT body FROM rule_set WHERE project_id = ? AND id IN ({','.join('?' * len(setup['rule_sets']))})",
                 (e.project_id, *setup["rule_sets"]))] if setup["rule_sets"] else []
-        if self.auth_check and not target:  # a local run never uses the seat login
+        auth_mode, auth_env = "seat", cast(dict[str, str], {})
+        if not target:  # a bad auth section fails the start; the key only ever lives in the run env
+            try:
+                auth_mode, auth_env = models.auth(self.data_dir, e.project_id)
+            except ConfigError as err:
+                raise RunError(422, "AUTH_CONFIG", str(err)) from None
+            if auth_mode == "api_key":
+                seat = dataclasses.replace(seat, auth="api_key")
+        if self.auth_check and not target and auth_mode == "seat":  # a local or API key run never uses the seat login
             st = await self.adapter.check(seat)
             if not st.ok:
                 with self._db() as c:
@@ -894,7 +918,7 @@ class RunManager:
             workdir=task["worktree_path"] if task else project["repo_path"],
             system_append="\n\n".join([role["prompt"], agent["prompt_additions"], *rules]).strip() + RULES_FOOTER
             + bash_hint(list(setup["tools"].get("allow", []))),
-            model=target[1] if target else setup["model"], mode=setup["mode"], env=local_env,
+            model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
             max_turns=budget.get("max_turns"), budget=Budget(max_usd=budget.get("usd_per_task")),
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
@@ -937,9 +961,10 @@ class RunManager:
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
 
     def _seat(self, c, agent: dict) -> Seat:
-        uid = agent["seat_user_id"]
-        row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone() if uid else None
-        return Seat(uid or "default", row["claude_config_dir"] if row else None, agent["auth_mode"])
+        """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
+        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"])["id"]
+        row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
+        return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 
     def _cost_baseline(self, c, session_id: str) -> float:
         row = c.execute(

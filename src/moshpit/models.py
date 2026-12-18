@@ -106,8 +106,8 @@ def local_env(ep: Endpoint, model: str, environ: Mapping[str, str] | None = None
 
 
 # key_env must carry one of these prefixes, so a config line cannot name HOME, a cloud secret or the seat token.
-KEY_ENV_PREFIXES = ("MOSHPIT_", "ANTHROPIC_")
-ENV_NAME = re.compile(r"^(?:" + "|".join(KEY_ENV_PREFIXES) + r")[A-Z0-9_]+$")
+KEY_ENV_PREFIX = "MOSHPIT_PRODUCT_"
+ENV_NAME = re.compile(r"^" + KEY_ENV_PREFIX + r"[A-Z0-9_]+$")
 
 
 class Secret(str):
@@ -127,7 +127,7 @@ def auth(data_dir: Path | str | None, project_id: str, environ: Mapping[str, str
 
     Returns (mode, extra env). Only a missing `auth` section means "seat" and no extra env; any other value
     that is not a mapping with a valid `mode` fails closed. For "api_key" the key is read from the env var named
-    in `key_env` (a name starting with MOSHPIT_ or ANTHROPIC_) at call time; it is never stored, the returned
+    in `key_env` (only a name starting with MOSHPIT_PRODUCT_; every other name, such as MOSHPIT_MCP_TOKEN or ANTHROPIC_API_KEY, is refused) at call time; it is never stored, the returned
     value has a hidden repr, and an error names only the field or the var name, never a value.
     Raises ConfigError for a bad section, an unknown mode, a bad or missing `key_env`, or a var that is unset or blank."""
     environ = os.environ if environ is None else environ
@@ -146,7 +146,7 @@ def auth(data_dir: Path | str | None, project_id: str, environ: Mapping[str, str
     name = sec.get("key_env")
     if not isinstance(name, str) or not ENV_NAME.match(name):
         raise config.ConfigError(f"{where}: key_env must be the name of an environment variable that starts with "
-                                 f"{' or '.join(KEY_ENV_PREFIXES)}, such as MOSHPIT_PRODUCT_KEY")
+                                 f"{KEY_ENV_PREFIX}, such as {KEY_ENV_PREFIX}KEY")
     key = environ.get(name)
     if not key or not key.strip():
         raise config.ConfigError(f"{where}: environment variable {name} is not set or is blank")

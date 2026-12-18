@@ -40,7 +40,10 @@ def seat_credential_hits(text: str) -> list[str]:
 
 
 def _git(repo: str, *args: str) -> str:
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
+    """Git output as text. `core.quotepath=off` keeps non-ASCII file names unquoted in diff headers; bytes that are
+    not UTF-8 are replaced, not an error."""
+    out = subprocess.run(["git", "-C", repo, "-c", "core.quotepath=off", *args], capture_output=True, check=True).stdout
+    return out.decode("utf-8", errors="replace")
 
 
 def attribution_rule_on(project: dict) -> bool:
@@ -81,7 +84,7 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+            path = line[6:].rstrip("\t") if line.startswith("+++ b/") else None  # git ends a name with a space in a tab
         elif line.startswith("@@"):
             in_header = False
         elif line.startswith("+") and not in_header and path:

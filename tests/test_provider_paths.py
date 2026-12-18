@@ -68,7 +68,7 @@ def test_local_path_points_at_the_endpoint_and_never_sends_the_seat_login(tmp_pa
     ({"mode": "api_key"}, "key_env"),
     ({"mode": "oauth"}, "mode"),
     ({"mode": "api_key", "key_env": "lower case!"}, "key_env"),
-    ({"mode": "api_key", "key_env": "MOSHPIT_MISSING_VAR"}, "MOSHPIT_MISSING_VAR"),
+    ({"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_MISSING_VAR"}, "MOSHPIT_PRODUCT_MISSING_VAR"),
     ({"mode": "api_key", "key_env": "HOME"}, "key_env"),
     ({"mode": "api_key", "key_env": "AWS_SECRET_ACCESS_KEY"}, "key_env"),
 ])
@@ -95,8 +95,8 @@ def test_only_a_missing_auth_section_means_the_seat(tmp_path):
     assert models.auth(tmp_path, "demo", {}) == ("seat", {})
 
 
-@pytest.mark.parametrize("name", ["MOSHPIT_MOSHPIT_PRODUCT_KEY", "ANTHROPIC_MOSHPIT_PRODUCT_KEY"])
-def test_key_env_with_a_documented_prefix_is_accepted(tmp_path, name):
+@pytest.mark.parametrize("name", ["MOSHPIT_PRODUCT_KEY", "MOSHPIT_PRODUCT_ACME_2"])
+def test_key_env_with_the_product_prefix_is_accepted(tmp_path, name):
     write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": name}}})
     assert models.auth(tmp_path, "demo", {name: KEY})[0] == "api_key"
 
@@ -149,3 +149,12 @@ def test_key_value_is_in_no_log_database_row_or_repr(tmp_path, repo, monkeypatch
     assert len(seen) >= 8
     for text in seen:
         assert KEY not in text
+
+
+@pytest.mark.parametrize("name", ["MOSHPIT_MCP_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                                  "CLAUDE_CODE_OAUTH_TOKEN", "MOSHPIT_", "MOSHPIT_PRODUCT", "HOME"])
+def test_key_env_must_start_with_moshpit_product(tmp_path, name):
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": name}}})
+    with pytest.raises(ConfigError) as e:
+        models.auth(tmp_path, "demo", {name: KEY})
+    assert "MOSHPIT_PRODUCT_" in str(e.value) and KEY not in str(e.value)

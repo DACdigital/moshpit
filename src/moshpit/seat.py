@@ -39,13 +39,13 @@ def owner(conn: sqlite3.Connection, project_id: str) -> dict:
 
 def mismatch(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | None:
     """The refusal text when the agent's seat is not the project owner's seat, else None. An agent with no
-    seat of its own uses the first user's seat."""
+    seat of its own uses the owner's seat."""
     a = conn.execute("SELECT seat_user_id FROM agent WHERE project_id = ? AND id = ?",
                      (project_id, agent_id)).fetchone()
     if a is None:
         return None
     own = owner(conn, project_id)
-    seat = a[0] or first_user(conn)
+    seat = a[0] or own["id"]
     if seat == own["id"]:
         return None
     return (f"project '{project_id}' runs on the seat of {own['name']}, but agent {agent_id} is set to the seat of "

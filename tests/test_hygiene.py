@@ -209,3 +209,21 @@ def test_a_home_path_in_a_second_file_after_a_tricky_line_is_still_found(repo):
     commit(repo, {"a.txt": "+++ b/zzz\n", "b.txt": "ok\n/home/someone/x\n"})
     text = " | ".join(hygiene.scan(str(repo), "main", "task/T-1")["blockers"])
     assert "absolute home path in b.txt" in text
+
+
+def test_a_file_with_a_non_ascii_name_is_scanned(repo):
+    commit(repo, {"zażółć.txt": "/home/someone/x\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert any("absolute home path in zażółć.txt" in b for b in blockers)
+
+
+def test_a_name_with_a_space_has_no_trailing_tab_in_the_message(repo):
+    commit(repo, {"sp ace.txt": "/home/someone/x\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert any(b.startswith("absolute home path in sp ace.txt: ") for b in blockers)
+
+
+def test_a_non_utf8_diff_does_not_crash_the_scan(repo):
+    commit(repo, {"latin.txt": b"caf\xe9 /home/someone/x\n"})
+    blockers = hygiene.scan(str(repo), "main", "task/T-1")["blockers"]
+    assert any("absolute home path in latin.txt" in b for b in blockers)

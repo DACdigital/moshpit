@@ -1,0 +1,243 @@
+"""The seat rule inside RunManager: every start path is checked once, the run uses the owner's seat, and the
+product API key reaches the run env without leaking."""
+
+import asyncio
+import logging
+import sqlite3
+
+import pytest
+import yaml
+
+from moshpit import seat
+from moshpit.runs.manager import RunError, _env_cap
+from tests.run_env import Env
+
+KEY = "run-path-key-a.*[b]\"'q(`9"
+
+
+@pytest.fixture
+def env(tmp_path, repo, monkeypatch):
+    e = Env(tmp_path, repo, monkeypatch)
+    e.data = tmp_path / "data"
+    yield e
+    e.close()
+
+
+def add_user(env, uid, name, config_dir=None):
+    env.conn.execute("INSERT INTO user (id, uid, name, claude_config_dir, created_at) VALUES (?, ?, ?, ?, 'now')",
+                     (uid, "uid-" + uid, name, config_dir))
+    env.conn.commit()
+
+
+def set_owner(env, uid):
+    p = env.repo / ".moshpit" / "project.yaml"
+    p.write_text(p.read_text() + f"seat_owner: {uid}\n")
+
+
+def set_seat(env, uid, agents=None):
+    sql = "UPDATE agent SET seat_user_id = ?" + (" WHERE id IN (%s)" % ",".join("?" * len(agents)) if agents else "")
+    env.conn.execute(sql, (uid, *(agents or [])))
+    env.conn.commit()
+
+
+def two_people(env):
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    add_user(env, "bob", "Bob Other", "/seats/bob")
+    set_owner(env, "ada")
+    set_seat(env, "bob")  # every agent is on Bob's seat
+
+
+def refused(coro):
+    with pytest.raises(RunError) as e:
+        asyncio.run(coro)
+    assert e.value.status == 409 and e.value.code == "SEAT_OWNER_MISMATCH"
+    assert "Ada Owner" in e.value.message and "Bob Other" in e.value.message and "demo" in e.value.message
+    assert "/" not in e.value.message  # no path in the text
+    return e.value
+
+
+def test_start_lead_is_refused_on_another_persons_seat(env):
+    two_people(env)
+    refused(env.mgr.start_lead("demo"))
+    assert env.q("SELECT * FROM run") == []
+
+
+def test_start_phase_run_is_refused_on_another_persons_seat(env):
+    two_people(env)
+    refused(env.mgr.start_phase_run("demo", "A-02", "analyse"))
+    assert env.q("SELECT * FROM run") == []
+
+
+def test_start_run_is_refused_and_leaves_the_task_alone(env):
+    two_people(env)
+    tid = env.task()
+    refused(env.mgr.start_run("demo", "A-05", tid))
+    assert env.q("SELECT status FROM task WHERE id = ?", tid)[0]["status"] == "ready"
+
+
+def test_resume_is_refused_on_another_persons_seat(env):
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    add_user(env, "bob", "Bob Other", "/seats/bob")
+    set_owner(env, "ada")
+    set_seat(env, "ada")
+    env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, started_at, ended_at,"
+                     " created_at) VALUES ('demo','A-02.1','u-1','A-02','build','finished','sess','now','now','now')")
+    env.conn.commit()
+    set_seat(env, "bob")
+    refused(env.mgr.resume_run("demo", "A-02.1"))
+
+
+def test_the_handoff_continuation_is_refused_on_another_persons_seat(env):
+    two_people(env)
+    agent = env.agent("A-01")
+    with pytest.raises(RunError) as e:
+        env.mgr._entry("demo", "A-01", "A-01.2", "go on", None, True, agent)
+    assert e.value.code == "SEAT_OWNER_MISMATCH"
+
+
+def test_a_queued_entry_is_refused_when_it_finally_launches(env):
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    add_user(env, "bob", "Bob Other", "/seats/bob")
+    set_owner(env, "ada")
+    set_seat(env, "ada")
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    set_seat(env, "bob")  # changed while the entry waited
+    with pytest.raises(RunError) as e:
+        asyncio.run(env.mgr._launch(entry))
+    assert e.value.code == "SEAT_OWNER_MISMATCH"
+
+
+def test_the_owners_own_agents_start(env):
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    set_owner(env, "ada")
+    set_seat(env, "ada")
+
+    async def go():
+        r = await env.mgr.start_phase_run("demo", "A-02", "analyse")
+        await env.mgr.stop_all()
+        return r
+
+    asyncio.run(go())
+    assert env.run("A-02.1")["agent_id"] == "A-02"
+
+
+# the run uses the owner's seat -----------------------------------------------------------------------
+
+def test_an_agent_with_no_seat_runs_on_the_owners_config_dir(env):
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    add_user(env, "bob", "Bob Other", "/seats/bob")
+    set_owner(env, "bob")  # not the first user
+    assert env.agent("A-02")["seat_user_id"] is None
+
+    async def go():
+        await env.mgr.start_phase_run("demo", "A-02", "analyse")
+        await env.settle()
+        opts = env.client().options.env
+        await env.mgr.stop_all()
+        return opts
+
+    opts = asyncio.run(go())
+    assert opts["CLAUDE_CONFIG_DIR"] == "/seats/bob"
+    live_seat = env.mgr.known_seats["bob"]
+    assert live_seat.user_id == seat.owner(env.conn, "demo")["id"] == "bob"
+    audit = env.q("SELECT detail FROM audit_event WHERE action = 'started run'")
+    assert '"seat": "bob"' in audit[0]["detail"]
+
+
+def test_owner_unset_falls_back_to_the_first_user_config_dir(env):
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    add_user(env, "bob", "Bob Other", "/seats/bob")
+
+    async def go():
+        await env.mgr.start_phase_run("demo", "A-02", "analyse")
+        await env.settle()
+        opts = env.client().options.env
+        await env.mgr.stop_all()
+        return opts
+
+    assert asyncio.run(go())["CLAUDE_CONFIG_DIR"] == "/seats/ada"
+
+
+# the product API key ------------------------------------------------------------------------------
+
+def write_auth(env, doc):
+    env.data.mkdir(parents=True, exist_ok=True)
+    (env.data / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"auth": doc}}))
+
+
+def test_api_key_mode_puts_the_key_in_the_run_env_and_leaks_nowhere(env, monkeypatch, caplog):
+    monkeypatch.setenv("MOSHPIT_PRODUCT_KEY", KEY)
+    write_auth(env, {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"})
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        await env.mgr.start_phase_run("demo", "A-02", "analyse")
+        await env.settle()
+        opts = dict(env.client().options.env)
+        await env.mgr.stop_all()
+        return opts
+
+    opts = asyncio.run(go())
+    assert opts["ANTHROPIC_API_KEY"] == KEY
+    seen = [caplog.text]
+    db = sqlite3.connect(env.db_path)
+    seen.append("\n".join(db.iterdump()))  # every table: run, run_event, audit_event
+    db.close()
+    seen.append(repr(env.mgr.live) + repr(env.mgr.known_seats) + repr(env.mgr.queue))
+    for text in seen:
+        assert KEY not in text
+
+
+def test_seat_mode_adds_no_key(env, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    write_auth(env, {"mode": "seat"})
+
+    async def go():
+        await env.mgr.start_phase_run("demo", "A-02", "analyse")
+        await env.settle()
+        opts = dict(env.client().options.env)
+        await env.mgr.stop_all()
+        return opts
+
+    assert "ANTHROPIC_API_KEY" not in asyncio.run(go())
+
+
+@pytest.mark.parametrize("doc", ["api_key", {}, {"mode": "api_key"}, {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_NONE"},
+                                 {"mode": "other"}])
+def test_a_bad_auth_section_fails_the_start_with_a_clear_message(env, monkeypatch, doc):
+    monkeypatch.delenv("MOSHPIT_PRODUCT_NONE", raising=False)
+    write_auth(env, doc)
+    with pytest.raises(RunError) as e:
+        asyncio.run(env.mgr.start_phase_run("demo", "A-02", "analyse"))
+    assert e.value.status == 422 and e.value.code == "AUTH_CONFIG" and "demo.auth" in e.value.message
+
+
+# the global cap is opt-in -------------------------------------------------------------------------------
+
+def test_no_global_cap_when_the_variable_is_unset(monkeypatch):
+    monkeypatch.delenv("MOSHPIT_MAX_AGENTS", raising=False)
+    assert _env_cap() is None
+
+
+def test_global_cap_when_set(monkeypatch):
+    monkeypatch.setenv("MOSHPIT_MAX_AGENTS", "7")
+    assert _env_cap() == 7
+    monkeypatch.setenv("MOSHPIT_MAX_AGENTS", "many")
+    assert _env_cap() is None
+
+
+def test_without_a_global_cap_only_the_project_cap_limits(tmp_path, repo, monkeypatch):
+    monkeypatch.delenv("MOSHPIT_MAX_AGENTS", raising=False)
+    e = Env(tmp_path, repo, monkeypatch)
+    try:
+        assert e.mgr.global_cap is None
+        e.conn.execute("UPDATE project SET max_parallel_agents = 100 WHERE id = 'demo'")
+        e.conn.commit()
+        entry = e.mgr._entry("demo", "A-02", "A-02.1", "p", None, False, e.agent("A-02"))
+        e.mgr.live.update({("x", str(i)): object() for i in range(50)})  # 50 live runs elsewhere
+        assert e.mgr._can_start(entry)
+        assert e.mgr.overview_queue()["cap"] is None
+        e.mgr.global_cap = 50
+        assert not e.mgr._can_start(entry)
+    finally:
+        e.close()
