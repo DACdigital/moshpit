@@ -221,6 +221,24 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     assert time.monotonic() - started < 3
 
 
+def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
+    """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
+    process that can exit cleanly writes its marker before the render gives up on it."""
+    fake = tmp_path / "chrome"
+    marker = tmp_path / "term.marker"
+    fake.write_text("#!/bin/sh\n"
+                    f"trap 'echo term > {marker}; exit 0' TERM\n"
+                    "sleep 30 &\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setattr(render, "TIMEOUT_S", 1)  # the fake never exits on its own
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    with pytest.raises(render.RenderError, match="timed out"):
+        render.render_png(html, tmp_path / "a.png")
+    assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
+
+
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
 def test_mockup_is_rendered_to_png(chrome_flow):
     f = chrome_flow

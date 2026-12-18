@@ -13,6 +13,7 @@ from moshpit.safe_read import read_text_safe
 DESKTOP = (1440, 900)
 PHONE = (390, 844)
 TIMEOUT_S = 30
+TERM_GRACE_S = 2
 
 
 class RenderError(Exception):
@@ -54,10 +55,19 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
             except subprocess.TimeoutExpired:
                 raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
             finally:
+                # SIGTERM first, so Chrome can exit cleanly; SIGKILL only if the group is still alive after
+                # the grace period. ProcessLookupError from either signal: the group is already gone.
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    os.killpg(proc.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-                proc.wait()
+                try:
+                    proc.wait(timeout=TERM_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()  # reap, so no zombie is left
         if not png.exists() or png.stat().st_size == 0:
             raise RenderError(f"Chrome made no screenshot: {read_text_safe(log, default='', errors='replace').strip()[-200:]}")
