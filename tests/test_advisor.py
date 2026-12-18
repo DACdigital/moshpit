@@ -169,6 +169,31 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
     assert "proposal rejected" in po.prompt_block(f.repo)                  # the advisor sees it next time
 
 
+def test_replan_stops_when_the_roadmap_cannot_be_read(build):
+    f = build
+    plan(f)
+    f.script.on["advisor"] = proposing(1)
+    f.ok(f.post("/advisor", {}), 201)
+    props = f.until(lambda: f.get("/inbox").json()["proposals"], "proposal")
+    rm = f.repo / ".moshpit" / "roadmap.yaml"
+    rm.write_bytes(b"\xff\xfe broken")
+    seen = {}
+
+    async def lead(client, text, tools):
+        if "The PO accepted advisor proposal" in text:
+            aid = text.split("advisor proposal ")[1].split(" ")[0]
+            try:
+                await tools.replan(aid, "cut it")
+            except GateError as e:
+                seen["err"] = e
+    f.script.on["lead"] = lead
+    f.ok(f.decide(props[0]["id"], note="ok"))
+    f.until(lambda: "err" in seen, "replan refused")
+    assert seen["err"].code == "ROADMAP_UNREADABLE" and "roadmap.yaml" in seen["err"].message
+    assert not any(getattr(c, "prompt", "").startswith("Replan") for c in f.sdk.clients)
+    assert rm.read_bytes() == b"\xff\xfe broken"  # the broken file was not touched
+
+
 def test_triggers_fire_once_per_key(build):
     f = build
     cancel, listing = plan(f)

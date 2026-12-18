@@ -55,9 +55,7 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
     files = [f for f in _git(repo, "diff", "--name-only", "--diff-filter=AMR", f"{base}...{branch}").splitlines() if f]
     blockers += [f"build output committed: {f}" for f in files if BYTECODE.search(f)]
     if guard_acceptance:
-        from moshpit.flow.acceptance import (
-            protected_files,  # imported late: acceptance imports the flow
-        )
+        from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
         blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
     path = None
     for line in _git(repo, "diff", "-U0", "--no-color", f"{base}...{branch}").splitlines():

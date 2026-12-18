@@ -33,6 +33,12 @@ from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
 
+MAX_TEST_FAILURES = 3
+PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
+DEFAULT_ROLE = plan.DEFAULT_ROLE
+EXCEPTION_KINDS = ("scope", "spec", "hours")
+EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
+
 
 def _context_text(f: Path, fallback: str) -> str:
     """A file the agent only gets as context for its prompt: the fallback when it cannot be read."""
@@ -41,11 +47,6 @@ def _context_text(f: Path, fallback: str) -> str:
     except ReadError as e:
         log.warning("not used in the prompt: %s", e)
         return fallback
-MAX_TEST_FAILURES = 3
-PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
-DEFAULT_ROLE = plan.DEFAULT_ROLE
-EXCEPTION_KINDS = ("scope", "spec", "hours")
-EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
 
 
 def exception_kinds(a: dict) -> list[str]:
@@ -1858,7 +1859,10 @@ class FlowService:
             a = self._approved_proposal(c, pid, aid)
             p = self.project(c, pid)
             rm = (Path(p["repo_path"]) / ".moshpit" / "roadmap.yaml")
-            current = _context_text(rm, "(roadmap unreadable)") if rm.is_file() else "(no roadmap yet)"
+            try:  # the agent rewrites the whole roadmap: never hand it a placeholder for a file that is there
+                current = read_text_safe(rm) if rm.is_file() else "(no roadmap yet)"
+            except ReadError as e:
+                raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None
             open_tasks = [f"- {t['id']} [{t['status']}] {t['title']} (item {t['item_id']})" for t in c.execute(
                 "SELECT * FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled') ORDER BY rowid", (pid,))]
             audit.record(c, pid, "started replan", "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)

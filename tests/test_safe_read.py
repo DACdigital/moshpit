@@ -112,6 +112,31 @@ def test_script_fails_on_a_bare_read_text(tmp_path):
     assert "a.py:1" in r.stdout and "b.py:1" in r.stdout
 
 
+@pytest.mark.parametrize("code", [
+    "x = p.read_text ()\n",
+    "x = p.read_text(\n)\n",
+    "x = (p\n     .read_text\n     ())\n",
+    "x = p.read_bytes().decode()\n",
+    "x = p.read_bytes().decode('utf-8')\n",
+    "x = p.read_bytes(\n).decode(\n)\n",
+])
+def test_script_catches_the_spacing_and_bytes_variants(tmp_path, code):
+    r = _check(_tree(tmp_path, {"a.py": code}))
+    assert r.returncode == 1 and "a.py" in r.stdout
+
+
+def test_script_ignores_comments_and_strings(tmp_path):
+    t = _tree(tmp_path, {"a.py": '"""Use read_safe, not .read_text(."""\n# p.read_text() is banned\n'
+                                 'x = "a.read_text()"  # .read_bytes().decode()\nb = p.read_bytes()\n'})
+    assert _check(t).returncode == 0
+
+
+def test_script_skips_only_the_real_helper_file(tmp_path):
+    t = _tree(tmp_path, {"safe_read.py": "t = p.read_text()\n", "sub/safe_read.py": "t = p.read_text()\n"})
+    r = _check(t)
+    assert r.returncode == 1 and "sub/safe_read.py" in r.stdout and "moshpit/safe_read.py:" not in r.stdout
+
+
 def test_script_skips_the_helper_and_allowlisted_files(tmp_path):
     t = _tree(tmp_path, {"safe_read.py": "t = p.read_text()\n", "x.py": "t = p.read_text()\n", "y.py": "t = p.read_text()\n"},
               allow="# comment\nsrc/moshpit/x.py: other change in flight\n")
@@ -207,9 +232,24 @@ def test_a_broken_mcp_token_file_raises_a_clean_error(tmp_path, monkeypatch):
     _clean([str(e.value)], tmp_path)
 
 
-def test_a_log_tail_of_a_directory_is_empty(tmp_path):
+def test_the_converted_log_tail_is_still_empty_for_an_unreadable_path(tmp_path):
+    """A regression guard for the converted `_tail`, not a bug fix: the old OSError catch gave "" here too."""
     from moshpit.flow import mobilecheck
     assert mobilecheck._tail(tmp_path) == ""
+
+
+def test_crlf_and_lone_cr_are_read_as_newlines(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"a\r\nb\rc\n")
+    assert read_text_safe(f) == "a\nb\nc\n" == f.read_text()
+
+
+def test_a_crlf_source_is_still_listed(tmp_path):
+    from moshpit.flow import sources
+    d = sources.sdir(tmp_path)
+    d.mkdir(parents=True)
+    (d / "S-001.md").write_bytes(b"---\r\nid: S-001\r\nkind: text\r\n---\r\nbody\r\n")
+    assert [s["id"] for s in sources.list_sources(tmp_path)] == ["S-001"]
 
 
 def test_a_prompt_context_file_that_cannot_be_read_falls_back(tmp_path):
