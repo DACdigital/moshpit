@@ -13,7 +13,7 @@ from datetime import datetime, UTC
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 20
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -157,7 +157,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("usage_record", "calls", "INTEGER"), ("usage_record", "context_sum", "INTEGER"),
                                 ("usage_record", "context_max", "INTEGER"),  # v15: per call context
                                 ("review_post", "blocking", "TEXT NOT NULL DEFAULT '[]'"),  # v18
-                                ("review_post", "replied_ids", "TEXT NOT NULL DEFAULT '[]'")):
+                                ("review_post", "replied_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                                ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
+                                ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     if "doc" not in cols("brief_section"):
