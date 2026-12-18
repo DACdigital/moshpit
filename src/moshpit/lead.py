@@ -46,6 +46,9 @@ class LeadAgent:
         self._restarts: dict[str, list[float]] = defaultdict(list)
         self._sessions: dict[str, _Session] = {}
         self._config_error: dict[str, str] = {}
+        self._noted: dict[str, set[str]] = defaultdict(set)  # skips already audited per project: each is audited once
+        self._backoff: dict[str, float] = {}  # no handoff before this time after a failed start
+        self._handoffs: dict[str, list[float]] = defaultdict(list)
         self.restart_base_s, self.restart_window_s, self.max_restarts = 10.0, 1800.0, 3
 
     # crash restart ---------------------------------------------------------------------------
@@ -233,39 +236,100 @@ class LeadAgent:
             return reason
         return None
 
-    async def handoff(self, project_id: str, reason: str) -> bool:
-        """Write the handoff file from the database and end the live lead; the fresh session starts from the file
-        on the model of the setting. Also the call for a coordinator who asks for a restart (reason 'requested')."""
+    def _note(self, project_id: str, text: str, **detail) -> None:
+        """One audit row for a handoff that was skipped or failed."""
+        conn = db.connect(self.db_path)
+        try:
+            audit.record(conn, project_id, text, "project", project_id, detail, actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _once(self, project_id: str, key: str) -> bool:
+        """True the first time for this project and key: a skipped handoff is audited once, not on every tick."""
+        seen = self._noted[project_id]
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
+    async def handoff(self, project_id: str, reason: str, force: bool = False) -> bool:
+        """Start a fresh lead from a file built from the database, then end the live one. The model is the lead's
+        own when it has one; the setting `model` only when the lead has none. A switched off setting is respected,
+        also for a coordinator's 'requested', unless `force`. At most MAX_PER_HOUR per project, and after a failed
+        start nothing is tried for FAIL_BACKOFF_S. Returns True when a handoff started or is pending."""
         mgr = self.get_mgr()
         runs = mgr.lead_runs(project_id)
         if not runs:
             return False
-        run_id = runs[0][1]
+        run_id, now = runs[0][1], self.clock()
         conn = db.connect(self.db_path)
         try:
             cfg = self._config(conn, project_id, mgr)
-            if not cfg:
-                return False
-            if not cfg.enabled and reason != "requested":
-                return False
-            row = conn.execute("SELECT agent_id FROM run WHERE project_id = ? AND id = ?",
-                               (project_id, run_id)).fetchone()
-            note = mgr.data_dir / "handoff" / f"lead-{project_id}" / f"{run_id}.md"  # saved by moshpit_handoff
-            notes = note.read_text() if note.exists() else None
-            text = handoff.build_handoff(conn, project_id, reason=reason, notes=notes)
-            if row:  # an explicit model for the fresh run: never the role default or the seat default
-                conn.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?",
-                             (cfg.model, project_id, row["agent_id"]))
-            conn.commit()
-            if not await mgr.handoff_now(project_id, run_id, text):
-                return False
-            audit.record(conn, project_id, "lead handoff", "run", run_id,
-                         {"reason": reason, "model": cfg.model, "context_tokens": mgr.lead_context_tokens(project_id, run_id)},
-                         actor_type="moshpit", actor_id="moshpit")
-            conn.commit()
+            agent = conn.execute(
+                "SELECT a.id, a.role_id, a.model FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                " WHERE r.project_id = ? AND r.id = ?", (project_id, run_id)).fetchone()
         finally:
             conn.close()
-        return True
+        if not cfg or not agent:
+            return False
+        if cfg.min_age_set is not None and self._once(project_id, f"clamp:{cfg.min_age_set}"):
+            self._note(project_id, "lead handoff config", outcome="min_age_raised", configured=cfg.min_age_set,
+                       used=cfg.min_age_s)
+        if not cfg.enabled and not force:
+            if reason == "requested" and self._once(project_id, "disabled"):
+                self._note(project_id, "lead handoff skipped", outcome="disabled", reason=reason)
+            return False
+        if now < self._backoff.get(project_id, 0.0):
+            return False
+        recent = [t for t in self._handoffs[project_id] if now - t < 3600.0]
+        self._handoffs[project_id] = recent
+        if len(recent) >= handoff.MAX_PER_HOUR and not force:
+            if self._once(project_id, f"cap:{recent[0]}"):
+                self._note(project_id, "lead handoff skipped", outcome="cap", handoffs=len(recent), per_hour=handoff.MAX_PER_HOUR)
+            return False
+        explicit = agent["model"] not in (None, "", "default")
+        model = agent["model"] if explicit else cfg.model
+        if err := handoff.model_error(model, agent["role_id"], mgr.data_dir, project_id):
+            if self._once(project_id, f"model:{err}"):
+                self._note(project_id, "lead handoff skipped", outcome="invalid_model", model=model, error=err[:300])
+            return False
+        tokens = mgr.lead_context_tokens(project_id, run_id)
+
+        def build() -> str:  # at the switch (turn end), so the file shows what the last turn did
+            c = db.connect(self.db_path)
+            try:
+                note = mgr.data_dir / "handoff" / f"lead-{project_id}" / f"{run_id}.md"  # saved by moshpit_handoff
+                text = handoff.build_handoff(c, project_id, reason=reason, notes=note.read_text() if note.exists() else None)
+                if not explicit:  # the fresh run reads the model from the agent row; only now is the switch certain
+                    c.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?", (model, project_id, agent["id"]))
+                    c.commit()
+                return text
+            finally:
+                c.close()
+
+        async def switched(new_id: str | None, error: str | None) -> None:
+            conn = db.connect(self.db_path)
+            try:
+                if new_id:
+                    self._handoffs[project_id].append(self.clock())
+                    self._backoff.pop(project_id, None)
+                    audit.record(conn, project_id, "lead handoff", "run", new_id,
+                                 {"reason": reason, "model": model, "from": run_id, "context_tokens": tokens},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    if not explicit:  # the lead keeps what it had
+                        conn.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?",
+                                     (agent["model"], project_id, agent["id"]))
+                    self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
+                    audit.record(conn, project_id, "lead handoff failed", "run", run_id,
+                                 {"reason": reason, "error": error, "retry_after_s": handoff.FAIL_BACKOFF_S},
+                                 actor_type="moshpit", actor_id="moshpit")
+                conn.commit()
+            finally:
+                conn.close()
+
+        return await mgr.handoff_now(project_id, run_id, build, switched)
 
     # daily handoff ---------------------------------------------------------------------------
 

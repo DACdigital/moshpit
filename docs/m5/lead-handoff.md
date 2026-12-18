@@ -8,7 +8,7 @@ A session cannot compact itself. The lead lives for days and its context grows t
 
 - `RunManager.request_handoff` asks the lead to write a note with `moshpit_handoff`. At the turn end the run stops with reason `handoff` and `_handoff_run` starts a new run with `lead_prompt` (intro + digest + note).
 - It runs only on a daily timer, or when the context fraction passes `handoff_at` (0.75 of the window, so about 150k on a 200k window). The note is written by the model from memory.
-- The new run uses the role model (`opus` for the lead). Nothing sets the model on purpose.
+- The new run uses the lead agent's model, else the role model (`opus` for the lead).
 
 ## Design
 
@@ -22,32 +22,38 @@ A check runs when a merge event arrives and on the 60 s tick. It fires, with a r
 2. **Phase change**: the project phase differs from the phase at session start.
 3. **Context size** (fallback): the context at the last turn end is at least `context_tokens` (default 100000).
 
-The session start values are kept in memory per run. After a moshpit restart the first check takes the current values as the baseline. Nothing fires within `min_age_s` (default 300) of a session start, so a restart can never loop.
+The session start values are kept in memory per run. After a moshpit restart the first check takes the current values as the baseline. Nothing fires within `min_age_s` (default and floor 300) of a session start, so a restart cannot loop.
 
 ### Handoff file (built by code)
 
-`build_handoff(conn, project_id, notes)` is a pure function of the database. It writes Markdown with:
+`build_handoff(conn, project_id, reason, notes)` is a function of the database. It is built at the switch, at the turn end when the lead is in a turn, so it shows what that turn did. It writes Markdown with:
 
 - Why this handoff (the trigger) and the time.
-- Workers: each running or paused agent, its task, status and step.
-- Open tasks by state, with owner, branch and last audit line.
-- Next steps, by rule: approvals waiting for the lead, tasks in review (merge or fix), tasks ready to start, stuck items.
-- Decision pointers: ids of the last lead and human decisions, and the path `.moshpit/decisions.md`. Pointers only, no copies.
-- Optional **Notes from the previous session**: only if the lead saved a note with `moshpit_handoff`. Cut to 200 words by code.
+- Workers: each running or paused agent, its task, status and step (15 at most).
+- Open tasks with owner, branch and last audit line (30 at most, oldest first).
+- Next steps, by rule: approvals waiting for the lead (10 at most), tasks in review, ready, or stuck (15 steps in all).
+- Decision pointers: ids of the last lead and human decisions, and the path `.moshpit/decisions.md`. Pointers only.
+- Optional **Notes from the previous session**: the note the lead saved with `moshpit_handoff`, cut to 200 words. It never replaces the sections above.
 
-The file goes to `<data dir>/handoff/lead-<project>/<run>.handoff.md`. The existing digest is still added by `lead_prompt`, so the file leaves out what the digest has (approvals, counts, recent decisions text).
+Every list that is cut ends with a line "N more ... not shown". Every line is cut to 200 characters and the file to 12000 characters. The text goes through `privacy.scrub_paths`, so home paths show as `~`.
+
+The file goes to `<data dir>/handoff/lead-<project>/<run>.handoff.md`. The digest is still added by `lead_prompt`, so the file leaves out what the digest has.
 
 ### Starting the fresh lead
 
-`LeadAgent.handoff(project_id, reason)`:
+`LeadAgent.handoff(project_id, reason, force=False)`:
 
-1. Reads the setting (guarded read, see below). Off: audit entry `lead handoff skipped`, stop.
-2. Builds the file.
-3. Sets the lead agent's model to the setting `model` (default `sonnet`), so the new run gets `--model sonnet` explicitly and never the role or seat default.
-4. Calls the additive manager method `handoff_now`. It saves the file as the note and marks the handoff. If the lead is idle it stops at once; if it is in a turn it stops at the turn end. The existing `_handoff_run` then starts the new run with the file as the brief and carries unseen messages over.
-5. Writes an audit entry with the trigger, old and new run id.
+1. Reads the setting (guarded read, see below). A bad setting: audit `lead handoff skipped`, stop.
+2. Setting off: stop. A coordinator's `requested` also stops, unless `force=True`. The skip is audited once (`lead handoff skipped`, outcome `disabled`) for a `requested` call; the automatic triggers are silent when off.
+3. Limits: no handoff within 10 minutes after a failed start, and at most 3 per hour and project (audit `lead handoff skipped`, outcome `cap`, once). `min_age_s` has a floor of 300 s. A smaller value is raised and audited once (`lead handoff config`). The state is kept in memory, so a moshpit restart clears it.
+4. Model: the lead agent's own model is kept (`opus`, `local:<endpoint>/<model>`, ...). Only a lead with no model of its own gets the setting `model` (default `sonnet`), written to the agent row when the file is built. The model is checked first (`models.check` for local, else haiku, sonnet or opus); an invalid one is audited as `lead handoff skipped`, outcome `invalid_model`.
+5. Calls `RunManager.handoff_now`. At the switch (now when idle, else at the turn end) it builds the file, **starts the fresh run first**, checks that it is live, and only then ends the old run. The existing `_handoff_run` builds the brief and carries unseen messages over.
+6. Success: audit `lead handoff` on the **new** run id (with the old run id, the model and the reason).
+7. Failure (the fresh run does not start): the old lead keeps running, the model on the agent row is put back, audit `lead handoff failed` on the old run id, and nothing is tried again for 10 minutes.
 
-A coordinator can ask for the same by calling `LeadAgent.handoff(project_id, "requested")` (the existing `request_handoff` path stays for the model-written note).
+A coordinator can ask for the same with `LeadAgent.handoff(project_id, "requested")` (the existing `request_handoff` path stays for the model-written note).
+
+Merges that arrive while no lead run is live are not counted; each new run starts its count at 0.
 
 ### Setting
 
@@ -57,17 +63,17 @@ Per project in `integrations.yaml`, like `review_posting`:
 <project>:
   lead_handoff:
     enabled: true          # default true
-    model: sonnet          # default sonnet
+    model: sonnet          # default sonnet; used only when the lead agent has no model of its own
     merged_tasks: 3        # default 3
     context_tokens: 100000 # default 100000
-    min_age_s: 300         # default 300
+    min_age_s: 300         # default 300, never below 300
 ```
 
-Read with a guarded read in the handoff module: a missing file, project or section means the defaults; an unreadable file or a bad value is an error that is audited, and the handoff is skipped (an unknown file must not restart the lead). `integrations/config.py` is not changed.
+Read with a guarded read in the handoff module (it duplicates the guarded read of the review posting setting; merge them when that helper is on main): a missing file, project or section means the defaults; an unreadable file or a bad value is an error that is audited, and the handoff is skipped (an unknown file must not restart the lead). `integrations/config.py` is not changed.
 
 ## Changes outside the new module
 
-`runs/manager.py`, additive only (not `_drain` or `_launch`): a `context_tokens` field on the live run set at turn end, `lead_context_tokens()`, and `handoff_now()`.
+`runs/manager.py`, additive (not `_drain` or `_launch`): a `context_tokens` field on the live run set at turn end, `lead_context_tokens()`, `handoff_now()` with `_switch()`, and a small change in `_on_turn_end` and `_finish` so the old run ends after the new one is live.
 
 ## Not in this change
 

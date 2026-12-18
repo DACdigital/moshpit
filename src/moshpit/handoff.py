@@ -9,13 +9,23 @@ from pathlib import Path
 
 import yaml
 
-from moshpit import db
+from moshpit import db, models
 from moshpit.integrations.config import FILE, ConfigError
+from moshpit.privacy import scrub_paths
 
 KEY = "lead_handoff"
 NOTES_WORDS = 200
 TASK_LIMIT = 30
+WORKER_LIMIT = 15
+APPROVAL_LIMIT = 10
+STEP_LIMIT = 15
 DECISION_LIMIT = 5
+LINE_CHARS = 200
+TEXT_CHARS = 12_000
+MIN_AGE_FLOOR_S = 300  # a restart can never loop faster than this, whatever the setting says
+MAX_PER_HOUR = 3
+FAIL_BACKOFF_S = 600.0
+SEAT_MODELS = ("haiku", "sonnet", "opus")
 OPEN_AGENT = ("starting", "running", "waiting", "paused", "stuck")
 KNOWN = {"enabled", "model", "merged_tasks", "context_tokens", "min_age_s"}
 
@@ -26,7 +36,8 @@ class HandoffConfig:
     model: str = "sonnet"
     merged_tasks: int = 3
     context_tokens: int = 100_000
-    min_age_s: int = 300
+    min_age_s: int = MIN_AGE_FLOOR_S
+    min_age_set: int | None = None  # the configured value when it was below the floor and got raised
 
 
 def read_config(data_dir: Path | str | None, project_id: str) -> HandoffConfig:
@@ -59,7 +70,16 @@ def read_config(data_dir: Path | str | None, project_id: str) -> HandoffConfig:
         if isinstance(n, bool) or not isinstance(n, int) or n < low:
             raise ConfigError(f"{where}.{k} must be a whole number of at least {low}, not {n!r}")
         nums[k] = n
-    return HandoffConfig(enabled, model.strip(), **nums)
+    set_age = nums["min_age_s"]
+    nums["min_age_s"] = max(set_age, MIN_AGE_FLOOR_S)
+    return HandoffConfig(enabled, model.strip(), **nums, min_age_set=set_age if set_age < MIN_AGE_FLOOR_S else None)
+
+
+def model_error(model: str, role_id: str, data_dir: Path | str | None, project_id: str) -> str | None:
+    """None when `model` can start a run: a seat model name or a local model that exists and fits; else the reason."""
+    if models.parse(model) or model.startswith(models.PREFIX):
+        return models.check(model, role_id, models.endpoints(data_dir, project_id))
+    return None if model in SEAT_MODELS else f"'{model}' is not a known model; use haiku, sonnet, opus or local:<endpoint>/<model>"
 
 
 def check_trigger(cfg: HandoffConfig, *, merged: int, phase_start: str | None, phase_now: str | None,
@@ -87,37 +107,49 @@ def build_handoff(conn: sqlite3.Connection, project_id: str, *, reason: str, not
     out = ["# Lead handoff", f"As of {db.now()}. Reason: {reason}.", "",
            "You are a fresh session. This file and the digest are your whole brief. Read more only when needed."]
 
+    def listed(rows: list, limit: int, line, what: str) -> list[str]:
+        shown = [f"- {clip(line(r))}" for r in rows[:limit]]
+        return shown + ([f"- {len(rows) - limit} more {what} not shown. Ask moshpit for the full list."]
+                        if len(rows) > limit else [])
+
     agents = conn.execute(
         f"SELECT id, stage_name, status, step, task_id FROM agent WHERE project_id = ? AND task_id IS NOT NULL"
         f" AND status IN ({','.join('?' * len(OPEN_AGENT))}) ORDER BY id", (project_id, *OPEN_AGENT)).fetchall()
     out += ["", "## Workers"]
-    out += [f"- {a['id']} ({a['stage_name']}) {a['status']} on {a['task_id']}" + (f": {a['step']}" if a["step"] else "")
-            for a in agents] or ["- none running"]
+    out += listed(agents, WORKER_LIMIT, lambda a: f"{a['id']} ({a['stage_name']}) {a['status']} on {a['task_id']}"
+                  + (f": {a['step']}" if a["step"] else ""), "workers") or ["- none running"]
 
     tasks = conn.execute(
         "SELECT id, title, status, agent_id, branch FROM task WHERE project_id = ?"
-        " AND status NOT IN ('done','cancelled') ORDER BY rowid LIMIT ?", (project_id, TASK_LIMIT)).fetchall()
-    out += ["", "## Open tasks"]
-    for t in tasks:
+        " AND status NOT IN ('done','cancelled') ORDER BY rowid", (project_id,)).fetchall()
+    last_action = {}
+    for t in tasks[:TASK_LIMIT]:
         last = conn.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_type = 'task'"
                             " AND object_id = ? ORDER BY id DESC LIMIT 1", (project_id, t["id"])).fetchone()
-        out.append(f"- {t['id']} [{t['status']}] {t['title']} (branch {t['branch']}"
-                   + (f", agent {t['agent_id']}" if t["agent_id"] else "")
-                   + (f", last: {last['action']}" if last else "") + ")")
-    if not tasks:
-        out.append("- none")
+        last_action[t["id"]] = last["action"] if last else None
+    out += ["", "## Open tasks"]
+    out += listed(tasks, TASK_LIMIT, lambda t: f"{t['id']} [{t['status']}] {t['title']} (branch {t['branch']}"
+                  + (f", agent {t['agent_id']}" if t["agent_id"] else "")
+                  + (f", last: {last_action[t['id']]}" if last_action[t["id"]] else "") + ")", "open tasks") or ["- none"]
 
     steps = [f"Decide approval {a['id']}." for a in conn.execute(
         "SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead' ORDER BY rowid",
         (project_id,))]
-    for t in tasks:
+    n_approvals = len(steps)
+    steps = steps[:APPROVAL_LIMIT]
+    for t in tasks[:TASK_LIMIT]:
         if t["status"] == "stuck":
             steps.append(f"{t['id']} is stuck: find out why, then unblock or escalate.")
         elif t["status"] == "review":
             steps.append(f"{t['id']} is in review: check the review result, then merge or send it back.")
         elif t["status"] == "ready" and not t["agent_id"]:
             steps.append(f"{t['id']} is ready: start it when a slot is free.")
-    out += ["", "## Next steps"] + [f"- {s}" for s in steps or ["Nothing is waiting. Check the workers, then wait."]]
+    out += ["", "## Next steps"]
+    out += [f"- {clip(s)}" for s in steps[:STEP_LIMIT]] or ["- Nothing is waiting. Check the workers, then wait."]
+    if n_approvals > APPROVAL_LIMIT:
+        out.append(f"- {n_approvals - APPROVAL_LIMIT} more approvals waiting for you are not shown. See the digest.")
+    if len(steps) > STEP_LIMIT:
+        out.append(f"- {len(steps) - STEP_LIMIT} more next steps not shown.")
 
     decided = conn.execute(
         "SELECT id, status, decider_kind FROM approval WHERE project_id = ? AND decided_by IS NOT NULL"
@@ -125,6 +157,14 @@ def build_handoff(conn: sqlite3.Connection, project_id: str, *, reason: str, not
     out += ["", "## Decisions", "Product decisions: .moshpit/decisions.md in the project repo (newest first).",
             "Last approvals decided: " + (", ".join(f"{a['id']} ({a['status']}, {a['decider_kind']})" for a in decided)
                                           or "none") + ". Details: moshpit audit log."]
+    body = scrub_paths("\n".join(out))
+    if len(body) > TEXT_CHARS:
+        body = body[:TEXT_CHARS].rsplit("\n", 1)[0] + "\n- [cut: the file is too long. Ask moshpit for the rest.]"
     if notes and notes.strip():
-        out += ["", "## Notes from the previous session", cap_words(notes)]
-    return "\n".join(out) + "\n"
+        body += "\n\n## Notes from the previous session\n" + scrub_paths(cap_words(notes))
+    return body + "\n"
+
+
+def clip(line: str, limit: int = LINE_CHARS) -> str:
+    line = " ".join(line.split())
+    return line if len(line) <= limit else line[:limit - 1] + "…"

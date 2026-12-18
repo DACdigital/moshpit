@@ -264,6 +264,9 @@ class _Live:
     note_path: str | None = None
     handoff_wanted: bool = False
     handoff_attempts: int = 0
+    note_builder: Callable[[], str] | None = None  # moshpit builds the handoff file at the switch, not before
+    on_switch: Callable[[str | None, str | None], Any] | None = None  # async (new run id, error)
+    successor: str | None = None  # the run that already took over; this run only has to end
     paused: bool = False
     turn_active: bool = False
     cut: bool = False  # a turn was cut by the rate-limit pause and needs a nudge
@@ -476,20 +479,47 @@ class RunManager:
         lv = self.live.get((pid, run_id))
         return lv.context_tokens if lv else None
 
-    async def handoff_now(self, pid: str, run_id: str, note: str) -> bool:
-        """Hand a run over with a note that moshpit wrote (no model turn). Idle: it stops at once. In a turn: it
-        stops at the turn end. The fresh session starts from the note as in any handoff. False if one is pending."""
+    async def handoff_now(self, pid: str, run_id: str, build: Callable[[], str],
+                          on_switch: Callable[[str | None, str | None], Any] | None = None) -> bool:
+        """Hand a run over with a file that moshpit builds (no model turn). Idle: the switch is made now. In a turn:
+        at the turn end, so the file shows what the turn did. False if a handoff is pending.
+
+        The switch starts the fresh run first and ends this one only when the fresh run is live. If the fresh run does
+        not start, this run goes on. `on_switch(new run id, None)` or `on_switch(None, error)` reports the outcome."""
         lv = self._live(pid, run_id)
         if lv.handoff_wanted:
             return False
-        path = self.data_dir / "handoff" / f"lead-{pid}" / f"{run_id}.handoff.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(note)
-        lv.note_path, lv.handoff_wanted, lv.handoff_attempts = str(path), True, 1
+        lv.note_builder, lv.on_switch, lv.handoff_wanted, lv.handoff_attempts = build, on_switch, True, 1
         self._event(lv, None, "system", {"event": "handoff_requested", "reason": "moshpit"})
         if not lv.turn_active:
-            await self.adapter.stop(lv.run_handle, "handoff")
+            await self._switch(lv)
         return True
+
+    async def _switch(self, live: _Live) -> None:
+        new_id, error = None, None
+        try:
+            builder = cast(Callable[[], str], live.note_builder)
+            path = self.data_dir / "handoff" / f"lead-{live.project_id}" / f"{live.run_id}.handoff.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(builder())
+            live.note_path = str(path)
+            new_id = await self._handoff_run(live)
+            if new_id and (live.project_id, new_id) not in self.live:  # queued or failed to start: not live
+                self.queue[:] = [e for e in self.queue if e.run_id != new_id]
+                error, new_id = "the fresh session did not start", None
+        except Exception as ex:
+            error = f"{type(ex).__name__}: {ex}"[:300]
+        if new_id is None:
+            error = error or "the fresh session was not started"
+            live.handoff_wanted, live.note_builder, live.note_path = False, None, None
+            self._event(live, None, "error", {"kind": "handoff", "message": error})
+        else:
+            live.successor = new_id
+        if live.on_switch:
+            with contextlib.suppress(Exception):
+                await live.on_switch(new_id, error)
+        if new_id:
+            await self.adapter.stop(live.run_handle, "handoff")
 
     async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None) -> dict:
         """New run on the session of an ended run (same worktree). Goes first in the queue."""
@@ -1161,7 +1191,9 @@ class RunManager:
             await self._flush_outbox(live)
             return
         if live.handoff_wanted:
-            if live.note_path:
+            if live.note_builder:
+                await self._switch(live)
+            elif live.note_path:
                 await self.adapter.stop(live.run_handle, "handoff")
             elif live.handoff_attempts < 2:
                 live.handoff_attempts += 1
@@ -1229,7 +1261,8 @@ class RunManager:
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
-                self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
+                if not live.successor:  # the agent row already belongs to the fresh run
+                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
@@ -1239,7 +1272,9 @@ class RunManager:
                 self._meter_local(live)
         except Exception as ex:  # the log stays as it is; ending the run matters more
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
-        if reason == "handoff":
+        if reason == "handoff" and live.successor:
+            self._report_undelivered(live)
+        elif reason == "handoff":
             try:
                 await self._handoff_run(live)
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
@@ -1291,7 +1326,8 @@ class RunManager:
             self._event(live, None, "usage", d)
             self._record_usage(live, d)
 
-    async def _handoff_run(self, live: _Live) -> None:
+    async def _handoff_run(self, live: _Live) -> str | None:
+        """Start the run that takes over from `live`. Its id, or None when the gate refused (task too big)."""
         with self._db() as c:
             row = c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?",
                             (live.project_id, live.task_id)).fetchone() if live.task_id else None
@@ -1310,8 +1346,8 @@ class RunManager:
             d = await self._ask_gate(live, "stuck", {"reason": "task too big", "sessions": sessions}, {})
             if not d.allow:
                 self._set_agent(live.project_id, live.agent_id, status="stuck", step="task too big")
-                return
-        note = Path(cast(str, live.note_path)).read_text()
+                return None
+        note =Path(cast(str, live.note_path)).read_text()
         with self._db() as c:
             n = db.next_id(c, live.project_id, "run:" + live.agent_id)
             c.commit()
@@ -1333,6 +1369,7 @@ class RunManager:
         e.handoff_from, e.handoff_note_ref, e.resuming = live.run_id, live.note_path, True
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
         await self._enqueue(e, live.setup["mode"])
+        return e.run_id
 
     async def _flush_outbox(self, live: _Live) -> None:
         """Send the queued messages as one user message, in the order they came."""
