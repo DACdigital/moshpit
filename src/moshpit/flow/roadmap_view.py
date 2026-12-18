@@ -118,8 +118,7 @@ def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> 
         doc = yaml.safe_load(read_text_safe(path))
         milestones = doc["milestones"]
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
-        raise GateError(409, "ROADMAP_FILE_UNREADABLE",
-                        "roadmap.yaml cannot be read, so the order was not changed. Ask the planner to write the plan again.")
+        raise GateError(409, "ROADMAP_FILE_UNREADABLE", plan.ROADMAP_UNREADABLE)
     rank = {i: n for n, i in enumerate(new_order)}
     if kind == "milestone":
         doc["milestones"] = sorted(milestones, key=lambda m: rank.get(m.get("id"), len(rank)))

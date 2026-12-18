@@ -14,7 +14,7 @@ from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
@@ -394,6 +394,10 @@ def task_hold(conn: sqlite3.Connection, pid: str, task: dict) -> list[str]:
     return held + [r["id"] for r in rows if overlaps(mine, json.loads(r["owns"] or "[]"))]
 
 
+ROADMAP_UNREADABLE = ("roadmap.yaml cannot be read, so the order was not changed. "
+                      "Ask the planner to write the plan again.")
+
+
 def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str) -> dict:
     """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits."""
     pid, repo = project["id"], Path(project["repo_path"])
@@ -403,11 +407,15 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     items = {r["id"]: r["milestone_id"] for r in conn.execute("SELECT id, milestone_id FROM roadmap_item WHERE project_id = ?", (pid,))}
     own = {i for i, m in items.items() if m == target} if kind == "milestone" else {target}
     _check_after(after, set(items), own, f"{kind} {target}")
+    db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order)
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
     path = repo / ".moshpit" / "roadmap.yaml"
     with REPO_LOCK:  # read, write and commit as one step; the database write lock is already held (lock order)
-        doc = yaml.safe_load(read_text_safe(path, default=""))
+        try:
+            doc = yaml.safe_load(read_text_safe(path, default=""))
+        except ReadError:  # the UPDATE above is rolled back when the request's connection closes
+            raise GateError(409, "ROADMAP_FILE_UNREADABLE", ROADMAP_UNREADABLE)
         if doc:
             for m in doc.get("milestones") or []:
                 for node in ([m] if kind == "milestone" and m.get("id") == target else

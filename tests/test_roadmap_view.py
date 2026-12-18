@@ -466,3 +466,15 @@ def test_the_control_mcp_decisions_tool_leaves_out_reorders(planned, monkeypatch
     assert any(d["kind"] == "reorder" for d in planned.get("/decisions").json()["items"])
     items = Mcp(planned).ok("decisions", project_id="demo")["items"]
     assert not any(d["kind"] == "reorder" for d in items)
+
+
+def test_set_after_with_an_unreadable_roadmap_file_is_409_and_changes_nothing(planned):
+    def r3_after():
+        return next(i for p in view(planned)["phases"] for i in p["items"] if i["id"] == "R-3")["after"]
+
+    before = r3_after()
+    (planned.repo / ".moshpit/roadmap.yaml").write_bytes(b"\xff\xfe not utf8")
+    r = planned.c.put("/v1/projects/demo/roadmap/item/R-3/after", json={"after": ["R-1"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ROADMAP_FILE_UNREADABLE", r.text
+    assert "/home" not in r.text and str(planned.repo) not in r.text
+    assert r3_after() == before
