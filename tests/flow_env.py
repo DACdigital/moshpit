@@ -9,8 +9,13 @@ with "Discovery for project", challenge prompts with "Challenge round", the lead
 import json
 import os
 import re
+import shutil
+import sqlite3
+import stat
 import time
 from pathlib import Path
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -19,7 +24,7 @@ from moshpit.gates.client import EngineGate
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from moshpit.template import write_template
-from tests.conftest import run_git
+from tests.conftest import init_repo, run_git
 from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
 from tests.run_env import OkAdapter
 
@@ -243,11 +248,13 @@ async def _designer_script(client, text, tools):
 
 
 def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
-             dispatch_auto=False, acceptance=False, acceptance_command=None, **flow_kw):
-    """Returns (TestClient context manager, Flow). Use `with` on the first."""
+             dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False, **flow_kw):
+    """Returns (TestClient context manager, Flow). Use `with` on the first.
+    `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built."""
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
-    make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
+    if not existing_project:
+        make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
     app = create_app(tmp_path / "api.db")
     sdk = FakeSDK()
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), EngineGate(app.state.db_path, app.state.bus),
@@ -266,3 +273,106 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
     script = Script(sdk)
     client = TestClient(app)
     return client, Flow(client, sdk, script, repo)
+
+
+# Shared Build-state templates -------------------------------------------------------------------
+# Many tests start from "project at Build" (project, template sync, discovery signed, design approved). Building
+# that takes seconds, so it is built once per session in a template dir and each test gets its own copy.
+# The template is never opened after the build: its files are made read-only and tests only see the copy.
+
+PROJECT_KEYS = ("eval_command", "acceptance", "acceptance_command")
+
+
+def _read_only(root: Path) -> None:
+    for p in root.rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            p.chmod(p.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+def _writable_copy(src, dst, *, follow_symlinks=True):
+    out = shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
+    if not os.path.islink(out):
+        os.chmod(out, os.stat(out).st_mode | stat.S_IWUSR)
+    return out
+
+
+def _retarget_db(db_file: Path, old: str, new: str) -> None:
+    """Replace the template path by the test's path in every text column of the copied database."""
+    con = sqlite3.connect(db_file)
+    try:
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        for t in tables:
+            for col in [r[1] for r in con.execute(f'PRAGMA table_info("{t}")')]:
+                con.execute(f'UPDATE "{t}" SET "{col}" = replace("{col}", ?, ?) WHERE typeof("{col}") = \'text\' AND instr("{col}", ?) > 0',
+                            (old, new, old))
+        con.commit()
+    finally:
+        con.close()
+
+
+def _retarget_files(root: Path, old: str, new: str) -> None:
+    """Same for small text files outside git objects (project config, state files)."""
+    ob, nb = old.encode(), new.encode()
+    for p in root.rglob("*"):
+        if (not p.is_file() or p.is_symlink() or ".git" in p.parts or p.name.startswith("api.db")
+                or p.stat().st_size > 1_000_000):
+            continue
+        data = p.read_bytes()
+        if ob in data:
+            p.write_bytes(data.replace(ob, nb))
+
+
+class FlowTemplates:
+    """Build-state templates, one per project setting (eval command, acceptance), built on first use."""
+
+    def __init__(self, base: Path):
+        self.base = base
+        self.dirs: dict[tuple, Path] = {}
+
+    def get(self, **project_kw) -> Path:
+        key = tuple(project_kw.get(k) for k in PROJECT_KEYS)
+        if key not in self.dirs:
+            root = self.base / f"t{len(self.dirs)}"
+            root.mkdir()
+            self._build(root, dict(zip(PROJECT_KEYS, key, strict=True)))
+            _read_only(root)
+            self.dirs[key] = root
+        return self.dirs[key]
+
+    @staticmethod
+    def _build(root: Path, project_kw: dict) -> None:
+        from moshpit.workers import claude
+
+        repo = init_repo(root / "repo")
+        with pytest.MonkeyPatch.context() as mp:  # the autouse fixtures of conftest are per test
+            mp.setenv("MOSHPIT_CONFIG", str(root / "no-user-config" / "config.yaml"))
+            mp.setattr(claude, "sandbox_missing", lambda: [])
+            client, f = make_api(root, repo, mp, **project_kw)
+            with client:
+                f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+                f.sign_discovery()
+                f.approve_design()
+
+
+def make_build_api(templates: FlowTemplates, tmp_path, repo, monkeypatch, **kw):
+    """Like make_api, with the project already at Build (discovery signed, design approved), from a private
+    copy of the shared template. Same result as `sign_discovery()` and `approve_design()` on a fresh project."""
+    project_kw = {k: kw.pop(k) for k in PROJECT_KEYS if k in kw}
+    tpl = templates.get(**project_kw)
+    shutil.rmtree(repo)  # the `repo` fixture made an empty one
+    for item in tpl.iterdir():
+        if item.name == "no-user-config":
+            continue
+        if item.is_dir():
+            shutil.copytree(item, tmp_path / item.name, copy_function=_writable_copy, symlinks=True)
+        else:
+            _writable_copy(item, tmp_path / item.name)
+    _retarget_db(tmp_path / "api.db", str(tpl), str(tmp_path))
+    _retarget_files(tmp_path, str(tpl), str(tmp_path))
+    client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True, **project_kw, **kw)
+    # what the flow steps leave in the script
+    f.script.on.setdefault("analyst", _analyst_script)
+    f.script.on.setdefault("architect", _architect_script)
+    f.script.on.setdefault("lead", _lead_script)
+    f.script.on["designer"] = _designer_script
+    return client, f

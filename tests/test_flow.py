@@ -18,13 +18,10 @@ def flow(tmp_path, repo, monkeypatch):
 
 
 @pytest.fixture
-def manual(tmp_path, repo, monkeypatch):
+def manual(build_api):
     """Project in the build phase; the review steps (checks, reviewer) are started by hand."""
-    client, f = make_api(tmp_path, repo, monkeypatch, auto_review=False)
+    client, f = build_api(auto_review=False)
     with client:
-        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
-        f.sign_discovery()
-        f.approve_design()
         yield f
 
 
@@ -308,10 +305,10 @@ def test_approve_design_opens_build_and_marks_accepted(design_flow):
 # Build --------------------------------------------------------------------------------------
 
 @pytest.fixture
-def build_flow(flow):
-    flow.sign_discovery()
-    flow.approve_design()
-    return flow
+def build_flow(build_api):
+    client, f = build_api()
+    with client:
+        yield f
 
 
 def test_planner_output_becomes_roadmap_specs_and_tasks(build_flow):
