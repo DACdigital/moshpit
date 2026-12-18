@@ -56,8 +56,8 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
             except subprocess.TimeoutExpired:
                 raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
             finally:
-                # SIGTERM first, so Chrome can exit cleanly; SIGKILL only if the group is still alive after
-                # the grace period. ProcessLookupError from either signal: the group is already gone.
+                # SIGTERM first, so Chrome can exit cleanly, then SIGKILL to the whole group whatever the
+                # leader did: a helper may ignore SIGTERM and outlive it. ProcessLookupError: group already gone.
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -65,11 +65,16 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
                 try:
                     proc.wait(timeout=TERM_GRACE_S)
                 except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    pass
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 proc.wait()  # reap, so no zombie is left
         if not png.exists() or png.stat().st_size == 0:
-            # the log tail is user-visible: scrub_paths replaces the home prefix, so no absolute path in it
-            raise RenderError(f"Chrome made no screenshot: {scrub_paths(read_text_safe(log, default='', errors='replace').strip()[-200:])}")
+            # the log tail is user-visible: the profile and HTML dirs are replaced by name (they may be outside
+            # home, where scrub_paths does nothing), then scrub_paths takes the home prefix
+            text = read_text_safe(log, default="", errors="replace").strip()
+            for d, label in ((profile, "<profile>"), (str(html.resolve().parent), "<html-dir>")):
+                text = text.replace(d, label)  # before the cut, so a path is not split in half
+            raise RenderError(f"Chrome made no screenshot: {scrub_paths(text[-200:])}")

@@ -1,6 +1,9 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import os
+import signal
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -237,6 +240,60 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     with pytest.raises(render.RenderError, match="timed out"):
         render.render_png(html, tmp_path / "a.png")
     assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
+
+
+def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
+    """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
+    helper must be gone: the group gets SIGKILL even when the leader already exited."""
+    import time
+    pidfile = tmp_path / "helper.pid"
+    fake = tmp_path / "chrome"
+    fake.write_text("#!/bin/sh\n"
+                    "trap 'exit 0' TERM\n"
+                    f"(trap '' TERM; exec sleep 30) &\necho $! > {pidfile}\n"
+                    "while true; do sleep 0.1; done\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setattr(render, "TIMEOUT_S", 1)
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    with pytest.raises(render.RenderError, match="timed out"):
+        render.render_png(html, tmp_path / "a.png")
+    pid = int(pidfile.read_text())
+
+    def alive() -> bool:
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+
+    deadline = time.monotonic() + 2
+    while alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    still = alive()
+    if still:
+        os.kill(pid, signal.SIGKILL)  # do not leave it behind
+    assert not still  # before the fix: the helper survived, only a live leader got SIGKILL
+
+
+def test_the_render_warning_carries_no_path_outside_home(tmp_path, monkeypatch):
+    """The Chrome log names the profile dir (/tmp/moshpit-chrome-*) and the HTML dir; neither is under
+    home, so scrub_paths alone leaves them. Both are replaced explicitly."""
+    html_dir = tmp_path / "srv-project"
+    html_dir.mkdir()
+    html = html_dir / "a.html"
+    html.write_text("<html></html>")
+    fake = tmp_path / "chrome"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --user-data-dir=*) p="${a#--user-data-dir=}";; esac; done\n'
+                    f'echo "profile $p and page {html_dir}/a.html"\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    with pytest.raises(render.RenderError) as err:
+        render.render_png(html, tmp_path / "a.png")
+    msg = str(err.value)
+    assert "moshpit-chrome-" not in msg  # before the fix: the profile dir is in the warning
+    assert str(html_dir) not in msg
+    assert "profile" in msg  # the tail was not dropped
 
 
 def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
