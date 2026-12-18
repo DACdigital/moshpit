@@ -3,9 +3,12 @@
 import glob
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
+
+from moshpit.safe_read import read_text_safe
 
 DESKTOP = (1440, 900)
 PHONE = (390, 844)
@@ -40,9 +43,21 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
                "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND",  # no network at all
                f"--user-data-dir={profile}", f"--window-size={size[0]},{size[1]}",
                "--virtual-time-budget=2000", f"--screenshot={png}", html.resolve().as_uri()]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
-    if not png.exists() or png.stat().st_size == 0:
-        raise RenderError(f"Chrome made no screenshot: {r.stderr.strip()[-200:]}")
+        # Output goes to a file, not a pipe: a pipe stays open while any Chrome helper process lives, and
+        # waiting for it would hold the render until the time limit although the picture is long written.
+        # Own process group, so the helpers are stopped with Chrome.
+        log = Path(profile) / "chrome.log"
+        with log.open("wb") as out:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+            try:
+                proc.wait(timeout=TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+        if not png.exists() or png.stat().st_size == 0:
+            raise RenderError(f"Chrome made no screenshot: {read_text_safe(log, default='', errors='replace').strip()[-200:]}")

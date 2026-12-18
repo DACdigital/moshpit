@@ -1352,8 +1352,19 @@ class RunManager:
             live.context_fraction = ctx["fraction"]
             live.context_tokens = ctx.get("total_tokens")
             with self._db() as c:
-                c.execute("UPDATE run SET context_used = ?, context_peak = MAX(COALESCE(context_peak, 0), ?)"
-                          " WHERE project_id = ? AND id = ?", (ctx["fraction"], ctx["fraction"], live.project_id, live.run_id))
+                # Every right-hand side reads the row as it was. A reading without tokens or window keeps what is
+                # stored (scalar MAX with NULL is NULL, so COALESCE first). The peak tokens and the peak window
+                # move together, only when this reading is the new peak.
+                new_peak = "? >= COALESCE(context_peak, 0)"
+                c.execute("UPDATE run SET context_used = ?, context_tokens = COALESCE(?, context_tokens),"
+                          " context_window = COALESCE(?, context_window),"
+                          f" context_peak_tokens = CASE WHEN {new_peak} THEN COALESCE(?, context_peak_tokens) ELSE context_peak_tokens END,"
+                          f" context_peak_window = CASE WHEN {new_peak} THEN COALESCE(?, context_peak_window) ELSE context_peak_window END,"
+                          " context_peak = MAX(COALESCE(context_peak, 0), ?)"
+                          " WHERE project_id = ? AND id = ?",
+                          (ctx["fraction"], ctx.get("total_tokens"), ctx.get("max_tokens"),
+                           ctx["fraction"], ctx.get("total_tokens"), ctx["fraction"], ctx.get("max_tokens"),
+                           ctx["fraction"], live.project_id, live.run_id))
                 c.commit()
         if live.paused:
             live.cut = True
