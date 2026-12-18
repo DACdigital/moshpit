@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from moshpit.safe_read import read_text_safe
+
 DESKTOP = (1440, 900)
 PHONE = (390, 844)
 TIMEOUT_S = 30
@@ -58,4 +60,4 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
                     pass
                 proc.wait()
         if not png.exists() or png.stat().st_size == 0:
-            raise RenderError(f"Chrome made no screenshot: {log.read_text(errors='replace').strip()[-200:]}")
+            raise RenderError(f"Chrome made no screenshot: {read_text_safe(log, default='', errors='replace').strip()[-200:]}")
