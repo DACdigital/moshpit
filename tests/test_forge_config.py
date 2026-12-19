@@ -114,7 +114,7 @@ def test_a_push_remote_is_needed_for_the_host_check(env):
 
 def test_https_and_ssh_remotes_give_the_same_host(env):
     for remote in ("https://github.com/acme/repo.git", "ssh://git@github.com:22/acme/repo.git"):
-        env.write(push={"remote": remote, "key": "k"})
+        env.write(push={"remote": remote, "key": "~/k"})
         assert env.mode().on
 
 
@@ -148,7 +148,7 @@ def test_invalid_writes_one_audit_row_per_change_of_state(env):
 
 
 def test_github_is_refused_on_any_host_but_github_com(env):
-    env.write(push={"remote": "git@ghe.example.com:acme/repo.git", "key": "k"}, forge=good(host="ghe.example.com"))
+    env.write(push={"remote": "git@ghe.example.com:acme/repo.git", "key": "~/k"}, forge=good(host="ghe.example.com"))
     m = env.mode()
     assert (m.on, m.code) == (False, "invalid") and "github.com" in m.reason and "Enterprise" in m.reason
 
@@ -168,19 +168,19 @@ def test_a_name_of_64_characters_is_valid(env):
 
 @pytest.mark.parametrize("owner_repo", ["evil.example/o/r", "o/r/x", "o", "o/", "/r", "o/r s"])
 def test_the_repository_path_must_be_owner_slash_repo(env, owner_repo):
-    env.write(push={"remote": f"git@github.com:{owner_repo}.git", "key": "k"})
+    env.write(push={"remote": f"git@github.com:{owner_repo}.git", "key": "~/k"})
     m = env.mode()
     assert m.code == "invalid" and "owner/repo" in m.reason
 
 
 def test_a_remote_naming_another_host_in_its_path_is_refused(env):
-    env.write(push={"remote": "git@github.com:evil.example/o/r.git", "key": "k"})
+    env.write(push={"remote": "git@github.com:evil.example/o/r.git", "key": "~/k"})
     assert env.mode().code == "invalid"
 
 
 @pytest.mark.parametrize("repo", ["acme/repo", "A-b_c.d/e.f-g_h"])
 def test_a_plain_owner_and_repo_is_valid(env, repo):
-    env.write(push={"remote": f"git@github.com:{repo}.git", "key": "k"})
+    env.write(push={"remote": f"git@github.com:{repo}.git", "key": "~/k"})
     m = env.mode()
     assert m.on and m.config.owner_repo == repo
 

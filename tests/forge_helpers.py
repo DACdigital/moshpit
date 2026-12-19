@@ -6,7 +6,8 @@ from pathlib import Path
 
 def write_token(data_dir: Path | str, name: str = "acme", value: str = "FAKE-forge-token", mode: int = 0o600) -> Path:
     d = Path(data_dir) / "forge"
-    d.mkdir(parents=True, exist_ok=True)
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    d.chmod(0o700)
     p = d / f"{name}.token"
     if p.is_symlink() or p.exists():
         p.unlink()

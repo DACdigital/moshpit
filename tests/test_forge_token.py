@@ -19,7 +19,7 @@ def env(tmp_path, conn):
     conn.commit()
     write_token(tmp_path, "acme", TOKEN)
     (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
-        "push": {"remote": "git@github.com:acme/repo.git", "key": "k"},
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "github", "host": "github.com", "token": "acme",
                   "approved": {"by": "Owner", "at": "2026-12-18"}}}}))
 

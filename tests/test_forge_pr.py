@@ -55,7 +55,7 @@ def env(tmp_path, conn, monkeypatch):
     write_token(tmp_path, "acme", TOKEN)
     monkeypatch.setenv("GH_TOKEN", "machine-global-login")
     (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
-        "push": {"remote": "git@github.com:acme/repo.git", "key": "k"},
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "github", "host": "github.com", "token": "acme",
                   "approved": {"by": "Owner", "at": "2026-12-18"}}}}))
     conn.commit()
@@ -481,7 +481,7 @@ def test_the_flow_refuses_inside_a_transaction_and_leaves_it_open(env, row, call
 
 def test_note_state_refuses_inside_a_transaction(env, tmp_path):
     (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
-        "push": {"remote": "git@github.com:acme/repo.git", "key": "k"}, "forge": {"kind": "bitbucket"}}}))
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"}, "forge": {"kind": "bitbucket"}}}))
     env.conn.execute("UPDATE project SET name = 'Q' WHERE id = 'p'")
     assert forge_config.note_state(env.conn, env.project, forge_config.forge_mode(env.conn, env.project)) is False
     assert env.conn.in_transaction
