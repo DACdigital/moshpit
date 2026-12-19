@@ -81,10 +81,10 @@ jobs:
         run: scripts/test.sh -rs -p no:cacheprovider
 
   git-matrix:
-    # The supported git range (README): every tests/test_*.py that runs a git command, on the oldest git we
-    # support — the apt git 2.43 of Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest
-    # job above runs the full suite on the runner's own git; this job pins the range. Update GIT_TESTS when a
-    # test file starts or stops invoking git: grep -l 'f\.git(\|\["git",\|subprocess.*"git"' tests/test_*.py.
+    # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
+    # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
+    # runner's own git; this job pins the range. A skipped test would hide a git difference, so the job fails on
+    # any SKIPPED line that ALLOWED_SKIPS does not match (a regex over "path:line: reason").
     name: git matrix (${{ matrix.git }})
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
@@ -117,10 +117,15 @@ jobs:
           git --version
           if [ "$LEG" = "2.43" ]; then
             git --version | grep -q 'version 2\.43\.'  # Ubuntu 24.04's apt git; fail loudly if the image drifts
+          else
+            # the PPA git must be newer than the oldest leg, or both legs test the same git
+            dpkg --compare-versions "$(git --version | awk '{print $3}')" gt 2.43.99
           fi
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.11.17"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
       - name: Install Python from pyproject
         run: uv python install
       - name: Install dependencies
@@ -130,17 +135,28 @@ jobs:
           git config --global user.name "moshpit ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
-      - name: Run the git-touching tests
+      - name: Run the whole suite
         env:
-          GIT_TESTS: >-
-            tests/test_acceptance.py tests/test_agents_create.py tests/test_api.py tests/test_autonomy_flip.py
-            tests/test_branch_delete.py tests/test_check_git_config.py tests/test_check_schema_versions.py
-            tests/test_codemap.py tests/test_cover.py tests/test_decide_failures.py tests/test_discovery.py
-            tests/test_exception_decisions.py tests/test_flow_e2e.py tests/test_flow.py tests/test_forge_fixed_env.py
-            tests/test_forge_pr.py tests/test_forge_target.py tests/test_gates_changed.py tests/test_gates_pins.py
-            tests/test_gates_refs.py tests/test_gitio_restore.py tests/test_git_isolation.py tests/test_hygiene.py
-            tests/test_multi.py tests/test_po.py tests/test_privacy.py tests/test_push_config_keys.py
-            tests/test_push_env_hardening.py tests/test_push.py tests/test_push_redaction.py
-            tests/test_push_repo_identity.py tests/test_push_task.py tests/test_push_untrusted_git_dir_acceptance.py
-            tests/test_push_values_real_git.py tests/test_roadmap_view.py tests/test_sync.py
-        run: scripts/test.sh -rs -p no:cacheprovider $GIT_TESTS
+          TEST_SH_WORKERS: "4"
+          LEG: ${{ matrix.git }}
+        run: |
+          set -o pipefail
+          start=$SECONDS
+          status=0
+          scripts/test.sh -rs -p no:cacheprovider 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
+          echo "git $LEG suite time: $((SECONDS - start)) s (exit $status)"
+          exit "$status"
+      - name: No skipped test outside the allow list
+        env:
+          # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
+          # cannot fail.
+          ALLOWED_SKIPS: >-
+            ^SKIPPED \[[0-9]+\] tests/[a-z_]+\.py:[0-9]+: (root reads any file|root ignores directory permissions|root can write to .*)$
+        run: |
+          grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" || true
+          unexpected="$(grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" | grep -Ev "$ALLOWED_SKIPS" || true)"
+          if [ -n "$unexpected" ]; then
+            echo "Skipped tests outside the allow list:"
+            echo "$unexpected"
+            exit 1
+          fi

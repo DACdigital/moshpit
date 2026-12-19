@@ -6,8 +6,6 @@ import os
 import shutil
 import subprocess
 
-import pytest
-
 from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
@@ -27,22 +25,20 @@ def set_refstorage(repo, value):
     if probe.returncode != 0 or not probe.stdout.strip():
         run_git(repo, "config", "--file", cfg, "core.repositoryformatversion", "1")
 UNREADABLE = "the repo config cannot be read"
+NOT_ALLOWED = "the repo config has a key or value that is not allowed"
 MISMATCH = "git does not resolve the repo to its own git directory"
 
 
 def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
-    """CI runs git 2.45+, which ignores a version-0 repo whose config has extensions.refstorage: `git config --list`
-    then lists nothing and the allow list would see no key. Written with plain file writes, as `git config` cannot."""
+    """On every git the gate refuses this repo. Git 2.45+ ignores a version-0 repo whose config has
+    extensions.refstorage: `git config --list` then lists nothing, and the gate refuses it as unreadable. Before
+    2.45 git still reads the repo, and the gate refuses its core.fsmonitor key. Written with plain file writes, as
+    `git config` cannot."""
     task_commit(sx)
     with open(sx.repo / ".git" / "config", "a") as f:
         f.write("[extensions]\n\trefstorage = files\n[core]\n\tfsmonitor = /tmp/FAKE-hook\n")
-    # No system or global config: on CI the global config has keys, which would make an ignored repo list non-empty.
-    probe_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-    probe = subprocess.run(["git", "-C", str(sx.repo), "config", "--list"], capture_output=True, text=True,
-                           env=probe_env)
-    if probe.returncode == 0 and probe.stdout.strip():  # git 2.45+ exits 128 here (or lists nothing): both are tested
-        pytest.skip("this git (before 2.45) still reads a version-0 repo with extensions.refstorage")
-    assert push._config_problem(sx.repo, push._env(KEY)) == UNREADABLE
+    problem = push._config_problem(sx.repo, push._env(KEY))
+    assert problem == UNREADABLE or (problem or "").startswith(NOT_ALLOWED)
     out = go(sx)
     contained(sx, out)
     assert rows(sx)
