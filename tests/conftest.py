@@ -1,10 +1,40 @@
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
+
+VERSION_TIMEOUT = 5  # seconds for one `--version` call
+VERSION_TOOLS = (
+    ("git", ("git",)),
+    ("bwrap", ("bwrap",)),
+    ("chrome", ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")),
+)
+
+
+def _version_of(names):
+    """First line of `<tool> --version` for the first tool found, or "not found". Never raises."""
+    for name in names:
+        exe = shutil.which(name)
+        if exe is None:
+            continue
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=VERSION_TIMEOUT,
+                                 check=False, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = out.stdout.strip().splitlines()
+        if out.returncode == 0 and lines:
+            return lines[0].strip()
+    return "not found"
+
+
+def pytest_report_header(config):
+    """Name the tool versions in the first lines of every run, so a version difference shows in the first red run."""
+    return [f"{label}: {_version_of(names)}" for label, names in VERSION_TOOLS]
 
 
 def run_git(repo, *args):
