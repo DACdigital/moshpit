@@ -99,6 +99,19 @@ def test_a_pasta_that_does_not_exec_dies_with_moshpit(tmp_path):
     assert not left, left
 
 
+def test_a_pasta_that_drops_the_parent_death_signal_still_dies_with_moshpit(tmp_path):
+    """The kernel clears the parent-death signal when a binary changes its security domain on exec (an AppArmor profile
+    for pasta, as on Ubuntu runners). A shim that clears it, then runs bwrap as its child, stands in for that."""
+    body = ("#!/usr/bin/env python3\n"
+            "import ctypes, subprocess, sys\n"
+            "ctypes.CDLL(None).prctl(1, 0, 0, 0, 0)  # PR_SET_PDEATHSIG off\n"
+            "a = sys.argv[1:]\n"
+            "sys.exit(subprocess.run(a[a.index('--') + 1:]).returncode)\n")
+    d = _shim(tmp_path, "pasta", body)
+    left = _kill_moshpit_during_a_networked_run(tmp_path, f"{d}:")
+    assert not left, left
+
+
 def test_real_pasta_and_its_sandbox_die_with_moshpit(tmp_path):
     need_user_net()
     left = _kill_moshpit_during_a_networked_run(tmp_path)
