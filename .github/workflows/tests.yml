@@ -154,13 +154,14 @@ jobs:
           key: playwright-git-matrix-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
-      - name: The browser starts (the browser tests skip, not fail, when it does not)
+      - name: Tell the browser tests where the browser is
+        # The test session moves HOME to a scratch dir (tests/git_isolation.py), so the tests cannot find the
+        # Playwright browser under ~/.cache. The runner image has Chrome on PATH; this container has not.
         run: |
-          echo "HOME=$HOME"
-          ls -d "$HOME"/.cache/ms-playwright/*/
-          uv run python -c "from moshpit.flow.render import find_chrome; print('find_chrome:', find_chrome())"
+          chrome="$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | tail -n 1)"
+          echo "MOSHPIT_CHROME=$chrome" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
           uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
-          scripts/test.sh tests/test_mobilecheck.py tests/test_ui_mobile.py -q -rs -x -p no:cacheprovider -n 0 2>&1 | grep -E "SKIPPED|passed|failed|Error|error" | head -20 || true
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
