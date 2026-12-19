@@ -23,10 +23,19 @@ from moshpit.safe_read import ReadError, read_text_safe
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
-# Anything that would fetch from the network when the page loads.
-_EXTERNAL = re.compile(
-    r"""(<(?:script|img|iframe|link|source|video|audio|embed)\b[^>]*\b(?:src|href|srcset)\s*=\s*["']?\s*(?:https?:)?//"""
-    r"""|url\(\s*["']?\s*(?:https?:)?//|@import\s+(?:url\()?\s*["']?\s*(?:https?:)?//)""", re.I)
+# Self-containment, fail closed: a loading tag fetches its resource attributes when the page loads, CSS url() and
+# @import are checked over the whole text (style attributes included), and an inline script that could make a network
+# call is refused — its target cannot be proven local. An anchor is not a loading tag: <a href> navigates on a click
+# instead of fetching when the page loads, so it stays allowed.
+_LOADING_TAG = re.compile(r"<(script|img|image|iframe|link|source|video|audio|embed|object|track)\b([^>]*)>", re.I)
+_RESOURCE_ATTR = re.compile(r"""\b(src|href|srcset|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)"']+))""", re.I)
+_CSS_IMPORT = re.compile(r"""@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^;"')\s]+))""", re.I)
+_SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)(?:</script\s*>|$)", re.I | re.S)  # an unclosed script runs to the end
+_SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.I)
+_NETWORK_CALL = re.compile(r"\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\b|\bEventSource\b|\bWebSocket\b"
+                           r"|\bimportScripts\b|\bimport\s*\(", re.I)
+_SCHEME = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*):")
 
 
 def design_dir(repo: Path | str) -> Path:
@@ -61,14 +70,61 @@ def read_screens(repo: Path | str, version: int) -> list[dict]:
     return (yaml.safe_load(read_text_safe(f)) or {}).get("screens", [])
 
 
+def _is_local(url: str) -> bool:
+    """True only for a URL that cannot fetch from elsewhere: relative (plain, root-relative, fragment, query) or data:.
+    Protocol-relative //host and every other scheme (file:, blob:, javascript:, ftp:, …) fail closed."""
+    u = url.strip()
+    if u.startswith("//"):
+        return False
+    m = _SCHEME.match(u)
+    return True if m is None else m.group(1).lower() == "data"
+
+
+def _first(m: "re.Match[str]", *idx: int) -> str:
+    """The first non-None capture group of m, from idx — the alternative that matched carries the value."""
+    for i in idx:
+        if m.group(i) is not None:
+            return m.group(i)
+    return ""
+
+
+def _urls(attr: str, value: str) -> list[str]:
+    """The URLs of one attribute value. srcset holds several comma-separated candidates, each with an optional
+    descriptor; every other resource attribute holds exactly one."""
+    if attr != "srcset":
+        return [value]
+    out = []
+    for part in value.split(","):
+        toks = part.split()
+        if toks:
+            out.append(toks[0])
+    return out
+
+
+def _external() -> GateError:
+    return GateError(422, "EXTERNAL_RESOURCE", "mockups must be self-contained: inline CSS, JS, images (data: URLs) "
+                    "and fonts; every URL is relative or data:, and an inline script makes no network call")
+
+
 def check_html(html: str) -> None:
     if not html.strip():
         raise GateError(422, "EMPTY_MOCKUP", "the mockup is empty")
     if len(html) > MAX_HTML:
         raise GateError(422, "MOCKUP_TOO_LARGE", f"a mockup is limited to {MAX_HTML} characters")
-    if _EXTERNAL.search(html):
-        raise GateError(422, "EXTERNAL_RESOURCE", "mockups must be self-contained: inline CSS, JS, images (data: URLs) "
-                        "and fonts; no http(s) resources")
+    for tag in _LOADING_TAG.finditer(html):
+        for a in _RESOURCE_ATTR.finditer(tag.group(2)):
+            for url in _urls(a.group(1).lower(), _first(a, 2, 3, 4)):
+                if not _is_local(url):
+                    raise _external()
+    for css in (_CSS_URL, _CSS_IMPORT):
+        for m in css.finditer(html):
+            if not _is_local(_first(m, 1, 2, 3)):
+                raise _external()
+    for s in _SCRIPT.finditer(html):
+        if _SCRIPT_SRC.search(s.group(1)):
+            continue  # a script with src: the attribute rules above already judged its URL
+        if _NETWORK_CALL.search(s.group(2)):
+            raise _external()
 
 
 def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html: str, title: str | None = None, *,
