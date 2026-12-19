@@ -10,7 +10,9 @@ other request (another path, an encoded one, another Host, any method but GET an
 Every answer, errors included, carries the mockup CSP: it is set in `end_headers`, which `send_error` also calls.
 """
 
+import contextlib
 import re
+import socket
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -88,6 +90,31 @@ class _Server(ThreadingHTTPServer):
     name: str
     body: bytes
 
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._open: set[socket.socket] = set()
+        self._open_lock = threading.Lock()
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        with self._open_lock:
+            self._open.add(conn)
+        return conn, addr
+
+    def shutdown_request(self, request) -> None:
+        with self._open_lock:
+            self._open.discard(request)
+        super().shutdown_request(request)
+
+    def drop_connections(self) -> None:
+        """End every connection that is still open, so a handler that waits for a slow or silent client wakes at
+        once and returns. Called after the listener stopped: no new connection can come."""
+        with self._open_lock:
+            conns = list(self._open)
+        for c in conns:
+            with contextlib.suppress(OSError):
+                c.shutdown(socket.SHUT_RDWR)
+
     def handle_error(self, request, client_address) -> None:  # nothing reaches stderr, not even a traceback
         pass
 
@@ -96,9 +123,9 @@ class _Server(ThreadingHTTPServer):
 def serve_one(name: str, body: bytes) -> Iterator[int]:
     """Serve `body` at `/<name>` on a loopback port until the block ends. Yields the port.
 
-    When the block ends: shutdown() stops the listener, server_close() closes the socket and joins every handler
-    thread, then the listener thread is joined. The caller has stopped Chrome by then, so every connection is
-    closed and no handler waits for a client."""
+    When the block ends: shutdown() stops the listener, every connection still open is shut down (a handler that
+    waits on a slow or silent client wakes at once), server_close() closes the socket and joins every handler
+    thread, then the listener thread is joined. After that no thread of this server runs, so none can answer."""
     try:
         srv = _Server((HOST, 0), _Handler)
     except OSError:
@@ -110,5 +137,6 @@ def serve_one(name: str, body: bytes) -> Iterator[int]:
         yield srv.server_address[1]
     finally:
         srv.shutdown()
+        srv.drop_connections()
         srv.server_close()
         t.join(timeout=5)
