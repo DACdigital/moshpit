@@ -48,7 +48,7 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
     assert f.task(tid)["status"] == "done"
 
 
-def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow, tmp_path, monkeypatch):
+def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow, tmp_path, monkeypatch, data_dir):
     f = build_flow
     real_git, in_push, writer_done = push._git, threading.Event(), threading.Event()
     seen: dict = {}
@@ -73,7 +73,7 @@ def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow
 
     t = threading.Thread(target=writer)
     t.start()
-    _tid, _branch, _bare, m = merged_flow(f, tmp_path, push_on=True)
+    _tid, _branch, _bare, m = merged_flow(f, data_dir, push_on=True)
     t.join(30)
     assert in_push.is_set()
     assert m["branches"]["local"] == "deleted"

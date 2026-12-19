@@ -245,7 +245,7 @@ class FlowService:
         covers = ("goal, metric, owner, users, scope, acceptance and pre-work" if other == "analyst" else
                   "existing systems, data, access, quality targets, cost, privacy and deployment")
         lines = [f"Discovery for project '{project['name']}'. You are the {role}. Write your document through the moshpit "
-                 f"tools (never edit files). Project type: {st['project_type']}. The {other} works in parallel and covers "
+                 f"tools (never edit files). Project type: {', '.join(st['project_type'])}. The {other} works in parallel and covers "
                  f"{covers}; do not ask the same questions.", "",
                  discovery.bank_text(project["repo_path"], st["project_type"], role), "",
                  "Documents so far:", discovery.documents_text(c, project, limit=600)]

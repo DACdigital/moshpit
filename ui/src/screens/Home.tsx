@@ -1,5 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { Icon } from '../lib/avatar'
+import { splitText } from '../lib/limits'
 import { useStore } from '../store'
 import { Bar, Empty, ErrorBox, Loading, PageHead, PhaseBar, screenPath } from '../ui'
 
@@ -24,6 +25,7 @@ export default function Home() {
       <div className="grid cards">
         {list.map((p) => {
           const pct = p.progress.total ? Math.round((p.progress.done / p.progress.total) * 100) : 0
+          const split = splitText(overview?.queue?.split, p.id)  // only while two or more projects are busy
           return (
             <article key={p.id} className="card pcard">
               <div className="row">
@@ -45,6 +47,7 @@ export default function Home() {
               <div className="stats">
                 <span title="Approvals waiting for you (backstage passes)"><Icon name="ticket" className="" /> <b>{p.pending_approvals}</b> waiting</span>
                 <span title="Agents running now"><Icon name="zap" /> <b>{p.agents_running}</b> of {p.agents_total} agents</span>
+                {split && <span title="Your share of the agent slots while other projects are busy too">{split}</span>}
               </div>
               <div className="next">
                 <span className="plain">Your move</span>
