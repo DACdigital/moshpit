@@ -296,21 +296,28 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         elif lp.exists():
             bind("--ro-bind", lp)
     a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", str(home)])
-    path_dirs = [d for d in os.environ.get("PATH", DEFAULT_PATH).split(":") if d]
+    git_ro, git_rw = _git_paths(cwd)
+    # The main checkout: its files are not bound, so a PATH dir inside it (outside this worktree) is not either.
+    checkouts = [g.parent for g in git_ro if g.name == ".git"]
     visible_path = []
-    for d in path_dirs:
+    for d in os.environ.get("PATH", DEFAULT_PATH).split(":"):
+        if not d.startswith("/"):
+            continue  # empty and relative entries mean "the directory moshpit happens to be in": never bound
         p = Path(d)
-        if p.is_dir():
-            rp = p.resolve()
-            if not _inside(rp, roots) and not _inside(rp, [s for s in secrets]) and rp not in (home, Path("/")) \
-                    and not any(s.is_relative_to(rp) for s in secrets if rp != s):
-                bind("--ro-bind", rp)
-            visible_path.append(d)
+        if not p.is_dir():
+            continue
+        rp = p.resolve()  # a symlink is judged by where it leads
+        if rp in (home, Path("/")) or _inside(rp, secrets) or any(s.is_relative_to(rp) for s in secrets if rp != s):
+            continue
+        if any(_inside(rp, [c]) for c in checkouts) and not _inside(rp, [cwd]):
+            continue
+        if not _inside(rp, roots) and not _inside(rp, [cwd]):
+            bind("--ro-bind", rp)
+        visible_path.append(d)
     for extra in (*toolchain_ro(), *ro):
         p = Path(extra).resolve()
         if p not in (home, Path("/")) and not any(s.is_relative_to(p) for s in secrets):
             bind("--ro-bind", p)
-    git_ro, git_rw = _git_paths(cwd)
     for p in git_ro:
         bind("--ro-bind", p)
     bind("--bind" if cwd_rw else "--ro-bind", cwd)
