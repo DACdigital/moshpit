@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { api, type Approval, type ProjectDetail } from '../api'
+import { api, errText, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
@@ -24,7 +24,9 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   )
 }
 
-function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void }) {
+/** `onDone` runs after every Answer or Reject, whether it worked or not, so a card decided elsewhere leaves the list.
+ *  `failed` is the error text of a refused call. */
+function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
   const p = a.payload || {}
   const suggested = String(p.suggested_answer ?? p.recommendation ?? '')
   const opts: string[] = Array.isArray(p.options) ? p.options.map(String) : []
@@ -32,11 +34,15 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
   const act = useAction()
   const [answer, setAnswer] = useState('')
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => { if (await act.run(fn) !== undefined) onDone() }
+  const go = async (fn: () => Promise<unknown>) => {
+    const out: { err?: string } = {}
+    await act.run(async () => { try { return await fn() } catch (e) { out.err = errText(e); throw e } })
+    onDone(out.err)
+  }
   return (
     <article className="pass g-mic" aria-label={`${label}: ${p.question}`}>
       <div className="strip"><span className="hole" /><Icon name="mic" /><span className="vt">{label}</span><span className="hole" /></div>
-      <div className="body">
+      <div className="body" style={{ overflowWrap: 'anywhere' }}>
         <div className="top2"><Who a={a} d={d} /><span className="age">{ago(a.created_at)}</span></div>
         <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
         {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
@@ -52,7 +58,6 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
           {suggested && <button className="btn btn-no" disabled={act.busy} onClick={() => setAnswer(suggested)}>Use suggested</button>}
           <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg(true)}><Icon name="x" />Reject</button>
         </div>
-        {act.error && <ErrorBox error={act.error} />}
       </div>
       {dlg && <NoteDialog title="Reject this question" text="The agent gets your note and goes on with its suggested answer." ok="Reject" required onCancel={() => setDlg(false)} onOk={(n) => { setDlg(false); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
     </article>
@@ -62,15 +67,19 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
 export default function Questions() {
   const { pid, detail, tick } = useProject()
   const q = useAsync(() => api.approvals(pid!, 'open', false), [pid], tick)
+  const [failed, setFailed] = useState<string | null>(null)
   if (!pid) return <Navigate to="/" replace />
+  // Always reload: a question decided in another tab leaves the list, and the refusal stays on the screen.
+  const done = (err?: string) => { setFailed(err ? `${err}. The list is refreshed.` : null); q.reload() }
   const items = (q.data?.items ?? []).filter(isOpenQuestion).sort((x, y) => (Number(x.payload?.number) || 1e9) - (Number(y.payload?.number) || 1e9))
   return (
     <>
       <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you</span></PageHead>
       <Guard loading={q.loading} error={q.error} what="the open questions">
+        {failed && <ErrorBox error={failed} />}
         {items.length === 0
           ? <Empty icon="mic" title="No open questions">When an agent needs an answer from you, it shows up here, one box per question. Answered questions leave the list.</Empty>
-          : <div className="stack">{items.map((a) => <QuestionRow key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} />)}</div>}
+          : <div className="stack">{items.map((a) => <QuestionRow key={a.id} a={a} d={detail} pid={pid} onDone={done} />)}</div>}
       </Guard>
     </>
   )
