@@ -101,6 +101,8 @@ def read_token_file(data_dir: Path | str | None, name: str, *, read: bool = True
     value = text.removesuffix("\n").removesuffix("\r").strip(" \t")
     if "\n" in value or "\r" in value:
         raise TokenFileError("the token file has more than one line")
+    if "\x00" in value:
+        raise TokenFileError("the token file has a NUL byte")
     if not value:
         raise TokenFileError("the token file is empty")
     return value
