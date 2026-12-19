@@ -805,7 +805,34 @@ def test_the_hook_denies_a_huge_command_at_once_in_every_role(tmp_path, mode, ki
     out = _decide(hook, HOSTILE[kind])
     assert time.perf_counter() - t < 1.0
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "too long" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _reason(out) == _cap_message()
+
+
+def _cap_message():
+    from moshpit.shellwords import MAX_COMMAND
+    return f"Command is longer than {MAX_COMMAND} characters (the limit). Write the script to a file and run the file."
+
+
+def _reason(out):
+    return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+
+@pytest.mark.parametrize("mode", ["build", "plan"])
+def test_the_cap_boundary_in_a_role_allows_8192_and_denies_8193_with_the_message(tmp_path, mode):
+    from moshpit.shellwords import MAX_COMMAND
+    hook = _build_hook(tmp_path, mode)
+    at_cap = "echo " + "a" * (MAX_COMMAND - 5)
+    over = "echo " + "a" * (MAX_COMMAND - 4)
+    assert (len(at_cap), len(over)) == (8192, 8193)
+    assert _reason(_decide(hook, at_cap)) != _cap_message()
+    out = _decide(hook, over)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _reason(out) == _cap_message()
+
+
+def test_the_build_role_allows_a_command_of_exactly_8192_characters(tmp_path):
+    hook = _build_hook(tmp_path, "build")
+    assert _decide(hook, "echo " + "a" * (8192 - 5)) == {"continue_": True}
 
 
 def test_the_hook_still_lets_a_command_at_the_cap_through_in_a_build_role(tmp_path):
