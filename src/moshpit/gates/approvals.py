@@ -41,6 +41,34 @@ def _approval(row: sqlite3.Row) -> dict:
     return d
 
 
+STEP_FAILED = "decision step failed"  # the audit action of a step after a decision that failed and was cleaned up
+
+
+def step_warnings(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, str]:
+    """Approval id -> a short warning, for the approvals that were decided but whose note, cover or exception entry
+    (or accepted design file) was not saved. Derived from the failure audit rows, so it holds after a reload, in
+    another tab and for another human. A reverse of the approval starts it over: the warning is gone until a step
+    fails again. The text has no path."""
+    sql = "SELECT object_id, action, detail FROM audit_event WHERE project_id = ? AND object_type = 'approval' AND action IN (?, ?)"
+    args: list = [project_id, STEP_FAILED, "reversed approval"]
+    if approval_id:
+        sql, args = sql + " AND object_id = ?", [*args, approval_id]
+    steps: dict[str, dict[str, str]] = {}
+    for r in conn.execute(sql + " ORDER BY id", args):
+        if r["action"] != STEP_FAILED:
+            steps.pop(r["object_id"], None)
+            continue
+        d = json.loads(r["detail"] or "{}")
+        if d.get("message"):
+            steps.setdefault(r["object_id"], {})[d.get("step", "")] = d["message"]
+    return {aid: "; ".join(by_step.values()) for aid, by_step in steps.items()}
+
+
+def _with_warning(a: dict, warnings: dict[str, str]) -> dict:
+    a["decision_warning"] = warnings.get(a["id"])
+    return a
+
+
 def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None = None,
                    inbox: bool | None = None) -> list[dict]:
     """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those."""
@@ -49,7 +77,8 @@ def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None
         sql, args = sql + " AND status = ?", [*args, status]
     if inbox is not None:
         sql += (" AND gate IN ('question','proposal')" if inbox else " AND gate NOT IN ('question','proposal')")
-    return [_approval(r) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
+    warnings = step_warnings(conn, project_id)
+    return [_with_warning(_approval(r), warnings) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
 
 
 def draft_answer(conn: sqlite3.Connection, project_id: str, approval_id: str, text: str, *, by: str) -> dict:
@@ -67,7 +96,7 @@ def get(conn: sqlite3.Connection, project_id: str, approval_id: str) -> dict:
                        (project_id, approval_id)).fetchone()
     if not row:
         raise GateError(404, "APPROVAL_NOT_FOUND", f"approval '{approval_id}' not found")
-    return _approval(row)
+    return _with_warning(_approval(row), step_warnings(conn, project_id, approval_id))
 
 
 def _publish(bus, event: str, a: dict) -> None:

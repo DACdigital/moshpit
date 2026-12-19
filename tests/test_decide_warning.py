@@ -32,10 +32,6 @@ def events(env, monkeypatch):
     return seen
 
 
-def _remove_hook(f) -> None:
-    (f.repo / ".git" / "hooks" / "pre-commit").unlink()
-
-
 def _risky_with_failed_cover(f):
     refuse_commit_of(f.repo, DECISIONS)
     a = f.ok(f.post("/approvals", RISKY), 201)
@@ -91,24 +87,28 @@ def test_a_clean_approval_has_no_warning(env):
     assert _warning(f, a["id"]) is None
 
 
-def test_a_reverse_and_a_clean_decision_clear_the_warning(env):
+def _mcp_decide(f, aid):
+    return Mcp(f).ok("decide", project_id="demo", approval_id=aid, outcome="approve", reason="Checked.", covers=COVER)
+
+
+def _mcp_risky_with_failed_cover(f):
+    """A human decision is final; an MCP decision can be reversed, so the clearing of the warning is tested there."""
+    f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
+    refuse_commit_of(f.repo, DECISIONS)
+    a = f.ok(f.post("/approvals", RISKY), 201)
+    assert "decision_error" in _mcp_decide(f, a["id"])["effects"]
+    return a
+
+
+def test_a_reverse_clears_the_warning(env):
+    """A decided approval cannot be decided again, so there is no retry. A reverse undoes the decision (the approval
+    ends as `reversed`), and then the warning about the decision's missing entry no longer applies."""
     f = env
-    a, _ = _risky_with_failed_cover(f)
+    a = _mcp_risky_with_failed_cover(f)
     assert _warning(f, a["id"])
     f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "again"}))
-    assert _warning(f, a["id"]) is None  # open again: nothing is wrong with it now
-    _remove_hook(f)
-    done = f.ok(f.decide(a["id"], covers=COVER))
-    assert "decision_error" not in done["effects"] and done["effects"]["decision"]
     assert _warning(f, a["id"]) is None
-
-
-def test_a_second_failure_after_a_reverse_warns_again(env):
-    f = env
-    a, _ = _risky_with_failed_cover(f)
-    f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "again"}))
-    f.ok(f.decide(a["id"], covers=COVER))  # the hook is still there: it fails again
-    assert _warning(f, a["id"])
+    assert f.ok(f.get(f"/approvals/{a['id']}"))["status"] == "reversed"
 
 
 def test_one_event_tells_the_open_tabs_about_a_failed_step(env, events):

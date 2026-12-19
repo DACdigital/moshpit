@@ -66,10 +66,33 @@ def snapshot(repo: Path | str, rel: str) -> bytes | None:
     return f.read_bytes() if f.is_file() else None
 
 
+class GitReadError(Exception):
+    """git could not say what HEAD holds (a broken object, no repo, git not found). That is not "the file is not in HEAD"."""
+
+
 def head_blob(repo: Path | str, rel: str) -> bytes | None:
-    """The bytes of `rel` in HEAD, or None when HEAD has no such file."""
-    r = subprocess.run(["git", "-C", str(repo), "show", f"HEAD:{rel}"], capture_output=True, env=git_env())
-    return r.stdout if r.returncode == 0 else None
+    """The bytes of `rel` in HEAD, or None when HEAD has no such file (or no commit yet).
+    Raises GitReadError when git itself fails: the answer is then unknown."""
+    def run(*args: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=git_env())
+        except OSError as e:
+            raise GitReadError(type(e).__name__) from None
+
+    h = run("rev-parse", "--verify", "-q", "HEAD")
+    if h.returncode == 1 and not h.stderr:  # no commit yet: nothing is committed
+        return None
+    if h.returncode != 0:
+        raise GitReadError("git rev-parse failed")
+    t = run("ls-tree", "-z", "HEAD", "--", rel)
+    if t.returncode != 0:
+        raise GitReadError("git ls-tree failed")
+    if not t.stdout:
+        return None
+    b = run("cat-file", "blob", f"HEAD:{rel}")
+    if b.returncode != 0:
+        raise GitReadError("git cat-file failed")
+    return b.stdout
 
 
 def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
@@ -77,15 +100,20 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     write and commit leaves `git status` clean. `old` is what the file held before the write.
 
     A file git has committed is never touched: when the file differs from `old` and HEAD holds it as it is, the
-    commit worked, and a step after it failed. Returns False then (the file is kept), True when the file is as it
-    was. Never raises: the caller is already reporting the first error."""
+    commit worked, and a step after it failed. When git cannot say what HEAD holds, the file is kept as well. Returns
+    False then (the file is kept), True when the file is as it was. Never raises: the caller is already reporting the first error."""
     f = Path(repo) / rel
     try:
         with REPO_LOCK:
             now = snapshot(repo, rel)
-            if now != old and head_blob(repo, rel) == now:  # HEAD holds what was written: the commit worked
-                return False
             if now != old:
+                try:
+                    in_head = head_blob(repo, rel)
+                except GitReadError:  # git cannot say whether it committed: keep the file, never guess
+                    log.exception("could not read %s in HEAD; the file is kept", rel)
+                    return False
+                if in_head == now:  # HEAD holds what was written: the commit worked
+                    return False
                 if old is None:
                     f.unlink(missing_ok=True)
                 else:

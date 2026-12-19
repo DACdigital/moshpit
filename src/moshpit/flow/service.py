@@ -1652,15 +1652,17 @@ class FlowService:
             c.rollback()
             file_kept = bool(taken and repo and rel and not restore_file(repo, rel, old))
             reason = clean_error(e, repo or "<none>")
+            message = f"approved, but {kept if file_kept and kept else failed}: {reason}"
             try:
-                audit.record(c, pid, "decision step failed", "approval", a["id"],
-                             {"step": step, "error": reason, "file_kept": file_kept}, actor_type="moshpit",
-                             actor_id=self.actor)
+                audit.record(c, pid, approvals.STEP_FAILED, "approval", a["id"],
+                             {"step": step, "error": reason, "file_kept": file_kept, "message": message},
+                             actor_type="moshpit", actor_id=self.actor)
                 c.commit()
+                approvals._publish(self.bus, "step_failed", approvals.get(c, pid, a["id"]))  # open tabs show the warning
             except Exception:
                 c.rollback()
                 log.exception("audit row for the failed %s of %s not written", step, a.get("id"))
-            raise StepFailed(f"approved, but {kept if file_kept and kept else failed}: {reason}") from None
+            raise StepFailed(message) from None
 
     def record_cover(self, c, a: dict, covers: str, *, by: str) -> dict:
         """The PO approved a gate and asked to remember it. Write a decision whose Covers line answers the
