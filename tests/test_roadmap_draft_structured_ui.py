@@ -1,8 +1,10 @@
-"""The structured roadmap draft in a real browser: lanes and cards, "after" chips that highlight their target,
-hostile agent text that stays text, the fallback to the Markdown draft, and a phone layout without overlap.
+"""The structured roadmap draft in a real browser, as a graph: one node per item, one arrow per "after", one column
+per phase, tap to highlight, a list view for screen readers, hostile agent text that stays text, the fallback to
+the Markdown draft, and a phone layout whose graph scrolls inside its own box.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import json
 import socket
 import threading
 
@@ -19,16 +21,31 @@ LINK = "[x](javascript:window.hacked=1)"
 HOSTILE = f"{IMG} {LINK}"
 
 
-def item(i, title, **kw):
+def item(i, title=None, **kw):
+    title = title or f"Item {i}"
     return {"id": i, "title": title, "size": "M", "exit_check": f"{title} works", "after": [], "epics": [], **kw}
 
 
-def draft(**over):
+def draft():
     p1 = {"id": "P1", "name": "Foundation", "goal": "Get the base running", "exit_check": "The base boots on a clean machine",
           "after": [], "items": [item("I1", "Login page", size="S"), item("I2", "Cart", size="L", after=["I1"], epics=["E-1"])]}
     p2 = {"id": "P2", "name": "Checkout", "goal": "Take an order", "exit_check": "An order is paid", "after": ["P1"],
-          "items": [item("I3", "Payment", after=["I2"])]}
-    return {"phases": [p1, p2], **over}
+          "items": [item("I3", "Payment", after=["I2"]), item("I4", "Receipt", after=["I1", "I2"])]}
+    return {"phases": [p1, p2]}
+
+
+def big_draft():
+    """8 phases of 5 items: the size caps (8 phases, 40 items); every item waits for the one before it."""
+    phases, prev, n = [], None, 0
+    for p in range(8):
+        items = []
+        for _ in range(5):
+            n += 1
+            items.append(item(f"I{n}", f"Item number {n} with a fairly long title to wrap", after=[prev] if prev else []))
+            prev = f"I{n}"
+        phases.append({"id": f"P{p}", "name": f"Phase {p}", "goal": "g " * 100, "exit_check": "e " * 100,
+                       "after": [f"P{p - 1}"] if p else [], "items": items})
+    return {"phases": phases}
 
 
 @pytest.fixture
@@ -64,83 +81,158 @@ def open_roadmap(browser, base, width=1200):  # noqa: F811
     return page
 
 
-def test_phases_show_as_draft_lanes_with_cards(app, browser):  # noqa: F811
+def ids(page, selector):
+    return sorted(page.eval_on_selector_all(selector, "els => els.map(e => e.dataset.draftId)"))
+
+
+def edges(page):
+    return sorted(page.eval_on_selector_all("svg.dg-edges path.dg-edge", "els => els.map(e => e.dataset.from + '>' + e.dataset.to)"))
+
+
+def test_one_node_per_item_and_one_arrow_per_after(app, browser):  # noqa: F811
     base, repo = app
     store(repo, draft())
     page = open_roadmap(browser, base)
-    page.locator("section.draft-lane").first.wait_for()
-    lanes = page.locator("section.draft-lane")
-    assert lanes.count() == 2
-    assert lanes.nth(0).inner_text().index("Foundation") >= 0
-    first = lanes.nth(0)
-    assert "Get the base running" in first.inner_text()
-    assert first.locator(".pill", has_text="Draft").count() == 1
-    assert lanes.nth(1).locator(".pill", has_text="Draft").count() == 1
-    assert first.locator(".draft-exit").inner_text() == "The base boots on a clean machine"
-    cards = first.locator(".draft-card")
-    assert cards.count() == 2
-    assert "Login page" in cards.nth(0).inner_text() and "Login page works" in cards.nth(0).inner_text()
-    assert cards.nth(0).locator(".draft-size").inner_text() == "S"
-    assert cards.nth(1).locator(".draft-size").inner_text() == "L"
-    assert "E-1" in cards.nth(1).inner_text()
-    head = page.inner_text("main.content")
-    assert "Replaced when the planner writes the roadmap" in head
-    assert page.locator(".draft-head .pill", has_text="Draft").count() == 1
+    page.locator(".dg-node").first.wait_for()
+    assert ids(page, ".dg-node") == ["I1", "I2", "I3", "I4"]
+    assert ids(page, ".dg-head") == ["P1", "P2"]
+    assert edges(page) == ["I1>I2", "I1>I4", "I2>I3", "I2>I4", "P1>P2"]
+    assert "Login page" in page.locator(".dg-node[data-draft-id='I1']").inner_text()
+    assert page.locator(".dg-node[data-draft-id='I2'] .dg-size").inner_text() == "L"
+    # an arrow starts at the right edge of its source and ends at the left edge of its target
+    ok = page.evaluate("""() => {
+      const r = (id) => document.querySelector(`[data-draft-id="${id}"]`).getBoundingClientRect();
+      const svg = document.querySelector('svg.dg-edges').getBoundingClientRect();
+      const bad = [];
+      for (const p of document.querySelectorAll('svg.dg-edges path.dg-edge')) {
+        const a = r(p.dataset.from), b = r(p.dataset.to);
+        const len = p.getTotalLength(), s = p.getPointAtLength(0), e = p.getPointAtLength(len);
+        const sx = s.x + svg.left, sy = s.y + svg.top, ex = e.x + svg.left, ey = e.y + svg.top;
+        if (Math.abs(sx - a.right) > 2 || sy < a.top - 2 || sy > a.bottom + 2) bad.push('start ' + p.dataset.from);
+        const same = Math.abs(a.left - b.left) < 2;  // inside one column the arrow comes back in at the right edge
+        if (Math.abs(ex - (same ? b.right : b.left)) > 6 || ey < b.top - 2 || ey > b.bottom + 2) bad.push('end ' + p.dataset.to);
+      }
+      return bad;
+    }""")
+    assert ok == []
     page.close()
 
 
-def test_the_exit_check_shows_in_full_on_tap(app, browser):  # noqa: F811
+def test_phases_are_columns_in_order_with_a_draft_label_each(app, browser):  # noqa: F811
+    base, repo = app
+    store(repo, draft())
+    page = open_roadmap(browser, base)
+    page.locator(".dg-node").first.wait_for()
+
+    def left(i):
+        return page.evaluate(f"document.querySelector(\"[data-draft-id='{i}']\").getBoundingClientRect().left")
+
+    assert left("P1") < left("P2") and left("I1") < left("I3")
+    assert left("I1") == left("I2") and left("I3") == left("I4")  # one column per phase
+    for pid in ("P1", "P2"):
+        head = page.locator(f".dg-head[data-draft-id='{pid}']")
+        assert head.locator(".pill", has_text="Draft").count() == 1
+    assert "Get the base running" in page.locator(".dg-head[data-draft-id='P1']").inner_text()
+    assert page.locator(".dg-head[data-draft-id='P1'] .dg-exit").inner_text() == "The base boots on a clean machine"
+    assert page.locator(".draft-head .pill", has_text="Draft").count() == 1
+    assert "Replaced when the planner writes the roadmap" in page.inner_text("main.content")
+    page.close()
+
+
+def test_tap_highlights_what_it_waits_on_and_what_waits_on_it(app, browser):  # noqa: F811
+    base, repo = app
+    store(repo, draft())
+    page = open_roadmap(browser, base)
+    page.locator(".dg-node").first.wait_for()
+    assert page.locator(".dg-detail").count() == 0
+    page.locator(".dg-node[data-draft-id='I2']").click()
+    assert ids(page, ".dg-node.dg-up") == ["I1"]
+    assert ids(page, ".dg-node.dg-down") == ["I3", "I4"]
+    assert ids(page, ".dg-node.dg-dim") == []  # the chosen node and its neighbours are the whole graph here
+    detail = page.locator(".dg-detail").inner_text()
+    for text in ("Cart", "Cart works", "L", "E-1", "Login page"):
+        assert text in detail
+    page.locator(".dg-node[data-draft-id='I3']").click()
+    assert ids(page, ".dg-node.dg-up") == ["I2"] and ids(page, ".dg-node.dg-down") == []
+    assert ids(page, ".dg-node.dg-dim") == ["I1", "I4"]
+    assert page.locator(".dg-edge.dg-hot").count() == 1
+    page.locator(".dg-node[data-draft-id='I3']").click()  # again: off
+    assert page.locator(".dg-detail").count() == 0 and page.locator(".dg-up, .dg-down, .dg-dim").count() == 0
+    page.close()
+
+
+def test_escape_clears_and_enter_selects(app, browser):  # noqa: F811
+    base, repo = app
+    store(repo, draft())
+    page = open_roadmap(browser, base)
+    node = page.locator(".dg-node[data-draft-id='I2']")
+    node.wait_for()
+    node.focus()
+    page.keyboard.press("Enter")
+    assert page.locator(".dg-detail").count() == 1
+    page.keyboard.press("Escape")
+    assert page.locator(".dg-detail").count() == 0 and page.locator(".dg-up, .dg-down, .dg-dim").count() == 0
+    page.close()
+
+
+def test_a_phase_header_opens_the_full_exit_check(app, browser):  # noqa: F811
     base, repo = app
     long = "x" * 250
     d = draft()
     d["phases"][0]["exit_check"] = long
     store(repo, d)
     page = open_roadmap(browser, base)
-    page.locator(".draft-exit").first.wait_for()
-    box = page.locator(".draft-exit").first
-    assert box.evaluate("e => e.scrollHeight <= e.clientHeight + 1")  # one line
-    assert page.locator(".draft-exit-full").count() == 0
-    box.click()
-    assert page.locator(".draft-exit-full").first.inner_text() == f"Exit check: {long}"
+    head = page.locator(".dg-head[data-draft-id='P1']")
+    head.wait_for()
+    assert head.locator(".dg-exit").evaluate("e => e.scrollWidth > e.clientWidth || e.scrollHeight <= e.clientHeight + 1")
+    head.click()
+    assert long in page.locator(".dg-detail").inner_text()
     page.close()
 
 
-def test_an_after_chip_highlights_its_target(app, browser):  # noqa: F811
+def test_the_list_view_has_every_item_and_is_the_reader_fallback(app, browser):  # noqa: F811
     base, repo = app
     store(repo, draft())
     page = open_roadmap(browser, base)
-    page.locator(".draft-card").first.wait_for()
-    chip = page.locator("[data-draft-id='I2'] button.chip")
-    assert chip.text_content() == "after I1"
-    assert page.locator(".draft-hl").count() == 0
-    chip.click()
-    assert page.locator(".draft-hl").count() == 1
-    assert page.locator("[data-draft-id='I1'].draft-hl").count() == 1
-    page.locator("[data-draft-id='P2'] > .draft-lane-head button.chip").click()  # a phase target
-    assert page.locator("[data-draft-id='P1'].draft-hl").count() == 1
-    assert page.locator(".draft-hl").count() == 1
-    page.locator("[data-draft-id='P2'] > .draft-lane-head button.chip").click()  # again: off
-    assert page.locator(".draft-hl").count() == 0
+    page.locator(".dg-node").first.wait_for()
+    assert page.locator("svg.dg-edges").get_attribute("aria-hidden") == "true"
+    page.get_by_role("button", name="List", exact=True).click()
+    lst = page.locator(".dg-list")
+    lst.wait_for()
+    text = lst.inner_text()
+    for t in ("Foundation", "Checkout", "Login page", "Cart", "Payment", "Receipt"):
+        assert t in text
+    assert "after Login page" in text and "after Cart" in text and "after Foundation" in text
+    assert page.locator(".dg-node").count() == 0 or not page.locator(".dg-box").is_visible()
+    page.get_by_role("button", name="Graph", exact=True).click()
+    assert page.locator(".dg-node").count() == 4
     page.close()
 
 
 def test_hostile_text_in_every_field_stays_text(app, browser):  # noqa: F811
     base, repo = app
     hostile = draft()
-    # the format allows these characters; every text field carries them
-    p = hostile["phases"][0]
     short = '<img src=x onerror=window.hacked=1>[a](javascript:1)'  # the name cap is 60 characters
+    p = hostile["phases"][0]
     p["name"], p["goal"], p["exit_check"] = short, HOSTILE, HOSTILE
-    p["items"][0].update(title=short, exit_check=HOSTILE)
-    p["items"][1]["epics"] = ["a.b"]
+    p["items"][0].update(title="<script>window.hacked=1</script>", exit_check=HOSTILE)
+    p["items"][1].update(title="</text><a href=javascript:1>x</a>", exit_check="javascript:window.hacked=1")
     store(repo, hostile)
     page = open_roadmap(browser, base)
-    page.locator(".draft-card").first.wait_for()
-    body = page.inner_text("main.content")
-    assert IMG in body and LINK in body and short in body
-    assert body.count(short) == 2  # the phase name and the item title
+    page.locator(".dg-node").first.wait_for()
+    assert "<script>window.hacked=1</script>" in page.locator(".dg-node[data-draft-id='I1']").inner_text()
+    assert "</text><a href=javascript:1>x</a>" in page.locator(".dg-node[data-draft-id='I2']").inner_text()
+    assert short in page.locator(".dg-head[data-draft-id='P1']").inner_text()
+    page.locator(".dg-node[data-draft-id='I1']").click()
+    detail = page.locator(".dg-detail").inner_text()
+    assert IMG in detail and LINK in detail
+    page.locator(".dg-head[data-draft-id='P1']").click()
+    assert IMG in page.locator(".dg-detail").inner_text()
+    page.get_by_role("button", name="List", exact=True).click()
+    assert "<script>window.hacked=1</script>" in page.locator(".dg-list").inner_text()
     assert page.evaluate("window.hacked") is None
     assert page.locator("main.content img, main.content script, main.content a").count() == 0
+    assert page.locator("svg a, svg script, svg foreignObject").count() == 0
     page.close()
 
 
@@ -148,8 +240,6 @@ def test_hostile_text_in_every_field_stays_text(app, browser):  # noqa: F811
 def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     """The server's format only lets ids through, so the hostile value is put into the API answer in the browser:
     the page must hold up even if the server's check is ever loosened."""
-    import json
-
     base, repo = app
     store(repo, draft())
 
@@ -161,8 +251,8 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     page = browser.new_page(viewport={"width": 1200, "height": 900})
     page.route("**/roadmap/view*", tamper)
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
-    page.locator(".draft-card").first.wait_for()
-    assert value in page.inner_text("main.content")
+    page.locator(".dg-node[data-draft-id='I2']").click()
+    assert value in page.locator(".dg-detail").inner_text()
     assert page.locator("main.content a").count() == 0
     assert page.evaluate("window.hacked") is None
     page.close()
@@ -175,11 +265,11 @@ def test_without_a_structured_draft_the_markdown_blocks_show(app, browser):  # n
     (d / "architecture.md").write_text(ARCH)
     page = open_roadmap(browser, base)
     page.get_by_text("Login page").first.wait_for()
-    assert page.locator("section.draft-lane").count() == 0
+    assert page.locator(".dg-node").count() == 0
     assert "Phase 1" in page.inner_text("main.content")
     store(repo, draft())  # the structured draft wins over the blocks
     page.reload()
-    page.locator("section.draft-lane").first.wait_for()
+    page.locator(".dg-node").first.wait_for()
     assert "Phase 1" not in page.inner_text("main.content")
     page.close()
 
@@ -188,33 +278,141 @@ def test_no_draft_shows_the_empty_state(app, browser):  # noqa: F811
     base, _ = app
     page = open_roadmap(browser, base)
     page.get_by_text("No roadmap yet").wait_for()
-    assert page.locator("section.draft-lane").count() == 0
+    assert page.locator(".dg-node").count() == 0
     page.close()
 
 
 @pytest.mark.parametrize("width", [360, 400])
-def test_phone_layout_has_no_overlap_and_no_page_scroll(app, browser, width):  # noqa: F811
+def test_phone_the_graph_scrolls_inside_its_box_and_the_page_does_not(app, browser, width):  # noqa: F811
     base, repo = app
-    d = draft()
-    long = "w" * 60
-    d["phases"][0].update(name=long, goal="g " * 140, exit_check="e " * 140)
-    d["phases"][0]["items"][0].update(title="t" * 80, exit_check="c " * 140)
-    d["phases"][0]["items"][1]["after"] = ["I1"]
-    store(repo, d)
+    store(repo, big_draft())
     page = open_roadmap(browser, base, width)
-    page.locator(".draft-card").first.wait_for()
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    # every card, lane title and chip stays inside its lane, and no two cards of a lane overlap
-    bad = page.evaluate("""() => {
+    page.locator(".dg-node").first.wait_for()
+    assert page.evaluate("document.scrollingElement.scrollWidth <= window.innerWidth")
+    box = page.locator(".dg-box")
+    assert box.evaluate("e => e.scrollWidth > e.clientWidth")  # wider than the phone, so it scrolls in the box
+    assert box.evaluate("e => getComputedStyle(e).overflowX") in ("auto", "scroll")
+    box.evaluate("e => { e.scrollLeft = e.scrollWidth }")
+    assert box.evaluate("e => e.scrollLeft") > 0
+    assert page.evaluate("document.scrollingElement.scrollWidth <= window.innerWidth")
+    page.close()
+
+
+def test_a_column_is_ordered_by_dependency_not_by_file_order(app, browser):  # noqa: F811
+    base, repo = app
+    d = {"phases": [{"id": "P1", "name": "Only", "goal": "g", "exit_check": "e", "after": [],
+                     "items": [item("z"), item("a"), item("m", after=["a"]), item("k", after=["m"])]}]}
+    store(repo, d)
+    page = open_roadmap(browser, base)
+    page.locator(".dg-node").first.wait_for()
+    order = page.eval_on_selector_all(".dg-node", "els => els.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)"
+                                      ".map(e => e.dataset.draftId)")
+    assert order == ["a", "z", "m", "k"]
+    page.close()
+
+
+def same_column_crossings(page):
+    """Names of the same-column arrows that run through a node box (sampled along the path)."""
+    return page.evaluate("""() => {
+      const svg = document.querySelector('svg.dg-edges').getBoundingClientRect();
+      const nodes = [...document.querySelectorAll('.dg-node')].map(n => n.getBoundingClientRect());
+      const left = (id) => document.querySelector(`.dg-node[data-draft-id="${id}"]`).getBoundingClientRect().left;
       const out = [];
-      for (const lane of document.querySelectorAll('section.draft-lane')) {
-        const L = lane.getBoundingClientRect();
-        const cards = [...lane.querySelectorAll('.draft-card')].map(c => c.getBoundingClientRect());
-        for (const el of lane.querySelectorAll('.draft-card, .chip, h2, .pill')) {
-          const r = el.getBoundingClientRect();
-          if (r.right > L.right + 1 || r.left < L.left - 1) out.push('outside ' + el.className);
+      for (const p of document.querySelectorAll('svg.dg-edges path.dg-edge.item')) {
+        if (Math.abs(left(p.dataset.from) - left(p.dataset.to)) > 2) continue;
+        const len = p.getTotalLength();
+        for (let i = 0; i <= 60; i++) {
+          const q = p.getPointAtLength(len * i / 60), x = q.x + svg.left, y = q.y + svg.top;
+          if (nodes.some(r => x > r.left + 1 && x < r.right - 1 && y > r.top + 1 && y < r.bottom - 1)) { out.push(p.dataset.from + '>' + p.dataset.to); break; }
         }
-        for (let i = 1; i < cards.length; i++) if (cards[i].top < cards[i - 1].bottom - 1) out.push('cards overlap');
+      }
+      return out;
+    }""")
+
+
+def test_same_column_arrows_stay_out_of_the_node_boxes_and_apart(app, browser):  # noqa: F811
+    base, repo = app
+    d = {"phases": [{"id": "P1", "name": "Only", "goal": "g", "exit_check": "e", "after": [], "items": [
+        item("a"), item("b", after=["a"]), item("c", after=["a", "b"]), item("d", after=["a", "c"]), item("e", after=["b", "d"])]}]}
+    store(repo, d)
+    page = open_roadmap(browser, base)
+    page.locator(".dg-node").first.wait_for()
+    assert len(edges(page)) == 7
+    assert same_column_crossings(page) == []
+    # each arrow has its own lane: the farthest x each arrow reaches differs between arrows that overlap in height
+    reach = page.evaluate("""() => {
+      const m = {};
+      for (const p of document.querySelectorAll('svg.dg-edges path.dg-edge.item')) {  // all of them are in one column here
+        let mx = 0; const len = p.getTotalLength();
+        for (let i = 0; i <= 40; i++) mx = Math.max(mx, p.getPointAtLength(len * i / 40).x);
+        m[p.dataset.from + p.dataset.to] = Math.round(mx);
+      }
+      return m;
+    }""")
+    assert len(set(reach.values())) == len(reach)
+    page.close()
+
+
+def thirty_draft():
+    """6 phases of 5 items, arrows inside a column and across columns."""
+    phases, n = [], 0
+    for p in range(6):
+        items = []
+        for k in range(5):
+            n += 1
+            after = []
+            if k:
+                after.append(f"I{n - 1}")
+            if k > 1:
+                after.append(f"I{n - 2}")
+            if p and k % 2 == 0:
+                after.append(f"I{n - 5}")  # the item at the same place in the phase before
+            items.append(item(f"I{n}", f"Task {n}", after=after))
+        phases.append({"id": f"P{p}", "name": f"Phase {p}", "goal": "goal", "exit_check": "exit",
+                       "after": [f"P{p - 1}"] if p else [], "items": items})
+    return {"phases": phases}
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_thirty_items_in_six_phases_on_a_phone(app, browser, width):  # noqa: F811
+    base, repo = app
+    d = thirty_draft()
+    store(repo, d)
+    expected = sum(len(i["after"]) for p in d["phases"] for i in p["items"]) + sum(len(p["after"]) for p in d["phases"])
+    page = open_roadmap(browser, base, width)
+    page.locator(".dg-node").first.wait_for()
+    assert page.locator(".dg-node").count() == 30
+    assert len(edges(page)) == expected
+    assert page.evaluate("document.scrollingElement.scrollWidth <= window.innerWidth")
+    assert page.locator(".dg-box").evaluate("e => e.scrollWidth > e.clientWidth")
+    assert same_column_crossings(page) == []
+    bad = page.evaluate("""() => {
+      const rs = [...document.querySelectorAll('.dg-node, .dg-head')].map(e => e.getBoundingClientRect());
+      let n = 0;
+      for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+        const a = rs[i], b = rs[j];
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) n++;
+      }
+      return n;
+    }""")
+    assert bad == 0
+    page.close()
+
+
+def test_forty_items_in_eight_phases_do_not_overlap(app, browser):  # noqa: F811
+    base, repo = app
+    store(repo, big_draft())
+    page = open_roadmap(browser, base)
+    page.locator(".dg-node").first.wait_for()
+    assert page.locator(".dg-node").count() == 40 and page.locator(".dg-head").count() == 8
+    assert len(edges(page)) == 39 + 7
+    bad = page.evaluate("""() => {
+      const els = [...document.querySelectorAll('.dg-node, .dg-head')];
+      const rs = els.map(e => e.getBoundingClientRect());
+      const out = [];
+      for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+        const a = rs[i], b = rs[j];
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(i + ':' + j);
       }
       return out;
     }""")

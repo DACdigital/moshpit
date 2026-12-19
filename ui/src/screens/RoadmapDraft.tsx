@@ -1,68 +1,199 @@
 import { useState } from 'react'
-import type { RoadmapDraftItem, RoadmapDraftPhase, RoadmapDraftStructured } from '../api'
+import type { RoadmapDraftPhase, RoadmapDraftStructured } from '../api'
+import { orderItems, sameColumnLanes } from '../lib/draftLayout'
 
-/** The architect's structured draft: phases as lanes, items as cards. Every string here is agent text and is
- * rendered as a text node only: no markup, no markdown, and no links (an epics value is never an anchor). */
+/** The architect's structured draft as a graph: one column per phase, one node per item, one arrow per "after".
+ * Every string here is agent text and is rendered as a text node only: no markup, no markdown, no links (an epics
+ * value is never an anchor). The nodes are HTML buttons laid over an SVG that holds only the arrows, so there is
+ * no foreignObject and no innerHTML. */
+
+/** Node status -> colour token. The draft has no status field, so every node is `draft`; the planner roadmap
+ * can reuse this when its items get a status colour. */
+export type NodeStatus = 'draft'
+export function statusToken(s: NodeStatus): string {
+  return { draft: 'var(--cyan)' }[s]
+}
+
+// The grid is fixed, so the layout is plain arithmetic. The gap between columns grows with the number of arrows
+// that run inside one column, so each has its own lane in the gap.
+const COL_W = 200, MIN_GAP = 64, NODE_H = 72, NODE_GAP = 16, HEAD_H = 148, PAD = 12, LANE0 = 14, LANE_W = 8
+
+type Box = { x: number; y: number }
+type Edge = { from: string; to: string; kind: 'item' | 'phase'; col: number; lane: number }
+type ItemInfo = { id: string; title: string; size: string; exit_check: string; epics: string[] }
+
+function layout(draft: RoadmapDraftStructured) {
+  const pos = new Map<string, Box>()
+  const names = new Map<string, string>()
+  const column = new Map<string, number>()
+  const order = orderItems(draft.phases)
+  const byId = new Map(draft.phases.flatMap((p) => p.items.map((it) => [it.id, it] as const)))
+  draft.phases.forEach((p, c) => {
+    names.set(p.id, p.name)
+    column.set(p.id, c)
+    order[c].forEach((id) => { column.set(id, c); names.set(id, byId.get(id)?.title ?? id) })
+  })
+  // the arrows: phase waits first, then item waits in column order; the same-column ones get a lane each
+  const raw: Omit<Edge, 'lane'>[] = []
+  draft.phases.forEach((p, c) => {
+    p.after.forEach((a) => raw.push({ from: a, to: p.id, kind: 'phase', col: -1 }))
+    order[c].forEach((id) => byId.get(id)?.after.forEach((a) => raw.push({ from: a, to: id, kind: 'item', col: column.get(a) === c ? c : -1 })))
+  })
+  const same = raw.filter((e) => e.col >= 0)
+  const lanes = sameColumnLanes(same)
+  let li = 0
+  const edges: Edge[] = raw.map((e) => ({ ...e, lane: e.col >= 0 ? lanes[li++] : 0 }))
+  const maxLanes = Math.max(0, ...draft.phases.map((_, c) => same.filter((e) => e.col === c).length))
+  const gap = Math.max(MIN_GAP, LANE0 + LANE_W * maxLanes + 16)
+  let rows = 0
+  draft.phases.forEach((p, c) => {
+    const x = PAD + c * (COL_W + gap)
+    pos.set(p.id, { x, y: PAD })
+    order[c].forEach((id, k) => pos.set(id, { x, y: PAD + HEAD_H + NODE_GAP + k * (NODE_H + NODE_GAP) }))
+    rows = Math.max(rows, p.items.length)
+  })
+  const n = draft.phases.length
+  return {
+    pos, edges, names,
+    order,
+    width: PAD * 2 + n * COL_W + Math.max(0, n - 1) * gap,
+    height: PAD * 2 + HEAD_H + NODE_GAP + rows * (NODE_H + NODE_GAP),
+  }
+}
+
 export default function RoadmapDraft({ draft }: { draft: RoadmapDraftStructured }) {
-  const [hl, setHl] = useState<string | null>(null)
-  const titles = new Map<string, string>()
-  for (const p of draft.phases) {
-    titles.set(p.id, p.name)
-    for (const it of p.items) titles.set(it.id, it.title)
+  const [sel, setSel] = useState<string | null>(null)
+  const [view, setView] = useState<'graph' | 'list'>('graph')
+  const g = layout(draft)
+  const toggle = (id: string) => setSel((cur) => (cur === id ? null : id))
+
+  const items = new Map<string, ItemInfo>(draft.phases.flatMap((p) => p.items.map((it) => [it.id, it] as const)))
+  const phases = new Map(draft.phases.map((p) => [p.id, p] as const))
+  // what the selected node waits on (up) and what waits on it (down): items for an item, phases for a phase
+  const up = new Set<string>(), down = new Set<string>()
+  const selKind = sel !== null && items.has(sel) ? 'item' : 'phase'
+  if (sel) for (const e of g.edges) {
+    if (e.kind !== selKind) continue
+    if (e.to === sel) up.add(e.from)
+    if (e.from === sel) down.add(e.to)
   }
-  const go = (id: string) => {
-    setHl((cur) => (cur === id ? null : id))
-    // the chip tap also brings the target into view (it may be in another lane)
-    requestAnimationFrame(() => document.querySelector(`[data-draft-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'nearest' }))
-  }
+  const cls = (id: string) => (id === sel ? ' dg-sel' : up.has(id) ? ' dg-up' : down.has(id) ? ' dg-down' : sel ? ' dg-dim' : '')
+
   return (
-    <div className="stack roadmap draft-lanes" aria-label="Draft roadmap">
+    <div className="roadmap draft-graph" onKeyDown={(e) => { if (e.key === 'Escape') setSel(null) }}>
       <div className="draft-head">
         <span className="pill">Draft</span>
         <span className="muted">Replaced when the planner writes the roadmap.</span>
+        <span className="grow" />
+        <span className="dg-toggle" role="group" aria-label="View">
+          <button type="button" className="btn btn-line btn-sm" aria-pressed={view === 'graph'} onClick={() => setView('graph')}>Graph</button>
+          <button type="button" className="btn btn-line btn-sm" aria-pressed={view === 'list'} onClick={() => setView('list')}>List</button>
+        </span>
       </div>
-      {draft.phases.map((p) => <Lane key={p.id} p={p} hl={hl} titles={titles} go={go} />)}
+      {view === 'list'
+        ? <List phases={draft.phases} names={g.names} />
+        : (
+          <div className="dg-box" role="group" aria-label="Roadmap draft graph. Tap a node to see what it waits on.">
+            <div className="dg-grid" style={{ width: g.width, height: g.height }}>
+              <svg className="dg-edges" width={g.width} height={g.height} aria-hidden="true" focusable="false">
+                <defs>
+                  <marker id="dg-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" orient="auto">
+                    <path d="M0 0 L8 4 L0 8 z" className="dg-tip" />
+                  </marker>
+                </defs>
+                {g.edges.map((e) => {
+                  const a = g.pos.get(e.from), b = g.pos.get(e.to)
+                  if (!a || !b) return null
+                  const h = e.kind === 'phase' ? HEAD_H : NODE_H
+                  const x1 = a.x + COL_W, y1 = a.y + h / 2, y2 = b.y + h / 2
+                  // across columns: right edge to left edge. Inside a column: out of the right edge, down its own lane
+                  // in the gap, and back into the right edge of the target, so it never runs through a node.
+                  const off = LANE0 + LANE_W * e.lane
+                  const d = e.col >= 0
+                    ? `M${x1} ${y1} C${x1 + off * 4 / 3} ${y1} ${x1 + off * 4 / 3} ${y2} ${x1} ${y2}`
+                    : `M${x1} ${y1} C${x1 + 40} ${y1} ${b.x - 40} ${y2} ${b.x} ${y2}`
+                  const hot = sel !== null && e.kind === selKind && (e.from === sel || e.to === sel)
+                  return <path key={`${e.kind}:${e.from}>${e.to}`} className={`dg-edge ${e.kind}${hot ? ' dg-hot' : sel ? ' dg-faint' : ''}`}
+                    data-from={e.from} data-to={e.to} markerEnd="url(#dg-arrow)"
+                    d={d} />
+                })}
+              </svg>
+              {draft.phases.map((p) => {
+                const b = g.pos.get(p.id)!
+                return (
+                  <button key={p.id} type="button" className={`dg-head${cls(p.id)}`} data-draft-id={p.id} aria-pressed={sel === p.id}
+                    style={{ left: b.x, top: b.y, width: COL_W, height: HEAD_H }} onClick={() => toggle(p.id)}>
+                    <span className="pill">Draft</span>
+                    <span className="dg-name">{p.name}</span>
+                    <span className="dg-goal">{p.goal}</span>
+                    <span className="dg-exit">{p.exit_check}</span>
+                  </button>
+                )
+              })}
+              {g.order.flat().map((id) => {
+                const it = items.get(id)!
+                const b = g.pos.get(id)!
+                return (
+                  <button key={it.id} type="button" className={`dg-node${cls(it.id)}`} data-draft-id={it.id} aria-pressed={sel === it.id}
+                    style={{ left: b.x, top: b.y, width: COL_W, height: NODE_H, borderColor: statusToken('draft') }} onClick={() => toggle(it.id)}>
+                    <span className="dg-t">{it.title}</span>
+                    <span className="chip dg-size" aria-label={`Size ${it.size}`}>{it.size}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+      {sel && view === 'graph' && <Detail id={sel} items={items} phases={phases} names={g.names} up={up} down={down} />}
     </div>
   )
 }
 
-function Lane({ p, hl, titles, go }: { p: RoadmapDraftPhase; hl: string | null; titles: Map<string, string>; go: (id: string) => void }) {
-  const [open, setOpen] = useState(false)
+function Detail({ id, items, phases, names, up, down }: {
+  id: string; items: Map<string, ItemInfo>; phases: Map<string, RoadmapDraftPhase>; names: Map<string, string>
+  up: Set<string>; down: Set<string>
+}) {
+  const it = items.get(id), ph = phases.get(id)
+  const list = (s: Set<string>) => [...s].map((x) => names.get(x) ?? x).join(', ') || 'nothing'
   return (
-    <section className={`card draft-lane${hl === p.id ? ' draft-hl' : ''}`} data-draft-id={p.id} aria-label={`Draft: ${p.name}`}>
-      <div className="draft-lane-head">
-        <span className="pill">Draft</span>
-        <h2 className="t">{p.name}</h2>
-        <After list={p.after} titles={titles} go={go} hl={hl} />
-      </div>
-      <p className="detail">{p.goal}</p>
-      <button type="button" className="draft-exit" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{p.exit_check}</button>
-      {open && <p className="draft-exit-full"><b>Exit check:</b> {p.exit_check}</p>}
-      <ol className="draft-cards">{p.items.map((it) => <Card key={it.id} it={it} hl={hl} titles={titles} go={go} />)}</ol>
+    <section className="card dg-detail" aria-label="Details">
+      {it && (<>
+        <h3>{it.title}</h3>
+        <p className="detail">Size {it.size}</p>
+        <p className="detail">Exit check: {it.exit_check}</p>
+        <p className="detail">Epics: {it.epics.length ? it.epics.join(', ') : 'none'}</p>
+      </>)}
+      {ph && (<>
+        <h3>{ph.name}</h3>
+        <p className="detail">Goal: {ph.goal}</p>
+        <p className="detail">Exit check: {ph.exit_check}</p>
+      </>)}
+      <p className="detail">Waits on: {list(up)}</p>
+      <p className="detail">Needed by: {list(down)}</p>
     </section>
   )
 }
 
-function Card({ it, hl, titles, go }: { it: RoadmapDraftItem; hl: string | null; titles: Map<string, string>; go: (id: string) => void }) {
+/** The same content as plain DOM, for screen readers and for anyone who prefers a list. */
+function List({ phases, names }: { phases: RoadmapDraftPhase[]; names: Map<string, string> }) {
+  const after = (l: string[]) => l.map((a) => `after ${names.get(a) ?? a}`).join(', ')
   return (
-    <li className={`draft-card${hl === it.id ? ' draft-hl' : ''}`} data-draft-id={it.id}>
-      <div className="draft-card-h">
-        <span className="item-t">{it.title}</span>
-        <span className="chip draft-size" aria-label={`Size ${it.size}`}>{it.size}</span>
-      </div>
-      <p className="detail">{it.exit_check}</p>
-      <After list={it.after} titles={titles} go={go} hl={hl} />
-      {it.epics.length > 0 && <p className="detail draft-epics">Epics: {it.epics.join(', ')}</p>}
-    </li>
-  )
-}
-
-function After({ list, titles, go, hl }: { list: string[]; titles: Map<string, string>; go: (id: string) => void; hl: string | null }) {
-  if (list.length === 0) return null
-  return (
-    <div className="chips">{list.map((id) => (
-      <button key={id} type="button" className={`chip${hl === id ? ' gold' : ''}`} aria-pressed={hl === id}
-        aria-label={`After ${titles.get(id) ?? id}: show it`} onClick={() => go(id)}>after {id}</button>
-    ))}</div>
+    <ol className="dg-list" aria-label="Roadmap draft">
+      {phases.map((p) => (
+        <li key={p.id}>
+          <h2 className="t"><span className="pill">Draft</span> {p.name}</h2>
+          <p className="detail">{p.goal}</p>
+          <p className="detail">Exit check: {p.exit_check}</p>
+          {p.after.length > 0 && <p className="detail">{after(p.after)}</p>}
+          <ul>{p.items.map((it) => (
+            <li key={it.id}>
+              <b>{it.title}</b> ({it.size}){it.after.length > 0 && <>, {after(it.after)}</>}
+              <div className="detail">Exit check: {it.exit_check}</div>
+              {it.epics.length > 0 && <div className="detail">Epics: {it.epics.join(', ')}</div>}
+            </li>
+          ))}</ul>
+        </li>
+      ))}
+    </ol>
   )
 }
