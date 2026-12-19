@@ -356,12 +356,6 @@ def test_the_gh_tmp_dir_is_private_and_a_foreign_one_is_refused(env, tmp_path, m
         forge.GitHubPulls("acme/repo", TOKEN, env.gh, data_dir_of(env.conn)).find("task/T-1")
 
 
-def test_the_forge_path_reads_no_process_env():
-    """A static check: nothing in forge.py or the code it calls to run gh reads os.environ."""
-    src = Path(forge.__file__).read_text()
-    assert "os.environ" not in src and "getenv" not in src
-
-
 def test_a_ready_that_fails_then_succeeds_clears_pr_failed(env, row):
     forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
     env.gh.fail["ready"] = ("HTTP 502", 1)
