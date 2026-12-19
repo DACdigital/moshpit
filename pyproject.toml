@@ -29,6 +29,7 @@ build-backend = "uv_build"
 dev = [
     "deptry>=0.25",
     "httpx>=0.29.0",
+    "import-linter>=2.18",
     "mypy>=2.4.1",
     "playwright>=1.66.0",
     "pre-commit>=4.7.0",
@@ -70,6 +71,35 @@ known_first_party = ["tools", "tests"]
 [tool.deptry.per_rule_ignores]
 # playwright is an optional import, guarded by try/except in the mobile check
 DEP004 = ["playwright"]
+
+[tool.importlinter]
+root_package = "moshpit"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Only the sandbox runner starts processes"
+type = "forbidden"
+source_modules = ["moshpit"]
+forbidden_modules = ["subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing"]
+allow_indirect_imports = true
+# One line per file that may import one of them. tests/test_process_import_guard.py keeps this list and its own
+# EXCEPTIONS (with a reason each) equal.
+ignored_imports = [
+    "moshpit.sandbox -> subprocess",                  # the runner
+    "moshpit.sandbox -> ctypes",                      # the runner: prctl(PDEATHSIG) before exec
+    "moshpit.gitsafe -> subprocess",                  # pinned git calls
+    "moshpit.flow.gitio -> subprocess",               # git on the main repo
+    "moshpit.flow.hygiene -> subprocess",             # git reads
+    "moshpit.flow.codemap -> subprocess",             # git reads
+    "moshpit.template -> subprocess",                 # git init and git on the new repo
+    "moshpit.gates.autonomy -> subprocess",           # git reads
+    "moshpit.gates.approvals -> subprocess",          # git rev-parse
+    "moshpit.integrations.push -> subprocess",        # git push
+    "moshpit.integrations.review_post -> subprocess", # git remote and branch reads
+    "moshpit.integrations.forge -> subprocess",       # gh and glab argv built in the file
+    "moshpit.api -> subprocess",                      # only the CalledProcessError name, no call
+    "moshpit.flow.mobilecheck -> subprocess",         # only the Popen type hint; the driver runs via the sandbox
+]
 
 [tool.mypy]
 python_version = "3.12"

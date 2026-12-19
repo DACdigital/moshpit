@@ -231,6 +231,7 @@ def test_git_init_and_gates_commit_ignore_identity_env(me, tmp_path, monkeypatch
 
 def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
     from moshpit import template
+    from moshpit import gitsafe
     from moshpit.flow import checks
     repo = tmp_path / "mrepo"
     template.git_init(repo, "demo")
@@ -251,7 +252,7 @@ def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
         if isinstance(cmd, list) and "merge" in cmd:
             seen["env"] = kw.get("env")
         return real_run(cmd, *a, **kw)
-    monkeypatch.setattr(checks.subprocess, "run", spy)
+    monkeypatch.setattr(gitsafe.subprocess, "run", spy)
     out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": ""},
                                   {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
     assert out["ok"], out

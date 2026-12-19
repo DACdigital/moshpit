@@ -2,7 +2,6 @@
 
 import json
 import os
-import signal
 import struct
 from pathlib import Path
 
@@ -228,9 +227,18 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     assert time.monotonic() - started < 3
 
 
+def _bind_rw(monkeypatch, path):
+    """Let a fake Chrome write into `path`: the sandbox's /tmp is private, so a marker there would be invisible."""
+    from moshpit import sandbox
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda *a, **k: real(*a, **{**k, "rw": [*k.get("rw", []), path]}))
+
+
 def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
     process that can exit cleanly writes its marker before the render gives up on it."""
+    _bind_rw(monkeypatch, tmp_path)  # the marker is written outside the sandbox's private /tmp
     fake = tmp_path / "chrome"
     marker = tmp_path / "term.marker"
     fake.write_text("#!/bin/sh\n"
@@ -250,11 +258,10 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
     import time
-    pidfile = tmp_path / "helper.pid"
     fake = tmp_path / "chrome"
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
-                    f"(trap '' TERM; exec sleep 30) &\necho $! > {pidfile}\n"
+                    "(trap '' TERM; exec sleep 31.77) &\n"
                     "while true; do sleep 0.1; done\n")
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
@@ -263,21 +270,22 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
         render.render_png(html, tmp_path / "a.png")
-    pid = int(pidfile.read_text())
+    # The helper lives in the sandbox's own pid namespace, so a pid file would name a pid of the sandbox, not of the
+    # host. Look for its command line on the host instead.
 
     def alive() -> bool:
-        try:
-            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except OSError:
-            return False
+        for d in Path("/proc").iterdir():
+            try:
+                if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
+                    return True
+            except OSError:
+                continue
+        return False
 
     deadline = time.monotonic() + 2
     while alive() and time.monotonic() < deadline:
         time.sleep(0.05)
-    still = alive()
-    if still:
-        os.kill(pid, signal.SIGKILL)  # do not leave it behind
-    assert not still  # before the fix: the helper survived, only a live leader got SIGKILL
+    assert not alive()  # before the fix: the helper survived, only a live leader got SIGKILL
 
 
 def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):

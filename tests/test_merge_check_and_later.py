@@ -9,7 +9,7 @@ import time
 import anyio
 import pytest
 
-from moshpit import db
+from moshpit import db, gitsafe
 from moshpit.flow import checks
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
@@ -85,7 +85,10 @@ def test_a_request_with_an_open_merge_gate_returns_that_gate(manual, monkeypatch
     assert len(f.approvals("merge")) == 1
 
 
-def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path):
+def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path, monkeypatch):
+    from moshpit import sandbox  # the sandbox's private /tmp hides the gate file: a test-only wrapper binds it
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command", lambda *a, **k: real(*a, **{**k, "ro": [tmp_path]}))
     run_git(repo, "checkout", "-q", "-b", "task-x")
     (repo / "x.txt").write_text("x\n")
     run_git(repo, "add", ".")
@@ -154,7 +157,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
             with guard:
                 state["in_flight"] -= 1
 
-    monkeypatch.setattr(checks.subprocess, "run", slow_run)
+    monkeypatch.setattr(gitsafe.subprocess, "run", slow_run)
     res = []
     ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
     for t in ts:

@@ -21,13 +21,11 @@ of a scenario is kept, plus every failing run.
 """
 
 import json
-import os
 import re
 import secrets
 import shlex
 import shutil
-import signal
-import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
@@ -36,10 +34,9 @@ from urllib.parse import quote
 
 import yaml
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
-from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
 
 DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
@@ -347,8 +344,8 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
 def protected_files(repo: str, base: str, branch: str) -> list[str]:
     """Files the branch changes under a protected folder. -z keeps odd names whole; --no-renames lists both sides of
     a rename, so moving a file out of tests/acceptance is seen."""
-    out = subprocess.run(["git", "-C", repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}"],
-                         capture_output=True, check=True, env=git_env()).stdout.decode("utf-8", "replace").split("\0")
+    out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
+                      check=True).stdout.decode("utf-8", "replace").split("\0")
     return [f for f in out if f.startswith(PROTECTED)]
 
 
@@ -402,16 +399,17 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     item, pid = spec["item"], spec["pid"]
     root = evidence_root(data_dir, pid, item)
     stamp = _stamp()
-    tmp = root / f"_run-{stamp}"
+    # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
+    tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
     out_dir, results = tmp / "out", tmp / "results.xml"
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
            .replace("{evidence}", shlex.quote(str(out_dir))))
     vps = spec.get("viewports") or DEFAULT_VIEWPORTS
-    env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
+    env = {"MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
-    code, text = _run_group(cmd, worktree, env, timeout)
+    code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp])
     cases = _read_junit(results)
     found = []
     for sc in spec["scenarios"]:
@@ -438,24 +436,12 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
-def _run_group(cmd: str, cwd, env: dict, timeout: int) -> tuple[int | None, str]:
-    """Run a shell command in its own process group. On timeout the whole group is killed and the pipes are not
-    waited for (a child can keep them open)."""
-    proc = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        return proc.returncode, out or ""
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            out, _ = proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            out = ""
-        return None, f"timed out after {timeout}s\n{out or ''}"
+def _run_group(cmd: str, cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
+    """Run the acceptance command through the project-command runner (`env` is the site's own variables, `bind` the
+    runner's data_dir, ro and rw). At a limit the whole process group is killed and the code is None, with the
+    reason first in the text."""
+    r = sandbox.run_project_command(cmd, kind="acceptance", cwd=cwd, timeout=timeout, env=env, **bind)
+    return r.returncode, (f"{r.reason}\n{r.output}" if r.limit else r.output)
 
 
 def _kind(name: str) -> str | None:

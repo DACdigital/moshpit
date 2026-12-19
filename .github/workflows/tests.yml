@@ -63,6 +63,15 @@ jobs:
           npm run build
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
+      - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+        # The sandbox tests must never skip in CI: a missing tool fails them. Ubuntu 24.04 limits unprivileged user
+        # namespaces by default, and bubblewrap needs them.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pasta --version
+          bwrap --version
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
@@ -70,3 +79,5 @@ jobs:
           git config --global init.defaultBranch main
       - name: Run tests
         run: uv run pytest -q -p no:cacheprovider
+      - name: Only the sandbox runner imports what starts a process (import-linter)
+        run: uv run lint-imports
