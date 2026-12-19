@@ -259,7 +259,10 @@ uv run pre-commit install
 
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
 
+Before every push run `scripts/prepush.sh [BASE]`. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does.
+
 ```
+scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; PR_BODY_FILE=path for fail-to-pass)
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI

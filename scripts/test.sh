@@ -8,7 +8,13 @@ set -eu
 cd "$(dirname "$0")/.."
 
 limit="${TEST_SH_TIMEOUT:-1800}"
-cmd=(uv run pytest --timeout=120 --durations=25 "$@")
+if [ "${1:-}" = "--wrap" ]; then
+  # scripts/test.sh --wrap CMD [ARGS...]: run CMD (not pytest) under the same scope and timeout.
+  shift
+  cmd=("$@")
+else
+  cmd=(uv run pytest --timeout=120 --durations=25 "$@")
+fi
 if command -v timeout >/dev/null 2>&1; then
   cmd=(timeout "$limit" "${cmd[@]}")
 fi

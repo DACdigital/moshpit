@@ -1,0 +1,129 @@
+"""tools/select_tests.py: which test files a branch should run. Fake content in a tmp git repo."""
+
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from tools import select_tests as st
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run([*GIT, *args], cwd=repo, check=True, capture_output=True)
+
+
+def write(repo: Path, rel: str, text: str) -> None:
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    write(tmp_path, "src/moshpit/__init__.py", "")
+    write(tmp_path, "src/moshpit/alpha.py", "A = 1\n")
+    write(tmp_path, "src/moshpit/sub/__init__.py", "")
+    write(tmp_path, "src/moshpit/sub/beta.py", "B = 1\n")
+    write(tmp_path, "src/moshpit/gamma.py", "G = 1\n")
+    write(tmp_path, "tools/helper.py", "H = 1\n")
+    write(tmp_path, "tests/__init__.py", "")
+    write(tmp_path, "tests/conftest.py", "")
+    write(tmp_path, "tests/fakes.py", "F = 1\n")
+    write(tmp_path, "tests/test_uses_alpha.py", "import moshpit.alpha\n")
+    write(tmp_path, "tests/test_uses_beta.py", "from moshpit.sub import beta\n")
+    write(tmp_path, "tests/test_uses_beta_multi.py", "from moshpit.sub import (\n    other,\n    beta,\n)\n")
+    write(tmp_path, "tests/test_patches_beta.py", 'p = "moshpit.sub.beta.B"\n')
+    write(tmp_path, "tests/test_uses_top.py", "from moshpit import gamma\n")
+    write(tmp_path, "tests/test_uses_helper.py", "from tools import helper\n")
+    write(tmp_path, "tests/test_uses_fakes.py", "from tests.fakes import F\n")
+    write(tmp_path, "tests/test_alphabet.py", "X = 1\n")  # name matches the stem alpha, imports nothing
+    write(tmp_path, "tests/test_unrelated.py", "import moshpit.alphanumeric\n")
+    write(tmp_path, "docs/readme.md", "x\n")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "base")
+    git(tmp_path, "checkout", "-q", "-b", "work")
+    return tmp_path
+
+
+def commit_change(repo: Path, rel: str, text: str = "changed = 1\n") -> None:
+    write(repo, rel, text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "change")
+
+
+def selected(repo: Path, base: str = "main") -> list[str]:
+    return st.select(repo, st.changed_files(repo, base, "HEAD"))
+
+
+def test_a_changed_src_module_selects_its_importers_and_its_name_matches(repo: Path) -> None:
+    commit_change(repo, "src/moshpit/alpha.py")
+    assert selected(repo) == ["tests/test_alphabet.py", "tests/test_uses_alpha.py"]
+
+
+def test_from_package_import_module_dotted_string_and_multiline_import_all_count(repo: Path) -> None:
+    commit_change(repo, "src/moshpit/sub/beta.py")
+    assert selected(repo) == [
+        "tests/test_patches_beta.py",
+        "tests/test_uses_beta.py",
+        "tests/test_uses_beta_multi.py",
+    ]
+
+
+def test_a_top_level_module_is_found_through_from_moshpit_import(repo: Path) -> None:
+    commit_change(repo, "src/moshpit/gamma.py")
+    assert selected(repo) == ["tests/test_uses_top.py"]
+
+
+def test_a_changed_test_file_selects_itself_only(repo: Path) -> None:
+    commit_change(repo, "tests/test_unrelated.py")
+    assert selected(repo) == ["tests/test_unrelated.py"]
+
+
+def test_a_deleted_test_file_selects_nothing(repo: Path) -> None:
+    git(repo, "rm", "-q", "tests/test_unrelated.py")
+    git(repo, "commit", "-q", "-m", "rm")
+    assert selected(repo) == []
+
+
+def test_a_docs_only_change_selects_none(repo: Path) -> None:
+    commit_change(repo, "docs/readme.md", "y\n")
+    assert selected(repo) == []
+
+
+def test_a_conftest_change_selects_none(repo: Path) -> None:
+    commit_change(repo, "tests/conftest.py", "# c\n")
+    assert selected(repo) == []
+
+
+def test_a_changed_tools_module_and_a_changed_test_helper_select_their_importers(repo: Path) -> None:
+    commit_change(repo, "tools/helper.py")
+    commit_change(repo, "tests/fakes.py")
+    assert selected(repo) == ["tests/test_uses_fakes.py", "tests/test_uses_helper.py"]
+
+
+def test_a_module_name_that_only_starts_the_same_is_not_an_import(repo: Path) -> None:
+    commit_change(repo, "src/moshpit/alpha.py")
+    assert "tests/test_unrelated.py" not in selected(repo)
+
+
+def test_the_base_can_be_overridden(repo: Path) -> None:
+    commit_change(repo, "src/moshpit/alpha.py")
+    git(repo, "branch", "mid")
+    commit_change(repo, "src/moshpit/gamma.py")
+    assert selected(repo, "mid") == ["tests/test_uses_top.py"]
+    assert "tests/test_uses_alpha.py" in selected(repo, "main")
+
+
+def test_main_prints_the_list_and_a_bad_base_exits_2(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    commit_change(repo, "src/moshpit/gamma.py")
+    argv = ["select_tests", "--repo", str(repo), "--base", "main"]
+    with mock.patch.object(sys, "argv", argv):
+        assert st.main() == 0
+    assert capsys.readouterr().out == "tests/test_uses_top.py\n"
+    with mock.patch.object(sys, "argv", [*argv[:-1], "no-such-ref"]):
+        assert st.main() == 2
