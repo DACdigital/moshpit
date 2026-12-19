@@ -9,8 +9,9 @@ from pathlib import Path
 from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import branch_sha, head
 from moshpit.gates.errors import GateError
+
+branch_sha = gitsafe.branch_sha  # pinned: no git is started in an agent's worktree to find a commit
 
 TIMEOUT_S = 900
 LOG_TAIL = 4000
@@ -37,10 +38,29 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     ev = eval_command_for(conn, pid, task)
     if ev:
         cmds.append(("eval", ev))
-    commit = head(wt)
+    repo = project["repo_path"]
+    # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
+    # Nothing asks git for HEAD afterwards inside a tree the agent can write.
+    commit = branch_sha(repo, task["branch"])
+    scratch = Path(wt).parent / f"_test-{task['id']}-{secrets.token_hex(4)}"
+    with _repo_lock(repo):
+        r = gitsafe.run(repo, "worktree", "add", "--detach", str(scratch), commit)
+    if r.returncode != 0:
+        raise GateError(409, "GIT_FAILED", f"git worktree add failed: {(r.stderr or r.stdout).strip()[:300]}")
+    try:
+        return _run_cmds(conn, bus, project, task, data_dir, cmds, scratch, commit, timeout)
+    finally:
+        with _repo_lock(repo):
+            gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, cwd: Path, commit: str,
+              timeout: int) -> list[dict]:
+    pid = project["id"]
     out = []
     for kind, cmd in cmds:
-        r = sandbox.run_project_command(cmd, kind="test", cwd=wt, timeout=timeout, data_dir=data_dir)
+        r = sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=timeout, data_dir=data_dir)
         if r.limit:
             outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
         else:
@@ -126,7 +146,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         if mobile_ran:
             extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
         if acceptance_spec and data_dir:
-            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=head(wt),
+            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=gitsafe.run(repo, "rev-parse", "HEAD", cwd=wt).stdout.strip(),
                                timeout=timeout)
             if not a["ok"]:
                 return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
@@ -183,7 +203,7 @@ def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
     pid = project["id"]
     res = latest(conn, pid, task["id"])
     need = ["tests"] + (["eval"] if eval_command_for(conn, pid, task) else [])
-    cur = head(task["worktree_path"]) if task.get("worktree_path") else None
+    cur = branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None  # main repo's refs
     for kind in need:
         r = res.get(kind)
         if not r:

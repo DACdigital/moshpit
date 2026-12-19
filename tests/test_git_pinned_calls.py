@@ -103,3 +103,52 @@ def _git_calls(path: Path):
 @pytest.mark.parametrize("rel", COVERED)
 def test_the_covered_files_start_git_only_through_gitsafe(rel):
     assert _git_calls(SRC / rel) == [], f"{rel}: use gitsafe.run, not a literal git argv"
+
+
+UNPINNED_HELPERS = {"head", "git", "branch_sha"}  # moshpit.flow.gitio: `git -C <dir>` with no pinned git dir
+
+
+def _gitio_uses(source: str) -> list[int]:
+    """Lines that import or reach one of the unpinned gitio helpers: `from ...gitio import head`, `gitio.head(...)`,
+    `import moshpit.flow.gitio as g` followed by `g.head(...)`, or `from moshpit.flow import gitio` and its use."""
+    tree = ast.parse(source)
+    mods = {"gitio"}
+    lines = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            if (n.module or "").endswith("gitio") and any(a.name in UNPINNED_HELPERS for a in n.names):
+                lines.append(n.lineno)
+            for a in n.names:
+                if a.name == "gitio":
+                    mods.add(a.asname or a.name)
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.endswith("gitio"):
+                    mods.add(a.asname or a.name.split(".")[-1])
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in mods \
+                and n.attr in UNPINNED_HELPERS:
+            lines.append(n.lineno)
+    return sorted(set(lines))
+
+
+@pytest.mark.parametrize("rel", COVERED)
+def test_the_covered_files_use_no_unpinned_gitio_helper(rel):
+    assert _gitio_uses((SRC / rel).read_text()) == [], f"{rel}: gitio.head/git/branch_sha start an unpinned git"
+
+
+@pytest.mark.parametrize("code", [
+    "from moshpit.flow.gitio import head\n",
+    "from moshpit.flow.gitio import branch_sha, commit_paths\n",
+    "from moshpit.flow.gitio import git as g\n",
+    "from moshpit.flow import gitio\nx = gitio.head(wt)\n",
+    "from moshpit.flow import gitio as gi\nx = gi.branch_sha(r, b)\n",
+    "import moshpit.flow.gitio as gi\nx = gi.git(r, 'x')\n",
+])
+def test_the_gitio_guard_catches_its_patterns(code):
+    assert _gitio_uses(code)
+
+
+def test_the_gitio_guard_lets_the_pinned_calls_and_other_helpers_through():
+    assert _gitio_uses("from moshpit.flow.gitio import commit_paths\nfrom moshpit import gitsafe\n"
+                       "gitsafe.run(r, 'x')\n") == []

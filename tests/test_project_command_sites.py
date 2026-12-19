@@ -56,7 +56,7 @@ def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
                  " created_at) VALUES ('p','T-1',?,'ph','t','building','task/x',?,'t',?)",
                  (db.new_uid(), str(wt), db.now()))
     conn.commit()
-    project = {"id": "p", "test_command": "stored-test-cmd"}
+    project = {"id": "p", "repo_path": str(repo), "test_command": "stored-test-cmd"}
     task = dict(conn.execute("SELECT * FROM task WHERE id='T-1'").fetchone())
 
     class Bus:
@@ -67,7 +67,8 @@ def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
     except Exception:
         pass
     assert rec.calls and rec.calls[0][0] == "stored-test-cmd" and rec.kinds()[0] == "test"
-    assert rec.calls[0][1]["cwd"] == str(wt) or str(rec.calls[0][1]["cwd"]) == str(wt)
+    cwd = rec.calls[0][1]["cwd"]  # a scratch checkout of the tested commit, next to the task worktree
+    assert cwd.parent == wt.parent and cwd.name.startswith("_test-T-1-")
 
 
 def test_merge_check_routes_through_the_runner(tmp_path, repo, rec):

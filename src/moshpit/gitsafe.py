@@ -40,6 +40,21 @@ def pinned(repo: Path | str, cwd: Path | str | None = None) -> tuple[list[str], 
     return list(NO_PROGRAMS), env
 
 
+def branch_sha(repo: Path | str, branch: str) -> str:
+    """The commit `refs/heads/<branch>` of the main repo `repo` points at, as a full id, through a pinned call (never
+    a git started in an agent's worktree). Raises GateError 409 for a bad name, a missing branch or a non-commit."""
+    from moshpit.gates.errors import GateError
+    if not branch or branch.startswith("-"):
+        raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' is not a branch name")
+    r = run(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}")
+    sha = r.stdout.strip()
+    if r.returncode != 0 or not sha:
+        raise GateError(409, "GIT_FAILED", f"git show-ref failed: {(r.stderr or r.stdout).strip()}")
+    if run(repo, "rev-parse", "--verify", f"{sha}^{{commit}}").stdout.strip() != sha:
+        raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' does not point at a commit")
+    return sha
+
+
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
         check: bool = False) -> subprocess.CompletedProcess:
     """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
