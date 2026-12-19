@@ -19,6 +19,32 @@ def _no_user_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
 
 
+TEST_BASE = "http://127.0.0.1:8765"
+
+
+@pytest.fixture(autouse=True)
+def _logged_in_test_client(monkeypatch):
+    """Every TestClient of an app logs in the way a person does: the one-time login URL sets the session cookie, and
+    writes carry the app's own Origin. The auth is the real one; `TestClient(app, anonymous=True)` skips the login
+    (the tests of the auth itself use it)."""
+    from fastapi.testclient import TestClient
+
+    init = TestClient.__init__
+
+    def logged_in(self, app, *args, anonymous=False, **kwargs):
+        kwargs.setdefault("base_url", TEST_BASE)
+        init(self, app, *args, **kwargs)
+        session = getattr(getattr(app, "state", None), "session", None)
+        if anonymous or session is None:
+            return
+        url = session.new_login_url(TEST_BASE)
+        r = self.get(url.removeprefix(TEST_BASE), follow_redirects=False)
+        assert r.status_code == 303, r.text
+        self.headers["Origin"] = TEST_BASE
+
+    monkeypatch.setattr(TestClient, "__init__", logged_in)
+
+
 @pytest.fixture(autouse=True)
 def _fresh_load_warning_dedup():
     """usage_by_role logs a project.yaml load problem once per process; every test starts with an empty record."""
