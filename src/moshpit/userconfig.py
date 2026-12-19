@@ -6,12 +6,13 @@
 A missing or broken file means defaults (every optional rule off).
 """
 
+import math
 import os
 from pathlib import Path
 
 import yaml
 
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import FileMissing, read_text_safe
 
 
 def path() -> Path:
@@ -25,6 +26,67 @@ def load() -> dict:
     except (OSError, ValueError, yaml.YAMLError):  # ValueError: not UTF-8
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _fs() -> dict:
+    fs = load().get("fs")
+    return fs if isinstance(fs, dict) else {}
+
+
+class ConfigError(Exception):
+    """A config value that is present but wrong. The message names the key."""
+
+
+def fs_roots() -> list[str]:
+    """Folders a project may live under (`fs.roots`).
+
+    No file, or no `fs.roots` key, means the home folder. A value that is there but wrong (not a list, an empty
+    list, a relative or missing folder, a file that cannot be read or parsed) raises ConfigError: a bad guard
+    config must never widen access, so there is no fallback to home.
+    """
+    bad = f"fs.roots in {path().name} is invalid"
+    try:
+        data = yaml.safe_load(read_text_safe(path(), follow_symlinks=True))
+    except FileMissing:
+        return [str(Path.home())]
+    except (OSError, ValueError, yaml.YAMLError) as e:  # ValueError: not UTF-8, too large, not a regular file
+        raise ConfigError(f"{bad}: the config file cannot be read or parsed ({type(e).__name__})") from None
+    if data is not None and not isinstance(data, dict):
+        raise ConfigError(f"{bad}: the config file is not a mapping")
+    fs = data.get("fs") if isinstance(data, dict) else None
+    if fs is not None and not isinstance(fs, dict):
+        raise ConfigError(f"{bad}: `fs` must be a mapping (it has `roots`), not a {type(fs).__name__}")
+    if not fs or "roots" not in fs:  # no `fs`, `fs:` and `fs: {}` all mean the home folder
+        return [str(Path.home())]
+    roots = fs["roots"]
+    if not isinstance(roots, list) or not roots:
+        raise ConfigError(f"{bad}: it must be a non-empty list of absolute folders")
+    for r in roots:
+        if not isinstance(r, str) or not os.path.isabs(r):
+            raise ConfigError(f"{bad}: every entry must be an absolute folder path")
+        if not os.path.isdir(r):
+            raise ConfigError(f"{bad}: {r} is not an existing folder")
+    return list(roots)
+
+
+DIALOG_TIMEOUT_DEFAULT_S = 120.0
+DIALOG_TIMEOUT_MAX_S = 600.0
+
+
+def fs_dialog_timeout() -> float:
+    """Seconds the folder dialog may stay open (`fs.dialog_timeout_s`, default 120, at most 600).
+
+    No key means the default. A value that is there but not a finite number above 0 and up to the cap (a string, a
+    bool, null, zero, a negative, .inf, .nan, too large) raises ConfigError: no silent fallback, no overflow later.
+    """
+    fs = _fs()
+    if "dialog_timeout_s" not in fs:
+        return DIALOG_TIMEOUT_DEFAULT_S
+    v = fs["dialog_timeout_s"]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= DIALOG_TIMEOUT_MAX_S:
+        raise ConfigError(f"fs.dialog_timeout_s in {path().name} is invalid: it must be a number of seconds above 0 "
+                          f"and up to {int(DIALOG_TIMEOUT_MAX_S)}")
+    return float(v)
 
 
 def no_ai_attribution() -> bool:

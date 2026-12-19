@@ -384,7 +384,10 @@ class FlowTemplates:
 
         repo = init_repo(root / "repo")
         with pytest.MonkeyPatch.context() as mp:  # the autouse fixtures of conftest are per test
-            mp.setenv("MOSHPIT_CONFIG", str(root / "no-user-config" / "config.yaml"))
+            cfg = root / "no-user-config" / "config.yaml"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(f"fs:\n  roots: ['{root}']\n")
+            mp.setenv("MOSHPIT_CONFIG", str(cfg))
             mp.setattr(claude, "sandbox_missing", lambda: [])
             client, f = make_api(root, repo, mp, **project_kw)
             with client:

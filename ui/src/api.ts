@@ -211,6 +211,8 @@ export const api = {
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody) => post<ProjectDetail>('/v1/projects', b),
+  /** Opens the OS folder dialog on the moshpit computer (not in this browser) and returns the chosen path. */
+  chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),

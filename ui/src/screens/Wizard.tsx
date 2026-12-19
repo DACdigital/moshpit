@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, isMissing, type ProjectType, type SourceDraft } from '../api'
+import { api, ApiError, isMissing, type ProjectType, type SourceDraft } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
@@ -42,6 +42,37 @@ export default function Wizard() {
   const list = types.data && types.data.length ? types.data : FALLBACK_TYPES
   const typesMissing = !!types.error && isMissing(types.error)
 
+  const [picking, setPicking] = useState(false)
+  const [pickErr, setPickErr] = useState('')
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px), (pointer: coarse)').matches)
+  useEffect(() => {
+    const m = window.matchMedia('(max-width: 900px), (pointer: coarse)')
+    const on = () => setNarrow(m.matches)
+    m.addEventListener('change', on)
+    return () => m.removeEventListener('change', on)
+  }, [])
+  // The dialog opens on the moshpit computer. Cancel leaves the field as it was; every failure leaves the typed path usable.
+  const choose = async () => {
+    setPicking(true)
+    setPickErr('')
+    try {
+      const r = await api.chooseFolder()
+      if (!r.cancelled && r.path) setRepo(r.path)
+    } catch (e) {
+      // A typed path gets the same guard and the same config, so a path or config error never offers typing as the way out.
+      const say = (m: string) => (/[.!?]$/.test(m) ? m : `${m}.`) // server messages have no final period
+      setPickErr(e instanceof ApiError && e.code === 'NO_DESKTOP'
+        ? 'The moshpit computer has no desktop to show a dialog on. Type the path instead.'
+        : e instanceof ApiError && e.code === 'PATH_OUTSIDE_ROOTS'
+          ? `${say(e.message)} The folders moshpit may use are listed under fs.roots in the moshpit config file.`
+        : e instanceof ApiError && (e.code.startsWith('PATH_') || e.code === 'FS_ROOTS_INVALID' || e.code === 'FS_DIALOG_TIMEOUT_INVALID')
+          ? say(e.message)
+        : e instanceof Error ? `${say(e.message)} Type the path instead.` : 'The folder dialog failed. Type the path instead.')
+    } finally {
+      setPicking(false)
+    }
+  }
+
   const ok1 = name.trim().length > 0 && repo.trim().length > 0
   const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1 && agents <= 200
   const submit = async () => {
@@ -68,7 +99,12 @@ export default function Wizard() {
             </div>
             <div className="field">
               <label htmlFor="w-repo">Repo folder (on this machine)</label>
-              <input id="w-repo" type="text" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="/home/you/projects/invoice-reconciler" />
+              <div className="pick">
+                <input id="w-repo" type="text" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="/home/you/projects/invoice-reconciler" />
+                <button type="button" className="btn btn-line" disabled={picking} onClick={choose}><Icon name="folder" />{picking ? 'Waiting for the dialog' : 'Choose folder...'}</button>
+              </div>
+              {(narrow || picking) && <span className="help" role="note">The folder dialog opens on the moshpit computer.</span>}
+              {pickErr && <span className="help pick-err" role="alert">{pickErr}</span>}
               <span className="help">The code lives here. moshpit adds a <code>.moshpit/</code> folder with roles, gates and the brief.</span>
             </div>
             <label className="check"><input type="checkbox" checked={create} onChange={(e) => setCreate(e.target.checked)} />Create the folder and run <code>git init</code> if it does not exist</label>

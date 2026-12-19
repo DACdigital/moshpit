@@ -1,6 +1,17 @@
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
+
+WIZARD = Path(__file__).parent.parent / "ui" / "src" / "screens" / "Wizard.tsx"
+
+
+def test_wizard_never_says_typing_helps_for_an_error_a_typed_path_gets_too():
+    """A typed path gets the same guard as the dialog's, so "type the path instead" is false after a PATH_* error."""
+    src = WIZARD.read_text()
+    assert "You can type the path instead" not in src
+    assert "PATH_OUTSIDE_ROOTS" in src and "fs.roots" in src  # the way out is named
 
 
 def make_dist(path):
