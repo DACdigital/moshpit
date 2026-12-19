@@ -17,15 +17,17 @@ from tests.conftest import run_git
 from tests.test_control_mcp import Mcp
 
 # name -> (path under home, {entry point: expected}). "ok" = registered; else the refusal code.
-# The db folder and the config folder are denied as themselves and as anything that holds them; a folder below them
-# exposes nothing (an agent works in its own folder, not in a parent). The data dir is denied with everything below it.
+# The db folder, the config folder and the data dir are denied as themselves, with everything below them, and as
+# anything that holds them (the old CLI already refused a repo below the db folder).
 ALL = ("rest", "mcp", "cli")
 ROWS = {
     "db folder": ("w1/dbs", dict.fromkeys(ALL, "PATH_DENIED")),
-    "a child of the db folder": ("w1/dbs/p", dict.fromkeys(ALL, "ok")),
+    "a child of the db folder": ("w1/dbs/p", dict.fromkeys(ALL, "PATH_DENIED")),
+    "a deep child of the db folder": ("w1/dbs/p/q", dict.fromkeys(ALL, "PATH_DENIED")),
     "a folder that holds the db folder": ("w1", dict.fromkeys(ALL, "PATH_DENIED")),
     "config folder": ("w2/cfgs", dict.fromkeys(ALL, "PATH_DENIED")),
-    "a child of the config folder": ("w2/cfgs/p", dict.fromkeys(ALL, "ok")),
+    "a child of the config folder": ("w2/cfgs/p", dict.fromkeys(ALL, "PATH_DENIED")),
+    "a deep child of the config folder": ("w2/cfgs/p/q", dict.fromkeys(ALL, "PATH_DENIED")),
     "a folder that holds the config folder": ("w2", dict.fromkeys(ALL, "PATH_DENIED")),
     "data dir": ("w3/datas", {"rest": "PATH_DENIED", "mcp": "PATH_DENIED", "cli": "ok"}),  # the CLI has no other data dir than ~/.moshpit
     "a child of the data dir": ("w3/datas/p", {"rest": "PATH_DENIED", "mcp": "PATH_DENIED", "cli": "ok"}),
