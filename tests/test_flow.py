@@ -435,6 +435,9 @@ def _design_gate(f):
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
+    # screens.yaml is on disk before the design run commits it: wait for the commit, or the run's git add and commit
+    # still hold .git/index.lock while the test goes on to run git itself
+    f.until(lambda: committed(f, ".moshpit/design/v1/screens.yaml") is not None, "design v1 committed")
     return f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
 
 
