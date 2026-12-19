@@ -337,6 +337,21 @@ def test_adopt_needs_who(store):
     assert e.value.code == "BAD_ACTOR" and commands.get(store, "p", "test") is None
 
 
+@pytest.mark.parametrize("step", ["set", "propose", "adopt"])
+def test_nothing_is_committed_until_the_caller_commits(store, step):
+    """A caller that fails after the call and rolls back leaves no store row, no proposal and no audit row."""
+    if step == "adopt":
+        propose(store, "test", "pytest")
+        store.commit()
+    before = (proposals(store), commands.get(store, "p", "test"), actions(store))
+    {"set": lambda: commands.set(store, "p", "test", ["pytest"], by="local"),
+     "propose": lambda: propose(store, "test", "pytest -x"),
+     "adopt": lambda: commands.adopt(store, "p", "test", sha("pytest"), by="local")}[step]()
+    assert store.in_transaction
+    store.rollback()
+    assert (proposals(store), commands.get(store, "p", "test"), actions(store)) == before
+
+
 def test_only_one_pending_proposal_per_name_in_the_database(store):
     propose(store, "test", "pytest")
     with pytest.raises(Exception, match="UNIQUE"):

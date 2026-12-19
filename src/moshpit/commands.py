@@ -160,7 +160,8 @@ def _supersede(conn, project_id: str, name: str, actor_type: str, actor_id: str)
     row = conn.execute("SELECT id, sha256 FROM command_proposal WHERE project_id = ? AND name = ? AND state = 'pending'",
                        (project_id, name)).fetchone()
     if row:
-        conn.execute("UPDATE command_proposal SET state = 'superseded', updated_at = ? WHERE id = ?", (now(), row["id"]))
+        conn.execute("UPDATE command_proposal SET state = 'superseded', updated_at = ? WHERE id = ? AND state = 'pending'",
+                     (now(), row["id"]))
         audit.record(conn, project_id, "command.superseded", "command", name, {"name": name, "sha256": row["sha256"]},
                      actor_type=actor_type, actor_id=actor_id)
 
@@ -225,8 +226,12 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
         raise CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                            "reload the project commands and review the new text")
     argv = _adoptable(current["text"], current["argv"])
+    moved = conn.execute("UPDATE command_proposal SET state = 'adopted', updated_at = ? WHERE id = ? AND state = 'pending'",
+                         (now(), current["id"])).rowcount
+    if moved != 1:  # unreachable under the write lock; fail closed if a caller held a stale read
+        raise CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
+                           "reload the project commands and review the new text")
     previous = _store(conn, project_id, name, argv, by)
-    conn.execute("UPDATE command_proposal SET state = 'adopted', updated_at = ? WHERE id = ?", (now(), current["id"]))
     audit.record(conn, project_id, "command.adopted", "command", name,
                  {"name": name, "sha256": sha256, "argv": argv, "previous": previous}, actor_type="human", actor_id=by)
     return argv
