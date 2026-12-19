@@ -1,6 +1,5 @@
 """Sync a loaded .moshpit/ definition into the database cache."""
 
-import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -26,7 +25,7 @@ STATE_NOT_COMMITTED = 2  # project.gates_uncommitted: 0 clean, 1 edited after th
 
 def not_committed_note(applied: list[str]) -> str:
     """The note for the never-committed state: when the working-tree gates.yaml carried rules that make gates
-    stricter, the note lists what was applied on top of the defaults; otherwise the plain note stands."""
+    stricter, the note names what was applied on top of the defaults, as gate names and counts; otherwise the plain note stands."""
     if not applied:
         return NOT_COMMITTED_NOTE
     return (f"gates.yaml is not committed on main; the default rules apply and only the stricter uncommitted "
@@ -162,15 +161,15 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
         if state == 1:
             audit.record(conn, p.id, "gates uncommitted", "project", p.id,
                          {"file": GATES_FILE, "note": UNCOMMITTED_NOTE}, actor_id=actor_id)
-    if never_committed:  # one audit row each time the file on disk changes, none on a repeated sync
-        working = _working_gates(repo)
-        digest = hashlib.sha256(working.encode("utf-8", "replace")).hexdigest() if working is not None else "absent"
+    if never_committed:  # one audit row each time the file text or the set of applied rules changes
+        # Both come from the loader's own read: the note can never describe text or rules it did not use.
+        digest, note = d.uncommitted_sha256 or "absent", not_committed_note(d.applied_uncommitted)
         last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'gates not committed'"
                             " ORDER BY rowid DESC LIMIT 1", (p.id,)).fetchone()
-        if not last or json.loads(last["detail"] or "{}").get("sha256") != digest:
+        seen = json.loads(last["detail"] or "{}") if last else {}
+        if not last or (seen.get("sha256"), seen.get("note")) != (digest, note):
             audit.record(conn, p.id, "gates not committed", "project", p.id,
-                         {"file": GATES_FILE, "sha256": digest, "note": not_committed_note(d.applied_uncommitted)},
-                         actor_id=actor_id)
+                         {"file": GATES_FILE, "sha256": digest, "note": note}, actor_id=actor_id)
     audit.record(conn, p.id, "created project" if created else "synced project definition",
                  "project", p.id, {"commit": commit}, actor_id=actor_id)
     conn.commit()

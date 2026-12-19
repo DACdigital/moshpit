@@ -44,7 +44,7 @@ def _symlink(repo):
 # one row per hostile input: how the file is written. Every row would tighten a rule if it were taken.
 HOSTILE = {
     "non-string key": lambda r: _plain(r, "1: x\n" + dump(DENY)),
-    "non-string nested key": lambda r: _plain(r, dump({"gates": {1: {"mode": "human"}}, **DENY})),
+    "non-string nested key": lambda r: _plain(r, dump({"gates": {1: {"mode": "human"}, "risky": {"actions": {"Bash(x*)": "deny"}}}})),
     "3000-deep nesting": lambda r: _plain(r, "a: " + "[" * 3000 + "]" * 3000 + "\n" + dump(DENY)),
     "oversize file": lambda r: _plain(r, dump(DENY) + "# " + "x" * loader.GATES_MAX_BYTES + "\n"),
     "gate name in the wrong case": lambda r: _plain(r, dump({"gates": {"Risky": {"actions": {"Bash(x*)": "deny"}}}})),
