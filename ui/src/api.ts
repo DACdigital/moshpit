@@ -112,6 +112,8 @@ export interface Approval {
   id: string; gate: string; title: string; task_id?: string | null; agent_id?: string | null; run_id?: string | null
   payload: Record<string, any>; configured_mode: string; mode: string; status: string; decided_by?: string | null
   decider_kind?: string | null; decision_note?: string | null; escalated: number; answer?: unknown; created_at: string; decided_at?: string | null
+  effects?: Record<string, unknown>  // only in the reply to a decision
+  decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file); no path
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null

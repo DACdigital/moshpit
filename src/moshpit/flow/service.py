@@ -21,17 +21,21 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import branch_sha, git
+from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
-from moshpit.gates.errors import GateError
+from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
+
+# The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
+KEPT = "the decision is in the decisions file but not in the database"
+ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
@@ -829,7 +833,10 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
-            design.write_accepted(c, p)
+            try:
+                design.write_accepted(c, p)
+            except FileKept as e:  # the file stays on disk, uncommitted; the caller sees the first error
+                raise e.cause from None
             v = design.accepted_version(c, pid)
             roles = [f"{r['id']}: {r['purpose']}" for r in c.execute(
                 "SELECT id, purpose FROM role WHERE project_id = ? AND status = 'active'", (pid,))]
@@ -1692,27 +1699,69 @@ class FlowService:
                                 f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
         return d
 
+    @contextlib.contextmanager
+    def _step_guard(self, c, pid: str, a: dict, step: str, failed: str, *, repo: str | None = None,
+                    rel: str | None = None, kept: str = ""):
+        """Run one step after a decision. The gate is decided and stays so; when the step fails, leave nothing half done:
+        1. roll back, so no write transaction stays open (a rollback also drops the announce of a new decision);
+        2. with no DB lock held, put `rel` back, but only if git did not commit it (`restore_file` checks HEAD);
+        3. write one audit row, so a reload, another tab or the lead still shows what is missing.
+        Raises StepFailed with a short message (the reason has no path): `failed` when nothing was saved, `kept`
+        (when given) when the file is committed in git but the database does not know it."""
+        old, taken = None, False
+        try:
+            if rel and repo:  # no `rel`: the step puts its own file back (the accepted file)
+                old, taken = snapshot(repo, rel), True
+            yield
+        except Exception as e:
+            log.exception("%s for %s not saved", step, a.get("id"))
+            c.rollback()
+            file_kept = bool(taken and repo and rel and not restore_file(repo, rel, old))
+            if isinstance(e, FileKept):  # the step restored its own file and it stayed on disk
+                file_kept, e = True, e.cause
+            reason = clean_error(e, repo or "<none>")
+            message = f"approved, but {kept if file_kept and kept else failed}: {reason}"
+            try:
+                audit.record(c, pid, approvals.STEP_FAILED, "approval", a["id"],
+                             {"step": step, "error": reason, "file_kept": file_kept, "message": message},
+                             actor_type="moshpit", actor_id=self.actor)
+                c.commit()
+                approvals._publish(self.bus, "step_failed", approvals.get(c, pid, a["id"]))  # open tabs show the warning
+            except Exception:
+                c.rollback()
+                log.exception("audit row for the failed %s of %s not written", step, a.get("id"))
+            raise StepFailed(message) from None
+
     def record_cover(self, c, a: dict, covers: str, *, by: str) -> dict:
         """The PO approved a gate and asked to remember it. Write a decision whose Covers line answers the
-        same narrow kind of gate from now on, so it does not come back to the PO one by one."""
+        same narrow kind of gate from now on, so it does not come back to the PO one by one. A failure raises
+        StepFailed, already cleaned up."""
         p = self.project(c, a["project_id"])
-        answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
-        d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
-                               asked_by=a.get("agent_id") or "moshpit", covers=covers)
-        audit.record(c, p["id"], "recorded decision", "decision", d["id"],
-                     {"approval": a["id"], "by": by, "covers": d["covers"]}, actor_type="human" if by == "human" else "mcp",
-                     actor_id=by)
-        c.commit()
+        with self._step_guard(c, p["id"], a, "cover", "the decision was not saved", repo=p["repo_path"], rel=po.FILE,
+                              kept=KEPT):
+            answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
+            d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
+                                   asked_by=a.get("agent_id") or "moshpit", covers=covers)
+            audit.record(c, p["id"], "recorded decision", "decision", d["id"],
+                         {"approval": a["id"], "by": by, "covers": d["covers"]},
+                         actor_type="human" if by == "human" else "mcp", actor_id=by)
+            c.commit()
         return d
 
     def _exception_decision(self, c, a: dict) -> str | None:
         """An approved gate granted an exception (files outside owns, or the note asks for one). Record it as
         a decision, so the agents see it and do not ask the same thing again. One entry per approval: a replay of the
-        effects of this decision writes nothing and returns the D-number it already wrote."""
+        effects of this decision writes nothing and returns the D-number it already wrote. A failure raises
+        StepFailed, already cleaned up."""
         kinds = exception_kinds(a)
         if not kinds or a.get("gate") in ("question", "proposal"):
             return None
         p = self.project(c, a["project_id"])
+        with self._step_guard(c, p["id"], a, "exception decision", "the exception decision was not saved",
+                              repo=p["repo_path"], rel=po.FILE, kept=KEPT):
+            return self._write_exception_decision(c, a, p, kinds)
+
+    def _write_exception_decision(self, c, a: dict, p: dict, kinds: list[str]) -> str:
         # Already recorded: this is a replay. Only an entry moshpit wrote counts (it has an audit row), so a line
         # written by hand or by a merged branch that cites this approval does not block the real entry.
         for r in c.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
@@ -2056,9 +2105,8 @@ class FlowService:
                 did = self._exception_decision(c, a)
                 if did:
                     fx["exception_decision"] = did
-            except Exception as e:  # the gate is decided; say the entry was not saved instead of failing the decide
-                log.exception("exception decision for %s not saved", a.get("id"))
-                fx["exception_decision_error"] = f"approved, but the exception decision was not saved: {e}"[:300]
+            except StepFailed as e:  # the gate is decided; say the entry was not saved instead of failing the decide
+                fx["exception_decision_error"] = e.message
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
@@ -2098,15 +2146,26 @@ class FlowService:
         if a["gate"] == "phase":
             phase = a["payload"].get("phase_id")
             if phase == "design":
-                design.write_accepted(c, p)
+                try:  # the gate is decided; say the file was not updated instead of failing the decide
+                    with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",
+                                          repo=p["repo_path"], kept=ACCEPTED_KEPT):
+                        design.write_accepted(c, p)  # puts the file back itself when its commit fails
+                except StepFailed as e:
+                    fx["accepted_error"] = e.message
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
-                d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
-                           by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
-                           approval_id=a["id"])
-                audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
-                             actor_id=a["decided_by"] or self.actor)
-                c.commit()
-                fx["decision"] = d["id"]
+                try:  # likewise: the sign stands, say the note was not saved
+                    with self._step_guard(c, pid, a, "signing note", "the decision was not saved", repo=p["repo_path"],
+                                          rel=po.FILE, kept=KEPT):
+                        d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks",
+                                               a["decision_note"].strip(),
+                                               by="human" if a["decider_kind"] == "human" else "lead (autonomous)",
+                                               asked_by="moshpit", approval_id=a["id"])
+                        audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
+                                     actor_id=a["decided_by"] or self.actor)
+                        c.commit()
+                    fx["decision"] = d["id"]
+                except StepFailed as e:
+                    fx["decision_error"] = e.message
             self._stop_phase_runs(pid, phase)
             if self.advisor_auto:  # the advisor looks at each phase step
                 self._later(self.advisor_check, pid)

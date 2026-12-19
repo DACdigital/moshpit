@@ -16,7 +16,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow import render
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, read_text_safe
@@ -151,9 +151,23 @@ def write_accepted(conn, project: dict) -> None:
         cur = read_text_safe(f, default="")
     except ReadError as e:
         raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None
-    if cur.strip() != str(v):
-        f.write_text(f"{v}\n")
-        commit_paths(project["repo_path"], [".moshpit/design/accepted"], f"Accept design v{v}")
+    rel = ".moshpit/design/accepted"
+    repo = project["repo_path"]
+    if cur.strip() == str(v):
+        try:  # a file left on disk by an earlier failed commit is not committed: do it now
+            if head_blob(repo, rel) == f.read_bytes():
+                return
+        except (GitReadError, OSError):
+            pass
+    old = snapshot(repo, rel)
+    try:
+        if cur.strip() != str(v):
+            f.write_text(f"{v}\n")
+        commit_paths(repo, [rel], f"Accept design v{v}")
+    except Exception as e:
+        if not restore_file(repo, rel, old):  # the old bytes back, nothing staged
+            raise FileKept(e) from e  # unless git cannot say what HEAD holds: the new bytes stay, uncommitted
+        raise
 
 
 # comments ------------------------------------------------------------------------------------
