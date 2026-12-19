@@ -241,6 +241,17 @@ def test_a_path_in_the_error_never_reaches_the_card_or_the_lead(build_flow, monk
     assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'review step failed' AND detail LIKE ?", f"%{home}%")
 
 
+def test_the_helper_scrubs_a_path_whoever_calls_it(build_api):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        home = str(Path.home())
+        f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", tid, "X", f"broke at {home}/secret/x.py")
+        assert home not in f.get("/next").json()["action"]["detail"]
+        assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'review step failed' AND detail LIKE ?", f"%{home}%")
+
+
 def test_a_reviewer_that_stops_talking_without_a_report_raises_the_unblock_card(build_flow):
     """Already handled by the run manager (nudge, then a stuck gate): pinned here, not new."""
     f = build_flow
