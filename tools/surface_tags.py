@@ -1,13 +1,22 @@
-"""The surface tags a change touches: which kinds of code a diff reaches, from its changed paths and its added lines.
+"""The surface tags a change touches: is a diff security-relevant, and which kinds of code does it reach.
 
 Run: uv run python tools/surface_tags.py <base> <head> [--repo <path>]
 `base` and `head` are git revisions in `--repo` (default: the current directory); the diff read is
-`git diff base..head`. Prints one tag per line, in the order of the SURFACES table below, for every tag the diff
-touches; a diff that touches none prints nothing. Exit 0 when the diff was read, 2 when git or a revision failed.
+`git diff base..head`. Prints one tag per line. Exit 0 when the diff was read, 2 when git or a revision failed.
 
-The table is simple on purpose: a tag fires when a changed path matches one of its path patterns or an added line
-(a `+` line of the diff, never a `+++` header, and never a removed line) matches one of its line patterns. Every
-pattern is a case-insensitive regex; a path with special characters is read as git prints it.
+The first tag, when present, is `security`. The default is security: the diff is tagged unless EVERY changed path is
+on the allowlist below. A removed or renamed file is judged on its old and its new path; a mode change gets no
+special pass. The allowlist is small on purpose, because a miss costs a skipped security review:
+  - docs/** and any *.md, but nothing under a .claude directory (skills and settings steer agents);
+  - style files under ui/ (.css, .scss, .sass, .less), not ui code;
+  - tests/**/test_*.py that are NEW files. Changing, deleting or renaming an existing test is security, because
+    that is how a guard is weakened.
+Never allowlisted, whatever the extension: a path inside .claude, .github, scripts, .githooks or a hooks directory, and
+a symlink or submodule.
+
+After `security` come the keyword tags (SURFACES, in table order). They are hints only: a tag fires when a changed
+path (old or new) matches a path pattern or an added line (never a removed line) matches a line pattern. They
+never decide `security`. Every pattern is a case-insensitive regex.
 """
 
 import argparse
@@ -15,6 +24,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # tag -> (path patterns, line patterns), in the order the tags print. Empty lists mean the tag reads one side only.
 SURFACES: dict[str, tuple[list[str], list[str]]] = {
@@ -28,7 +38,7 @@ SURFACES: dict[str, tuple[list[str], list[str]]] = {
         r"\bmkdir\(", r"chmod", r"chown", r"mkstemp", r"TemporaryFile", r"TemporaryDirectory",
         r"os\.listdir", r"os\.walk", r"iterdir", r"\bglob\(",
     ]),
-    "git": ([r"(^|/)\.git(/|$)"], [
+    "git": ([], [
         r"""["']git["']""", r"pygit2", r"gitpython",
         r"\bgit (add|bisect|branch|checkout|clean|clone|commit|diff|fetch|init|log|merge|pull|push|rebase"
         r"|reset|rev-parse|show|status|switch|tag)\b",
@@ -70,32 +80,105 @@ _TABLE = [(tag, re.compile("|".join(paths) or _NEVER.pattern, re.IGNORECASE),
            re.compile("|".join(lines) or _NEVER.pattern, re.IGNORECASE))
           for tag, (paths, lines) in SURFACES.items()]
 
-_HDR = re.compile(r"^diff --git a/.+ b/(.+)$", re.MULTILINE)
-_NEW = re.compile(r"^\+\+\+ b/(.+)$", re.MULTILINE)
+SECURITY = "security"
+_NEVER_DIRS = {".claude", ".github", "scripts", ".githooks", "hooks", ".husky"}  # any path component
+_STYLE_SUFFIXES = (".css", ".scss", ".sass", ".less")
+_SYMLINK, _SUBMODULE = "120000", "160000"
+_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
-def _changed_paths(diff: str) -> list[str]:
-    """The paths the diff touches: the b/ side of every `diff --git` header, and every `+++ b/` target
-    (`/dev/null`, a deleted file, is not a path)."""
-    paths = _HDR.findall(diff) + [p for p in _NEW.findall(diff) if p != "/dev/null"]
-    return paths
+class Change(NamedTuple):
+    status: str  # git's status letter: A, M, D, R, T, ...
+    paths: list[str]  # one path, or the old and the new path of a rename or copy
+    modes: tuple[str, str]  # old and new file mode
 
 
-def tags_in(diff: str) -> list[str]:
-    """The tags the diff touches, in the order of SURFACES: changed paths against the path patterns, added lines
-    against the line patterns."""
-    paths = _changed_paths(diff)
-    added = [ln[1:] for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
-    return [tag for tag, path_re, line_re in _TABLE
-            if any(path_re.search(p) for p in paths) or any(line_re.search(ln) for ln in added)]
+def _path_ok(path: str, status: str) -> bool:
+    """Is this one path, changed with this status, on the allowlist?"""
+    parts = path.split("/")
+    if _NEVER_DIRS & set(parts):
+        return False
+    low = path.lower()
+    if (parts[0] == "docs" and len(parts) > 1) or low.endswith(".md"):
+        return True
+    if parts[0] == "ui" and low.endswith(_STYLE_SUFFIXES):
+        return True
+    return parts[0] == "tests" and status == "A" and parts[-1].startswith("test_") and parts[-1].endswith(".py")
 
 
-def diff_of(base: str, head: str, repo: Path | str) -> str:
-    """`git diff base..head` in `repo`. Raises RuntimeError with git's message when git fails."""
-    r = subprocess.run(["git", "-C", str(repo), "diff", f"{base}..{head}"], capture_output=True, text=True)
+def _change_ok(c: Change) -> bool:
+    if _SYMLINK in c.modes or _SUBMODULE in c.modes:
+        return False
+    return all(_path_ok(p, c.status) for p in c.paths)
+
+
+def _changes(raw: bytes) -> list[Change]:
+    """The `git diff -z --raw` records: `:oldmode newmode oldsha newsha STATUS NUL path NUL [newpath NUL]`."""
+    tok = raw.decode("utf-8", "surrogateescape").split("\0")
+    out: list[Change] = []
+    i = 0
+    while i < len(tok) and tok[i]:
+        if not tok[i].startswith(":"):
+            raise RuntimeError(f"unreadable git diff --raw record: {tok[i]!r}")
+        meta = tok[i][1:].split(" ")
+        status = meta[4][0]
+        n = 2 if status in "RC" else 1
+        out.append(Change(status, tok[i + 1:i + 1 + n], (meta[0], meta[1])))
+        i += 1 + n
+    return out
+
+
+def _added_lines(patch: str) -> list[str]:
+    """The added lines of a `-U0` patch. Each hunk header says how many lines the hunk holds, so a `++` or `+++`
+    line inside a hunk is an added line, and a header-looking line is never read as a header. Lines split on `\\n`
+    only: `splitlines` would cut at \\r, \\x0c and others that can appear inside a line."""
+    lines = patch.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        m = _HUNK.match(lines[i])
+        i += 1
+        if not m:
+            continue
+        old = int(m[1]) if m[1] is not None else 1
+        new = int(m[2]) if m[2] is not None else 1
+        while (old > 0 or new > 0) and i < len(lines):
+            ln = lines[i]
+            i += 1
+            if ln.startswith("+"):
+                out.append(ln[1:])
+                new -= 1
+            elif ln.startswith("-"):
+                old -= 1
+            elif not ln.startswith("\\"):  # a context line; `\ No newline at end of file` counts for nothing
+                old -= 1
+                new -= 1
+    return out
+
+
+def tags_in(changes: list[Change], added: list[str]) -> list[str]:
+    """`security` unless every change is allowlisted, then the keyword hints in table order."""
+    paths = [p for c in changes for p in c.paths]
+    tags = [] if all(_change_ok(c) for c in changes) else [SECURITY]
+    return tags + [tag for tag, path_re, line_re in _TABLE
+                   if any(path_re.search(p) for p in paths) or any(line_re.search(ln) for ln in added)]
+
+
+def _git_diff(repo: Path | str, base: str, head: str, *flags: str) -> bytes:
+    cmd = ["git", "-C", str(repo), "-c", "core.quotepath=false", "diff", "-M", "--no-ext-diff", "--no-textconv",
+           "--no-color", *flags, f"{base}..{head}"]
+    r = subprocess.run(cmd, capture_output=True)
     if r.returncode != 0:
-        raise RuntimeError(f"git diff {base}..{head} failed: {(r.stderr or r.stdout).strip()}")
+        msg = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
+        raise RuntimeError(f"git diff {base}..{head} failed: {msg}")
     return r.stdout
+
+
+def tags_of(base: str, head: str, repo: Path | str) -> list[str]:
+    """The tags of `git diff base..head` in `repo`. Raises RuntimeError with git's message when git fails."""
+    changes = _changes(_git_diff(repo, base, head, "-z", "--raw"))
+    patch = _git_diff(repo, base, head, "-U0").decode("utf-8", "replace")
+    return tags_in(changes, _added_lines(patch))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,11 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default=".", help="the git repo (default: the current directory)")
     a = ap.parse_args(argv)
     try:
-        diff = diff_of(a.base, a.head, Path(a.repo))
+        tags = tags_of(a.base, a.head, Path(a.repo))
     except (RuntimeError, OSError) as e:
         print(f"surface_tags: {e}", file=sys.stderr)
         return 2
-    for tag in tags_in(diff):
+    for tag in tags:
         print(tag)
     return 0
 

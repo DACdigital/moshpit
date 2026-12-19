@@ -79,7 +79,7 @@ DOC = {"docs/x.md": "# x\n"}
     dict(base={"ui/a.css": "a{}\n"}, write={"ui/a.css": "b{}\n"}, expected=["UI"]),
     dict(write={"ui/src/a.scss": "b{}\n"}, expected=["UI"]),
     dict(write={"ui/a.tsx": "export const a = 1\n"}, expected=["security", "UI"]),
-    dict(write={"ui/a.svg": "<svg/>\n"}, expected=SEC),
+    dict(write={"ui/a.svg": "<svg/>\n"}, expected=["security", "UI"]),
     dict(write={"src/app.py": "x = 1\n"}, expected=SEC),
     dict(write={"a.css": "a{}\n"}, expected=["security", "UI"]),
     # removed and renamed files are judged on the old and the new path
