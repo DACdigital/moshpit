@@ -281,7 +281,8 @@ def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatc
     if outcome == "refused":
         with pytest.raises(RuntimeError) as exc:
             control_mcp.load_token(data)
-        assert os.lstat(f).st_mode == before if before is not None else True  # still what it was
+        if before is not None and not stat.S_ISREG(before):
+            assert os.lstat(f).st_mode == before  # the refused thing is still what it was
         verify(None, exc)
     else:
         token = control_mcp.load_token(data)

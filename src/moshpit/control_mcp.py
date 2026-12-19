@@ -15,6 +15,7 @@ It is separate from the worker MCP in workers/mcp.py, which a run gets inside it
 
 import contextlib
 import functools
+import logging
 import os
 import re
 import secrets
@@ -41,6 +42,8 @@ from moshpit.runs.manager import RunError
 from moshpit.runs.routes import list_runs_data
 from moshpit.safe_read import read_text_safe
 
+log = logging.getLogger(__name__)
+
 DEFAULT_CALLER = "mcp"
 MAX_CALLER = 80
 MAX_AUDIT_TEXT = 300
@@ -64,17 +67,43 @@ def load_token(data_dir: Path) -> str:
     try:
         st = os.lstat(f)
     except FileNotFoundError:
-        pass  # missing: the exclusive open below makes it
+        pass  # missing: the create below makes it
     else:
         if not stat.S_ISREG(st.st_mode):
             # a link, FIFO, socket, device or directory: a write through it would land somewhere else,
             # and opening a FIFO would block forever. Refuse; lstat, not is_file, so a dangling link is caught.
             raise RuntimeError(f"mcp.token at {f} is not a regular file; remove it or set {TOKEN_ENV}")
-        os.unlink(f)  # the empty regular file: replace it, the exclusive open below then cannot follow anything
-    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w") as out:
-        out.write(token + "\n")
+        os.unlink(f)  # the empty regular file: replace it; the create below never follows or truncates anything
+    try:
+        return _create_token_file(f, token)
+    except OSError as e:
+        log.warning("mcp.token could not be written: %s", e)  # the detail (errno, host path) stays in the log
+        raise RuntimeError(f"mcp.token could not be written; check the data directory or set {TOKEN_ENV}") from None
+
+
+def _create_token_file(f: Path, token: str) -> str:
+    """Write the token to a private temp file, then os.link it to `f`: the name is taken atomically or not at all.
+
+    If two servers start at once, one link wins and the other reads the winner's token, so both agree."""
+    tmp = f.with_name(f".{f.name}.{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # the open mode is cut by the umask; the mode here is exact
+        with os.fdopen(fd, "w") as out:
+            out.write(token + "\n")
+        try:
+            os.link(tmp, f)  # fails if the name exists, and never follows a link planted there
+        except FileExistsError:
+            try:
+                existing = read_text_safe(f, follow_symlinks=False).strip()  # no-follow, regular file, capped
+            except ValueError:
+                raise RuntimeError(f"mcp.token at {f} is not a regular file; remove it or set {TOKEN_ENV}") from None
+            if not existing:
+                raise RuntimeError(f"mcp.token at {f} is empty; remove it or set {TOKEN_ENV}") from None
+            return existing
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
     return token
 
 
