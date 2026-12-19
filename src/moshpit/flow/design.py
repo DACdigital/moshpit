@@ -196,14 +196,17 @@ class _Checker(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._style = False
         self._css: list[str] = []
-        self._foreign = 0  # open <svg> or <math> elements: <style> there is markup in Chrome, raw text in html.parser
+        # open <svg> and <math> elements, counted apart so an unmatched </math> cannot close an <svg>: <style> there is
+        # markup in Chrome, raw text in html.parser
+        self._foreign = dict.fromkeys(_FOREIGN_ROOTS, 0)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _REFUSED_TAGS:
             raise _refuse(f"<{tag}> is not allowed")
-        if tag == "style" and self._foreign:
+        if tag == "style" and any(self._foreign.values()):
             raise _refuse("<style> inside <svg> or <math> is not allowed")
-        self._foreign += tag in _FOREIGN_ROOTS
+        if tag in _FOREIGN_ROOTS:
+            self._foreign[tag] += 1
         self._style = tag == "style"
         values = {name: value or "" for name, value in attrs}
         if tag == "meta" and "http-equiv" in values and values["http-equiv"].strip().lower() not in _META_EQUIV:
@@ -239,8 +242,8 @@ class _Checker(HTMLParser):
             self._css.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in _FOREIGN_ROOTS and self._foreign:
-            self._foreign -= 1
+        if self._foreign.get(tag):
+            self._foreign[tag] -= 1
         if tag == "style":
             self._style = False
             self._end_style()
