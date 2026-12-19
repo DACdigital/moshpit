@@ -137,7 +137,17 @@ export type RoadmapPhase = {
 }
 /** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
 export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
-export type RoadmapView = { phases: RoadmapPhase[]; draft?: RoadmapDraft | null }
+/** The architect's structured draft (agent text: show it as text only). Preferred over `draft` when present. */
+export type RoadmapDraftItem = {
+  id: string; title: string; size: 'S' | 'M' | 'L'; exit_check: string; after: string[]; epics: string[]
+}
+export type RoadmapDraftPhase = {
+  id: string; name: string; goal: string; exit_check: string; after: string[]; items: RoadmapDraftItem[]
+}
+export type RoadmapDraftStructured = { phases: RoadmapDraftPhase[] }
+export type RoadmapView = {
+  phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
+}
 export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
 export interface AcceptanceItem {

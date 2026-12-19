@@ -4,7 +4,7 @@ import { api, type Approval, type Decision, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { Empty, ErrorBox, Guard, NoteDialog, PageHead, ago, useAction } from '../ui'
+import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 const KIND: Record<string, string> = { change: 'Change', add: 'Add', cut: 'Cut', pivot: 'Pivot' }
 
@@ -35,7 +35,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
     <article className={`pass ${open ? '' : 'done'} ${blocking && open ? 'g-pyro' : 'g-mic'}`} aria-label={`Question: ${p.question || a.title}`}>
       <div className="strip"><span className="hole" /><Icon name={blocking && open ? 'hourglass' : 'mic'} /><span className="vt">{blocking && open ? 'Blocking' : 'Question'}</span><span className="hole" /></div>
       <div className="body">
-        <div className="top2"><Who a={a} d={d} /><span className="age">{open ? ago(a.created_at) : ago(a.decided_at)}</span></div>
+        <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span></div>
         {blocking && open && <p className="detail" style={{ color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' }}>The agent's task is paused until you answer.</p>}
         <div className="t">{String(p.question || a.title)}</div>
         {p.context && <p className="detail">{String(p.context)}</p>}
@@ -92,7 +92,7 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
           <Who a={a} d={d} />
           <span className="rl" style={{ ['--c' as string]: 'var(--cyan)' }}>{KIND[p.kind] || p.kind || 'Change'}</span>
           {p.confidence ? <span className="rl" style={{ ['--c' as string]: 'var(--amber)' }}>{String(p.confidence)} confidence</span> : null}
-          <span className="age">{open ? ago(a.created_at) : ago(a.decided_at)}</span>
+          <span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span>
         </div>
         <div className="t">{String(p.title || a.title)}</div>
         {p.why && <p className="detail">{String(p.why)}</p>}

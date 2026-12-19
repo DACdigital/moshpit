@@ -146,12 +146,12 @@ a { color: inherit; }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* role label: woven tag in the family colour, the plain SE role */
-.rl { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 2px; font: 700 12px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase;
-  color: var(--ink); background: var(--c, var(--bone)); outline: 1px dashed rgba(23,23,28,.45); outline-offset: -3px; white-space: nowrap; }
+.rl { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 19px; max-width: 100%; padding: 3px 7px; border-radius: 2px; font: 700 12px/1.1 var(--cond); letter-spacing: .1em; text-transform: uppercase;
+  color: var(--ink); background: var(--c, var(--bone)); outline: 1px dashed rgba(23,23,28,.45); outline-offset: -3px; overflow-wrap: anywhere; }
 .rl.ink { --c: var(--bone); }
 .rl small { font: inherit; opacity: .7; margin-left: 4px; }
-.rlb { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.rlb .band { font: 600 13px/1 var(--cond); letter-spacing: .04em; color: var(--card-text-2, inherit); white-space: nowrap; }
+.rlb { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; max-width: 100%; }
+.rlb .band { font: 600 13px/1.1 var(--cond); letter-spacing: .04em; color: var(--card-text-2, inherit); overflow-wrap: anywhere; min-width: 0; }
 
 /* status label: icon + word, never colour alone */
 .st { display: inline-flex; align-items: center; gap: 5px; font: 700 12px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
