@@ -753,7 +753,11 @@ def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[s
         return False
 
 
-def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, limit: int = MAX_COMMAND) -> str | None:
+HOME_MARK = "\x01"  # stands for the home path in the shell view, so that view keeps the length the agent sent
+
+
+def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, limit: int = MAX_COMMAND,
+                    shell_text: str | None = None) -> str | None:
     """A denied path that a word of `text` reaches once resolved: `~` as the home directory, `.`, `..` and `//`
     collapsed, symlinks followed (a path that does not exist yet resolves through its existing parent), relative
     words against the real workdir. Returns the denied path, or the word when it cannot be resolved (a symlink loop,
@@ -761,14 +765,20 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, 
     (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
     backslashes removed). Past MAX_PATHS words or MAX_STEPS components the command is refused too: a path that is
     not checked is not let through. A text past `limit` (MAX_COMMAND unless the caller expanded the command and sized
-    the bound for that) is refused before any walk."""
-    if len(text) > limit:
+    the bound for that) is refused before any walk. The shell words come from `shell_text` (default `text`): the
+    command as sent, with `$HOME` replaced by HOME_MARK, so it is parsed within MAX_COMMAND. A shell view that is
+    over the cap is a refusal, never an empty view. HOME_MARK is the home path again in each word; a leading `~` is
+    expanded in the walk below."""
+    shell_text = text if shell_text is None else shell_text
+    if len(text) > limit or len(shell_text) > MAX_COMMAND:
         return TOO_MANY_PATHS
     deny = {p.rstrip("/") for p in deny_read if p} | {os.path.realpath(p).rstrip("/") for p in deny_read if p}
     root = os.path.realpath(workdir) if workdir else None
     budget = [MAX_STEPS]
     pieces = re.compile(r"[^\s;|&<>()'\"`=:,]+")
-    shell = [x for part in _simple_commands(text) or [] for w in part for x in pieces.findall(w)]
+    home = os.path.expanduser("~")
+    shell = [x for part in _simple_commands(shell_text) or [] for w in part
+             for x in pieces.findall(w.replace(HOME_MARK, home))]
     words = list(dict.fromkeys(pieces.findall(text) + shell))
     if len(words) > MAX_PATHS:
         return TOO_MANY_PATHS

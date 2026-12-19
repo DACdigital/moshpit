@@ -38,7 +38,7 @@ from moshpit.db import now
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
+from moshpit.workers.readonly import (HOME_MARK, build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
                                       rule_allows, rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
@@ -194,7 +194,8 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
     for p in deny_read:
         if p and p.rstrip("/") in text:
             return p
-    return resolved_denied(text, deny_read, workdir, limit=expanded_limit)
+    shell_text = command.replace("${HOME}", HOME_MARK).replace("$HOME", HOME_MARK)  # as sent: parsed within the cap
+    return resolved_denied(text, deny_read, workdir, limit=expanded_limit, shell_text=shell_text)
 
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
