@@ -92,13 +92,13 @@ TABLE = [
     ("an assert no test notices is reported",
      {"src/calc.py": BASE_SRC + '\n\ndef half(a):\n    assert a >= 0, "negative"\n    return a / 2\n',
       "tests/test_calc.py": TEST_BASE.replace("import div", "import div, half") + "    assert half(4) == 2\n"},
-     ["src/calc.py:5"], 1),
+     ["src/calc.py:6"], 1),
     ("two guards in one file, only one has a test: exactly one is reported",
      {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV},
      ["src/calc.py:8"], 1),
     ("an if-return guard no test notices is reported",
      {"src/calc.py": RETURN_GUARD, "tests/test_calc.py": TEST_BASE},
-     ["src/calc.py:5"], 1),
+     ["src/calc.py:6"], 1),
     ("a guard in a new file that no test names is reported as having no test",
      {"src/other.py": "def f(x):\n    if x is None:\n        raise ValueError('x')\n    return x\n"},
      ["src/other.py:2"], 1),
@@ -149,8 +149,8 @@ def test_the_worktree_is_untouched_and_the_scratch_copy_is_removed(repo, tmp_pat
 
 
 def test_an_uncommitted_guard_is_checked_too(repo, capsys):
-    commit(repo, {"src/calc.py": BASE_SRC})
-    write(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    commit(repo, {"docs/a.md": "b\n"})
+    write(repo,{"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
     code, out = check(repo, capsys)
     assert code == 1 and "SURVIVED src/calc.py:8 " in out
 
@@ -250,14 +250,14 @@ def test_a_removal_that_does_not_parse_or_does_not_match_is_none():
     (guard,) = guards_of(source)
     assert guard_mutation.mutate(source, guard) == "def f(x):\n    if x:\n        pass\n"
     assert guard_mutation.mutate(source, dataclasses.replace(guard, old="not what is there")) is None
-    equals = guard_mutation.Guard(path="src/x.py", line=1, text="x", start=2, end=3, old="(")
-    assert guard_mutation.mutate(source, equals) is None  # "def" + "f" + "x)" does not parse
+    paren = guard_mutation.Guard(path="src/x.py", line=1, text="x", start=5, end=6, old="(")
+    assert guard_mutation.mutate(source, paren) is None  # "def fpassx):" does not parse
 
 
 @pytest.mark.parametrize("source,found", [
     ("def f(x):\n    raise ValueError\n", ["raise ValueError"]),
     ("def f(x):\n    assert x, 'm'\n", ["assert x, 'm'"]),
-    ("def f(x):\n    if x < 0:\n        return 0\n", ["if x < 0:\n        return 0"]),
+    ("def f(x):\n    if x < 0:\n        return 0\n", ["if x < 0: return 0"]),
     ("def f(x):\n    if x < 0: raise ValueError\n", ["if x < 0: raise ValueError"]),
     ("def f(x):\n    if x:\n        y = 1\n        raise ValueError\n", ["raise ValueError"]),
     ("def f(x):\n    if x:\n        y = 1\n    return y\n", []),
@@ -265,7 +265,7 @@ def test_a_removal_that_does_not_parse_or_does_not_match_is_none():
     ("def f(x):\n    y = x or None\n    return y\n", []),
 ], ids=["raise", "assert", "if-return", "inline if-raise", "raise in a longer body", "plain if", "if with else", "no guard"])
 def test_what_counts_as_a_guard_line(source, found):
-    assert [g.old for g in guards_of(source)] == found
+    assert [g.text for g in guards_of(source)] == found
 
 
 def test_only_added_lines_count_as_guards():
