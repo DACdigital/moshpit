@@ -18,6 +18,7 @@ Fallback rule: the next way (zenity, kdialog) is tried only when the one before 
 with a cancel or an error code, is never followed by a second dialog.
 """
 
+import logging
 import os
 import queue
 import re
@@ -31,6 +32,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from moshpit import userconfig
+
+log = logging.getLogger(__name__)
 
 ENV_KEYS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG")
 MAX_STDERR = 4096
@@ -248,7 +251,10 @@ def choose_folder(timeout: float | None = None) -> str | None:
         try:
             deadline = time.monotonic() + (timeout or userconfig.fs_dialog_timeout())
         except userconfig.ConfigError as e:
-            raise DialogError(409, "FS_DIALOG_TIMEOUT_INVALID", f"{e}. Fix the config file; moshpit will not guess.") from None
+            log.warning("invalid fs.dialog_timeout_s in the config file: %s", e)
+            raise DialogError(409, "FS_DIALOG_TIMEOUT_INVALID", "The `fs.dialog_timeout_s` setting in the config file is not "
+                              "valid: it must be a number of seconds above 0 and up to 600. Fix the config file; "
+                              "moshpit will not guess.") from None
         attempts = []
         if (g := _which("gdbus")) and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
             attempts.append(lambda: _portal(g, deadline))

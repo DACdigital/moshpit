@@ -4,10 +4,13 @@ A path passes only if it is absolute, has no `..`, resolves (symlinks followed) 
 under an allowed root, and is not under a denied folder and does not contain one. Anything else is refused with a stable code.
 """
 
+import logging
 import os
 from pathlib import Path
 
 from moshpit import userconfig
+
+log = logging.getLogger(__name__)
 
 
 class FsError(Exception):
@@ -25,7 +28,9 @@ def allowed_roots() -> list[Path]:
     try:
         return [_real(r) for r in userconfig.fs_roots()]
     except userconfig.ConfigError as e:
-        raise FsError(409, "FS_ROOTS_INVALID", f"{e}. Fix the config file; moshpit will not guess a folder.") from None
+        log.warning("invalid fs.roots in the config file: %s", e)
+        raise FsError(409, "FS_ROOTS_INVALID", "The `fs` setting in the config file is not valid: `fs.roots` must be a list "
+                      "of absolute folders. Fix the config file; moshpit will not guess a folder.") from None
 
 
 def denied_dirs(db_path: Path | str, data_dir: Path | str | None = None) -> list[Path]:
