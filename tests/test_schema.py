@@ -61,7 +61,7 @@ def test_newer_schema_is_refused(tmp_path):
     path = tmp_path / "m.db"
     db.init_db(path)
     conn = db.connect(path)
-    conn.execute("INSERT INTO schema_version VALUES (99)")
+    conn.execute("INSERT INTO schema_version VALUES (?)", (db.SCHEMA_VERSION + 1,))  # one newer than the code knows
     conn.commit()
     with pytest.raises(RuntimeError, match="newer"):
         db.init_db(path)
@@ -82,9 +82,9 @@ def test_audit_is_append_only(tmp_path):
 def test_uid_is_sortable_26_chars():
     a = db.new_uid()
     assert len(a) == 26
-    import time
-    time.sleep(0.01)
-    assert db.new_uid() > a
+    from tests.waiting import until
+    # a uid made in a later millisecond sorts after `a`; poll until one is
+    until(lambda: db.new_uid() > a, "a later uid sorts after the first", wait_s=5)
 
 
 def test_next_id_counts_per_project(tmp_path):
@@ -187,7 +187,7 @@ def test_v21_database_gets_the_gates_uncommitted_column(tmp_path):
     conn.close()
     db.init_db(path)
     c = db.connect(path)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 22 == db.SCHEMA_VERSION
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert "gates_uncommitted" in {r["name"] for r in c.execute("PRAGMA table_info(project)")}
     c.close()
 

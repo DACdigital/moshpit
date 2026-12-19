@@ -480,10 +480,17 @@ def test_old_projects_do_not_hold_finished_builders(acc):
 
 
 def test_a_timeout_kills_the_whole_process_group_and_does_not_wait_for_pipes():
-    import time
-    start = time.monotonic()
-    code, text = acceptance._run_group("sleep 30 & sleep 30", ".", {}, 1)
-    assert code is None and "timed out" in text and time.monotonic() - start < 8
+    import threading
+
+    from tests.waiting import until
+    out: dict = {}
+    # the sleeps outlast the wait below by far: a run that waited for them would not be done in time
+    t = threading.Thread(target=lambda: out.update(r=acceptance._run_group("sleep 300 & sleep 300", ".", {}, 1)),
+                         daemon=True)
+    t.start()
+    until(lambda: "r" in out, "the timed-out group returned without waiting for its pipes")
+    code, text = out["r"]
+    assert code is None and "timed out" in text
 
 
 def test_placeholders_are_quoted_and_symlinked_evidence_is_not_copied(tmp_path):

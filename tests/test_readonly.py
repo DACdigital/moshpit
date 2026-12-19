@@ -4,12 +4,18 @@ import os
 
 import pytest
 
-import time
-
 from moshpit.workers import readonly as _ro
 from moshpit.workers.readonly import html_to_text
 
 _WD = {"path": ""}
+
+
+def _work(fn, *args):
+    """(result, steps): the characters and path components the guard looked at while `fn` ran. Counted work does not
+    depend on the speed of the machine, so a bound on it cannot flake."""
+    _ro.WORK[0] = 0
+    result = fn(*args)
+    return result, _ro.WORK[0]
 
 
 @pytest.fixture(autouse=True)
@@ -244,16 +250,16 @@ def test_file_f_goes_to_the_gate():
     "cat " + "a " * 300,
     "cat " + "a/" * 65,
 ])
-def test_slow_inputs_return_quickly_and_are_gated(cmd):
-    t = time.perf_counter()
-    assert not read_only_bash(cmd)
-    assert time.perf_counter() - t < 0.1
+def test_slow_inputs_do_bounded_work_and_are_gated(cmd):
+    ok, steps = _work(read_only_bash, cmd)
+    assert not ok
+    assert steps <= len(cmd) + _ro.MAX_STEPS + 1  # one pass over the text, plus the path-component budget
 
 
-def test_a_long_option_value_is_split_once_and_returns_quickly():
-    t = time.perf_counter()
-    read_only_bash("grep -e" + "a:," * 2728)  # one word: its verdict does not matter, its time does
-    assert time.perf_counter() - t < 0.1
+def test_a_long_option_value_is_split_once():
+    cmd = "grep -e" + "a:," * 2728
+    _, steps = _work(read_only_bash, cmd)  # one word: its verdict does not matter, its work does
+    assert steps <= len(cmd) + _ro.MAX_STEPS + 1
 
 
 def test_word_and_component_caps_still_allow_normal_commands():
@@ -266,11 +272,11 @@ def test_unknown_workdir_goes_to_the_gate():
     assert not _ro.read_only_bash("cat a", "")
 
 
-def test_a_one_megabyte_command_is_gated_quickly():
+def test_a_one_megabyte_command_is_gated_before_any_work():
     cmd = "echo " + "a" * 1_000_000
-    t = time.perf_counter()
-    assert not _ro.read_only_bash(cmd, _WD["path"])
-    assert time.perf_counter() - t < 0.1
+    ok, steps = _work(_ro.read_only_bash, cmd, _WD["path"])
+    assert not ok
+    assert steps == 0  # the length cap answers before a character is read
     assert _ro.read_only_bash("echo " + "a" * 1000, _WD["path"])  # a normal command still passes
 
 
@@ -398,12 +404,11 @@ def _symlink_tree(root, n=2040, reps=20):
     return "cat " + " ".join("A/%d=A/%d" % (i, i + 1) for i in range(reps - 1))
 
 
-def test_a_symlink_tree_is_resolved_in_bounded_time(tmp_path):
+def test_a_symlink_tree_is_resolved_with_bounded_work(tmp_path):
     cmd = _symlink_tree(str(tmp_path))
     assert len(cmd) < 8192 and len(cmd.split()) < 256
-    t = time.perf_counter()
-    _ro.read_only_bash(cmd, str(tmp_path))  # the verdict may be either; the time may not
-    assert time.perf_counter() - t < 0.1
+    _, steps = _work(_ro.read_only_bash, cmd, str(tmp_path))  # the verdict may be either; the work may not
+    assert steps <= len(cmd) + _ro.MAX_STEPS + 1
     assert not _ro.read_only_bash(cmd, str(tmp_path))  # fail closed above 40 link expansions
 
 
@@ -786,19 +791,25 @@ def test_a_command_over_the_cap_is_denied_before_any_walk():
 @pytest.mark.parametrize("cmd", ["cat " + "a" * 100_000, "cat '" + "a" * 100_000 + "'", "cat \"" + "a" * 100_000 + "\"",
                                  "cat $(" * 20_000, "cat " + "\\a" * 50_000, "cat " + "(" * 100_000,
                                  "cat " + "a " * 50_000, "cat " + "`a" * 50_000])
-def test_a_100_kb_command_is_refused_quickly(cmd):
-    t = time.perf_counter()
+def test_a_100_kb_command_is_refused_before_any_work(cmd):
+    _ro.WORK[0] = 0
     assert not _ask(cmd)
     assert not _ask(cmd, REVIEWER_RULES + ["Bash"])
-    assert time.perf_counter() - t < 0.5
+    assert _ro.WORK[0] == 0
 
 
-@pytest.mark.parametrize("cmd", ["cat " + "a" * 100_000, "cat '" + "a" * 100_000 + "'", "cat \"" + "a" * 100_000 + "\"",
-                                 "cat " + "\\a" * 50_000, "cat $(" * 20_000 + "x"])
-def test_the_walk_itself_is_linear(cmd):
-    t = time.perf_counter()
-    _ro._simple_commands(cmd)  # the verdict may be either; the time may not
-    assert time.perf_counter() - t < 0.5
+@pytest.mark.parametrize("make", [
+    lambda n: "cat " + "a" * n,
+    lambda n: "cat '" + "a" * n + "'",
+    lambda n: "cat \"" + "a" * n + "\"",
+    lambda n: "cat " + "\\a" * (n // 2),
+    lambda n: "cat $(" * (n // 5) + "x",
+], ids=["plain", "single-quoted", "double-quoted", "backslashes", "nested-substitution"])
+def test_the_walk_itself_is_linear(make):
+    _, small = _work(_ro._simple_commands, make(20_000))  # the verdict may be either; the work may not
+    _, double = _work(_ro._simple_commands, make(40_000))
+    assert small > 1000  # the counter is really counting
+    assert double <= 2 * small + 16  # a walk that rescans grows by 4x when the input doubles
 
 
 # An unquoted `#`, `^` or `~` inside a word is a glob when the shell has EXTENDED_GLOB.
