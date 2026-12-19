@@ -121,5 +121,21 @@ a finding** if there is anything for it, then what you did not run.
 Send the full review as your `[done]` message; only the lead posts it. The posting protocol is in
 [checklist.md](checklist.md), section "Posting protocol". No limit on review rounds.
 
+### GitHub comment format
+The lead posts a short comment on GitHub, built from your review. The repo is public, so:
+- First line: `Round N (model): approve` or `Round N (model): changes requested`.
+- One line per finding: severity, what is wrong, file:line, the fix in a few words.
+- Nits: one line each, or `N nits, see ledger`.
+- No origin stories, class names, repro scripts, mutation lists or non-instances. No process
+  words (PO, design stop, class ledger, redesign).
+- Under 600 characters. 1200 is the hard max.
+- Full detail goes in the review ledger, `docs/review-ledgers/pr-<n>.md`, not in the comment.
+
+Example:
+
+```
+Round 7 (Opus): changes requested. 1) Blocking: forge_mode never calls forge_mode_refusal, so sandbox off still enables forge (forge_config.py:242). Call it there. 2) Should-fix: ... 3 nits in the ledger.
+```
+
 ## 9. Privacy
 No client data, no home paths (repo-relative paths only), no AI attribution, no session links.
