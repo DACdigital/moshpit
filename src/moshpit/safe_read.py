@@ -11,6 +11,13 @@ fstat and refuses anything that is not a regular file BEFORE the first read, the
 read is also capped (`max_bytes`, default `DEFAULT_MAX_BYTES`): at most cap+1 bytes are taken, and a longer file is
 refused. Both limits hold on their own, so a read is never unbounded even if one check were bypassed.
 
+What this does not do:
+- O_NOFOLLOW covers the LAST part of the path only. A symlink in a parent folder is followed. The readers do not
+  keep a path inside a folder: a caller that must do that checks it itself.
+- `follow_symlinks=True` is for files the operator owns (config, token), which are often links. The target must
+  still be a regular file and the cap still holds. Use it for no file an agent can write.
+- The cap bounds bytes, not time. A regular file on a network or FUSE mount can stall the thread that reads it.
+
 These readers block the thread that calls them for as long as the disk takes. Call them from a sync function, or
 from async code through `asyncio.to_thread` or `run_in_threadpool`. scripts/check-safe-reads.sh enforces both.
 
@@ -88,17 +95,28 @@ class _CappedRaw(io.RawIOBase):
                 super().close()
 
 
-def open_safe(path: Any, *, max_bytes: int | None = None) -> BinaryIO:
-    """A blocking binary reader on a regular file. Refuses a symlink, FIFO, socket, device or directory before any
-    read. Reading more than `max_bytes` (default DEFAULT_MAX_BYTES) raises FileTooLarge. Raises ReadError only."""
+def _is_link(p: Any) -> bool:
+    try:
+        return stat.S_ISLNK(os.lstat(p).st_mode)
+    except OSError:  # also a loop or an error in a parent folder
+        return False
+
+
+def open_safe(path: Any, *, max_bytes: int | None = None, follow_symlinks: bool = False) -> BinaryIO:
+    """A blocking binary reader on a regular file. Refuses a symlink in the last part of the path (unless
+    `follow_symlinks`), a FIFO, socket, device or directory, all before any read. Reading more than `max_bytes`
+    (default DEFAULT_MAX_BYTES) raises FileTooLarge. A path that cannot be opened raises a ReadError; an error while
+    reading (EIO and the like) is the OSError of the read: `read_bytes_safe` turns it into a ReadError."""
     p = Path(path) if isinstance(path, str) else path
     name, cap = _name(p), DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY | (0 if follow_symlinks else os.O_NOFOLLOW)
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NOCTTY)
+        fd = os.open(p, flags)
     except FileNotFoundError as e:
         raise FileMissing(f"{name} cannot be read: {_reason(e)}") from None
     except OSError as e:
-        if e.errno == errno.ELOOP:  # O_NOFOLLOW on a symlink
+        if e.errno == errno.ENXIO or (e.errno == errno.ELOOP and not follow_symlinks and _is_link(p)):
+            # a socket cannot be opened; or O_NOFOLLOW met a link. A loop in a parent folder is an ordinary error.
             raise NotARegularFile(f"{name} cannot be read: NotARegularFile: not a regular file") from None
         raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
     try:
@@ -116,18 +134,24 @@ def open_safe(path: Any, *, max_bytes: int | None = None) -> BinaryIO:
         raise
 
 
-def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None) -> Any:
-    """The bytes of `path`. `default` is returned only when the file is missing. Over `max_bytes` is an error."""
+def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None,
+                    follow_symlinks: bool = False) -> Any:
+    """The bytes of `path`. `default` is returned only when the file is missing. Over `max_bytes` is an error.
+    `follow_symlinks` is for files the operator owns only (see the module text)."""
     p = Path(path) if isinstance(path, str) else path
-    if not isinstance(p, os.PathLike):  # a package resource: not a place an agent can write
-        cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
-        with p.open("rb") as f:
-            raw = f.read(cap + 1)
-        if len(raw) > cap:
-            raise FileTooLarge(f"{_name(p)} cannot be read: FileTooLarge: more than {cap} bytes")
-        return raw
+    name = _name(p)
     try:
-        with open_safe(p, max_bytes=max_bytes) as f:
+        if not isinstance(p, os.PathLike):  # a package resource that is not a path: nothing an agent can write
+            cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
+            try:
+                with p.open("rb") as f:
+                    raw = f.read(cap + 1)
+            except FileNotFoundError as e:
+                raise FileMissing(f"{name} cannot be read: {_reason(e)}") from None
+            if len(raw) > cap:
+                raise FileTooLarge(f"{name} cannot be read: FileTooLarge: more than {cap} bytes")
+            return raw
+        with open_safe(p, max_bytes=max_bytes, follow_symlinks=follow_symlinks) as f:
             return f.read()
     except FileMissing:
         if default is not _UNSET:
@@ -135,26 +159,23 @@ def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None =
         raise
     except ReadError:
         raise
-    except OSError as e:  # a read error after the open (EIO and the like)
-        raise ReadError(f"{_name(p)} cannot be read: {_reason(e)}") from None
+    except OSError as e:  # an error of the read itself (EIO and the like), or of a resource
+        raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
 
 
-def read_text_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None, errors: str = "strict") -> Any:
+def read_text_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None, errors: str = "strict",
+                   follow_symlinks: bool = False) -> Any:
     """The text of `path` (a Path, a str or a package resource). `default` is returned only when the file is
     missing. `max_bytes` refuses a bigger file. `errors="replace"` turns bytes that are not UTF-8 into U+FFFD. Line ends are
-    translated to "\n", as `Path.read_text` does."""
+    translated to "\n", as `Path.read_text` does. `follow_symlinks` is for files the operator owns only."""
     p = Path(path) if isinstance(path, str) else path
     try:
-        raw = read_bytes_safe(p, max_bytes=max_bytes)
+        raw = read_bytes_safe(p, max_bytes=max_bytes, follow_symlinks=follow_symlinks)
         return raw.decode("utf-8", errors=errors).replace("\r\n", "\n").replace("\r", "\n")
     except FileMissing:
         if default is not _UNSET:
             return default
         raise
-    except FileNotFoundError as e:  # a package resource that is missing
-        if default is not _UNSET:
-            return default
-        raise ReadError(f"{_name(p)} cannot be read: {_reason(e)}") from None
     except UnicodeDecodeError as e:
         raise ReadError(f"{_name(p)} cannot be read: {_reason(e)}") from None
     except OSError as e:
