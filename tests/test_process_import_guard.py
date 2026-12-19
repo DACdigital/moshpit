@@ -199,6 +199,22 @@ PATTERNS = {
     "from concurrent.futures import ProcessPoolExecutor": "from concurrent.futures import ProcessPoolExecutor\n",
     "from importlib import import_module": "from importlib import import_module\nimport_module(n)\n",
     "os alias by assignment": "import os\no = os\no.system(c)\n",
+    "anyio.run_process": "import anyio\nanyio.run_process(c)\n",
+    "anyio.open_process": "import anyio\nanyio.open_process(c)\n",
+    "from anyio import run_process": "from anyio import run_process\n",
+    "from anyio import open_process": "from anyio import open_process\n",
+    "anyio.to_process.run_sync": "import anyio\nanyio.to_process.run_sync(f)\n",
+    "from anyio import to_process": "from anyio import to_process\n",
+    "from anyio.to_process import run_sync": "from anyio.to_process import run_sync\n",
+    "import anyio.to_process": "import anyio.to_process\n",
+    "import_module os": "import importlib\nimportlib.import_module('os').system(c)\n",
+    "import_module posix": "import importlib\nimportlib.import_module('posix').system(c)\n",
+    "import_module nt": "import importlib\nimportlib.import_module('nt').system(c)\n",
+    "import_module pty": "import importlib\nimportlib.import_module('pty').spawn(c)\n",
+    "import_module subprocess": "from importlib import import_module\nimport_module('subprocess').run(c)\n",
+    "shutil.os": "import shutil\nshutil.os.system(c)\n",
+    "pathlib.os": "import pathlib\npathlib.os.system(c)\n",
+    "tempfile._os": "import tempfile\ntempfile._os.system(c)\n",
 }
 
 
