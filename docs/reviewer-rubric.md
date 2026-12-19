@@ -9,7 +9,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 ## Before you start
 
-- Check that the PR is ready, not draft. If it is a draft, do not review it. Send a `[blocked]` message to the lead ("PR is a draft") and stop.
+- Check that the PR is ready, not draft. If it is a draft, do not review it. A review worker sends a `[blocked]` message to the lead ("PR is a draft") and stops; the in-app reviewer just stops.
 - A delta review is a review of only what changed since the last reviewed commit. In it, check that the round changed nothing outside the review's items.
 - Reviews run on Sonnet or Opus only, never Qwen or Haiku. This includes a delta review.
 
@@ -19,7 +19,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 - Odd filenames (spaces, quotes, newlines, leading dash, unicode).
 - For anything that reads user or repository files: symlinks (including chains and loops) and resource exhaustion (size, depth, time).
 - For a change that sweeps many call sites: a grep that proves every call site is covered, quoted in the review.
-- Fail-to-pass: a new test must fail on `main`. An exemption is honest only if the test guards behaviour `main` already had, and the PR gives a true one-line reason. A test that claims new behaviour but passes on `main` is fixed or deleted. Check this for every new test. Read the fail-to-pass summary in the CI run, and accept an exemption only with a reason you accept.
+- Fail-to-pass: a new test must fail on `main`. An exemption is honest only if the test guards behaviour `main` already had, and the PR gives a true one-line reason. A test that claims new behaviour but passes on `main` is fixed or deleted. Check this for every new test. Run the fail-to-pass tool yourself, the way the workflow runs it, and accept an exemption only with a reason you accept.
 - A partial review does not count. If you stop at a limit, say which parts you did not review and which checks you did not run. The lead lists the unreviewed parts on the PR, and they get a full review before merge.
 
 ## Severity words

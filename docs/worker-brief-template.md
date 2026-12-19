@@ -20,7 +20,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
     - all workers: `gh pr view`
     - build workers: `gh pr create --draft`, `gh pr ready N` (see section 6)
     - fix workers: `gh pr edit N --body-file <file>`. It replaces the whole body, so write the full body, with the earlier text kept, to a file with the Write tool, in the job's tmp dir (outside the repo). Edit your own PR only.
-    - review workers, read-only: `gh pr diff N` and `gh api repos/<owner>/<repo>/pulls/N/reviews` (add `/comments` for inline comments). Use `gh api` only to read.
+    - review workers, read-only (the review worktree is at the PR head, so you can read whole files): `gh pr diff N` and `gh api repos/<owner>/<repo>/pulls/N/reviews` (add `/comments` for inline comments). Use `gh api` only to read.
 - Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
 - Workers never comment, review, approve or merge.
 - Review workers do not commit, push or change the PR. They send the review as their `[done]` message, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
@@ -78,7 +78,7 @@ For build and fix workers. Review workers skip this section.
 Before you code: list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
 
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
-- **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output. Exemptions: see Checks in [reviewer-rubric.md](reviewer-rubric.md).
+- **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Checks in [reviewer-rubric.md](reviewer-rubric.md).
 - List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
 - Every new file or config read must handle missing, unreadable and non-UTF-8 input. The error text must not contain an absolute path or file content.
 - Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
