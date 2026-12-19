@@ -8,10 +8,11 @@ The git matrix job runs the suite with --junitxml and checks it against ALLOWED_
 the "No skipped test outside the allow list" step.
 
 The junit file is the only data source: a testcase's classname and name give the node id (tests.test_x
-becomes tests/test_x.py), and its <skipped> message gives the reason. Line numbers play no part, so an
-edit above a skip moves the line without breaking the job. A skip is allowed only when its node id and
-its reason both match an entry; a skip that is not listed, or listed with a different reason, is a
-violation. Allow-list entries that no skip matches are stale, not fatal: the old line-based gate never
+becomes tests/test_x.py), and its <skipped> message gives the reason. A <skipped> entry typed
+pytest.xfail is an expected failure, not a skip, and does not count; every other <skipped> does,
+whatever its type. Line numbers play no part, so an edit above a skip moves the line without breaking
+the job. A skip is allowed only when its node id and its reason both match an entry; a skip that is not
+listed, or listed with a different reason, is a violation. Allow-list entries that no skip matches are stale, not fatal: the old line-based gate never
 failed on them either.
 
 Fails closed: a junit file that is missing, unreadable, does not parse, or holds no test cases at all,
@@ -39,8 +40,10 @@ def node_id(classname: str, name: str) -> str:
 def parse_junit(path: Path) -> list[tuple[str, str]]:
     """Every skipped testcase in a junit xml file as (node id, reason), in file order.
 
-    Raises SkipCheckError when the file cannot be read, does not parse, or holds no test cases: with no
-    suite results there is no skip data to check, and the job must fail rather than pass.
+    A <skipped> typed pytest.xfail is an expected failure junit also records as skipped; it is not a
+    skip and is not counted. Raises SkipCheckError when the file cannot be read, does not parse, or
+    holds no test cases: with no suite results there is no skip data to check, and the job must fail
+    rather than pass.
     """
     try:
         tree = ET.parse(path)
@@ -54,7 +57,7 @@ def parse_junit(path: Path) -> list[tuple[str, str]]:
     skips = []
     for case in cases:
         skipped = case.find("skipped")
-        if skipped is None:
+        if skipped is None or skipped.get("type") == "pytest.xfail":
             continue
         skips.append((node_id(case.get("classname", ""), case.get("name", "")), skipped.get("message") or ""))
     return skips

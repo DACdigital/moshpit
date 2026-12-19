@@ -17,17 +17,19 @@ NODE = "tests/test_flow.py::test_a_test"
 
 
 def junit_xml(cases):
-    """A junit xml body. Each case is (classname, name, message, skip_text); message None is a passed
-    test. skip_text is the location text inside <skipped>: real pytest puts "path:line: reason" there,
-    and the gate must never read it."""
+    """A junit xml body. Each case is (classname, name, message, skip_text[, skip_type]); message None is
+    a passed test and skip_type None omits the type attribute. skip_text is the location text inside
+    <skipped>: real pytest puts "path:line: reason" there, and the gate must never read it."""
     body = []
-    for classname, name, message, skip_text in cases:
+    for classname, name, message, skip_text, *rest in cases:
+        skip_type = rest[0] if rest else "pytest.skip"
         if message is None:
             body.append(f'<testcase classname="{escape(classname)}" name="{escape(name)}" time="0.001" />')
         else:
+            type_attr = f' type="{skip_type}"' if skip_type is not None else ""
             body.append(
                 f'<testcase classname="{escape(classname)}" name="{escape(name)}" time="0.001">'
-                f'<skipped type="pytest.skip" message="{escape(message)}">{escape(skip_text)}</skipped>'
+                f'<skipped{type_attr} message="{escape(message)}">{escape(skip_text)}</skipped>'
                 "</testcase>"
             )
     return (
@@ -37,9 +39,9 @@ def junit_xml(cases):
     )
 
 
-def skip(classname, name, message, line):
+def skip(classname, name, message, line, skip_type="pytest.skip"):
     """A skipped testcase whose junit location text says `line`, the part a moved source line changes."""
-    return (classname, name, message, f"/repo/{classname.replace('.', '/')}.py:{line}: {message}")
+    return (classname, name, message, f"/repo/{classname.replace('.', '/')}.py:{line}: {message}", skip_type)
 
 
 def write(tmp_path, xml_text, allowed_lines):
@@ -129,6 +131,32 @@ def run(tmp_path, xml_text, allowed_lines):
             ["tests/test_flow.py::test_a_test: a & b < c"],
             [],
             id="a reason with xml characters matches after unescaping",
+        ),
+        pytest.param(
+            junit_xml([skip("tests.test_push_untrusted_git_dir_acceptance", "test_a_test",
+                            "needs the moshpit mirror: the push source must be a repo agents cannot write",
+                            532, "pytest.xfail")]),
+            [],
+            [],
+            id="an expected failure is not a skip: type pytest.xfail is ignored",
+        ),
+        pytest.param(
+            junit_xml([skip("tests.test_flow", "test_a_test", REASON, 532, "pytest.skip")]),
+            [],
+            [f"{NODE}: not in the allow list (skipped: {REASON})"],
+            id="a skip typed pytest.skip counts",
+        ),
+        pytest.param(
+            junit_xml([skip("tests.test_flow", "test_a_test", REASON, 532, None)]),
+            [],
+            [f"{NODE}: not in the allow list (skipped: {REASON})"],
+            id="a skip with no type attribute counts",
+        ),
+        pytest.param(
+            junit_xml([skip("tests.test_flow", "test_a_test", REASON, 532, "pytest.some_other_type")]),
+            [],
+            [f"{NODE}: not in the allow list (skipped: {REASON})"],
+            id="a skip with any other type counts",
         ),
     ],
 )
