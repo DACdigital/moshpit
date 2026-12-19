@@ -133,19 +133,20 @@ def test_a_write_failure_leaves_the_file_old_and_the_next_sync_says_so(conn, rep
 
 # real files in the places the flip must not write through ----------------------------------------------
 
-def _timeout(seconds=5):
+class _Hung(BaseException):
+    """Not an Exception and not an OSError: the code under test catches OSError and must not swallow a hang."""
+
+
+def _flip_with_timeout(conn, seconds=5):
     def fire(*_):
-        raise TimeoutError("the flip blocked")
-    signal.signal(signal.SIGALRM, fire)
+        raise _Hung("the flip blocked")
+    previous = signal.signal(signal.SIGALRM, fire)
     signal.alarm(seconds)
-
-
-def _flip_with_timeout(conn):
-    _timeout()
     try:
         return set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
     finally:
         signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def _main_is_flipped(repo):
