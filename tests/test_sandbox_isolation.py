@@ -205,6 +205,41 @@ def test_no_env_var_of_moshpit_adds_a_bind(world, tmp_path, monkeypatch):
     assert SECRET not in r.output, r.output
 
 
+def _path_in_sandbox(world):
+    return world.run("echo $PATH").stdout.strip().split(":")
+
+
+def test_relative_and_empty_path_entries_are_not_bound(world, tmp_path, monkeypatch):
+    here = tmp_path / "cwd"
+    (here / "evil").mkdir(parents=True)
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATH", f"evil::.:./evil:bin:{os.environ['PATH']}")
+    path = _path_in_sandbox(world)
+    assert not {"", ".", "evil", "./evil", "bin"} & set(path), path
+    assert "/usr/bin" in path
+
+
+def test_a_path_dir_that_links_into_a_hidden_dir_is_not_bound(world, monkeypatch):
+    link = world.home / "linkbin"
+    link.symlink_to(world.data)
+    link2 = world.home / "sshbin"
+    link2.symlink_to(world.home / ".ssh")
+    monkeypatch.setenv("PATH", f"{link}:{link2}:{os.environ['PATH']}")
+    path = _path_in_sandbox(world)
+    assert str(link) not in path and str(link2) not in path, path
+    r = world.run(f"cat '{link}/mcp.token' '{link2}/id_x' 2>&1; true")
+    assert SECRET not in r.output, r.output
+
+
+def test_a_path_dir_under_the_main_checkout_is_not_bound(world, monkeypatch):
+    tools = world.repo / "tools"
+    tools.mkdir()
+    (tools / "x").write_text(SECRET)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    assert str(tools) not in _path_in_sandbox(world)
+    assert SECRET not in world.run(f"cat '{tools}/x' 2>&1; true").output
+
+
 def test_a_secret_inside_the_main_git_dir_is_still_hidden(world):
     """The main .git is bound read-only for git. If a data dir or key sat inside it, it is masked like any other."""
     inside = world.repo / ".git" / "moshpit-data"
