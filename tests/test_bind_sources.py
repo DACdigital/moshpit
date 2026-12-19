@@ -41,7 +41,9 @@ def bound(argv: list[str]) -> list[str]:
 
 
 def target_of(w, kind: str) -> Path:
-    return {"normal": w.normal, "home": w.home, "secret": w.home / ".ssh"}[kind]
+    elsewhere = w.tmp / "elsewhere"  # a plain dir that the agent points a link at: not HOME, not a secret
+    elsewhere.mkdir(exist_ok=True)
+    return {"normal": w.normal, "elsewhere": elsewhere, "home": w.home, "secret": w.home / ".ssh"}[kind]
 
 
 def planted(w, kind: str, name: str) -> Path:
@@ -107,7 +109,7 @@ CALLERS = {"rw": _via_rw, "ro": _via_ro, "cwd": _via_cwd, "run_project_command r
 REFUSES_SYMLINK = {"rw", "ro", "run_project_command rw", "run_project_command ro", "deps .venv"}
 
 
-@pytest.mark.parametrize("kind", ["normal", "home", "secret"])
+@pytest.mark.parametrize("kind", ["normal", "elsewhere", "home", "secret"])
 @pytest.mark.parametrize("caller", sorted(CALLERS))
 def test_no_bind_source_is_a_symlink_to_home_or_a_secret(world, caller, kind):
     p = planted(world, kind, "link")

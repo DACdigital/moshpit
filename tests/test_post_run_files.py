@@ -86,7 +86,8 @@ def acceptance_results_too_big(tmp_path, monkeypatch, victim):
 def acceptance_evidence_dir_symlink(tmp_path, monkeypatch, victim):
     other = tmp_path / "otherdir"
     other.mkdir()
-    (other / "s1.png").write_text("VICTIM-PNG")
+    (other / "test-s1").mkdir()
+    (other / "test-s1" / "ok.png").write_text("VICTIM-PNG")  # named like evidence of S1: it would be copied
     out, data = _acceptance(tmp_path, f"rm -rf {{evidence}}; ln -s {other} {{evidence}}")
     assert _kept(data) == [] and not out["ok"] and "evidence" in out["scenarios"][0]["message"]
 
@@ -94,7 +95,7 @@ def acceptance_evidence_dir_symlink(tmp_path, monkeypatch, victim):
 def acceptance_evidence_subdir_symlink(tmp_path, monkeypatch, victim):
     other = tmp_path / "otherdir"
     other.mkdir()
-    (other / "s1.png").write_text("VICTIM-PNG")
+    (other / "ok.png").write_text("VICTIM-PNG")
     _, data = _acceptance(tmp_path, f"mkdir {{evidence}}/test-s1; echo x > {{evidence}}/test-s1/ok.png; "
                                     f"ln -s {other} {{evidence}}/test-s1/sub")
     assert _kept(data) == ["ok.png"]  # the real file is kept, nothing from the linked dir
