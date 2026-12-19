@@ -136,7 +136,8 @@ def test_the_merge_check_merges_the_extra_branches_by_ref_not_by_a_tag(tmp_path)
 def _reviewer(f, prompts):
     async def reviewer(client, text, tools):
         prompts.append(text)
-        await tools.review_report("approve", "ok", [])
+        found = [{"severity": "advisory", "file": "extra_outside.py", "line": 1, "text": "belongs here"}]
+        await tools.review_report("approve", "ok", found if "extra_outside.py" in text else [])  # a report must name them
 
     f.script.on["reviewer"] = reviewer
 
@@ -157,12 +158,12 @@ def test_the_reviewer_prompt_names_commit_ids_and_tags_do_not_change_what_it_quo
     f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
     f.until(lambda: len(prompts) > n, "second review")
     p = prompts[-1]
-    cmds = re.findall(r"git (?:diff|log) (\S+)", p)
+    cmds = re.findall(r"git (?:diff|log) ([^\s`]+)", p)
     assert f"{main}...{head}" in cmds, cmds
     assert all(re.fullmatch(rf"{SHA}\.\.\.?{SHA}", c) for c in cmds), cmds  # no bare branch name
     assert branch not in p
     assert "NEWCRITERION" in p and "older copy" in p  # the spec on the real main, the older copy on the branch
-    outside = re.search(r"outside the task's owns: ([^.\n]*?)\.", p)
+    outside = re.search(r"outside the task's owns: ([^\n]*?)\. For each", p)
     assert outside and outside.group(1) == "extra_outside.py"
     code_map = p.split("What main has now", 1)[1].split("Stay in a small context", 1)[0]
     assert "extra_outside.py" not in code_map  # the map is main's, not the branch's
@@ -177,7 +178,7 @@ def test_the_attribution_log_command_in_the_reviewer_prompt_names_commit_ids(bui
     _reviewer(f, prompts)
     build_one(f)
     f.until(lambda: prompts, "review")
-    logs = re.findall(r"git log (\S+)", prompts[0])
+    logs = re.findall(r"git log ([^\s`]+)", prompts[0])
     assert logs and all(re.fullmatch(rf"{SHA}\.\.{SHA}", c) for c in logs), logs
 
 

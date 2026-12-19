@@ -1069,28 +1069,30 @@ class FlowService:
             reviewer = self.pick_agent(c, pid, "reviewer")
             res = checks.latest(c, pid, tid)
             summary = ", ".join(f"{k}: {v['outcome']}" for k, v in res.items()) or "no check results"
+            # Ids, not names: a tag an agent makes can shadow a bare branch name. The prompt names the same ids.
+            main_sha, head_sha = branch_sha(p["repo_path"], p["main_branch"]), branch_sha(p["repo_path"], t["branch"])
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
             if t["item_id"]:  # the spec as approved on main now; the branch may hold an older copy
                 rel = f".moshpit/specs/{t['item_id']}.md"
-                on_main = git(p["repo_path"], "show", f"{branch_sha(p['repo_path'], p['main_branch'])}:{rel}", check=False)
-                on_branch = git(p["repo_path"], "show", f"{branch_sha(p['repo_path'], t['branch'])}:{rel}", check=False)
+                on_main = git(p["repo_path"], "show", f"{main_sha}:{rel}", check=False)
+                on_branch = git(p["repo_path"], "show", f"{head_sha}:{rel}", check=False)
                 if on_main.returncode == 0:
                     spec = (f"Spec {rel} as it is on {p['main_branch']} now. Judge against this copy:\n"
                             f"{on_main.stdout.strip()}\n")
                     if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
                         spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
                                  "branch was cut). Do not report differences from the branch copy.\n")
-            outside = hygiene.outside_owns(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]),
-                                           branch_sha(p["repo_path"], t["branch"]),
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
             builder = t["agent_id"]
-        main_map = codemap.code_map(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]))
-        prompt = (f"Review task {tid}: {t['title']}\nBranch {t['branch']} against {p['main_branch']}. "
-                  f"See the diff with `git diff {p['main_branch']}...{t['branch']}`.\n{spec}Checks: {summary}.\n\n"
+        main_map = codemap.code_map(p["repo_path"], main_sha)
+        prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
+                  f"(the {p['main_branch']} branch). "
+                  f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
@@ -1099,7 +1101,7 @@ class FlowService:
                       "(advisory) or not (blocking)? A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
-                  + (f"AI attribution in commit messages (`git log {p['main_branch']}..{t['branch']}`: Co-Authored-By, "
+                  + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
                      "\"Generated with\"), " if hygiene.attribution_rule_on(p) else "")
                   + "committed build output (__pycache__, .pyc, .venv, caches), absolute home paths "
                   "or real names in committed files, and new or changed dependency files (pyproject.toml, lockfiles, "
