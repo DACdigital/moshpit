@@ -493,10 +493,10 @@ class RunManager:
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
                     (project_id, task_id) in self._launching_tasks:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
+            setup = resolve_setup(role, agent)
+            self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
-            setup = resolve_setup(role, agent)
-            self._named_servers(Path(project["repo_path"]), setup["mcp_servers"])
             lead = project["lead_role"] == role["id"]
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
@@ -1164,7 +1164,7 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
-        extra = self._named_servers(repo, setup["mcp_servers"])
+        extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
         local_env: dict[str, str] = {}
@@ -1252,20 +1252,14 @@ class RunManager:
         return row["m"] / 1e6
 
     @staticmethod
-    def _named_servers(repo: Path, names: list[str]) -> dict:
-        """Extra MCP servers of a role, looked up by name in .moshpit/mcp.json. None by default."""
-        if not names:
-            return {}
-        path = repo / ".moshpit" / "mcp.json"
-        try:
-            text = read_text_safe(path, default=None)
-        except ReadError as e:
-            raise RunError(422, "MCP_CONFIG_UNREADABLE", str(e)) from None
-        known = json.loads(text).get("servers", {}) if text is not None else {}
-        missing = [n for n in names if n not in known]
-        if missing:
-            raise RunError(422, "UNKNOWN_MCP_SERVER", f"MCP server(s) not defined in .moshpit/mcp.json: {missing}")
-        return {n: known[n] for n in names}
+    def _named_servers(names: list[str]) -> dict:
+        """Extra MCP servers of a role or agent. None: the repo is agent-writable, so no repo file defines one,
+        and a named server refuses the start. The seat's account connectors do not come through here."""
+        if names:
+            raise RunError(422, "UNKNOWN_MCP_SERVER",
+                           f"MCP server(s) {list(names)} are not available: repo-defined MCP servers are disabled;"
+                           " operator config comes in a later release")
+        return {}
 
     # driver ----------------------------------------------------------------------------------
 
