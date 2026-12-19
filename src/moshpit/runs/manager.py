@@ -59,6 +59,7 @@ TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "adv
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
 REPO_MCP_CONFIG_MESSAGE = ("the repository has a .mcp.json at its root; moshpit does not start the source fetcher"
                            " while it exists. Remove it from main.")
+CONNECTOR_ON_TASK_MESSAGE = "the source fetcher runs only in the main checkout; it is never started on a task."
 NAMES_SHOWN, NAME_CHARS = 5, 64  # the server names a refusal repeats: they are agent-writable text
 
 
@@ -605,7 +606,7 @@ class RunManager:
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit") -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
         with self._db() as c:
-            _, agent, _, role = self._load(c, project_id, agent_id, None)
+            _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
                 raise RunError(422, "NOT_A_PHASE_ROLE", f"role '{role['id']}' works on tasks; start it with a task")
             self._check_free(project_id, agent_id)
@@ -840,7 +841,8 @@ class RunManager:
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
-    def _load(self, c, pid: str, agent_id: str, task_id: str | None):
+    def _load(self, c, pid: str, agent_id: str, task_id: str | None, phase: bool = False):
+        """phase: a start without a task, which clears the agent's task; it works in the main checkout."""
         project = c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone()
         if not project:
             raise RunError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
@@ -858,6 +860,8 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
+        if role["id"] in CONNECTOR_ROLES and task and not phase:  # a task worktree is agent-writable
+            raise RunError(409, "CONNECTOR_ROLE_WITH_TASK", CONNECTOR_ON_TASK_MESSAGE)
         if role["id"] in CONNECTOR_ROLES and _has_repo_mcp_config(project["repo_path"]):
             raise RunError(422, "REPO_MCP_CONFIG", REPO_MCP_CONFIG_MESSAGE)
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
