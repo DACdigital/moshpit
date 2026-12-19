@@ -119,7 +119,8 @@ def _has_line(f: dict) -> bool:
 
 
 def _label(f: dict) -> str:
-    return {"blocking": "**Blocking.**", "should-fix": "**Should-fix.**", "nit": "**Nit.**"}.get(str(f.get("severity")), "**Advisory.**")
+    labels = {"blocking": "**Blocking.**", "should-fix": "**Should-fix.**", "nit": "**Nit.**"}
+    return labels.get(str(f.get("severity")), "**Advisory.**")  # a stored row with the older advisory keeps its label
 
 
 def split_findings(review: dict, root: str | Path | None = None,

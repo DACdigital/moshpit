@@ -1112,7 +1112,7 @@ class FlowService:
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
                       "give one finding with that file and a one-line verdict: does the change belong in this task "
-                      "(advisory) or not (blocking)? A report without them is refused.\n") if outside else "")
+                      "(should-fix) or not (blocking)? A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
@@ -1146,7 +1146,7 @@ class FlowService:
             raise ValueError("verdict must be approve or changes")
         clean = []
         for f in findings:
-            sev = _severity(f.get("severity", "advisory"))
+            sev = _severity(f.get("severity"))  # a missing or null severity fails closed: blocking, not the older advisory
             # reviewers also name the text message, summary or description; keep it under any of them
             text = next((f[k] for k in ("text", "message", "summary", "description", "note") if f.get(k)), "")
             if not str(text).strip():
@@ -1166,7 +1166,7 @@ class FlowService:
             missing = [x for x in outside if x not in named]
             if missing:
                 raise ValueError("give one finding for each file outside the task's owns, with the file and a "
-                                 "one-line verdict (belongs in this task: advisory; does not: blocking): "
+                                 "one-line verdict (belongs in this task: should-fix; does not: blocking): "
                                  + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:

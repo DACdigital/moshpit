@@ -11,7 +11,7 @@ avatar_family:
   glyph: check
 worker: claude
 model: opus
-purpose: Reviews a finished task branch and reports blocking and advisory findings.
+purpose: Reviews a finished task branch and reports blocking, should-fix and nit findings.
 mode: plan
 tools:
   allow: [Read, Grep, Glob, "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"]
