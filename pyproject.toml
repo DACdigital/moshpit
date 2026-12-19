@@ -66,7 +66,6 @@ ignore = [
 # tests/waiting.py. A call that is really needed gets a narrow `# noqa: TID251  <reason>`.
 [tool.ruff.lint.per-file-ignores]
 "src/**" = ["TID251"]
-"tools/**" = ["TID251"]
 "tests/waiting.py" = ["TID251"]  # the one helper that implements the bounded wait
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
@@ -74,6 +73,10 @@ ignore = [
 "time.perf_counter".msg = "No wall-clock asserts: count work (a step counter the test reads) and compare steps at n and 2n."
 "time.monotonic".msg = "No wall-clock asserts: count work (a step counter the test reads); wait with tests/waiting.py."
 "time.time".msg = "No wall-clock asserts: count work, or pass a fixed fake timestamp as the clock."
+"time.time_ns".msg = "No wall-clock asserts: count work, or pass a fixed fake timestamp as the clock."
+"time.perf_counter_ns".msg = "No wall-clock asserts: count work (a step counter the test reads) and compare steps at n and 2n."
+"time.monotonic_ns".msg = "No wall-clock asserts: count work (a step counter the test reads); wait with tests/waiting.py."
+"time.process_time".msg = "No CPU-time asserts: count work (a step counter the test reads); wait with tests/waiting.py."
 
 # ruff format is not enforced yet: 114 of 163 files would be reformatted.
 

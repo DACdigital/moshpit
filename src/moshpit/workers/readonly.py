@@ -75,6 +75,7 @@ MAX_COMPONENTS = 64
 MAX_PATHS = 512  # candidate paths per command
 MAX_LINKS = 40  # symlink expansions per path, like ELOOP
 MAX_STEPS = 4096  # path components walked per command
+# Every scan loop in this module must add to WORK, or the linear-work tests cannot see it.
 WORK = [0]  # characters and path components looked at so far; tests read it to prove a bound, nothing else does
 TOO_MANY_PATHS = "the command has too many paths to check"
 MAX_FIRST_WORD = 32  # characters of the first word kept in an audit row

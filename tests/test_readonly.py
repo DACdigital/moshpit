@@ -806,6 +806,7 @@ def test_a_100_kb_command_is_refused_before_any_work(cmd):
     lambda n: "cat $(" * (n // 5) + "x",
 ], ids=["plain", "single-quoted", "double-quoted", "backslashes", "nested-substitution"])
 def test_the_walk_itself_is_linear(make):
+    """Every scan loop in this module must add to WORK, or the linear-work tests cannot see it."""
     _, small = _work(_ro._simple_commands, make(20_000))  # the verdict may be either; the work may not
     _, double = _work(_ro._simple_commands, make(40_000))
     assert small > 1000  # the counter is really counting
