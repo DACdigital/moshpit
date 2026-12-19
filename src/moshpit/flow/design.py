@@ -385,7 +385,7 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
             continue
         try:  # no link below the repo is followed; at most 4 bytes a character, the character cap is check_html's
             raw = read_bytes_under(repo, vparts(version), s["file"], max_bytes=4 * MAX_HTML)
-            check_html(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
+            check_html(_lf(raw.decode("utf-8")))
         except (ReadError, UnicodeDecodeError):
             raise GateError(422, "MOCKUP_UNREADABLE", f"{s['id']}: the mockup file cannot be read") from None
         except GateError as e:
