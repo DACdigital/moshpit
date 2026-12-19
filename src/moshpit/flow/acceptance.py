@@ -21,12 +21,12 @@ of a scenario is kept, plus every failing run.
 """
 
 import json
-import os
 import re
 import secrets
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
@@ -400,16 +400,17 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     item, pid = spec["item"], spec["pid"]
     root = evidence_root(data_dir, pid, item)
     stamp = _stamp()
-    tmp = root / f"_run-{stamp}"
+    # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
+    tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
     out_dir, results = tmp / "out", tmp / "results.xml"
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
            .replace("{evidence}", shlex.quote(str(out_dir))))
     vps = spec.get("viewports") or DEFAULT_VIEWPORTS
-    env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
+    env = {"MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
-    code, text = _run_group(cmd, worktree, env, timeout)
+    code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp])
     cases = _read_junit(results)
     found = []
     for sc in spec["scenarios"]:
@@ -436,10 +437,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
-def _run_group(cmd: str, cwd, env: dict, timeout: int) -> tuple[int | None, str]:
-    """Run the acceptance command through the project-command runner. At a limit the whole process group is killed
-    and the code is None, with the reason first in the text."""
-    r = sandbox.run_project_command(cmd, kind="acceptance", cwd=cwd, timeout=timeout, env=env)
+def _run_group(cmd: str, cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
+    """Run the acceptance command through the project-command runner (`env` is the site's own variables, `bind` the
+    runner's data_dir, ro and rw). At a limit the whole process group is killed and the code is None, with the
+    reason first in the text."""
+    r = sandbox.run_project_command(cmd, kind="acceptance", cwd=cwd, timeout=timeout, env=env, **bind)
     return r.returncode, (f"{r.reason}\n{r.output}" if r.limit else r.output)
 
 

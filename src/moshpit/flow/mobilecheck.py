@@ -323,9 +323,13 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
     # private loopback; the driver below starts the app, checks the pages and stops the app.
     total = START_WAIT_S + timeout * len(spec["viewports"]) + STOP_GRACE_S + 10
     r = sandbox.run_project_command([sys.executable, "-m", "moshpit.flow.mobilecheck", "--drive", json.dumps(job)],
-                                    kind="mobile", cwd=worktree, timeout=total)
+                                    kind="mobile", cwd=worktree, timeout=total,
+                                    ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
     if r.limit == "timeout":
         return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
+    if r.limit:
+        return {"status": "fail", "message": f"the mobile check did not run: {r.reason}", "findings": [],
+                "start_failed": True}
     try:
         return json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):

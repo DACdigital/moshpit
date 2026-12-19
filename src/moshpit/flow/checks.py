@@ -42,7 +42,7 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     commit = head(wt)
     out = []
     for kind, cmd in cmds:
-        r = sandbox.run_project_command(cmd, kind="test", cwd=wt, timeout=timeout)
+        r = sandbox.run_project_command(cmd, kind="test", cwd=wt, timeout=timeout, data_dir=data_dir)
         if r.limit:
             outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
         else:
@@ -101,7 +101,8 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
         text = ""
         if project.get("test_command"):
-            t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout)
+            t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout,
+                                         data_dir=data_dir)
             ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}

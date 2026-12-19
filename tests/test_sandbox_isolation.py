@@ -76,9 +76,10 @@ def test_a_test_command_cannot_reach_127_0_0_1_on_the_host(world):
     srv.listen(5)
     srv.settimeout(0.5)
     port = srv.getsockname()[1]
-    code = f"import socket;s=socket.create_connection(('127.0.0.1',{port}),timeout=3);print('CONNECTED')"
+    code = (f"import socket\ntry:\n s=socket.create_connection(('127.0.0.1',{port}),timeout=3);print('CONNECTED')\n"
+            "except OSError as e:\n print('REFUSED', type(e).__name__)")
     r = world.run(f"python3 -c \"{code}\" 2>&1; true")
-    assert "CONNECTED" not in r.output, r.output
+    assert "CONNECTED" not in r.output and "REFUSED" in r.output, r.output  # python ran, the connect failed
     with pytest.raises(socket.timeout):
         srv.accept()
     srv.close()
@@ -87,7 +88,7 @@ def test_a_test_command_cannot_reach_127_0_0_1_on_the_host(world):
 def test_a_test_command_cannot_read_moshpits_proc_environ(world):
     r = world.run(f"cat /proc/{os.getpid()}/environ 2>&1 | head -c 200; test -r /proc/{os.getpid()}/environ && echo READABLE; true")
     assert "READABLE" not in r.output, r.output
-    assert "HOME=" not in r.output
+    assert "HOME=" not in r.output and "cat:" in r.output  # cat ran and failed
 
 
 def test_the_env_is_default_deny_and_holds_no_fake_credential(world, monkeypatch):
@@ -174,6 +175,23 @@ def test_a_mobile_style_run_shares_one_private_loopback(world):
     assert r.stdout.strip().endswith("200"), r.output
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", 8765), timeout=1)
+
+
+def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
+    from moshpit.flow import mobilecheck
+    from moshpit.flow.render import find_chrome
+    if not find_chrome():
+        pytest.skip("no Chrome here")
+    (world.wt / "good.html").write_text(
+        '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>'
+        "<body><p>Hello there</p></body></html>")
+    spec = {"config": {"start_command": "python3 -m http.server {port} --bind 127.0.0.1",
+                       "url": "http://127.0.0.1:{port}/", "paths": ["/good.html"]},
+            "viewports": ["phone"], "warnings": []}
+    r = mobilecheck.run_project(spec, world.wt, timeout=120)
+    assert r["status"] in ("pass", "fail", "skipped"), r
+    assert not r.get("start_failed"), r  # the app started and answered inside the sandbox
+    assert r["status"] != "skipped", r  # and the browser started inside it too
 
 
 def test_without_bwrap_no_project_command_runs(world, monkeypatch):

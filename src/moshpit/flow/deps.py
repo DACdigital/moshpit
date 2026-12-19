@@ -33,7 +33,12 @@ def is_dep_file(path: str) -> bool:
 
 
 async def _run(*cmd: str, cwd: str) -> tuple[int, str]:
-    r = await asyncio.to_thread(sandbox.run_project_command, list(cmd), kind="deps", cwd=cwd, timeout=TIMEOUT_S)
+    """An install runs agent-chosen code (build and install scripts). The main checkout is read-only to it; only the
+    venv is writable."""
+    venv = Path(cwd) / ".venv"
+    venv.mkdir(exist_ok=True)
+    r = await asyncio.to_thread(sandbox.run_project_command, list(cmd), kind="deps", cwd=cwd, timeout=TIMEOUT_S,
+                                cwd_rw=False, rw=[venv])
     if r.limit:
         return 1, f"stopped: {r.reason}"
     return r.returncode or 0, r.output

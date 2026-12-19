@@ -41,18 +41,25 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
     png.parent.mkdir(parents=True, exist_ok=True)
     png.unlink(missing_ok=True)  # a failed render must not leave an old picture
     with tempfile.TemporaryDirectory(prefix="moshpit-chrome-") as profile:
-        cmd = [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+        shot = Path(profile) / "shot.png"  # Chrome writes here (the one writable dir), moshpit moves it to `png`
+        # --no-sandbox: Chrome's own sandbox cannot nest in bubblewrap's, which already holds it (no network, own pid
+        # namespace, read-only filesystem except `profile`).
+        cmd = [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND",  # no network at all
                f"--user-data-dir={profile}", f"--window-size={size[0]},{size[1]}",
-               "--virtual-time-budget=2000", f"--screenshot={png}", html.resolve().as_uri()]
+               "--virtual-time-budget=2000", f"--screenshot={shot}", html.resolve().as_uri()]
         # The runner has its own process group and kills it when Chrome's leader exits, so a helper cannot hold
         # the render until the time limit although the picture is long written.
         r = sandbox.run_project_command(cmd, kind="render", cwd=profile, timeout=TIMEOUT_S, max_output=MAX_OUTPUT,
-                                    term_grace=TERM_GRACE_S)
+                                        term_grace=TERM_GRACE_S, ro=[html.resolve().parent, Path(chrome).resolve().parent])
         if r.limit == "timeout":
             raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
+        if r.limit == "unavailable":
+            raise RenderError(r.reason)
         log = Path(profile) / "chrome.log"
         log.write_text(r.output)
+        if shot.is_file() and not shot.is_symlink() and shot.stat().st_size > 0:
+            shutil.move(str(shot), str(png))
         if not png.exists() or png.stat().st_size == 0:
             # the log tail is user-visible: the profile and HTML dirs are replaced by name (they may be outside
             # home, where scrub_paths does nothing), then scrub_paths takes the home prefix

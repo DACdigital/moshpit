@@ -6,12 +6,17 @@ A guard test (tests/test_project_command_guard.py) fails when another module run
 """
 
 import os
+import re
+import shutil
 import signal
 import subprocess
+import sys
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from moshpit.safe_read import read_text_safe
 
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
@@ -43,6 +48,32 @@ def _kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
     except OSError:
         pass
+
+
+def _term_descendants(root: int) -> None:
+    """SIGTERM every process below `root` that is not bubblewrap itself (best effort, Linux /proc)."""
+    parent: dict[int, int] = {}
+    comm: dict[int, str] = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            with (d / "stat").open("rb") as f:  # /proc: a bounded kernel file, not a project file
+                stat = f.read(4096).decode(errors="replace")
+        except OSError:
+            continue
+        head, _, tail = stat.rpartition(")")  # "pid (comm) state ppid ..."; comm may hold spaces and brackets
+        parent[int(d.name)], comm[int(d.name)] = int(tail.split()[1]), head.partition("(")[2]
+    below, frontier = set(), {root}
+    while frontier:
+        frontier = {p for p, pp in parent.items() if pp in frontier and p not in below}
+        below |= frontier
+    for pid in below:
+        if comm.get(pid) != "bwrap":
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
 
 
 class _Capture(threading.Thread):
@@ -95,10 +126,8 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
             limit = "timeout"
             break
     if term_grace:  # SIGTERM first, so a process that can exit cleanly does
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except OSError:
-            pass
+        # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
+        _term_descendants(proc.pid)
         try:
             proc.wait(timeout=term_grace)
         except subprocess.TimeoutExpired:
@@ -112,16 +141,230 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
     return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
 
 
+# bubblewrap -----------------------------------------------------------------------------------------------------
+
+# Same allow list as the forge work's privacy.BASE_ENV / privacy.PROJECT_ENV, and the same refusal of credential-looking
+# names: a name on neither list is never passed, whatever the process env holds.
+BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM")
+PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+_SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
+                          re.ASCII)
+HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
+SYSTEM_RO = ("/usr", "/etc", "/opt")
+SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
+DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+_protected: list[Path] = []  # moshpit data dirs: set once at start by the app (and by tests)
+
+
+def protect(data_dir: Path | str) -> None:
+    """Register a moshpit data dir that no project command may see."""
+    p = Path(data_dir).resolve()
+    if p not in _protected:
+        _protected.append(p)
+
+
+def project_env(extra: Mapping[str, str] | None, home: str, path: str,
+                base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The env of a project command, built from scratch: the names of BASE_ENV and PROJECT_ENV that the process env
+    has, HOME and TMPDIR of the sandbox, and the site's own `extra` variables (a credential-looking name is refused)."""
+    for name in extra or ():
+        if _SECRET_NAME.search(name):
+            raise ValueError(f"{name} cannot be passed to a project command")
+    src = os.environ if base is None else base
+    env = {k: src[k] for k in (*BASE_ENV, *PROJECT_ENV) if k in src}
+    env.update(HOME=home, TMPDIR="/tmp", PATH=path)
+    env.update(extra or {})
+    return env
+
+
+_probe: dict[str, str | None] = {}
+
+
+def available() -> tuple[bool, str]:
+    """(True, "") when bubblewrap can start a sandbox here, else (False, why). The probe result is kept."""
+    exe = shutil.which("bwrap")
+    if not exe:
+        return False, "bubblewrap (bwrap) is not installed: no project command runs without it"
+    if exe not in _probe:
+        r = subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--die-with-parent", "true"],
+                           capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=20)
+        _probe[exe] = None if r.returncode == 0 else (
+            "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): "
+            f"{(r.stderr or '').strip()[:200]}")
+    why = _probe[exe]
+    return (True, "") if why is None else (False, why)
+
+
+def _inside(p: Path, roots: Sequence[Path]) -> bool:
+    return any(p == r or p.is_relative_to(r) for r in roots)
+
+
+def _git_paths(cwd: Path) -> tuple[list[Path], list[Path]]:
+    """(read-only, read-write) paths git needs in a linked worktree: the worktree's `.git` file points into the main
+    checkout's `.git/worktrees/<id>`. The whole main `.git` is bound read-only (objects, refs, config for reads) and the
+    worktree's own git dir read-write (its index and HEAD move when a test commits or stages). The main checkout's
+    working files stay hidden."""
+    f = cwd / ".git"
+    if not f.is_file():
+        return [], []
+    try:
+        line = read_text_safe(f, max_bytes=4096).strip()
+    except (OSError, ValueError):
+        return [], []
+    if not line.startswith("gitdir:"):
+        return [], []
+    gitdir = Path(line.split(":", 1)[1].strip())
+    if not gitdir.is_absolute():
+        gitdir = (cwd / gitdir)
+    gitdir = gitdir.resolve()
+    common = gitdir.parent.parent if gitdir.parent.name == "worktrees" else gitdir
+    return [common], [gitdir]
+
+
+def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
+    """Everything no project command may see: the data dirs (database, mcp.token, session.token, forge tokens,
+    read-programs.json), every project's push key named in integrations.yaml, and the operator's ssh, gh and glab
+    config."""
+    home = Path.home()
+    out = [home / h for h in HIDDEN_IN_HOME]
+    dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
+    for d in dirs:
+        out.append(d)
+        out.extend(_push_keys(d))
+    out.extend(Path(p) for p in extra)
+    seen, res = set(), []
+    for p in out:
+        try:
+            rp = p.expanduser().resolve()
+        except OSError:
+            continue
+        for q in {p.expanduser(), rp}:
+            if q not in seen:
+                seen.add(q)
+                res.append(q)
+    return res
+
+
+def _push_keys(data_dir: Path) -> list[Path]:
+    """The `push.key` paths of integrations.yaml (best effort: an unreadable file hides nothing more)."""
+    import yaml
+    try:
+        data = yaml.safe_load(read_text_safe(data_dir / "integrations.yaml", max_bytes=1_000_000))
+    except (OSError, ValueError, yaml.YAMLError):
+        return []
+    keys = []
+    for proj in (data.values() if isinstance(data, dict) else ()):
+        push = proj.get("push") if isinstance(proj, dict) else None
+        if isinstance(push, dict) and push.get("key"):
+            keys.append(Path(str(push["key"])).expanduser())
+    return keys
+
+
+def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
+                data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
+                rw: Sequence[Path | str] = (), cwd_rw: bool = True, network: str = "none") -> list[str]:
+    """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
+    nothing else: the hidden paths are masked even when they sit inside a bound tree."""
+    exe = shutil.which("bwrap") or "bwrap"
+    home = Path.home()
+    cwd = cwd.resolve()
+    secrets = secret_paths(data_dir, hide)
+    a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
+         "--new-session", "--cap-drop", "ALL", "--clearenv"]
+    if network != "user":
+        a.append("--unshare-net")  # a new network namespace: its own loopback, no host network at all
+    roots: list[Path] = []     # every tree bound so far
+    ro_roots: list[Path] = []  # the read-only ones: a read-only bind inside one of them adds nothing
+
+    def bind(flag: str, p: Path) -> None:
+        if not p.exists():
+            return
+        if not (flag == "--ro-bind" and _inside(p, ro_roots)):
+            a.extend([flag, str(p), str(p)])
+        roots.append(p)
+        if flag == "--ro-bind":
+            ro_roots.append(p)
+
+    for d in SYSTEM_RO:
+        bind("--ro-bind", Path(d))
+    for link in SYSTEM_LINKS:
+        lp = Path(link)
+        if lp.is_symlink():
+            a.extend(["--symlink", os.readlink(link), link])
+        elif lp.exists():
+            bind("--ro-bind", lp)
+    a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", str(home)])
+    path_dirs = [d for d in os.environ.get("PATH", DEFAULT_PATH).split(":") if d]
+    visible_path = []
+    for d in path_dirs:
+        p = Path(d)
+        if p.is_dir():
+            rp = p.resolve()
+            if not _inside(rp, roots) and not _inside(rp, [s for s in secrets]) and rp not in (home, Path("/")) \
+                    and not any(s.is_relative_to(rp) for s in secrets if rp != s):
+                bind("--ro-bind", rp)
+            visible_path.append(d)
+    for extra in (*toolchain_ro(), *ro):
+        p = Path(extra).resolve()
+        if p not in (home, Path("/")) and not any(s.is_relative_to(p) for s in secrets):
+            bind("--ro-bind", p)
+    git_ro, git_rw = _git_paths(cwd)
+    for p in git_ro:
+        bind("--ro-bind", p)
+    bind("--bind" if cwd_rw else "--ro-bind", cwd)
+    for p in git_rw:
+        bind("--bind", p)
+    for extra in rw:
+        bind("--bind", Path(extra).resolve())
+    for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
+        if s.exists() and _inside(s, roots) and not cwd.is_relative_to(s):
+            a.extend(["--tmpfs", str(s)] if s.is_dir() else ["--ro-bind", "/dev/null", str(s)])
+    a.extend(["--chdir", str(cwd)])
+    for k, v in project_env(env, str(home), ":".join(visible_path) or DEFAULT_PATH).items():
+        a.extend(["--setenv", k, v])
+    a.append("--")
+    a.extend(inner)
+    return a
+
+
+def toolchain_ro() -> list[Path]:
+    """Read-only trees every project command may see besides the system dirs and PATH: the python builds that uv
+    manages (a project's .venv/bin/python links into them), the Playwright browsers, and the colon-separated
+    MOSHPIT_SANDBOX_RO of the operator. None holds a credential. Other caches and tools are the site's own `ro`."""
+    home = Path.home()
+    named = [Path(p) for p in os.environ.get("MOSHPIT_SANDBOX_RO", "").split(":") if p]
+    return [home / ".local/share/uv/python", home / ".cache/ms-playwright", *named]
+
+
+def python_runtime() -> list[Path]:
+    """Read-only trees a python child of moshpit needs inside the sandbox: its venv, the base python, and the dir
+    that holds the moshpit package (the source tree of an editable install)."""
+    import moshpit
+    return [Path(sys.prefix), Path(sys.base_prefix), Path(moshpit.__file__).resolve().parent.parent]
+
+
 def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str, timeout: float,
                         max_output: int = DEFAULT_MAX_OUTPUT, env: Mapping[str, str] | None = None,
-                        term_grace: float = 0) -> RunResult:
-    """Run one project command. `cmd` is a shell string or an argv list; `kind` is one of KINDS. Blocking: call it
-    from a thread. The result carries the exit code (None when moshpit killed it), both streams, and which limit was
-    hit."""
+                        term_grace: float = 0, data_dir: Path | str | None = None, hide: Sequence[Path | str] = (),
+                        ro: Sequence[Path | str] = (), rw: Sequence[Path | str] = (), cwd_rw: bool = True,
+                        network: str = "none") -> RunResult:
+    """Run one project command in the sandbox. `cmd` is a shell string or an argv list; `kind` is one of KINDS.
+    `env` holds the site's own variables on top of the default-deny env. `ro` and `rw` name extra trees to bind
+    (a toolchain, a cache dir, an output dir); `cwd_rw=False` binds the working dir read-only. `network` is "none"
+    (a private network namespace) or "user" (a user-mode stack, see the network part). Blocking: call it from a
+    thread. The result carries the exit code (None when moshpit killed it or refused to start it), both streams, and
+    which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
     if kind not in KINDS:
         raise ValueError(f"unknown project command kind: {kind}")
-    argv = ["/bin/sh", "-c", cmd] if isinstance(cmd, str) else list(cmd)
-    return _run_group(argv, cwd=cwd, env=env if env is not None else os.environ, timeout=timeout,
+    ok, why = available()
+    if not ok:
+        return RunResult(None, limit="unavailable", reason=why)
+    inner = ["/bin/sh", "-c", cmd] if isinstance(cmd, str) else list(cmd)
+    argv = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env, data_dir=Path(data_dir) if data_dir else None,
+                       hide=hide, ro=ro, rw=rw, cwd_rw=cwd_rw, network=network)
+    return _run_group(argv, cwd=cwd, env={"PATH": os.environ.get("PATH", DEFAULT_PATH)}, timeout=timeout,
                       max_output=max_output, term_grace=term_grace)
 
 
