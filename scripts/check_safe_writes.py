@@ -34,6 +34,12 @@ Known limits (a reviewer reads these; the guard does not see them):
   that was opened in another place and is only written here (`os.write(fd, ...)`).
 - `Path.replace` and `Path.rename` called with `*args` (they look like `str.replace`); a `.copy(x)` or `.move(x)`
   on an object of another kind is flagged as if it were a Path (a false alarm that goes on the allow list).
+- The submodule openers `dbm.dumb.open`, `dbm.gnu.open`, `dbm.ndbm.open`, `dbm.sqlite3.open` (only `dbm.open` and
+  `shelve.open` are seen), and the classes `shelve.Shelf` and `shelve.DbfilenameShelf`.
+- `Path.copy` and `Path.move` called with `target=`, `follow_symlinks=` or any other keyword (the rule wants exactly
+  one positional argument, so that `dict.copy()` and `copy.copy(x)` stay quiet).
+- A file read at module level with the Response built in a function: the serve rule pairs a read and a Response in
+  one function only.
 - Any file that is not `src/**/*.py`: the UI build, shell scripts, templates, and Python outside src/.
 
 Usage: check_safe_writes.py [root]   exit 0 ok (warnings allowed), 1 unlisted site, 2 cannot run."""

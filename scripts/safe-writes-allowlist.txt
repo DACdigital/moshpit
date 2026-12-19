@@ -42,7 +42,7 @@ src/moshpit/gates/autonomy.py:_follow_in_working_tree:write: agent-writable, alr
 
 # not agent-writable
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
-src/moshpit/flow/checks.py:run_checks:write: not agent-writable: check logs in the operator's data folder, named by a checked task id; no worktree can stand in that folder, because worktree_dir must be relative, plain and link-free (check_worktree_dir, used by the loader, sync and WorktreeManager)
+src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 src/moshpit/flow/mobilecheck.py:run_project:write: not agent-writable: a log in a fresh temporary folder
 src/moshpit/flow/render.py:_run_chrome:write: not agent-writable: a log in the private browser profile folder moshpit made
 src/moshpit/integrations/plane.py:stdio_session:write: not agent-writable: opens the null device
@@ -51,9 +51,9 @@ src/moshpit/integrations/forge.py:run_tool:write: not agent-writable: a temporar
 src/moshpit/integrations/forge.py:save_review:write: not agent-writable: a review file in the operator's data folder
 src/moshpit/control_mcp.py:_create_token_file:write: not agent-writable: the operator's token file in the data folder, made with O_EXCL and O_NOFOLLOW
 src/moshpit/control_mcp.py:load_token:write: not agent-writable: the operator's token folder and file
-src/moshpit/runs/manager.py:handoff:write: not agent-writable: a note in the operator's data folder; no worktree can stand there (check_worktree_dir refuses a worktree_dir outside the repo)
+src/moshpit/runs/manager.py:handoff:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 src/moshpit/runs/manager.py:_launch_inner:write: not agent-writable: the operator's seat config folder
-src/moshpit/runs/manager.py:_switch_locked:write: not agent-writable: a note in the operator's data folder; no worktree can stand there (check_worktree_dir refuses a worktree_dir outside the repo)
+src/moshpit/runs/manager.py:_switch_locked:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 src/moshpit/db.py:connect:write: not agent-writable: opens the operator's database file
 src/moshpit/runs/routes.py:start_run:write: not agent-writable: opens the operator's database file
 src/moshpit/integrations/plane.py:dry_run:write: not agent-writable: opens a copy of the operator's database made for the dry run
