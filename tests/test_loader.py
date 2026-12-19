@@ -79,7 +79,7 @@ def test_limits_default_when_absent(proj):
     f = proj / "project.yaml"
     f.write_text(f.read_text().split("limits:")[0])
     d = load_definition(proj.parent)
-    assert d.project.limits.max_parallel_agents == 30 and d.project.limits.queue_at == 0.85
+    assert d.project.limits.max_parallel_agents == 6 and d.project.limits.queue_at == 0.85
 
 
 def test_gate_rule_levels(proj):

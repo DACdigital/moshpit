@@ -32,7 +32,7 @@ def test_create_project_from_template(project):
     assert [p["id"] for p in project["phases"]] == ["discovery", "design", "build"]
     assert len(project["roles"]) == 16 and len(project["agents"]) == 16
     assert project["roles"][0]["avatar_family"]["glyph"]
-    assert project["max_parallel_agents"] == 30
+    assert project["max_parallel_agents"] == 6
 
 
 def test_get_and_list_projects(client, project):
