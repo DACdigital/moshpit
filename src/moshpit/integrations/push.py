@@ -81,9 +81,10 @@ def _net_opts(extra: tuple[str, ...] | None = None) -> list[str]:
 # refspec, so another remote's url or fetch, a submodule's url or path, and the sparse-checkout, lfs and pull keys
 # change nothing. A remote name other than origin must be a plain word, so a name like a URL (which the task push
 # would treat as that remote) or `origin.url=x` is refused. No gc.* or maintenance.* key (gc.recentObjectsHook
-# runs a command), no uploadpack, receivepack, pushurl, proxy or submodule.*.update.
+# runs a command), no uploadpack, receivepack, pushurl, proxy or submodule.*.update. No core.worktree, with any
+# value: it points git at another directory as the work tree. The push needs no work tree, moshpit never sets it.
 _ALLOWED_KEYS = re.compile(
-    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|worktree"
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol"
     r"|symlinks|sparsecheckout|sparsecheckoutcone|sharedrepository)"
     r"|extensions\.(worktreeconfig|refstorage)"
     r"|remote\.origin\.(url|fetch|promisor|partialclonefilter)"

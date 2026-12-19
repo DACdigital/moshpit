@@ -61,7 +61,7 @@ def test_core_worktree_pointing_at_another_repo_is_refused_and_that_repo_is_unto
     place(sx, other)
     problem = push._config_problem(sx.repo, push._env(KEY))
     assert problem is not None and "not allowed" in problem, problem
-    assert "core.* key, id " in problem
+    assert "core.* key, id " in problem or "include.* key, id " in problem  # an include.path key is refused itself
     assert str(other) not in problem
     out = go(sx)
     contained(sx, out)

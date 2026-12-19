@@ -484,7 +484,6 @@ def test_the_keys_of_a_normal_repo_are_allowed(sx):
                  ("core.ignorecase", "false"), ("core.autocrlf", "false"),
                  ("core.eol", "lf"), ("core.precomposeunicode", "true"), ("extensions.worktreeConfig", "true")):
         run_git(sx.repo, "config", k, v)
-    run_git(sx.repo, "config", "--worktree", "core.worktree", str(sx.repo))
     out = go(sx)
     assert out["outcome"] == "ok", out
     assert run_git(sx.bare, "rev-parse", "task/T-1") == sha
