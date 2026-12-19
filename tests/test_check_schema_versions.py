@@ -99,6 +99,70 @@ def test_comment_and_whitespace_only_change_in_schema_sql_passes():
     assert problems(BASE, head_sql=sql) == []
 
 
+QUOTED_SQL = "CREATE TABLE a (x TEXT DEFAULT '--a', y INT);\n"
+
+
+def test_change_inside_a_string_that_looks_like_a_comment_fails():
+    errs = problems(BASE, base_sql=QUOTED_SQL, head_sql=QUOTED_SQL.replace("'--a'", "'--b'"))
+    assert any("not raised" in e for e in errs)
+
+
+def test_escaped_quote_does_not_end_the_string():
+    base = "CREATE TABLE a (x TEXT DEFAULT 'it''s -- one');\n"
+    errs = problems(BASE, base_sql=base, head_sql=base.replace("one", "two"))
+    assert any("not raised" in e for e in errs)
+
+
+def test_comment_after_a_string_is_still_stripped():
+    assert problems(BASE, base_sql=QUOTED_SQL, head_sql=QUOTED_SQL + "-- note\n") == []
+    assert problems(BASE, base_sql=QUOTED_SQL, head_sql=QUOTED_SQL.replace("y INT);", "y INT); -- n 'q")) == []
+
+
+def test_semicolon_inside_a_string_does_not_split():
+    assert csv.statements("INSERT INTO a VALUES ('x; y'); SELECT 1;") == frozenset(
+        {"INSERT INTO a VALUES ('x; y')", "SELECT 1"}
+    )
+
+
+TRIGGER_SQL = "CREATE TRIGGER t BEFORE UPDATE ON a\nBEGIN SELECT RAISE(ABORT, 'ro'); SELECT 2; END;\nCREATE TABLE b (y INT);\n"
+
+
+def test_trigger_is_one_statement():
+    assert csv.statements(TRIGGER_SQL) == frozenset(
+        {"CREATE TRIGGER t BEFORE UPDATE ON a BEGIN SELECT RAISE(ABORT, 'ro'); SELECT 2; END", "CREATE TABLE b (y INT)"}
+    )
+
+
+def test_trigger_body_change_fails():
+    errs = problems(BASE, base_sql=TRIGGER_SQL, head_sql=TRIGGER_SQL.replace("SELECT 2", "SELECT 3"))
+    assert any("not raised" in e for e in errs)
+
+
+def test_begin_end_inside_a_string_or_a_comment_is_not_a_body():
+    sql = "CREATE TABLE a (x TEXT DEFAULT 'BEGIN'); -- BEGIN\nCREATE TABLE b (y INT);\n"
+    assert csv.statements(sql) == frozenset({"CREATE TABLE a (x TEXT DEFAULT 'BEGIN')", "CREATE TABLE b (y INT)"})
+
+
+def test_case_when_end_does_not_close_a_trigger_early():
+    sql = "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT CASE WHEN 1 THEN 2 END; SELECT 3; END;\nCREATE TABLE b (y INT);\n"
+    assert len(csv.statements(sql)) == 2
+
+
+def test_real_schema_triggers_are_one_statement_each():
+    stmts = csv.statements((ROOT / "src/moshpit/schema.sql").read_text())
+    triggers = [s for s in stmts if s.startswith("CREATE TRIGGER")]
+    assert len(triggers) == 2
+    assert all(s.endswith("END") and s.count("BEGIN") == 1 for s in triggers)
+    assert not any(s.startswith(("SELECT", "BEGIN", "END")) for s in stmts)
+
+
+@pytest.mark.parametrize("which", ["base", "head"])
+def test_empty_schema_sql_is_an_error(which):
+    sql = {"base_sql": BASE_SQL, "head_sql": BASE_SQL, which + "_sql": "-- only a comment\n"}
+    with pytest.raises(csv.CannotParse, match="schema.sql"):
+        csv.check(BASE, BASE, **sql)
+
+
 def test_changed_widen_marker_fails():
     head = make_db(20, BASE_COLS, wanted='{"approval": ("\'question\'", "\'mcp\'")}')
     errs = problems(head)
@@ -208,7 +272,7 @@ def test_no_python_import_of_the_package():
 
 def test_unparsable_schema_version_is_an_error():
     with pytest.raises(csv.CannotParse):
-        csv.check(BASE, "x = 1\n")
+        csv.check(BASE, "x = 1\n", BASE_SQL, BASE_SQL)
 
 
 # --- the git side: a tiny repo in tmp_path
@@ -306,6 +370,22 @@ def test_cli_exit_2_when_add_columns_has_no_rows(repo):
     r = run_cli(repo, "--base", "main")
     assert r.returncode == 2
     assert "_add_columns" in r.stderr
+
+
+def test_cli_exit_2_for_an_empty_schema_sql(repo):
+    commit(repo, BASE, "empty", sql="-- nothing\n")
+    r = run_cli(repo, "--base", "main")
+    assert r.returncode == 2
+    assert "schema.sql" in r.stderr
+
+
+def test_cli_exit_2_for_an_empty_schema_sql_on_the_base(repo):
+    git(repo, "checkout", "-q", "main")
+    commit(repo, BASE, "empty base", sql="")
+    git(repo, "checkout", "-q", "feature")
+    git(repo, "merge", "-q", "main", "-m", "merge main")
+    assert (repo / "src/moshpit/schema.sql").read_text() == ""
+    assert run_cli(repo, "--base", "main").returncode == 2
 
 
 def test_cli_exit_2_for_an_unknown_base(repo):

@@ -12,7 +12,9 @@ The file is parsed, not imported. A migration version is a label in src/moshpit/
 - A label is not repeated within one docstring, or among the comments of one function.
 - New labels are above the base's SCHEMA_VERSION, with no gap, and reach SCHEMA_VERSION.
 - SCHEMA_VERSION is raised when the schema changed: a new label or column row, a changed `_widen_checks` `wanted`
-  marker, or a changed statement in schema.sql (`--schema-path`; comments and whitespace are ignored).
+  marker, or a changed statement in schema.sql (`--schema-path`; comments and whitespace are ignored, quoted text is
+  not; a CREATE TRIGGER body is one statement).
+- schema.sql must have statements on both sides, or the tool exits 2.
 - SCHEMA_VERSION is not raised without such a change.
 - `_add_columns` must be found and yield rows, or the tool exits 2.
 It passes when nothing schema-related changed. Old labels have gaps (there is no v1, v6, v13 label), so the old
@@ -51,9 +53,87 @@ class Schema:
 
 
 def statements(sql: str) -> frozenset[str]:
-    """schema.sql as a set of statements: `--` comments removed, whitespace collapsed."""
-    no_comments = re.sub(r"--[^\n]*", "", sql)
-    return frozenset(s for s in (" ".join(p.split()) for p in no_comments.split(";")) if s)
+    """schema.sql as a set of statements.
+
+    A scanner, not a regex. `--` comments are dropped and whitespace is collapsed, both only outside quotes: text in
+    '...' or "..." is kept as written (`''` is an escaped quote). A statement ends at a `;` outside quotes and outside
+    the BEGIN ... END body of a CREATE TRIGGER (a CASE ... END inside the body does not end it).
+    """
+    out: set[str] = set()
+    buf: list[str] = []
+    words: list[str] = []  # the words of the current statement, upper-case, outside quotes
+    word: list[str] = []
+    space = False
+    body = False  # inside the BEGIN ... END of a trigger
+    case = 0  # open CASE ... END pairs inside that body
+
+    def end_word() -> None:
+        nonlocal body, case
+        if not word:
+            return
+        w = "".join(word).upper()
+        word.clear()
+        if w == "BEGIN" and not body and "TRIGGER" in words[:3] and words[:1] == ["CREATE"]:
+            body = True
+        elif body and w == "CASE":
+            case += 1
+        elif body and w == "END":
+            if case:
+                case -= 1
+            else:
+                body = False
+        words.append(w)
+
+    def end_statement() -> None:
+        nonlocal space
+        end_word()
+        text = "".join(buf).strip()
+        if text:
+            out.add(text)
+        buf.clear()
+        words.clear()
+        space = False
+
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if not (c.isalnum() or c == "_"):
+            end_word()  # a `;` must see whether the word before it closed the trigger body
+        if c in "'\"":
+            j = i + 1
+            while j < n:
+                if sql[j] == c:
+                    if j + 1 < n and sql[j + 1] == c:  # doubled quote: stays inside the string
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if space and buf:
+                buf.append(" ")
+            space = False
+            buf.append(sql[i:j + 1])
+            words.append("'")  # a quoted item is not a keyword
+            i = j + 1
+        elif sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            space = True
+        elif c == ";" and not body:
+            end_statement()
+            i += 1
+        elif c.isspace():
+            space = True
+            i += 1
+        else:
+            if space and buf:
+                buf.append(" ")
+            space = False
+            buf.append(c)
+            if c.isalnum() or c == "_":
+                word.append(c)
+            i += 1
+    end_statement()
+    return frozenset(out)
 
 
 def parse(src: str) -> Schema:
@@ -102,10 +182,15 @@ def parse(src: str) -> Schema:
     return out
 
 
-def check(base_src: str, head_src: str, base_sql: str = "", head_sql: str = "") -> list[str]:
+def check(base_src: str, head_src: str, base_sql: str, head_sql: str) -> list[str]:
     """The problems of head against base, as messages. Empty means it passes."""
     base, head = parse(base_src), parse(head_src)
-    sql_changed = statements(base_sql) != statements(head_sql)
+    base_stmts, head_stmts = statements(base_sql), statements(head_sql)
+    for side, stmts in (("base", base_stmts), ("head", head_stmts)):
+        if not stmts:
+            raise CannotParse(f"schema.sql has no statements on the {side}: it is empty or only comments, "
+                              "so the check cannot see schema changes")
+    sql_changed = base_stmts != head_stmts
     widen_changed = base.wanted != head.wanted
     rows_changed = base.rows != head.rows
     errs: list[str] = []
