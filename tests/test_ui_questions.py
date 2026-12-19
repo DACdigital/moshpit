@@ -265,7 +265,7 @@ def test_the_open_questions_screen_in_every_state(browser, serve, batch, plain, 
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
-        page.get_by_role("heading", name="Open questions").wait_for()
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
         if made:
             loaded(page)
         run(page, path, made)
@@ -280,7 +280,7 @@ def test_your_move_points_to_the_list(browser, serve):
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("Answer 3 backend-dev questions").wait_for()
         page.get_by_role("button", name="Answer").first.click()
-        page.get_by_role("heading", name="Open questions").wait_for()
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
     finally:
         page.close()
 
@@ -296,6 +296,6 @@ def test_approvals_and_discovery_link_to_the_list_and_have_no_second_answer_box(
         page.get_by_text("4 questions wait in Open questions").wait_for()  # numbered or not: one link line
         assert page.get_by_role("textbox", name="Your answer").count() == 0
         page.get_by_text("4 questions wait in Open questions").click()
-        page.get_by_role("heading", name="Open questions").wait_for()
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
     finally:
         page.close()
