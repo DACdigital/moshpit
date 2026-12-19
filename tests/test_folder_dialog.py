@@ -3,6 +3,7 @@
 import queue
 import subprocess
 import threading
+import time
 
 import pytest
 import yaml
@@ -35,8 +36,12 @@ class Proc:
         self.pid = 999999
 
     def communicate(self, timeout=None):
-        if self.hang and not self.killed:
-            raise subprocess.TimeoutExpired(self.argv, timeout)
+        if self.hang:
+            end = time.monotonic() + (timeout or 0)
+            while not self.killed and time.monotonic() < end:
+                time.sleep(0.01)
+            if not self.killed:
+                raise subprocess.TimeoutExpired(self.argv, timeout)
         return self.out, ""
 
     def kill(self):
@@ -115,6 +120,7 @@ def home(tmp_path, monkeypatch):
     (h / ".ssh").mkdir()
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("DISPLAY", ":99")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
     monkeypatch.setenv("SECRET_TOKEN", "do-not-pass")
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(yaml.safe_dump({"fs": {"roots": [str(h)], "dialog_timeout_s": 0.4}}))
@@ -130,7 +136,7 @@ def api(tmp_path, home):
 
 
 def use(monkeypatch, world):
-    monkeypatch.setattr(folder_dialog, "_popen", world.popen)
+    monkeypatch.setattr(folder_dialog.subprocess, "Popen", world.popen)  # the real _popen still builds argv and env
     monkeypatch.setattr(folder_dialog, "_which", world.which)
     return world
 

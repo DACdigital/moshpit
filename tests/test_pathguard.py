@@ -38,6 +38,21 @@ def test_inside_root_ok_and_root_itself(env):
     assert check_dir(str(home), data) == home
 
 
+def test_test_config_roots_are_the_temp_area_only(tmp_path):
+    """The conftest config never widens to the real home or /: a real-home path is refused under it."""
+    from pathlib import Path
+
+    from moshpit import userconfig
+    from moshpit.pathguard import allowed_roots
+
+    assert allowed_roots() == [tmp_path.parent.resolve()]
+    assert Path("/") not in allowed_roots() and Path.home() not in allowed_roots()
+    assert userconfig.fs_roots() == [str(tmp_path.parent)]
+    assert code(str(Path.home()), tmp_path / "data") == "PATH_OUTSIDE_ROOTS"
+    assert code(str(Path.home() / "projects"), tmp_path / "data", must_exist=False) == "PATH_OUTSIDE_ROOTS"
+    assert code("/etc", tmp_path / "data") == "PATH_OUTSIDE_ROOTS"
+
+
 def test_default_root_is_home(env, monkeypatch, tmp_path):
     home, outside, data = env
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "missing.yaml"))

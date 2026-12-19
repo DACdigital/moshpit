@@ -21,6 +21,8 @@ from moshpit import audit, db, models, seat, seats
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
+from moshpit.fs_routes import install as install_fs_routes
+from moshpit.pathguard import FsError, check_dir
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
@@ -153,7 +155,14 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
 
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
-    repo = Path(body.repo_path).expanduser()
+    try:
+        typed = str(Path(body.repo_path).expanduser())
+    except RuntimeError:  # ~user that does not exist
+        typed = body.repo_path
+    try:  # the same check as a path from the folder dialog
+        repo = check_dir(typed, app.state.runs.data_dir, must_exist=False)
+    except FsError as e:
+        raise ApiError(e.status, e.code, e.message)
     if body.project_type is not None and body.project_type not in PROJECT_TYPE_IDS:
         raise ApiError(422, "VALIDATION_ERROR", "invalid request",
                        [f"project_type: must be one of {', '.join(PROJECT_TYPE_IDS)}"])
@@ -246,6 +255,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     install_compare_routes(app)
+    install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
     app.router.on_shutdown.append(app.state.plane.stop)

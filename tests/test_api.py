@@ -44,7 +44,7 @@ def test_error_envelope(client, project):
     r = client.get("/v1/projects/nope")
     assert r.status_code == 404
     assert r.json()["error"]["code"] == "PROJECT_NOT_FOUND"
-    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": "/nonexistent"})
+    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(client.app_state.db_path.parent / "nonexistent")})
     assert r.status_code == 400 and r.json()["error"]["code"] == "REPO_NOT_FOUND"
     r = client.post("/v1/projects", json={"name": ""})
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
