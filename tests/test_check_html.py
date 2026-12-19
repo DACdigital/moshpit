@@ -1,67 +1,124 @@
-"""check_html: a mockup must be self-contained. Every URL a loading tag, CSS or an inline script would fetch has to be
-relative or a data: URL — file://, blob:, javascript:, ftp: and every other scheme fail closed, as does a network call
-in an inline script, whose target cannot be proven local. An anchor (<a href>) navigates on a click instead of
-fetching when the page loads, so it stays allowed.
+"""check_html is a strict backstop, not the render boundary (the render runs from a loopback origin with a CSP).
+It is an allowlist: every attribute that can hold a URL, and every CSS url(), @import and image function, must hold
+a relative path (no leading "/", no ".." segment, no scheme) or a data: URL, checked after entity, percent and CSS
+escape decoding. <base>, <meta http-equiv>, on* attributes, srcdoc, javascript: and every <script> are refused.
 """
 
 import pytest
+import yaml
 
-from moshpit.flow import design
+from moshpit.flow import design, render
 from moshpit.gates.errors import GateError
 
-REFUSED = [
-    ("http image", '<img src="https://example.com/a.png">'),
-    ("protocol-relative image", '<img src="//example.com/a.png">'),
-    ("file script", '<script src="file:///etc/passwd"></script>'),
-    ("file iframe", '<iframe src="file:///home/x/page.html"></iframe>'),
-    ("file link stylesheet", '<link rel="stylesheet" href="file:///x/y.css">'),
-    ("ftp image", '<img src="ftp://x/y.png">'),
-    ("blob image", '<img src="blob:https://x/y">'),
-    ("javascript image", '<img src="javascript:alert(1)">'),
-    ("remote srcset candidate", '<img srcset="a.png 1x, https://x/b.png 2x">'),
-    ("file srcset candidate", '<img srcset="a.png 1x, file:///x/b.png 2x">'),
-    ("object data", '<object data="https://x/y.pdf"></object>'),
-    ("video poster", '<video poster="https://x/p.jpg"></video>'),
-    ("css url file", '<style>.a { background: url(file:///x/y.png) }</style>'),
-    ("css import string", '<style>@import "//cdn.x/y.css";</style>'),
-    ("inline fetch", '<script>fetch("https://x/api")</script>'),
-    ("inline fetch relative", '<script>fetch("/api")</script>'),
-    ("inline fetch variable", "<script>var u = base + '/api'; fetch(u)</script>"),
-    ("inline xhr", '<script>var x = new XMLHttpRequest(); x.open("GET", "/api")</script>'),
-    ("inline sendBeacon", '<script>navigator.sendBeacon("/log", data)</script>'),
-    ("inline eventsource", '<script>new EventSource("/stream")</script>'),
-    ("inline websocket", '<script>new WebSocket("wss://x/y")</script>'),
-    ("inline dynamic import", '<script>import("https://x/m.js")</script>'),
-    ("inline importscripts", '<script>importScripts("https://x/w.js")</script>'),
+ROWS = [
+    # (what, html, allowed)
+    # allowed
+    ("plain page", "<html><body style='font-family:sans-serif'><h1>Calculator</h1><button>Add</button></body></html>", True),
+    ("relative image", '<img src="images/a.png">', True),
+    ("dot-relative image", '<img src="./images/a.png">', True),
+    ("query image", '<img src="a.png?w=1">', True),
+    ("empty src", '<img src="">', True),
+    ("data image", '<img src="data:image/png;base64,AAAA">', True),
+    ("relative link stylesheet", '<link rel="stylesheet" href="styles/a.css">', True),
+    ("fragment anchor", '<a href="#top">top</a>', True),
+    ("svg use fragment", '<svg><use href="#icon"></use></svg>', True),
+    ("srcset with data url", '<img srcset="data:image/png;base64,AAAA 1x, b.png 2x">', True),
+    ("css relative url", '<style>.a{background:url(img/a.png)}</style>', True),
+    ("css fragment url", '<style>.a{background:url(#grad)}</style>', True),
+    ("css data url", '<style>.a{background:url(data:image/svg+xml;base64,AA)}</style>', True),
+    ("css relative import", '<style>@import url("styles/a.css");</style>', True),
+    ("css url text in a string", '<style>.a:after{content:"/* x */"}</style><img src="a.png">', True),
+    ("data attribute", '<div data-id="12" data-label="Total">x</div>', True),
+    # absolute and root-relative, and paths that leave the folder
+    ("root path iframe", '<iframe src="/etc/hostname"></iframe>', False),
+    ("root path image", '<img src="/images/a.png">', False),
+    ("parent path iframe", '<iframe src="../../../.env"></iframe>', False),
+    ("inner parent path", '<img src="a/../../b.png">', False),
+    ("anchor to another site", '<a href="https://example.com">link</a>', False),
+    ("mailto anchor", '<a href="mailto:hi@example.com">mail</a>', False),
+    ("html data anchor", '<a href="data:text/html,x">x</a>', False),
+    # decoding: entities, percent, whitespace, control characters, backslash
+    ("entity slash", '<img src="&#47;etc/hostname">', False),
+    ("entity scheme colon", '<img src="http&colon;//x/y.png">', False),
+    ("entity dots", '<iframe src="&#46;&#46;/&#x2e;&#x2e;/x"></iframe>', False),
+    ("percent dots", '<iframe src="%2e%2e/%2E%2e/x"></iframe>', False),
+    ("percent slash", '<img src="%2Fetc/hostname">', False),
+    ("double percent dots", '<iframe src="%252e%252e/x"></iframe>', False),
+    ("tab in scheme", '<img src="ht&Tab;tp://x/y.png">', False),
+    ("newline in scheme", '<img src="ht\ntp://x/y.png">', False),
+    ("control character before scheme", '<img src="\x01 https://x/y.png">', False),
+    ("leading space", '<a href=" //x/y">x</a>', False),
+    ("backslash host", '<img src="\\\\x\\y.png">', False),
+    ("backslash parent", '<iframe src="..\\..\\x"></iframe>', False),
+    ("quoted greater-than", '<img alt=">" src="https://x/y.png">', False),
+    ("upper-case tag and attribute", '<A HREF="https://x/y">x</A>', False),
+    ("javascript href", '<a href="java&#x09;script:alert(1)">x</a>', False),
+    ("javascript in a data attribute", '<div data-x="javascript:alert(1)">x</div>', False),
+    # tags and attributes that load or navigate
+    ("frame", '<frameset><frame src="https://x/y"></frameset>', False),
+    ("input image", '<input type="image" src="https://x/y.png">', False),
+    ("svg use", '<svg><use href="https://x/y.svg#a"></use></svg>', False),
+    ("svg use xlink", '<svg><use xlink:href="//x/y.svg#a"></use></svg>', False),
+    ("svg feImage", '<svg><filter><feImage href="https://x/y.png"></feImage></filter></svg>', False),
+    ("svg anchor xlink", '<svg><a xlink:href="https://x/y.svg"><text>x</text></a></svg>', False),
+    ("svg animate href", '<svg><a><animate attributeName="href" to="https://x/y"></animate></a></svg>', False),
+    ("background attribute", '<body background="https://x/y.png">x</body>', False),
+    ("table background", '<table><tr><td background="//x/y.png">x</td></tr></table>', False),
+    ("meta refresh", '<meta http-equiv="refresh" content="0;url=https://x/y">', False),
+    ("base", '<base href="https://x/">', False),
+    ("object codebase", '<object codebase="https://x/" data="a.swf"></object>', False),
+    ("html manifest", '<html manifest="https://x/a.appcache"><body>x</body></html>', False),
+    ("form action", '<form action="https://x/y"><button>go</button></form>', False),
+    ("button formaction", '<form><button formaction="//x/y">go</button></form>', False),
+    ("anchor ping", '<a href="a.html" ping="https://x/log">x</a>', False),
+    ("link imagesrcset", '<link rel="preload" as="image" imagesrcset="https://x/a.png 1x">', False),
+    ("data-src", '<div data-src="https://x/y.png">x</div>', False),
+    ("srcdoc", '<iframe srcdoc="<p>x</p>"></iframe>', False),
+    ("onclick", '<button onclick="go()">x</button>', False),
+    ("onerror", '<img src="a.png" onerror="go()">', False),
+    ("onload on svg", '<svg onload="go()"></svg>', False),
+    # CSS: escapes, comments, image functions
+    ("css escaped url", '<style>.a{background:\\75rl(https://x/y.png)}</style>', False),
+    ("css escaped scheme", '<style>.a{background:url(h\\74 tp://x/y.png)}</style>', False),
+    ("css escaped slash", '<style>.a{background:url(\\2f etc/hostname)}</style>', False),
+    ("css image-set string", '<style>.a{background:image-set("https://x/a.png" 1x)}</style>', False),
+    ("css src function", '<style>.a{background:src("//x/a.png")}</style>', False),
+    ("style attribute escape", '<div style="background:\\75 rl(//x/y.png)"></div>', False),
+    ("style attribute entity", '<div style="background:url(&#47;&#47;x/y.png)"></div>', False),
+    # scripts and markup the checker and a browser could read differently
+    ("inline script", '<script>document.title = "x"</script>', False),
+    ("script with relative src", '<script src="app.js"></script>', False),
+    ("upper-case script", '<SCRIPT>go()</SCRIPT>', False),
+    ("comment closed by bang", '<!-- a --!><a href="https://x/y">x</a>', False),
+    ("cdata section", '<![CDATA[ > <a href="https://x/y">x</a> ]]>', False),
+    ("nul in a tag", '<im\x00g src="https://x/y.png">', False),
 ]
 
-ALLOWED = [
-    ("plain page", "<html><body style='font-family:sans-serif'><h1>Calculator</h1><button>Add</button></body></html>"),
-    ("relative image", '<img src="images/a.png">'),
-    ("root-relative image", '<img src="/images/a.png">'),
-    ("query image", '<img src="a.png?w=1">'),
-    ("empty src", '<img src="">'),
-    ("data image", '<img src="data:image/png;base64,AAAA">'),
-    ("relative link stylesheet", '<link rel="stylesheet" href="styles/a.css">'),
-    ("data link stylesheet", '<link rel="stylesheet" href="data:text/css;base64,YQ==">'),
-    ("anchor to another site", '<a href="https://example.com">link</a>'),
-    ("mailto anchor", '<a href="mailto:hi@example.com">mail</a>'),
-    ("inline script without network", '<script>document.getElementById("t").textContent = "hi"</script>'),
-    ("relative script", '<script src="app.js"></script>'),
-    ("relative video source", '<video><source src="clips/a.mp4" type="video/mp4"></video>'),
-    ("css fragment url", '<style>.a{background:url(#grad)}</style>'),
-    ("css data url", '<style>.a{background:url(data:image/svg+xml;base64,AA)}</style>'),
-    ("relative css import", '<style>@import url("styles/a.css");</style>'),
-]
 
-
-@pytest.mark.parametrize("what,html", REFUSED, ids=[what for what, _ in REFUSED])
-def test_a_mockup_that_fetches_from_elsewhere_is_refused(what, html):
+@pytest.mark.parametrize("what,html,allowed", ROWS, ids=[what for what, _, _ in ROWS])
+def test_a_mockup_is_allowed_or_refused(what, html, allowed):
+    if allowed:
+        design.check_html(html)
+        return
     with pytest.raises(GateError) as e:
         design.check_html(html)
     assert e.value.code == "EXTERNAL_RESOURCE"
+    assert "/home" not in e.value.message and "etc/hostname" not in e.value.message  # no value is echoed back
 
 
-@pytest.mark.parametrize("what,html", ALLOWED, ids=[what for what, _ in ALLOWED])
-def test_a_self_contained_mockup_passes(what, html):
-    design.check_html(html)
+def test_rerender_refuses_a_stored_mockup_that_fails_the_check(tmp_path, monkeypatch):
+    """A file that reached the design folder some other way is checked again before any render."""
+    d = design.vdir(tmp_path, 1)
+    d.mkdir(parents=True)
+    (d / "ok.html").write_text("<h1>fine</h1>")
+    (d / "bad.html").write_text('<iframe src="../../../.env"></iframe>')
+    screens = [{"id": s, "title": s, "file": f"{s}.html", "png": f"{s}.png", "phone_png": f"{s}.phone.png"}
+               for s in ("ok", "bad")]
+    (d / "screens.yaml").write_text(yaml.safe_dump({"screens": screens}))
+    rendered = []
+    monkeypatch.setattr(render, "render_png", lambda *a, **k: rendered.append(a))
+    with pytest.raises(GateError) as e:
+        design.rerender(None, None, {"id": "p", "repo_path": str(tmp_path)}, 1, actor_id="t")
+    assert e.value.code == "EXTERNAL_RESOURCE" and e.value.message.startswith("bad: ")
+    assert str(tmp_path) not in e.value.message
+    assert rendered == []  # nothing was rendered, the ok screen included
