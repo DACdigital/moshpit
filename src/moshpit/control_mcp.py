@@ -73,19 +73,13 @@ def load_token(data_dir: Path) -> str:
             if not stat.S_ISREG(st.st_mode):
                 # a link, FIFO, socket, device or directory: a write through it would land somewhere else,
                 # and opening a FIFO would block forever. Refuse; lstat, not is_file, so a dangling link is caught.
-                raise _TokenRefused(f"mcp.token is not a regular file; remove it or set {TOKEN_ENV}")
+                raise RuntimeError(f"mcp.token is not a regular file; remove it or set {TOKEN_ENV}")
             with contextlib.suppress(FileNotFoundError):  # a second server may unlink it first: carry on
                 os.unlink(f)  # the empty regular file: replace it; the create below never follows or truncates anything
         return _create_token_file(f, token)
-    except _TokenRefused as e:
-        raise RuntimeError(str(e)) from None
-    except OSError as e:
+    except OSError as e:  # a RuntimeError (the refusals) is not an OSError and passes through
         log.warning("mcp.token could not be written: %s", e)  # the detail (errno, host path) stays in the log
         raise RuntimeError(f"mcp.token could not be written; check the data directory or set {TOKEN_ENV}") from None
-
-
-class _TokenRefused(Exception):
-    """A state of mcp.token we refuse to write over; the message is fixed text, safe to show."""
 
 
 def _create_token_file(f: Path, token: str) -> str:
@@ -104,9 +98,9 @@ def _create_token_file(f: Path, token: str) -> str:
             try:
                 existing = read_text_safe(f, follow_symlinks=False).strip()  # no-follow, regular file, capped
             except ReadError:
-                raise _TokenRefused(f"mcp.token exists but cannot be used as a token file; remove it or set {TOKEN_ENV}") from None
+                raise RuntimeError(f"mcp.token exists but cannot be used as a token file; remove it or set {TOKEN_ENV}") from None
             if not existing:
-                raise _TokenRefused(f"mcp.token is empty; remove it or set {TOKEN_ENV}") from None
+                raise RuntimeError(f"mcp.token is empty; remove it or set {TOKEN_ENV}") from None
             return existing
     finally:
         with contextlib.suppress(FileNotFoundError):
