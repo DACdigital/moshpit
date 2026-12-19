@@ -11,9 +11,9 @@ T0 = "2026-01-05T"
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(tmp_path / "cmp.db")
+    app = create_app(tmp_path / "db" / "cmp.db")
     with TestClient(app) as c:
-        c.db_path = tmp_path / "cmp.db"
+        c.db_path = tmp_path / "db" / "cmp.db"
         yield c
 
 

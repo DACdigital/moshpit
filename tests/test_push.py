@@ -21,7 +21,7 @@ class Bus:
 
 
 @pytest.fixture
-def env(tmp_path, repo, conn):
+def env(tmp_path, repo, conn, data_dir):
     bare = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
     run_git(repo, "remote", "add", "origin", str(bare))
@@ -32,12 +32,12 @@ def env(tmp_path, repo, conn):
     class E:
         pass
     e = E()
-    e.bare, e.repo, e.conn, e.bus, e.dir = bare, repo, conn, Bus(), tmp_path
+    e.bare, e.repo, e.conn, e.bus, e.dir = bare, repo, conn, Bus(), data_dir
     e.project = {"id": "p", "repo_path": str(repo), "main_branch": "main"}
 
     def configure(**over):
         cfg = {"remote": str(bare), "key": "~/.ssh/fake_deploy", "branches": ["main"], **over}
-        (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {"push": cfg}}))
+        (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {"push": cfg}}))
     e.configure = configure
 
     def commit(msg="more"):
@@ -206,7 +206,7 @@ def test_non_fast_forward_is_not_retried_or_forced(env, tmp_path):
     assert env.bus.events[-1]["kind"] == "push" and env.bus.events[-1]["outcome"] == "failed"
 
 
-def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path):
+def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path, data_dir):
     f = build_flow
 
     async def reviewer(client, text, tools):
@@ -218,7 +218,7 @@ def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path):
     bare = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
     run_git(f.repo, "remote", "add", "origin", str(bare))
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump(
         {"demo": {"push": {"remote": str(tmp_path / "wrong.git"), "key": "~/.ssh/k", "branches": ["main"]}}}))
     res = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
     d = f.ok(f.decide(res["approval"]["id"]))
@@ -227,7 +227,7 @@ def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path):
     acts = [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
     assert "push refused" in acts and "merged task" in acts
     # fix the remote: the next merge pushes
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump(
         {"demo": {"push": {"remote": str(bare), "key": "~/.ssh/k", "branches": ["main"]}}}))
     sha = f.git("rev-parse", "HEAD")
     with f.c.app.state.flow.conn() as c:

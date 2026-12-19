@@ -100,7 +100,10 @@ def pytest_configure(config):
     (scratch / "home").mkdir()
     (scratch / "xdg").mkdir()
     gitconfig = scratch / "home" / ".gitconfig"
-    gitconfig.write_text(f"[user]\n\tname = {FAKE_NAME}\n\temail = {FAKE_EMAIL}\n[init]\n\tdefaultBranch = main\n")
+    # gc.auto and maintenance.auto off: a commit otherwise starts `git maintenance run --auto` detached, which
+    # writes into .git/objects while a test or fixture deletes the repo.
+    gitconfig.write_text(f"[user]\n\tname = {FAKE_NAME}\n\temail = {FAKE_EMAIL}\n[init]\n\tdefaultBranch = main\n"
+                         "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
     _state.update(
         scratch=scratch, guarded=guarded, before=snapshot(guarded) if guarded else None,
         cwd=os.getcwd(), saved={k: os.environ.get(k) for k in _OWN_ENV},

@@ -193,7 +193,7 @@ def test_a_version_17_database_gets_the_new_columns(tmp_path):
     import sqlite3
 
     from moshpit import db
-    path = tmp_path / "old.db"
+    path = tmp_path / "db" / "old.db"
     db.init_db(path)
     c = sqlite3.connect(path)
     c.executescript("DROP TABLE review_post; CREATE TABLE review_post (project_id TEXT NOT NULL, review_uid TEXT PRIMARY KEY,"
@@ -241,6 +241,7 @@ def test_explicit_off_saves_nothing_calls_nothing_and_audits_once(proj, tmp_path
     f = FakeForge()
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", f)  # posted while on
     write_cfg(tmp_path, "p:\n  review_posting:\n    enabled: false\n")
+    write_cfg(tmp_path / "db", "p:\n  review_posting:\n    enabled: false\n")  # reply and resolve read the db folder
     off = CountingForge()
     out = review_post.post_round(proj, tmp_path, "p", "T-1", "u2", APPROVE, "feat", off)
     assert out["outcome"] == "disabled"
@@ -480,7 +481,7 @@ def test_the_migration_does_not_mark_a_partial_row_as_audited(tmp_path):
     import sqlite3
 
     from moshpit import db
-    path = tmp_path / "old.db"
+    path = tmp_path / "db" / "old.db"
     db.init_db(path)
     c = sqlite3.connect(path)
     c.executescript("DROP TABLE review_post; CREATE TABLE review_post (project_id TEXT NOT NULL, review_uid TEXT PRIMARY KEY,"

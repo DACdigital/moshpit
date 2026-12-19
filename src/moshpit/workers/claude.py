@@ -10,6 +10,7 @@ import errno
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -38,12 +39,13 @@ from claude_agent_sdk import (
 )
 
 from moshpit.db import default_db_path, now
-from moshpit.privacy import minimal_env
-from moshpit.shellwords import simple_commands
+from moshpit.privacy import minimal_env, short_reason
+from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
-                                      rule_allows, rule_pattern_match, uses_cd)
+from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
+                                      command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
+                                      rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -55,6 +57,8 @@ from moshpit.workers.base import (
     UnknownRequest,
     WorkerEvent,
 )
+
+log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")  # held to the workdir by the permission callback
@@ -313,19 +317,60 @@ def sandbox_status() -> dict:
     return {"ok": True, "enabled": True, "missing": [], "message": None}
 
 
+_HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
+CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
+
+
+NEEDS_PARSER_DENY = ("The command mixes a dollar sign, a single quote and a backslash, or runs a re-parse (eval, source, "
+                     "xargs, -exec, sh -c) with a dollar sign or a backslash. The check needs the full shell parser "
+                     "for that, which is not built yet. Split the command or write it without them.")
+
+_REPARSE = re.compile(r"\b(?:eval|source|xargs)\b|(?:^|[\s;&|(`])\.\s|-exec")
+_SHELL_WORD = re.compile(r"\b(?:ba|z|da)?sh\b")
+_DASH_C = re.compile(r"(?:^|\s)-[A-Za-z]*c\b")
+
+
+def _needs_parser(command: str) -> bool:
+    """Refuse without parsing, on the raw string: (1) a dollar sign, a single quote and a backslash anywhere, in any
+    order; (2) a re-parse (eval, source, `. file`, xargs, -exec, sh/bash/zsh/dash -c) with a dollar sign or a
+    backslash anywhere. Bash joins text before it reads it (`$\\<newline>'`, `eval` rebuilding a quote), so any
+    reading of the text fails open; this fails closed. It refuses harmless commands (`IFS=$'\\n'`) until the full
+    shell parser. The re-parse words are also looked for with quotes and backslashes removed (`e"v"al`). Linear."""
+    has_d, has_b = "$" in command, "\\" in command
+    if has_d and has_b and "'" in command:
+        return True
+    if not (has_d or has_b):
+        return False
+    for text in (command, re.sub(r"[\\'\"]", "", command)):
+        if _REPARSE.search(text) or (_SHELL_WORD.search(text) and _DASH_C.search(text)):
+            return True
+    return False
+
+
 def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
     """A denied path named in a Bash command, after expanding ~ and $HOME and collapsing `/./` and `//`, and a
     denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
     `resolved_denied`). Only a first check: the sandbox is what really holds Bash to the workdir, since a command
     can build a path the text does not show."""
+    if len(command) > MAX_COMMAND:  # the cap is on what the agent sent, before any expansion
+        return COMMAND_TOO_LONG_DENY
+    if any(c < " " and c not in "\t\n" or c == "\x7f" for c in command):  # HOME_MARK must never collide
+        return CONTROL_CHAR_DENY
+    if _needs_parser(command):  # raw string, before any stripping: fail closed until the full shell parser
+        return NEEDS_PARSER_DENY
     home = str(Path.home())
-    text = command.replace("${HOME}", home).replace("$HOME", home)
+    # Expansion grows the text: `~/` (2 characters) becomes the home path plus `/`. Bound the expanded text for the
+    # worst case, so a command within the cap is never refused for its expanded size.
+    expanded_limit = MAX_COMMAND * max(1, (len(home) + 2) // 2)
+    text = _HOME_VAR.sub(lambda _: home, command)
     text = text.replace("~/", home + "/").replace("~ ", home + " ")
     text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
-            return p
-    return resolved_denied(text, deny_read, workdir)
+            log.warning("read guard: denied path %r", p)
+            return OUTSIDE_DENY
+    shell_text = _HOME_VAR.sub(HOME_MARK, command)  # as sent: parsed within the cap
+    return resolved_denied(text, deny_read, workdir, limit=expanded_limit, shell_text=shell_text)
 
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
@@ -355,10 +400,22 @@ def _remote_git_args(args: list[str]) -> bool:
     return False
 
 
+COMMAND_TOO_LONG_DENY = (f"Command is longer than {MAX_COMMAND} characters (the limit). "
+                         "Write the script to a file and run the file.")
+# Every reason `bash_reads_denied` can return. The hook passes it to the agent unchanged.
+READ_DENY_REASONS = (OUTSIDE_DENY, TOO_MANY_PATHS, PATH_UNCHECKABLE, CONTROL_CHAR_DENY, NEEDS_PARSER_DENY,
+                     COMMAND_TOO_LONG_DENY)
+
+
 def bash_uses_remote(command: str) -> bool:
     """True when a Bash command fetches, pulls or otherwise reaches a git remote, anywhere in a chain
-    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count."""
-    for words in simple_commands(command):
+    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count.
+    A command past MAX_COMMAND is not parsed and counts as a hit: it fails closed."""
+    try:
+        parsed = simple_commands(command)
+    except CommandTooLong:
+        return True
+    for words in parsed:
         for i, w in enumerate(words):
             if w == "git" or w.endswith("/git"):
                 if _remote_git_args(words[i + 1:]):
@@ -542,6 +599,11 @@ class ClaudeAdapter:
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
             if (hook_input or {}).get("tool_name") == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
+                if len(command) > MAX_COMMAND:
+                    # Every parse below is capped; this refuses first, in O(1), so no command of an agent can
+                    # hold the event loop. Write a long script to a file with the edit tools instead.
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}
@@ -559,8 +621,7 @@ class ClaudeAdapter:
                 hit = bash_reads_denied(command, spec.deny_read, spec.workdir)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": "Outside your workdir: read only files "
-                                                                               "of this project."}}
+                                                   "permissionDecisionReason": hit}}
             return {"continue_": True}
 
         cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
@@ -715,7 +776,7 @@ class ClaudeAdapter:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            self._emit(sess, "error", kind="crashed", message=f"{type(e).__name__}: {e}")
+            self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}"))
             await self._close(sess, "crashed")
 
     async def _context(self, sess: _Session) -> dict | None:
@@ -804,7 +865,7 @@ class ClaudeAdapter:
         if tool in READ_TOOLS:
             path = read_target(tool, tool_input)
             if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message="Outside your workdir: read only files of this project.")
+                return PermissionResultDeny(message=OUTSIDE_DENY)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))

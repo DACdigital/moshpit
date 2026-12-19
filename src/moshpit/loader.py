@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from moshpit.gates.engine import STRICTNESS
 from moshpit.safe_read import ReadError, read_text_safe
@@ -53,8 +53,13 @@ class Phase(Strict):
     exit_gate: Literal["phase", "none"] = "none"
 
 
+# Agents running at once in one project. Each agent is a Claude Code process with its own worktree, tests and
+# dev servers, so memory and CPU of one machine run out long before 30 do. The wizard and the template use this too.
+DEFAULT_MAX_AGENTS = 6
+
+
 class Limits(Strict):
-    max_parallel_agents: int = Field(default=30, ge=1)
+    max_parallel_agents: int = Field(default=DEFAULT_MAX_AGENTS, ge=1)
     queue_at: float = Field(default=0.85, gt=0, le=1)
     share: float = Field(default=1.0, gt=0, le=100)  # weight in the fair share across projects
 
@@ -73,8 +78,22 @@ class Overhead(Strict):
     risk: float = Field(default=0.15, ge=0, le=0.30)
 
 
+def _generic() -> list[ProjectType]:
+    return ["generic"]
+
+
 class Discovery(Strict):
-    type: ProjectType = "generic"
+    type: list[ProjectType] = Field(default_factory=_generic, min_length=1)  # one id is read as a list of one
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _type_list(cls, v):
+        return [v] if isinstance(v, str) else v
+
+    @field_validator("type")
+    @classmethod
+    def _type_once(cls, v):
+        return list(dict.fromkeys(v))
     overhead: Overhead = Overhead()
     max_task_hours: float = Field(default=40, gt=0, le=200)
 

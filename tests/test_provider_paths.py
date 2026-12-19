@@ -125,7 +125,7 @@ def test_key_value_is_in_no_log_database_row_or_repr(tmp_path, repo, monkeypatch
     write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}})
     caplog.set_level(logging.DEBUG)
     seen = []
-    with TestClient(create_app(tmp_path / "api.db")) as c:
+    with TestClient(create_app(tmp_path / "db" / "api.db")) as c:
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
         mode, extra = models.auth(tmp_path, "demo")  # success path: reads the real environment
         assert extra["ANTHROPIC_API_KEY"] == KEY  # the code path really read the key
@@ -142,7 +142,7 @@ def test_key_value_is_in_no_log_database_row_or_repr(tmp_path, repo, monkeypatch
             models.auth(tmp_path, "demo")
         seen.append(str(e.value))
         seen.append(c.get("/v1/projects/demo").text)
-    db = sqlite3.connect(tmp_path / "api.db")  # every table, the audit log included
+    db = sqlite3.connect(tmp_path / "db" / "api.db")  # every table, the audit log included
     seen.append("\n".join(db.iterdump()))
     db.close()
     seen.append(caplog.text)

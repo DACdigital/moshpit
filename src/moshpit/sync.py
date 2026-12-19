@@ -9,6 +9,7 @@ from moshpit import audit
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.loader import Definition, LoadError, load_definition
+from moshpit.project_types import dump_stored
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
 
@@ -139,7 +140,7 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     _sync_phases(conn, d, ts, created)
     conn.execute("INSERT INTO discovery (project_id, project_type, updated_at) VALUES (?,?,?) "
                  "ON CONFLICT(project_id) DO UPDATE SET project_type = excluded.project_type",
-                 (p.id, p.discovery.type if p.discovery else "generic", ts))
+                 (p.id, dump_stored(p.discovery.type if p.discovery else ["generic"]), ts))
     _sync_roles(conn, d, ts)
     conn.execute("DELETE FROM rule_set WHERE project_id = ?", (p.id,))
     for rid, body in d.rule_sets.items():

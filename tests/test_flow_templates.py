@@ -53,7 +53,7 @@ def test_the_copy_lives_in_the_test_dir_and_points_there(build_api, tmp_path, fl
         tpl = str(flow_templates.get(**kw))
         assert str(tmp_path) in str(f.repo) and tpl not in str(f.repo)
         assert f.sql("SELECT repo_path FROM project")[0]["repo_path"] == str(f.repo)
-        con = sqlite3.connect(tmp_path / "api.db")
+        con = sqlite3.connect(tmp_path / "db" / "api.db")
         try:
             dump = "\n".join(con.iterdump())
         finally:
