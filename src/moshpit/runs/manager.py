@@ -106,7 +106,7 @@ _short_reason = short_reason  # the scrubber lives in privacy.py, so the worker 
 
 def _start_failure(e: BaseException) -> str:
     """Why a start failed, scrubbed once here: a RunError says it; anything else gives its type and message.
-    Every place a start failure is recorded (task note, run event, agent step) gets this text, never `str(e)`."""
+    Every place a start failure is recorded (task note, run event, agent step) gets this text, never the raw exception."""
     return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}")
 
 
