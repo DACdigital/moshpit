@@ -223,13 +223,18 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
     The old columns stay. A command that already has a proposal or a store row is skipped, so a second run adds nothing.
     A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""
     from moshpit import commands
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks some
+    cols = ", ".join(c if c in have else f"NULL AS {c}" for c in ("setup_command", "test_command", "synced_commit"))
     found: list[tuple[str, str, str, str, str | None]] = []
-    for r in conn.execute("SELECT id, setup_command, test_command, synced_commit FROM project ORDER BY id").fetchall():
+    synced: dict[str, str | None] = {}
+    for r in conn.execute(f"SELECT id, {cols} FROM project ORDER BY id").fetchall():
+        synced[r["id"]] = r["synced_commit"]
         for name, text in (("setup", r["setup_command"]), ("test", r["test_command"])):
             found.append((r["id"], name, text, ".moshpit/project.yaml", r["synced_commit"]))
-    for r in conn.execute("SELECT r.project_id, r.id, r.eval_command, p.synced_commit FROM role r"
-                          " JOIN project p ON p.id = r.project_id ORDER BY r.project_id, r.id").fetchall():
-        found.append((r["project_id"], f"eval:{r['id']}", r["eval_command"], f".moshpit/roles/{r['id']}.md", r["synced_commit"]))
+    for r in conn.execute("SELECT project_id, id, eval_command FROM role ORDER BY project_id, id").fetchall():
+        if r["project_id"] in synced:
+            found.append((r["project_id"], f"eval:{r['id']}", r["eval_command"], f".moshpit/roles/{r['id']}.md",
+                          synced[r["project_id"]]))
     for pid, name, text, source, commit in found:
         if text is None or not text.strip():
             continue

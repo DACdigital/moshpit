@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_24():
-    assert db.SCHEMA_VERSION == 24
+def test_schema_version_is_25():
+    assert db.SCHEMA_VERSION == 25
 
 
 def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
