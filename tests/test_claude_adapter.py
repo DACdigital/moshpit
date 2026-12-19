@@ -818,15 +818,38 @@ def _build_hook(tmp_path, mode, **kw):
     return sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0]
 
 
-@pytest.mark.parametrize("cmd, words", [
-    ("IFS=$'\\n'", "full shell parser"),
-    ("cat a\x01b", "control character"),
-    ("cat /elsewhere/secret", "Outside your workdir"),
-])
-def test_the_bash_hook_tells_the_agent_why_the_read_guard_refused(tmp_path, cmd, words):
+def _read_guard_rows(tmp_path):
+    """Command -> the reason constant the agent must be told. Every reason constant needs a row."""
+    from moshpit.workers import claude as c
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    return {
+        "ls " + " ".join(f"f{i}" for i in range(600)): c.TOO_MANY_PATHS,  # 600 words in its own workdir
+        "cat loop/x": c.PATH_UNCHECKABLE,  # symlink loop
+        "cat " + "a/" * 70 + "x": c.PATH_UNCHECKABLE,  # too many components
+        "cat ~nosuchuserFAKE/x": c.PATH_UNCHECKABLE,
+        "cat /elsewhere/secret": c.OUTSIDE_DENY,  # the only row that says "Outside your workdir"
+        "IFS=$'\\n'": c.NEEDS_PARSER_DENY,
+        "cat a\x01b": c.CONTROL_CHAR_DENY,
+        "echo " + "a" * 8200: c.COMMAND_TOO_LONG_DENY,
+    }
+
+
+def test_the_bash_hook_tells_the_agent_the_reason_the_read_guard_refused(tmp_path):
+    from moshpit.workers import claude as c
+    rows = _read_guard_rows(tmp_path)
+    assert set(rows.values()) == set(c.READ_DENY_REASONS), "a reason constant with no row"
     hook = _build_hook(tmp_path, "build", deny_read=("/elsewhere",))
-    out = _decide(hook, cmd)["hookSpecificOutput"]
-    assert out["permissionDecision"] == "deny" and words in out["permissionDecisionReason"], cmd
+    for cmd, reason in rows.items():
+        out = _decide(hook, cmd)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny", cmd[:30]
+        assert out["permissionDecisionReason"] == reason, cmd[:30]
+        assert ("Outside your workdir" in reason) == (reason == c.OUTSIDE_DENY)
+
+
+def test_the_read_guard_never_returns_a_word_or_path_only_a_reason_constant(tmp_path):
+    from moshpit.workers import claude as c
+    for cmd in _read_guard_rows(tmp_path):
+        assert c.bash_reads_denied(cmd, ("/elsewhere",), str(tmp_path)) in c.READ_DENY_REASONS, cmd[:30]
 
 
 HOSTILE = {
