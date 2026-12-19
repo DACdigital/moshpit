@@ -594,7 +594,8 @@ class RunManager:
             if new_id and (pid, new_id) not in self.live:  # queued or failed to start: not live
                 self.queue[:] = [e for e in self.queue if e.run_id != new_id]
                 failed_run = new_id
-                error, new_id = self._start_error.pop((pid, new_id), None) or "the fresh session did not start", None
+                why = "stopped during the switch" if live.exit_reason == "stopped" else "the fresh session did not start"
+                error, new_id = self._start_error.pop((pid, new_id), None) or why, None
                 recorded = self._run_error(pid, failed_run)  # it went live and died: its run has the error already
                 error = recorded or error
             elif new_id and live.exit_reason == "stopped":  # the user stopped this run (or the project) meanwhile
@@ -612,6 +613,10 @@ class RunManager:
         if new_id is None:
             error = scrub_paths(error or "the fresh session was not started")[:300]
             live.handoff_wanted, live.note_builder, live.note_path = False, None, None
+            if (live.exit_reason and live.driver and live.driver is not asyncio.current_task()
+                    and (pid, live.run_id) in self.live):  # its end is still being written
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(live.driver), 5)
             try:  # whatever fails here, the agent is given back and on_switch still hears of the failure
                 if not recorded:  # else the error is on record once, on the fresh run
                     self._event(live, None, "error", {"kind": "handoff", "message": error})
@@ -650,18 +655,39 @@ class RunManager:
         return str(json.loads(r["payload"]).get("message") or "") or None if r else None  # scrubbed where reported
 
     def _reset_agent(self, live: _Live, before: dict[str, Any], error: str) -> None:
-        """A failed switch gives the agent row back as it was. Only if the fresh run took the row (it went live and
-        died before the switch saw it): then its session or end time is in the row. A change by someone else, with
-        the old session still there, stays. A row that something else settled is never restored, the UPDATE itself
-        refuses it: a stop (stopped), the old run's end (done, or failed with the old session), the fresh run's
-        finish (done). The fresh run's own crash (failed, with its session) is the one final state given back.
-        If the old run has ended too (not by a stop), nothing is left to give back: the row says failed, with the
-        reason (already scrubbed and cut by the caller)."""
-        if live.exit_reason != "stopped" and (live.exit_reason or (live.project_id, live.run_id) not in self.live):
+        """A failed switch settles the agent row by what happened to the old run. Once the old run has ended, for
+        any reason, idle is never restored:
+        - stopped by a human: the row says `stopped`, with the old session. A stop is final, whatever the fresh run
+          did after it;
+        - ended by itself (done, crashed, anything else): the row says `failed` with the reason (already scrubbed
+          and cut by the caller), the old session and the old end time, so the human sees that no lead is running;
+        - still running: the row is given back as it was, but only if the fresh run took it (its session or an end
+          time is in the row). A change by someone else, with the old session still there, stays.
+        Each UPDATE names the values it read, so a change made in between is never overwritten. The fresh run's end
+        never writes the row while the switch is pending, so nothing else can be in it."""
+        pid, aid = live.project_id, live.agent_id
+        ended = bool(live.exit_reason) or (pid, live.run_id) not in self.live
+        if ended:
             with self._db() as c:
-                c.execute("UPDATE agent SET status = 'failed', step = ?, last_event_at = ? WHERE project_id = ? AND id = ?"
-                          " AND (status = 'failed' OR (status = 'done' AND session_id IS ?))",
-                          (error, db.now(), live.project_id, live.agent_id, before.get("session_id")))
+                old = c.execute("SELECT session_id, ended_at FROM run WHERE project_id = ? AND id = ?",
+                                (pid, live.run_id)).fetchone()
+                ours = {old["session_id"] if old else None, before.get("session_id")} | {
+                    r["session_id"] for r in c.execute(
+                        "SELECT session_id FROM run WHERE project_id = ? AND handoff_from = ?", (pid, live.run_id))}
+                ours.discard(None)
+                end = (old["ended_at"] if old else None) or db.now()
+                if live.exit_reason == "stopped":
+                    c.execute("UPDATE agent SET status = 'stopped', step = NULL, session_id = ?,"
+                              " ended_at = COALESCE(ended_at, ?), last_event_at = ? WHERE project_id = ? AND id = ?"
+                              " AND (status != 'stopped' OR session_id IS NOT ?)"  # the stop wrote it, if nobody undid it
+                              f" AND (session_id IS NULL OR session_id IN ({','.join('?' * len(ours))}))",
+                              (old["session_id"] if old else None, end, db.now(), pid, aid,
+                               old["session_id"] if old else None, *ours))
+                else:
+                    c.execute("UPDATE agent SET status = 'failed', step = ?, session_id = ?, ended_at = ?,"
+                              " last_event_at = ? WHERE project_id = ? AND id = ? AND status != 'stopped'"
+                              f" AND (session_id IS NULL OR session_id IN ({','.join('?' * len(ours))}))",
+                              (error, old["session_id"] if old else None, end, db.now(), pid, aid, *ours))
                 c.commit()
             return
         now = self._agent_fields(live.project_id, live.agent_id)
@@ -673,10 +699,9 @@ class RunManager:
         with self._db() as c:  # one UPDATE on the values just read: a change made since then is not overwritten
             c.execute("UPDATE agent SET status = ?, step = ?, session_id = ?, ended_at = ?, last_event_at = ?"
                       " WHERE project_id = ? AND id = ? AND status IS ? AND step IS ? AND session_id IS ?"
-                      " AND ended_at IS ? AND status NOT IN ('stopped', 'done')"  # settled by a stop or a finish
-                      " AND NOT (status = 'failed' AND session_id IS ?)",  # the old run's crash; the fresh run's has its session
+                      " AND ended_at IS ?",
                       (status, step, before["session_id"], before["ended_at"], db.now(), live.project_id, live.agent_id,
-                       now["status"], now["step"], now["session_id"], now["ended_at"], before["session_id"]))
+                       now["status"], now["step"], now["session_id"], now["ended_at"]))
             c.commit()
 
     def _switch_pending(self, live: _Live) -> bool:
@@ -692,6 +717,9 @@ class RunManager:
         if nl and nl.handle:
             nl.exit_reason = "stopped"
             await self.adapter.stop(nl.run_handle, "stopped")
+            if nl.driver and nl.driver is not asyncio.current_task():  # it must be gone before the row is settled
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(nl.driver), 5)
 
     async def _forward_outbox(self, live: _Live, new_id: str) -> None:
         """Messages that came during the overlap (not in the first prompt) go to the fresh run, in order. If one
@@ -1152,13 +1180,19 @@ class RunManager:
                 live.turn_active = True
                 live.handle = await self.adapter.start(live.spec)
             live.ready.set()
-            live.shadow = False  # live: the agent row is this run's now
             self._set_run(live.project_id, live.run_id, session_id=live.handle.session_id)
-            self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id)
+            if live.exit_reason == "stopped":  # a human stop came while it started: it ends, the row stays stopped
+                with contextlib.suppress(Exception):
+                    await self.adapter.stop(live.run_handle, "stopped")
+            else:
+                live.shadow = False  # live: the agent row is this run's now
+                self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id,
+                                ended_at=None)
             async for ev in self.adapter.events(live.handle):
                 await self._on_event_safe(live, ev)
         except Exception as ex:  # a broken driver must not leave the run hanging
-            live.exit_reason = "crashed"
+            if not (live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
+                live.exit_reason = "crashed"  # else a stop is final, however the stopped fresh run ends
             message = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
             if live.shadow or self._switch_pending(live):  # a switch in progress reports it once, with the real reason
                 self._start_error[(live.project_id, live.run_id)] = message
@@ -1564,7 +1598,9 @@ class RunManager:
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
                 self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
-                if not live.successor and not live.shadow and not old:  # else the agent row belongs to another run
+                # else the agent row belongs to another run; a fresh run's end before it takes over never becomes the
+                # agent's state, and an old lead that ends while the fresh one is live leaves the row to the fresh run
+                if not (live.successor or live.shadow or old or self._switch_pending(live) or self._fresh_owns_row(live)):
                     self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
                 break
             except sqlite3.OperationalError:
@@ -1587,6 +1623,14 @@ class RunManager:
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
+
+    def _fresh_owns_row(self, live: _Live) -> bool:
+        """True when `live` ends (not by a human stop) while a switch from it has a fresh run that is already live:
+        the row is the fresh run's. If the switch fails later, the reset writes what the end of `live` was."""
+        if live.exit_reason == "stopped" or self.switching.get(live.project_id) != live.run_id:
+            return False
+        return any(lv.entry.predecessor == live.run_id and not lv.shadow and not lv.exit_reason
+                   for lv in self.live.values() if lv.project_id == live.project_id)
 
     def _old_is_stopping(self, live: _Live) -> bool:
         old = self.live.get((live.project_id, live.entry.predecessor or ""))
@@ -1898,14 +1942,21 @@ class RunManager:
         return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str) -> None:
+        """A human stop. During a lead switch it ends both runs, the old one and the fresh one."""
         lv = self._live(pid, run_id)
         lv.exit_reason = "stopped"
+        if self.switching.get(pid) == run_id:
+            for nl in [x for x in self.live.values() if x.project_id == pid and x.entry.predecessor == run_id]:
+                nl.exit_reason = "stopped"  # also while it still starts: it stops as soon as it is up
+                if nl.handle:
+                    with contextlib.suppress(Exception):
+                        await self.adapter.stop(nl.run_handle, "stopped")
         await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_all(self) -> None:
         for lv in list(self.live.values()):
+            lv.exit_reason = "stopped"
             if lv.handle:
-                lv.exit_reason = "stopped"
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
         for t in self._timers.values():
@@ -1920,8 +1971,8 @@ class RunManager:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
         stopped = []
         for (pid, rid), lv in list(self.live.items()):
+            lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
             if lv.handle:
-                lv.exit_reason = "stopped"
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
                     stopped.append({"project_id": pid, "run_id": rid})

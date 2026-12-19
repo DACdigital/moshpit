@@ -30,6 +30,7 @@ class _Session:
     phase: str | None
     t0: float
     merged: int = 0
+    ctx_mark: int | None = None  # context size of a consumed context trigger: only a larger one is a new event
 
 
 class LeadAgent:
@@ -230,9 +231,15 @@ class LeadAgent:
             conn.close()
         if not cfg:
             return None
+        tokens = mgr.lead_context_tokens(project_id, sess.run_id)
+        if sess.ctx_mark is not None:  # a failed switch used this trigger up: only a larger context is a new event
+            if tokens is not None and tokens > sess.ctx_mark:
+                sess.ctx_mark = None
+            else:
+                tokens = None
         reason = handoff.check_trigger(
             cfg, merged=sess.merged, phase_start=sess.phase, phase_now=row[0] if row else None,
-            context_tokens=mgr.lead_context_tokens(project_id, sess.run_id), age_s=self.clock() - sess.t0)
+            context_tokens=tokens, age_s=self.clock() - sess.t0)
         if reason and await self.handoff(project_id, reason):
             return reason
         return None
@@ -245,6 +252,20 @@ class LeadAgent:
             conn.commit()
         finally:
             conn.close()
+
+    def _consume(self, conn, project_id: str, run_id: str, reason: str) -> None:
+        """A failed switch uses up the trigger that started it, so only a new trigger event (more merges, a new phase,
+        a larger context) or a human starts the next one. The back-off is a second guard, not the first."""
+        sess = self._sessions.get(project_id)
+        if not sess or sess.run_id != run_id:
+            return
+        if reason == "merged_tasks":
+            sess.merged = 0
+        elif reason == "phase_change":
+            row = conn.execute("SELECT current_phase FROM project WHERE id = ?", (project_id,)).fetchone()
+            sess.phase = row[0] if row else None
+        elif reason == "context_size":
+            sess.ctx_mark = self.get_mgr().lead_context_tokens(project_id, run_id)
 
     def _once(self, project_id: str, key: str) -> bool:
         """True the first time for this project and key: a skipped handoff is audited once, not on every tick."""
@@ -324,6 +345,7 @@ class LeadAgent:
                         conn.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ? AND model = ?",
                                      (agent["model"], project_id, agent["id"], model))
                     self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
+                    self._consume(conn, project_id, run_id, reason)
                     audit.record(conn, project_id, "lead handoff failed", "run", run_id,
                                  {"reason": reason, "error": error, "retry_after_s": handoff.FAIL_BACKOFF_S},
                                  actor_type="moshpit", actor_id="moshpit")
@@ -333,6 +355,11 @@ class LeadAgent:
 
         async def abandoned(new_id: str, why: str) -> None:  # the fresh lead died after it went live: the old one stays
             self._backoff[project_id] = self.clock() + handoff.FAIL_BACKOFF_S
+            conn = db.connect(self.db_path)
+            try:
+                self._consume(conn, project_id, run_id, reason)
+            finally:
+                conn.close()
             self._note(project_id, "lead handoff failed", reason=reason, error=why, run=new_id,
                        retry_after_s=handoff.FAIL_BACKOFF_S)
 

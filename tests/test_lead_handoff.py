@@ -2270,8 +2270,8 @@ def check_row(seen, old, fresh):
         assert seen["old_run"]["status"] == "running"
         return
     assert seen["live"] == [] and seen["open"] == []  # nothing keeps working
-    assert a["ended_at"] and a["ended_at"] == seen["mid"]["ended_at"]
-    assert a["session_id"] == seen["mid"]["session_id"] == seen["old_run"]["session_id"]
+    assert a["ended_at"] and a["session_id"] == seen["old_run"]["session_id"]  # the old run's own session and end
+    assert a["ended_at"] == seen["old_run"]["ended_at"] or old == "stopped"
     if old == "stopped":
         assert a["status"] == "stopped"
     else:  # the old lead ended by itself and the switch failed: failed, never idle or running
@@ -2439,7 +2439,7 @@ def consume_case(env, monkeypatch, kind):
             env.conn.commit()
             await lead.check_handoff("demo")
         else:
-            env.sdk.contexts = [{"totalTokens": 150_000, "maxTokens": 1_000_000}]
+            env.sdk.contexts[:] = [{"totalTokens": 150_000, "maxTokens": 1_000_000}]
             await env.mgr.send_message("demo", "A-01.1", "more work")
             await env.until(lambda: not lv.turn_active)
             await lead.tick()
