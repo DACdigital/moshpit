@@ -550,6 +550,8 @@ class RunManager:
             await self._switch_locked(live)
         finally:
             self.switching.pop(pid, None)
+            for key in [k for k in self._start_error if k[0] == pid]:  # a reason nobody took must not stay
+                self._start_error.pop(key, None)
 
     async def _switch_locked(self, live: _Live) -> None:
         pid = live.project_id
@@ -596,9 +598,6 @@ class RunManager:
                         await live.on_switch(None, error)
             return
         live.successor = new_id
-        crashed = self._start_error.pop((pid, new_id), None)  # it died as it went live: say so on its own run
-        if crashed:
-            self._event(pid, new_id, "error", {"kind": "crashed", "message": crashed})
         if live.on_switch:
             with contextlib.suppress(Exception):
                 await live.on_switch(new_id, None)

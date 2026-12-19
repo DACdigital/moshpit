@@ -1835,6 +1835,27 @@ def test_a_fresh_run_that_crashes_while_the_old_one_is_being_stopped_gets_a_cras
     assert seen["start_error"] == {}  # nothing is left behind
 
 
+def test_a_reason_nobody_took_is_dropped_when_the_switch_ends(env, monkeypatch):
+    crew = Crew(env)
+
+    async def locked(live):
+        env.mgr._start_error[("demo", "A-01.9")] = "left over"
+
+    monkeypatch.setattr(env.mgr, "_switch_locked", locked)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.mgr._switch(env.mgr.live[("demo", "A-01.1")])
+        seen["start_error"], seen["switching"] = dict(env.mgr._start_error), dict(env.mgr.switching)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["start_error"] == {} and seen["switching"] == {}
+
+
 def set_agent_sync(env, **fields):
     c = db.connect(env.db_path)
     c.execute(f"UPDATE agent SET {', '.join(f'{k} = ?' for k in fields)} WHERE project_id = 'demo' AND id = 'A-01'",
