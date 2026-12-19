@@ -110,17 +110,19 @@ def test_a_link_one_level_down_is_refused_too(repo, tmp_path):
     assert list(out.iterdir()) == []
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can look inside any folder")
-def test_a_part_of_the_worktree_dir_that_cannot_be_looked_at_is_refused(repo):
-    """A parent that denies access (EACCES, not 'missing') cannot be shown to be a plain folder: refused, and the
-    message is the fixed sentence."""
-    (repo / "locked").mkdir()
-    (repo / "locked").chmod(0)
-    try:
-        with pytest.raises(WorktreeError) as err:
-            WorktreeManager(repo, worktree_dir="locked/x").create("T-13")
-    finally:
-        (repo / "locked").chmod(0o755)
+def test_a_part_of_the_worktree_dir_that_cannot_be_looked_at_is_refused(repo, monkeypatch):
+    """A part that denies access (EACCES, not 'missing') cannot be shown to be a plain folder: refused, and the
+    message is the fixed sentence. The denial is made by the call, so it holds when the tests run as root."""
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        if os.fspath(path).endswith("locked"):
+            raise PermissionError(13, "denied")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(WorktreeError) as err:
+        WorktreeManager(repo, worktree_dir="locked/x").create("T-13")
     assert str(err.value) == WORKTREE_DIR_LINK
 
 
