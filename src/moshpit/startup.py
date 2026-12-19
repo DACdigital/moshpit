@@ -52,7 +52,7 @@ def refuse_forge_env() -> None:
 
 
 def refuse_github_token_env(conn: sqlite3.Connection) -> None:
-    """Raise StartupRefused when GH_TOKEN or GITHUB_TOKEN is set and forge mode is on for any project. Called by
+    """Raise StartupRefused when GH_TOKEN or GITHUB_TOKEN is set and any project has a forge section. Called by
     `create_app` right after the database is open, so before any agent or project command can run. A project added
     to forge mode while moshpit runs is not seen here; no agent or project command gets these names in any case."""
     names = sorted(n for n in start_env_names() if n in GITHUB_TOKEN_NAMES)
@@ -61,9 +61,9 @@ def refuse_github_token_env(conn: sqlite3.Connection) -> None:
     from moshpit.integrations import forge_config  # imported here: startup is imported first, before the rest
 
     for row in conn.execute("SELECT * FROM project ORDER BY id"):
-        if forge_config.forge_mode(conn, dict(row)).on:
-            raise StartupRefused(f"{', '.join(names)} is set in the environment of moshpit, and forge mode is on for "
-                                 "project " + row["id"] + ". moshpit passes each project its own token from a file: "
+        if forge_config.forge_mode(conn, dict(row)).code != "absent":  # any forge section: valid or not, approved or not
+            raise StartupRefused(f"{', '.join(names)} is set in the environment of moshpit, and project " + row["id"] +
+                                 " has a forge section. moshpit passes each project its own token from a file: "
                                  "move the token to <data dir>/forge/<name>.token and unset the variable.")
 
 

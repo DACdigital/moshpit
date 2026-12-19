@@ -17,7 +17,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import audit
+from moshpit import audit, startup
 from moshpit.integrations import config
 
 KINDS = ("github", "gitlab")
@@ -233,6 +233,13 @@ def forge_mode(conn: sqlite3.Connection, project: dict) -> ForgeMode:
         return ForgeMode(False, "invalid", problem or "forge section is invalid")
     if not approved:
         return ForgeMode(False, "not_approved", NOT_APPROVED, cfg)
+    # A GitHub token in the start environment keeps forge mode off even when the section is fixed at runtime: the
+    # startup refusal only sees the sections as they were at start. Names only, never a value. The start
+    # environment is read, never os.environ.
+    names = sorted(n for n in startup.start_env_names() if n in startup.GITHUB_TOKEN_NAMES)
+    if names:
+        return ForgeMode(False, "invalid", f"{', '.join(names)} is set in moshpit's environment; unset it and restart")
+    # (a refusal for a project that may not use forge mode goes here)
     return ForgeMode(True, "on", "Forge mode is on.", cfg)
 
 
