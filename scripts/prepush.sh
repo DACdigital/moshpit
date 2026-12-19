@@ -3,15 +3,28 @@
 # BASE is the ref your branch is compared with: the first argument, else $PREPUSH_BASE, else origin/main.
 # PR_BODY_FILE: a file with the PR body (fail-to-pass reads its exemptions); without it the PR is found with gh.
 # 1. The static checks CI runs before pytest. 2. The tests related to your diff (not the full suite: CI runs that).
-# 3. fail-to-pass. It stops at the first failure and ends with one PASS or FAIL line. It installs nothing.
-# The whole run is under the 6 GB scope of scripts/test.sh. Run `git fetch` first so BASE is current.
+# 3. fail-to-pass. It stops at the first failure and ends with one PASS or FAIL line.
+# It installs nothing beyond `uv sync --locked` (which writes .venv). It does not fetch: BASE is compared as it is
+# now, so run `git fetch` first when origin/main may have moved.
+# The whole run is under the 6 GB scope of scripts/test.sh. Run from any directory.
+# What it leaves to CI, and says so on the last line: a PASS with "skipped" or "unmapped" is not a full check.
+# - Related tests are chosen by tools/select_tests.py from the diff, the uncommitted files included. Only tests that
+#   import a changed module, or name a changed file, are chosen. A test that reaches a changed module through other
+#   modules is not chosen: CI finds it.
+# - A changed file with no test (ui/, conftest.py, pyproject, a module no test names) is listed as unmapped.
+# - The UI build, Playwright, audit.yml and the lint-imports check are not run here.
 set -eu
-cd "$(dirname "$0")/.."
 
-if [ -z "${PREPUSH_WRAPPED:-}" ]; then
-  export PREPUSH_WRAPPED=1
-  exec scripts/test.sh --wrap "$0" "$@"
+# An absolute path to this script, taken before the cd: $0 may be relative to the directory we were started in.
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$self")/.."
+
+# The first call opens the 6 GB scope and runs this script again inside it. The marker is an argument, not an
+# environment variable, so nothing inherited from a parent shell can skip the scope.
+if [ "${1:-}" != "--in-scope" ]; then
+  exec scripts/test.sh --wrap bash "$self" --in-scope "$@"
 fi
+shift
 
 base="${1:-${PREPUSH_BASE:-origin/main}}"
 if ! git rev-parse --verify -q "$base^{commit}" >/dev/null; then
@@ -34,7 +47,7 @@ step() {
 }
 
 # Static: the same commands and arguments as .github/workflows/tests.yml, in the same order.
-# Not run here: the UI build, Playwright and the lint-imports check (not on main), which need installs.
+# Not run here: the UI build, Playwright, the lint-imports check (not on main) and audit.yml.
 step "uv sync --locked" uv sync --locked
 step "deptry" uv run deptry src tools
 step "tracker ids" scripts/check-tracker-ids.sh
@@ -44,21 +57,45 @@ step "ruff" uv run ruff check .
 step "mypy" uv run mypy src
 step "schema versions" python3 tools/check_schema_versions.py --base "$base"
 
+# What the PASS line has to admit.
+skipped=()
+unmapped_count=0
+
 # Related tests.
 echo "prepush: step related tests"
-selected="$(python3 tools/select_tests.py --base "$base")" || fail "select related tests"
-if [ -z "$selected" ]; then
+plan="$(python3 tools/select_tests.py --base "$base")" || fail "select related tests"
+files=()
+unmapped=()
+dirty=()
+while IFS= read -r line; do
+  case "$line" in
+    '') ;;
+    "unmapped: "*) unmapped+=("${line#unmapped: }") ;;
+    "dirty: "*) dirty+=("${line#dirty: }") ;;
+    *) files+=("$line") ;;
+  esac
+done <<<"$plan"
+
+if [ "${#dirty[@]}" -gt 0 ]; then
+  echo "prepush: uncommitted changes included (${#dirty[@]} files): ${dirty[*]}"
+fi
+for path in "${unmapped[@]+"${unmapped[@]}"}"; do
+  echo "prepush: unmapped: $path"
+done
+unmapped_count="${#unmapped[@]}"
+
+if [ "${#files[@]}" -eq 0 ]; then
   echo "prepush: no related tests selected (CI runs the full suite)"
+  skipped+=("no related tests")
 else
-  count="$(printf '%s\n' "$selected" | wc -l)"
-  echo "prepush: $count related test file(s):"
-  printf '%s\n' "$selected" | sed 's/^/  /'
-  if [ "$count" -gt 40 ]; then
+  echo "prepush: ${#files[@]} related test file(s):"
+  printf '  %s\n' "${files[@]}"
+  if [ "${#files[@]}" -gt 40 ]; then
     echo "prepush: more than 40 files; running them anyway"
   fi
-  pt="$(mktemp -d)"
+  # A short base: a deep TMPDIR makes the AF_UNIX socket paths of some tests too long.
+  pt="$(mktemp -d "${PREPUSH_TMP_BASE:-/tmp}/prepush.XXXXXX")"
   trap 'rm -rf "$pt"' EXIT
-  mapfile -t files < <(printf '%s\n' "$selected")
   scripts/test.sh "${files[@]}" -p no:cacheprovider --basetemp="$pt/pt" || fail "related tests"
 fi
 
@@ -70,6 +107,24 @@ elif pr="$(gh pr view --json number -q .number 2>/dev/null)" && [ -n "$pr" ]; th
   scripts/fail-to-pass.sh --base "$base" --pr "$pr" || fail "fail-to-pass"
 else
   echo "prepush: fail-to-pass skipped: no PR_BODY_FILE and no open PR for this branch (run again once the PR exists)"
+  skipped+=("fail-to-pass")
 fi
 
-echo "prepush: PASS"
+notes=()
+if [ "${#skipped[@]}" -gt 0 ]; then
+  list="${skipped[0]}"
+  for item in "${skipped[@]:1}"; do list="$list, $item"; done
+  notes+=("skipped: $list")
+fi
+if [ "$unmapped_count" -gt 0 ]; then
+  word=files
+  [ "$unmapped_count" -eq 1 ] && word=file
+  notes+=("unmapped: $unmapped_count $word; CI covers them")
+fi
+if [ "${#notes[@]}" -eq 0 ]; then
+  echo "prepush: PASS"
+else
+  result="${notes[0]}"
+  for item in "${notes[@]:1}"; do result="$result; $item"; done
+  echo "prepush: PASS ($result)"
+fi

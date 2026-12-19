@@ -64,7 +64,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 Review workers do only step 5: no commit, no push. Build and fix workers do steps 1 to 5.
 
 1. Commit.
-2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`.
+2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`. A `PASS (skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it.
 3. Push.
 4. Non-Qwen build workers: if the PR is still a draft, run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
 5. Send the `[done]` message to the lead. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.

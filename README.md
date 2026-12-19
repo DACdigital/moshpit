@@ -259,7 +259,15 @@ uv run pre-commit install
 
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
 
-Before every push run `scripts/prepush.sh [BASE]`. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does.
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does. It installs nothing beyond `uv sync --locked`.
+
+What prepush does not cover, and how it tells you:
+
+- It does not fetch. BASE is compared as it is now, so run `git fetch` first; a stale `origin/main` gives a different diff than CI sees.
+- CI runs more: `audit.yml` (`uv audit`, `npm audit`, gitleaks, zizmor), the UI build and the Playwright tests. Prepush runs none of them.
+- Related tests are picked from the diff, uncommitted and untracked files included (the run says so). A test is picked when it imports a changed module or names a changed file. A test that reaches a changed module only through other modules is not picked; CI finds it. A change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
+- A changed file no test is found for is printed as `prepush: unmapped: PATH` (ui/, `conftest.py`, `pyproject.toml`, a module no test names).
+- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`. Push on a line with brackets only when you know CI covers what is listed.
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; PR_BODY_FILE=path for fail-to-pass)
