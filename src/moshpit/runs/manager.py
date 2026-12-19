@@ -105,14 +105,16 @@ class RunError(Exception):
 def _short_reason(text: str) -> str:
     """A failure reason for a task's history: the first line, no paths, no key-like tokens, at most 200 characters."""
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-    line = re.sub(r"\S*/\S*", "<path>", line)
-    line = re.sub(r"\b(?=[\w-]*\d)[\w-]{20,}\b", "<secret>", line)
+    line = re.sub(r"\S*/\S*", "<path>", line)  # every absolute path, not only one under the home directory
+    line = re.sub(r"\b(?:sk-|ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*", "<secret>", line)  # known prefixes, any length
+    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-]|: )", "<secret>", line)  # any long token; a long exception name before ": " stays
     return line[:200]
 
 
 def _start_failure(e: BaseException) -> str:
-    """Why a start failed: a RunError says it; anything else gives its type and message."""
-    return e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}"
+    """Why a start failed, scrubbed once here: a RunError says it; anything else gives its type and message.
+    Every place a start failure is recorded (task note, run event, agent step) gets this text, never `str(e)`."""
+    return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}")
 
 
 def parse_json(value: Any, default: Any) -> Any:
@@ -408,7 +410,9 @@ class RunManager:
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
-        self._launching_tasks: set[tuple[str, str]] = set()  # (project, task) of entries between the queue and `live`
+        # (project, task) -> launches between the queue and `live`. A count, not a set: resume_run has no TASK_BUSY
+        # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
+        self._launching_tasks: dict[tuple[str, str], int] = {}
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
@@ -1091,13 +1095,16 @@ class RunManager:
         self._launching += 1
         key = (e.project_id, e.task_id) if e.task_id else None
         if key:
-            self._launching_tasks.add(key)  # no await before this: a second start for the task sees it
+            self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
         try:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
             if key:
-                self._launching_tasks.discard(key)
+                if self._launching_tasks[key] <= 1:
+                    del self._launching_tasks[key]
+                else:
+                    self._launching_tasks[key] -= 1
 
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
@@ -1179,7 +1186,7 @@ class RunManager:
         await live.ready.wait()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
-        message = scrub_paths(message)[:300]
+        message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
         with self._db() as c:
             db.begin_write(c)  # the write lock first; no await, subprocess or network call while it is held
             if c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (e.project_id, e.run_id)).fetchone():
@@ -1257,7 +1264,7 @@ class RunManager:
         except Exception as ex:  # a broken driver must not leave the run hanging
             if not (live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
                 live.exit_reason = "crashed"  # else a stop is final, however the stopped fresh run ends
-            message = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
+            message = _start_failure(ex)  # scrubbed once; the event, the task note and the agent step all use it
             if live.shadow or self._switch_pending(live):  # a switch in progress reports it once, with the real reason
                 self._start_error[(live.project_id, live.run_id)] = message
             else:

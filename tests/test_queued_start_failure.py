@@ -396,7 +396,7 @@ def test_a_failure_reason_has_the_message_without_paths_or_secrets(env, monkeypa
 LEAKY = "cannot open /tmp/x/y with sk-ant-FAKEabcdefghijklmnopqrstu and token ghp_FAKEabcdefghijklmnopqrstuvwx"
 
 
-def assert_scrubbed_everywhere(env, tid, rid, agent):
+def assert_scrubbed_everywhere(env, tid, rid, agent, step_has_reason=True):
     """The scrubbed reason is on the task note, the run_event error and the agent step: no raw message anywhere."""
     import json
     note = [n for n in status_notes(env, tid) if n["to"] == "stuck"][-1]["note"]
@@ -405,7 +405,7 @@ def assert_scrubbed_everywhere(env, tid, rid, agent):
     assert events, "the failed start left no error event"
     places = {"note": note, "event": json.dumps(events), "step": env.agent(agent)["step"] or ""}
     for name, text in places.items():
-        assert "ConnectionError" in text, (name, text)
+        assert "ConnectionError" in text or (name == "step" and not step_has_reason), (name, text)
         for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
             assert secret not in text, (name, secret, text)
 
@@ -438,12 +438,18 @@ def test_a_start_failure_is_scrubbed_in_the_note_the_event_and_the_agent_step(en
             await queue_behind_holder(env, tid)
             fail(env, monkeypatch)
             await free_the_slot(env)
+        elif how == "immediate_adapter":  # the driver records the crash: start_run itself returns
+            fail(env, monkeypatch)
+            r = await env.mgr.start_run("demo", "A-05", tid)
+            await env.until(lambda: env.run(r["id"])["status"] == "failed", what="failed")
+            await env.settle()
         else:
             fail(env, monkeypatch)
             with pytest.raises(ConnectionError):
                 await env.mgr.start_run("demo", "A-05", tid)
         assert task_row(env, tid)["status"] == "stuck"
-        assert_scrubbed_everywhere(env, tid, "A-05.1", "A-05")
+        # only `_fail_start` writes a reason to the agent step; a driver crash leaves the step alone (nothing to leak)
+        assert_scrubbed_everywhere(env, tid, "A-05.1", "A-05", step_has_reason=how.endswith("run_row"))
 
     run(go())
 
@@ -452,11 +458,12 @@ def test_a_launch_that_failed_does_not_stop_a_later_start(env, monkeypatch):
     tid = env.task()
 
     async def go():
+        real = env.mgr._set_agent
         leaky_after_run_row(env, monkeypatch)
         with pytest.raises(ConnectionError):
             await env.mgr.start_run("demo", "A-05", tid)
         assert task_row(env, tid)["status"] == "stuck" and not env.mgr.live
-        monkeypatch.undo()
+        monkeypatch.setattr(env.mgr, "_set_agent", real)
         gate_tasks.transition(env.conn, env.bus, "demo", tid, "ready", actor_id="t")  # the retry, as the API does it
         env.sdk.behavior = hang_behavior()
         r = await env.mgr.start_run("demo", "A-05", tid)
