@@ -57,6 +57,21 @@ HANDOFF_PROMPT = (
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
 TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent")
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
+REPO_MCP_CONFIG_MESSAGE = ("the repository has a .mcp.json at its root; moshpit does not start the source fetcher"
+                           " while it exists. Remove it from main.")
+NAMES_SHOWN, NAME_CHARS = 5, 64  # the server names a refusal repeats: they are agent-writable text
+
+
+def _has_repo_mcp_config(repo_path: str) -> bool:
+    """True when anything is at <repo>/.mcp.json: a file, a directory or a link, broken or not. A connector run is not
+    strict about MCP config, so the CLI could load it. Never read; a path that cannot be checked counts as there."""
+    try:
+        os.lstat(Path(repo_path) / ".mcp.json")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def source_rules(repo) -> tuple:
@@ -843,6 +858,8 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
+        if role["id"] in CONNECTOR_ROLES and _has_repo_mcp_config(project["repo_path"]):
+            raise RunError(422, "REPO_MCP_CONFIG", REPO_MCP_CONFIG_MESSAGE)
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
         # A broken auth or seats config refuses the start before any side effect. For a local model only the seats
         # are checked; callers ignore the ("seat", {}) that comes back then.
@@ -1256,8 +1273,10 @@ class RunManager:
         """Extra MCP servers of a role or agent. None: the repo is agent-writable, so no repo file defines one,
         and a named server refuses the start. The seat's account connectors do not come through here."""
         if names:
+            shown = [str(n)[:NAME_CHARS] for n in names[:NAMES_SHOWN]]
+            more = f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
             raise RunError(422, "UNKNOWN_MCP_SERVER",
-                           f"MCP server(s) {list(names)} are not available: repo-defined MCP servers are disabled;"
+                           f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
                            " operator config comes in a later release")
         return {}
 
