@@ -4,7 +4,10 @@ Transitions covered (task state machine, see gates/tasks.py):
   ready -> building   a start takes the task            (two starts for one task: one is refused)
   building -> stuck   a start fails (queued or not)     (one test per failure point)
   building -> stuck   moshpit restarts, queued start lost
+  building -> stuck   an immediate start fails after its run row exists
   stuck -> ready      the retry; a later start works
+Not moved: a task in review or with another agent; a user stop before the first event; a launch that died before its
+run row and a restart (known gap).
 A crash after the agent spoke is not a failed start: the task stays building (positive control).
 """
 
@@ -12,6 +15,7 @@ import asyncio
 
 import pytest
 
+from moshpit import db
 from moshpit.gates import tasks as gate_tasks
 from moshpit.runs.manager import RunError
 from tests.fakes import init_msg, result_msg, text_msg
@@ -261,6 +265,131 @@ def test_a_start_failing_after_the_run_row_exists_still_ends_the_run(env, monkey
     run(go())
 
 
+def test_an_immediate_start_failing_after_the_run_row_exists_sticks_the_task(env, monkeypatch):
+    tid = env.task()
+
+    async def go():
+        real = env.mgr._set_agent
+
+        def boom(pid, agent_id, **fields):
+            if agent_id == "A-05" and fields.get("status") == "starting" and fields.get("step") is None:
+                raise RuntimeError("agent row write failed")  # after the run row was written
+            return real(pid, agent_id, **fields)
+
+        monkeypatch.setattr(env.mgr, "_set_agent", boom)
+        with pytest.raises(RuntimeError):
+            await env.mgr.start_run("demo", "A-05", tid)
+        r = env.run("A-05.1")
+        assert r["status"] == "failed" and r["ended_at"]
+        assert task_row(env, tid)["status"] == "stuck"
+        assert not env.mgr.live and not env.mgr.queue and env.mgr._launching == 0
+        assert not env.mgr._launching_tasks
+
+    run(go())
+
+
+@pytest.mark.parametrize("status, agent, expected", [
+    ("review", "A-05", ("review", "A-05")),  # the task reached review meanwhile
+    ("building", "A-04", ("building", "A-04")),  # another agent took the task meanwhile
+])
+def test_stick_task_leaves_a_task_that_moved_on(env, status, agent, expected):
+    tid = env.task()
+    env.conn.execute("UPDATE task SET status = ?, agent_id = ? WHERE project_id='demo' AND id=?", (status, agent, tid))
+    env.conn.commit()
+    with env.mgr._db() as c:
+        assert env.mgr._stick_task(c, "demo", tid, "A-05", "boom") is None
+        c.commit()
+    t = task_row(env, tid)
+    assert (t["status"], t["agent_id"]) == expected
+
+
+def test_stick_task_moves_a_building_task_of_the_same_agent(env):
+    """Positive control for the two cases above."""
+    tid = env.task(status="building")
+    env.conn.execute("UPDATE task SET agent_id = 'A-05' WHERE project_id='demo' AND id=?", (tid,))
+    env.conn.commit()
+    with env.mgr._db() as c:
+        assert env.mgr._stick_task(c, "demo", tid, "A-05", "boom")
+        c.commit()
+    assert task_row(env, tid)["status"] == "stuck"
+
+
+def test_fail_start_takes_the_write_lock_before_it_reads(env):
+    """A second connection holds the write lock and writes the run row. A failure recorded without the lock would
+    have read 'no row' first and then inserted a second one."""
+    import threading
+    import time
+    tid = env.task(status="building")
+    env.conn.execute("UPDATE task SET agent_id = 'A-05' WHERE project_id='demo' AND id=?", (tid,))
+    env.conn.commit()
+    entry = env.mgr._entry("demo", "A-05", "A-05.1", "p", {"id": tid}, False, env.agent("A-05"))
+    other = db.connect(env.db_path)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute(
+        "INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at) VALUES"
+        " ('demo','A-05.1','u1','A-05','build','running','2000-01-01','2000-01-01')")
+    errors: list[BaseException] = []
+
+    def work():
+        try:
+            env.mgr._fail_start(entry, "start", "boom")
+        except BaseException as ex:  # noqa: BLE001
+            errors.append(ex)
+
+    th = threading.Thread(target=work)
+    th.start()
+    time.sleep(0.5)
+    assert th.is_alive()  # waiting for the lock, not writing around it
+    assert task_row(env, tid)["status"] == "building"
+    other.commit()
+    other.close()
+    th.join(10)
+    assert not th.is_alive() and not errors, errors
+    rows = env.q("SELECT status, exit_reason FROM run WHERE project_id='demo' AND id='A-05.1'")
+    assert rows == [{"status": "failed", "exit_reason": "start"}]
+    assert task_row(env, tid)["status"] == "stuck"
+
+
+def test_a_user_stop_before_the_first_event_does_not_stick_the_task(env):
+    tid = env.task()
+
+    async def go():
+        async def silent(client, text):
+            await client._gate.wait()
+            yield init_msg()  # pragma: no cover
+
+        env.sdk.behavior = silent
+        starting = asyncio.ensure_future(env.mgr.start_run("demo", "A-05", tid))
+        await env.until(lambda: any(lv.agent_id == "A-05" for lv in env.mgr.live.values()), what="live")
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: not env.mgr.live, what="ended")
+        await env.settle()
+        starting.cancel()
+        r = env.run("A-05.1")
+        assert r["exit_reason"] != "crashed", r
+        assert task_row(env, tid)["status"] == "building"  # a stop is the user's choice, the task is theirs
+
+    run(go())
+
+
+def test_a_failure_reason_has_the_message_without_paths_or_secrets(env, monkeypatch):
+    tid = env.task()
+
+    async def go():
+        await queue_behind_holder(env, tid)
+
+        async def refuse(spec):
+            raise ConnectionError("cannot open /home/someone/.config/x with sk-ant-abcdefghij0123456789 now")
+
+        monkeypatch.setattr(env.mgr.adapter, "start", refuse)
+        await free_the_slot(env)
+        note = [n for n in status_notes(env, tid) if n["to"] == "stuck"][-1]["note"]
+        assert "ConnectionError" in note and "cannot open" in note
+        assert "/home/someone" not in note and "sk-ant" not in note and len(note) < 260
+
+    run(go())
+
+
 @pytest.mark.parametrize("change, expected", [
     ("status = 'cancelled'", ("cancelled", "A-05")),  # the task moved on
     ("agent_id = 'A-04'", ("building", "A-04")),  # another agent took the task meanwhile
@@ -300,7 +429,65 @@ def test_two_starts_for_one_task_are_refused(env):
     run(go())
 
 
+def test_a_start_for_a_task_with_a_running_run_is_refused(env):
+    tid = env.task()
+
+    async def go():
+        env.sdk.behavior = hang_behavior()
+        await env.mgr.start_run("demo", "A-05", tid)
+        assert env.mgr.live and not env.mgr.queue
+        with pytest.raises(RunError) as e:
+            await env.mgr.start_run("demo", "A-04", tid)
+        assert e.value.status == 409 and e.value.code == "TASK_BUSY"
+        assert env.q("SELECT id FROM run WHERE project_id='demo' AND agent_id='A-04'") == []
+        assert task_row(env, tid)["agent_id"] == "A-05"
+        await env.mgr.stop_all()
+
+    run(go())
+
+
+def test_a_start_for_a_task_that_is_mid_launch_is_refused(env, monkeypatch):
+    """The entry is in neither the queue nor `live` while the seat check runs."""
+    tid = env.task()
+
+    async def go():
+        entered, release = asyncio.Event(), asyncio.Event()
+        real = env.mgr.adapter.check
+
+        async def slow_check(seat):
+            entered.set()
+            await release.wait()
+            return await real(seat)
+
+        monkeypatch.setattr(env.mgr.adapter, "check", slow_check)
+        env.sdk.behavior = hang_behavior()
+        first = asyncio.ensure_future(env.mgr.start_run("demo", "A-05", tid))
+        await entered.wait()
+        assert not env.mgr.live and not env.mgr.queue
+        with pytest.raises(RunError) as e:
+            await env.mgr.start_run("demo", "A-04", tid)
+        assert e.value.status == 409 and e.value.code == "TASK_BUSY"
+        release.set()
+        await first
+        assert [r["agent_id"] for r in env.q("SELECT agent_id FROM run WHERE project_id='demo'")] == ["A-05"]
+        assert task_row(env, tid)["agent_id"] == "A-05"
+        await env.mgr.stop_all()
+
+    run(go())
+
+
 # restart ----------------------------------------------------------------------------------------
+
+def test_restart_leaves_a_task_whose_immediate_launch_died_before_its_run_row(env):
+    """Known gap, pinned: nothing marks such a launch (no queued step, no run row), so recover cannot tell it from a
+    task that is building for a person. The task stays building; a person moves it."""
+    tid = env.task(status="building")
+    env.conn.execute("UPDATE task SET agent_id = 'A-05' WHERE project_id='demo' AND id=?", (tid,))
+    env.conn.execute("UPDATE agent SET task_id = ? WHERE project_id='demo' AND id='A-05'", (tid,))
+    env.conn.commit()
+    env.mgr.recover()
+    assert task_row(env, tid)["status"] == "building"
+
 
 def test_restart_with_a_lost_queued_start_moves_the_task_out_of_building(env):
     tid = env.task()
