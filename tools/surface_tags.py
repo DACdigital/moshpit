@@ -7,14 +7,17 @@ Run: uv run python tools/surface_tags.py <base> <head> [--repo <path>]
 The first tag, when present, is `security`. The default is security: the diff is tagged unless EVERY changed path is
 on the allowlist below. A removed or renamed file is judged on its old and its new path. Outside docs/, a mode
 change, or a new mode other than 100644, is security. The allowlist is small on purpose, because a miss costs a
-skipped security review. Path checks are case-insensitive:
-  - docs/** (any file type, on purpose) and any *.md;
+skipped security review. Two steps: every deny rule runs first, then the allow rules.
+Deny rules, case-insensitive, on the old and the new path: any component that starts with a dot (.claude, .github,
+.cursor, .githooks ...); scripts or hooks at any depth; AGENTS.md, CLAUDE.md, GEMINI.md, copilot-instructions.md and
+.cursorrules at any depth (they steer agents); conftest.py; a `data` part under tests/; a symlink, submodule or
+type change; and, outside docs/, any mode change or new mode other than 100644.
+Allow rules, exact (only a lower-case top-level docs/ counts, so DOCS/x.md is security):
+  - docs/** (any file type, on purpose);
+  - the root files README.md, CHANGELOG.md, CONTRIBUTING.md, LICENSE.md; every other .md is security;
   - style files under ui/ (.css, .scss, .sass, .less), not ui code;
-  - tests/**/test_*.py that are NEW files, none with a `data` directory in the path. Changing, deleting or
-    renaming an existing test is security, because that is how a guard is weakened.
-Never allowlisted, whatever the extension: a path with any component that starts with a dot (.claude, .github,
-.cursor, .githooks ...), or that is scripts or hooks; AGENTS.md, CLAUDE.md, GEMINI.md, copilot-instructions.md and
-.cursorrules at any depth (they steer agents); and a symlink or submodule.
+  - tests/**/test_*.py that are NEW files. Changing, deleting or renaming an existing test is security, because
+    that is how a guard is weakened.
 
 After `security` come the keyword tags (SURFACES, in table order). They are hints only: a tag fires when a changed
 path (old or new) matches a path pattern or an added line (never a removed line) matches a line pattern. They
@@ -96,33 +99,49 @@ class Change(NamedTuple):
     modes: tuple[str, str]  # old and new file mode
 
 
+# Step 1, the deny rules. Each takes the lower-cased path parts and says "never allowlisted". ALL of them run before
+# ANY allow rule, so no allow rule can return ahead of a deny rule.
+_DENY_PATH = [
+    lambda parts: any(p.startswith(".") for p in parts),  # .claude, .github, .cursor, .githooks ...
+    lambda parts: bool(_NEVER_DIRS & set(parts)),  # scripts/ and hooks/ at any depth
+    lambda parts: parts[-1] in _AGENT_FILES,  # agent instruction names at any depth
+    lambda parts: parts[-1] == "conftest.py",
+    lambda parts: parts[0] == "tests" and "data" in parts[1:],  # fixture territory
+]
+
+# Step 2, the allow rules. Each takes the path parts as written (exact: only a lower-case top-level docs/ counts)
+# and the status. A path is allowed when it survives step 1 and one of these accepts it.
+_ROOT_MD = {"README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE.md"}
+_ALLOW_PATH = [
+    lambda parts, status: parts[0] == "docs" and len(parts) > 1,  # any file type, on purpose
+    lambda parts, status: len(parts) == 1 and parts[0] in _ROOT_MD,
+    lambda parts, status: parts[0] == "ui" and parts[-1].endswith(_STYLE_SUFFIXES),
+    lambda parts, status: (parts[0] == "tests" and status == "A"
+                           and parts[-1].startswith("test_") and parts[-1].endswith(".py")),
+]
+
+
 def _path_ok(path: str, status: str) -> bool:
-    """Is this one path, changed with this status, on the allowlist?"""
-    parts = path.lower().split("/")
-    if _NEVER_DIRS & set(parts) or parts[-1] in _AGENT_FILES or any(p.startswith(".") for p in parts):
+    """Is this one path, changed with this status, on the allowlist? Deny rules first, then allow rules."""
+    low = path.lower().split("/")
+    if any(deny(low) for deny in _DENY_PATH):
         return False
-    low = path.lower()
-    if (parts[0] == "docs" and len(parts) > 1) or low.endswith(".md"):
-        return True
-    if parts[0] == "ui" and low.endswith(_STYLE_SUFFIXES):
-        return True
-    return (parts[0] == "tests" and "data" not in parts and status == "A"
-            and parts[-1].startswith("test_") and parts[-1].endswith(".py"))
+    parts = path.split("/")
+    return any(allow(parts, status) for allow in _ALLOW_PATH)
 
 
-def _mode_ok(c: Change) -> bool:
-    """Only a plain file may be allowlisted: no symlink, no submodule. Outside docs/, the mode must not change and
-    a new file must be 100644, so a script cannot gain the executable bit unseen."""
-    old, new = c.modes
-    if _SYMLINK in c.modes or _SUBMODULE in c.modes:
-        return False
-    if all(p.split("/")[0] == "docs" and len(p.split("/")) > 1 for p in c.paths):
-        return True
-    return new == _ABSENT or (new == _PLAIN and old in (_PLAIN, _ABSENT))
+_DENY_CHANGE = [
+    lambda c: _SYMLINK in c.modes or _SUBMODULE in c.modes or c.status == "T",
+    # outside docs/, a mode change or a new mode other than 100644 (a script cannot gain the executable bit unseen)
+    lambda c: (not all(p.split("/")[0] == "docs" and "/" in p for p in c.paths)
+               and not (c.modes[1] == _ABSENT or (c.modes[1] == _PLAIN and c.modes[0] in (_PLAIN, _ABSENT)))),
+]
 
 
 def _change_ok(c: Change) -> bool:
-    return _mode_ok(c) and all(_path_ok(p, c.status) for p in c.paths)
+    if any(deny(c) for deny in _DENY_CHANGE):
+        return False
+    return all(_path_ok(p, c.status) for p in c.paths)
 
 
 def _changes(raw: bytes) -> list[Change]:
@@ -178,8 +197,9 @@ def tags_in(changes: list[Change], added: list[str]) -> list[str]:
 
 
 def _git_diff(repo: Path | str, base: str, head: str, *flags: str) -> bytes:
+    # --ignore-submodules=none: submodule.<n>.ignore and diff.ignoreSubmodules must not hide a bumped submodule
     cmd = ["git", "-C", str(repo), "-c", "core.quotepath=false", "diff", "-M", "--no-ext-diff", "--no-textconv",
-           "--no-color", *flags, f"{base}..{head}"]
+           "--no-color", "--ignore-submodules=none", *flags, f"{base}..{head}"]
     r = subprocess.run(cmd, capture_output=True)
     if r.returncode != 0:
         msg = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
