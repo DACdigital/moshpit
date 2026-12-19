@@ -34,11 +34,14 @@ from moshpit.loader import LoadError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sync_project
+from moshpit.integrations import config as integrations_config
+from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.workers import readonly
 from moshpit.workers.claude import sandbox_status
 
 log = logging.getLogger(__name__)
@@ -133,6 +136,16 @@ def _with_model(agent: dict, roles: list[dict]) -> dict:
     return agent
 
 
+def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | None:
+    """A note (not an error) for a project with a push config while no moshpit mirror exists: no push runs. An
+    unreadable integrations.yaml is shown as `config_error` elsewhere, so it adds no note here."""
+    try:
+        has_push = bool(integrations_config.section(data_dir, pid, "push"))
+    except ConfigError:
+        return None
+    return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
+
+
 def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
     """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
@@ -143,6 +156,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
     p["gates_uncommitted"] = {1: UNCOMMITTED_NOTE, 2: NOT_COMMITTED_NOTE}.get(p.pop("gates_uncommitted", 0) or 0)
+    p["push_note"] = _push_note(p, data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
@@ -159,6 +173,10 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
+    if is_repo and ((repo / ".git").is_symlink() or not (repo / ".git").is_dir()):
+        raise ApiError(400, "REPO_GIT_NOT_A_DIRECTORY",
+                       f"{body.repo_path}: its .git is not a real directory (a linked worktree, a submodule checkout, "
+                       "a --separate-git-dir clone or a symlink). Register the main clone instead.")
     try:
         pid = body.id or slugify(body.name)
     except TemplateError as e:
@@ -272,6 +290,22 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     @app.get("/v1/health")
     def health():
         return {"status": "ok", "sandbox": sandbox_status()}
+
+    def read_programs_view() -> dict:
+        programs, problem = readonly.load_programs(app.state.runs.data_dir)
+        return {"defaults": sorted(readonly.DEFAULT_PROGRAMS), "added": sorted(programs - readonly.DEFAULT_PROGRAMS),
+                "programs": sorted(programs), "problem": problem}
+
+    @app.get("/v1/read-programs")
+    def get_read_programs():
+        """The programs a read-only role may use in a command that goes to the human gate (workers/readonly)."""
+        return read_programs_view()
+
+    @app.post("/v1/read-programs", status_code=201)
+    def add_read_program():
+        """Refused until the API can tell a human session from a project command: an agent that runs code as the
+        server user can reach this route. The list is changed by hand in the data dir until then."""
+        raise ApiError(403, "NEEDS_HUMAN_SESSION", "needs a human session")
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):

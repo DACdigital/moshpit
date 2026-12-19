@@ -55,7 +55,7 @@ def load_token(data_dir: Path) -> str:
         return env
     f = Path(data_dir) / "mcp.token"
     if f.is_file():
-        token = read_text_safe(f).strip()
+        token = read_text_safe(f, follow_symlinks=True).strip()  # the operator's own file, may be a link to a secret store
         if token:
             return token
     f.parent.mkdir(parents=True, exist_ok=True)
