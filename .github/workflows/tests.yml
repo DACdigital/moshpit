@@ -79,3 +79,5 @@ jobs:
           git config --global init.defaultBranch main
       - name: Run tests
         run: uv run pytest -q -p no:cacheprovider
+      - name: Only the sandbox runner imports what starts a process (import-linter)
+        run: uv run lint-imports
