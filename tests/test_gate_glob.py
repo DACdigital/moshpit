@@ -1,5 +1,5 @@
 """The gate glob matcher: the old `.*`-joined regex results, without the regex backtracking. The work is counted
-directly (one count per literal-segment search), so a pathological rule never turns into a wall-clock assert."""
+directly (one str.find per piece), so a pathological rule never turns into a wall-clock assert."""
 
 import random
 import re
@@ -134,4 +134,4 @@ def test_the_search_count_does_not_grow_with_the_text_or_the_literal(monkeypatch
     monkeypatch.setattr(engine, "_SEGMENT_SEARCHES", 0)  # fails when the counter is missing
     expect = pattern.startswith("a") and pattern.endswith("a") and n >= 2 * (n // 4)
     assert _glob_fullmatch(pattern, "a" * n) is expect
-    assert engine._SEGMENT_SEARCHES <= pattern.count("*") + 1  # one C search per segment, whatever n and k are
+    assert engine._SEGMENT_SEARCHES <= pattern.count("*") + 1  # one str.find per piece, whatever n and k are

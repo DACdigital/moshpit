@@ -79,7 +79,7 @@ def _inner_glob(pattern: str) -> str:
     return pattern[pattern.index("(") + 1:-1].replace(":*", "*")
 
 
-_SEGMENT_SEARCHES = 0  # a test reads this: how many literal-segment searches the last matches made
+_SEGMENT_SEARCHES = 0  # a test reads this: the str.find calls made so far, cumulative (a test resets it first)
 
 
 def _glob_fullmatch(pattern: str, text: str) -> bool:
@@ -87,8 +87,8 @@ def _glob_fullmatch(pattern: str, text: str) -> bool:
     included: the same results as the old `.*`-joined regex under fullmatch with DOTALL. Only `*` is special; `?`,
     `[`, `]` and `\\` are literals. The pattern is cut at its stars: the first piece must be a prefix, the last
     piece a suffix, and each piece between takes the leftmost `str.find` after the previous one (leftmost is enough:
-    it leaves the most text for the rest). Each piece is searched once, in C, so the cost is about one pass over the
-    text plus the pattern, not a product of the two, and there is no backtracking."""
+    it leaves the most text for the rest). Each piece gets one str.find call, so the work is a sum over the pieces,
+    not a product of the pattern and the text, and there is no backtracking."""
     global _SEGMENT_SEARCHES
     first, *rest = pattern.split("*")
     if not rest:
