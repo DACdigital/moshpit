@@ -116,7 +116,7 @@ def test_global_queue_endpoint(env, tmp_path):
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path / "api.db")) as c:
+    with TestClient(create_app(tmp_path / "db" / "api.db")) as c:
         yield c
 
 

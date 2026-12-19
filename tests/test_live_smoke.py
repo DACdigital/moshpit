@@ -41,7 +41,7 @@ class AllowGate:
 
 def test_live_start_gate_done(tmp_path, repo):
     write_template(repo, "Demo", "demo")
-    path = tmp_path / "live.db"
+    path = tmp_path / "db" / "live.db"
     db.init_db(path)
     conn = db.connect(path)
     sync_project(conn, repo)

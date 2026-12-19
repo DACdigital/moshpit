@@ -25,7 +25,7 @@ def add_run(api, rid, used, peak, tokens, peak_tokens, window, peak_window=None)
 
 
 def test_migration_from_v19_adds_the_columns_and_keeps_old_rows(tmp_path):
-    path = tmp_path / "v19.db"
+    path = tmp_path / "db" / "v19.db"
     db.init_db(path)
     conn = db.connect(path)
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
@@ -47,9 +47,9 @@ def test_migration_from_v19_adds_the_columns_and_keeps_old_rows(tmp_path):
 
 
 def test_migrated_and_fresh_databases_have_the_same_run_columns(tmp_path):
-    fresh = tmp_path / "fresh.db"
+    fresh = tmp_path / "db" / "fresh.db"
     db.init_db(fresh)
-    old = tmp_path / "old.db"
+    old = tmp_path / "db" / "old.db"
     db.init_db(old)
     conn = db.connect(old)
     for column in ("context_tokens", "context_peak_tokens", "context_window", "context_peak_window"):
@@ -105,7 +105,7 @@ def test_run_without_a_reading_has_no_label(api):  # noqa: F811
 
 def test_report_prints_tokens_and_window_and_marks_old_rows(tmp_path):
     from tools.context_report import report
-    path = tmp_path / "r.db"
+    path = tmp_path / "db" / "r.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
@@ -191,7 +191,7 @@ def test_peak_label_uses_the_window_of_the_peak(api):  # noqa: F811
 
 def test_report_uses_the_window_of_the_peak(tmp_path):
     from tools.context_report import report
-    path = tmp_path / "w.db"
+    path = tmp_path / "db" / "w.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")

@@ -14,6 +14,7 @@ from tools._env import wipe_env
 def make_db(path, turns=((40_000, 100_000), (120_000, 400_000), (60_000, 200_000))):
     """Peak total is in the middle turn and max_tokens differs per turn, so first/last-turn or
     first/last-window mistakes change the numbers. context_peak is the max per-turn fraction (0.4)."""
+    path.parent.mkdir(exist_ok=True)
     c = sqlite3.connect(path)
     c.executescript("""
         CREATE TABLE agent (id TEXT, project_id TEXT, role_id TEXT);
@@ -37,7 +38,7 @@ def make_db(path, turns=((40_000, 100_000), (120_000, 400_000), (60_000, 200_000
 
 
 def test_context_report_shows_absolute_tokens_and_window(tmp_path):
-    db = tmp_path / "m.db"
+    db = tmp_path / "db" / "m.db"
     make_db(db)
     out = context_report.report(str(db), "p", [])
     assert "### Build" in out
@@ -47,20 +48,20 @@ def test_context_report_shows_absolute_tokens_and_window(tmp_path):
 
 
 def test_context_report_filters_by_run_prefix(tmp_path):
-    db = tmp_path / "m.db"
+    db = tmp_path / "db" / "m.db"
     make_db(db)
     assert "r1.1" not in context_report.report(str(db), "p", ["zzz"])
 
 
 def test_context_report_cli(tmp_path, capsys):
-    db = tmp_path / "m.db"
+    db = tmp_path / "db" / "m.db"
     make_db(db)
     assert context_report.main([str(db), "p", "r1"]) == 0
     assert "400,000" in capsys.readouterr().out
 
 
 def test_context_report_reads_the_db_read_only(tmp_path):
-    db = tmp_path / "m.db"
+    db = tmp_path / "db" / "m.db"
     make_db(db)
     before = db.read_bytes()
     context_report.report(str(db), "p", [])
