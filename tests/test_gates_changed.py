@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import db
-from moshpit.api import project_detail
+from moshpit.api import project_detail as _project_detail
 from moshpit.flow import hygiene
 from moshpit.gates import approvals
 from moshpit.gates.approvals import human_only
@@ -20,7 +20,13 @@ from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.waiting import until
 
 GATES = ".moshpit/gates.yaml"
-BASE = "lead_role: lead\ngates:\n  merge: { mode: human }\n  budget: { mode: human, cap: { usd_per_task: 20 } }\n"
+
+
+def project_detail(conn, pid):
+    return _project_detail(conn, pid, None)  # no data dir: no seat files to read
+
+
+BASE ="lead_role: lead\ngates:\n  merge: { mode: human }\n  budget: { mode: human, cap: { usd_per_task: 20 } }\n"
 
 
 def git(repo, *args):
