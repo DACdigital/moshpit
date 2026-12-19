@@ -31,7 +31,7 @@ function AdvisorReportView({ r }: { r: AdvisorReport }) {
   )
 }
 
-const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc' }
+const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc', stuck: 'alert' }
 
 function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.advisor(pid), [pid], tick)
@@ -102,6 +102,7 @@ export default function ProjectHome() {
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
+  const target = act?.screen  // a card shown on this screen has no button to it
 
   return (
     <>
@@ -125,7 +126,7 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}

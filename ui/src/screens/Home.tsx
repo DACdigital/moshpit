@@ -53,7 +53,7 @@ export default function Home() {
                 <span className="plain">Your move</span>
                 <span className="t">{p.next.title}</span>
                 <div>
-                  <button className="btn btn-go" onClick={() => nav(screenPath(p.id, p.next.screen))}>{p.next.primary}</button>
+                  <button className="btn btn-go" onClick={() => nav(screenPath(p.id, p.next.screen ?? 'home'))}>{p.next.primary ?? 'Open'}</button>
                 </div>
               </div>
             </article>
