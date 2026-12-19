@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from moshpit import audit, db
+from moshpit import audit, db, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import head
@@ -42,11 +42,11 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     commit = head(wt)
     out = []
     for kind, cmd in cmds:
-        try:
-            r = subprocess.run(cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=timeout)
-            outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.stdout + r.stderr
-        except subprocess.TimeoutExpired as e:
-            outcome, code, text = "error", None, f"timed out after {timeout}s\n{(e.stdout or b'').decode(errors='ignore')}"
+        r = sandbox.run_project_command(cmd, kind="test", cwd=wt, timeout=timeout)
+        if r.limit:
+            outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
+        else:
+            outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.output
         log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(text)
@@ -101,12 +101,8 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
         text = ""
         if project.get("test_command"):
-            try:
-                t = subprocess.run(project["test_command"], shell=True, cwd=wt, capture_output=True, text=True,
-                                   timeout=timeout)
-                ok, text = t.returncode == 0, t.stdout + t.stderr
-            except subprocess.TimeoutExpired:
-                ok, text = False, f"timed out after {timeout}s"
+            t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout)
+            ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
         if acceptance_spec and data_dir and not (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():

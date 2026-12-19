@@ -4,8 +4,11 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from moshpit import sandbox
 from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
+
+SETUP_TIMEOUT_S = 900
 
 
 class WorktreeError(Exception):
@@ -57,7 +60,9 @@ class WorktreeManager:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
         if not self.setup_command:
             return
-        r = subprocess.run(self.setup_command, shell=True, cwd=path, capture_output=True, text=True)
+        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path, timeout=SETUP_TIMEOUT_S)
+        if r.limit:
+            raise WorktreeError(f"setup command stopped: {r.reason}")
         if r.returncode != 0:
             raise WorktreeError(f"setup command failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
 

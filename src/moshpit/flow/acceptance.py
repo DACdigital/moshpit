@@ -26,7 +26,6 @@ import re
 import secrets
 import shlex
 import shutil
-import signal
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -36,7 +35,7 @@ from urllib.parse import quote
 
 import yaml
 
-from moshpit import audit, db
+from moshpit import audit, db, sandbox
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import read_text_safe
@@ -438,23 +437,10 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
 
 
 def _run_group(cmd: str, cwd, env: dict, timeout: int) -> tuple[int | None, str]:
-    """Run a shell command in its own process group. On timeout the whole group is killed and the pipes are not
-    waited for (a child can keep them open)."""
-    proc = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        return proc.returncode, out or ""
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            out, _ = proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            out = ""
-        return None, f"timed out after {timeout}s\n{out or ''}"
+    """Run the acceptance command through the project-command runner. At a limit the whole process group is killed
+    and the code is None, with the reason first in the text."""
+    r = sandbox.run_project_command(cmd, kind="acceptance", cwd=cwd, timeout=timeout, env=env)
+    return r.returncode, (f"{r.reason}\n{r.output}" if r.limit else r.output)
 
 
 def _kind(name: str) -> str | None:
