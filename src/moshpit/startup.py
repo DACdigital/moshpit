@@ -1,54 +1,77 @@
-"""Startup hook: moshpit's own environment never holds a forge token.
+"""Startup rules for the environment moshpit is started with.
 
-Forge tokens live in files (integrations/forge_config.py). A `MOSHPIT_FORGE_*` variable in the environment of the
-process is a leftover of the old setup, or a mistake. Removing it from `os.environ` is not enough: the kernel keeps
-the initial environment in `/proc/<pid>/environ`, and every project command runs as a child of the same user and can
-read it. So moshpit re-executes itself, same argv, without the variables. `moshpit.main` calls this first, before any
-other import; `create_app` refuses to start when a variable is still there (a server not started by `main`)."""
+Forge tokens live in files (integrations/forge_config.py), never in an environment. The kernel keeps the initial
+environment of a process in `/proc/<pid>/environ`, and every child of moshpit that runs as the same user can read it
+there, so removing a variable from `os.environ` does not help. moshpit therefore REFUSES to start when it holds one:
+
+- any `MOSHPIT_FORGE_*` variable, always;
+- `GH_TOKEN` or `GITHUB_TOKEN`, when forge mode is on for a project.
+
+Both checks read `/proc/self/environ` (the start environment), not `os.environ`. `moshpit.main` makes the first check
+before anything else runs; `create_app` makes both, so a server started by `uvicorn --factory` or a script is covered.
+Credentials that moshpit does not use itself (cloud keys, the ssh agent) only give a warning: no child gets them."""
 
 import logging
 import os
-import sys
-from collections.abc import Callable, MutableMapping, Sequence
+import sqlite3
+from collections.abc import Iterable
 
 log = logging.getLogger("moshpit.startup")
 
-PREFIX = "MOSHPIT_FORGE_"
-MARKER = "MOSHPIT_ENV_SCRUBBED"  # set on the re-executed process: a second exec would be a loop
+FORGE_PREFIX = "MOSHPIT_FORGE_"
+GITHUB_TOKEN_NAMES = ("GH_TOKEN", "GITHUB_TOKEN")
+WARN_PREFIXES = ("AWS_", "GOOGLE_", "AZURE_")
+WARN_NAMES = ("SSH_AUTH_SOCK",)
 
 
-def forge_names(environ: MutableMapping[str, str] | None = None) -> list[str]:
-    env = os.environ if environ is None else environ
-    return sorted(k for k in env if k.startswith(PREFIX))
+class StartupRefused(RuntimeError):
+    """moshpit will not start. The text names variables, never their values."""
 
 
-def scrub_forge_env(environ: MutableMapping[str, str] | None = None, *, execve: Callable = os.execve,
-                    orig_argv: Sequence[str] | None = None) -> list[str]:
-    """Remove every MOSHPIT_FORGE_* variable. If any was set, re-execute the process without them (same argv).
-    Returns the names found (only reached when no exec happened). Logs one warning with names, never values."""
-    env = os.environ if environ is None else environ
-    names = forge_names(env)
-    if not names:
-        return []
-    again = env.get(MARKER) == "1"
-    log.warning("removed %s from the environment of moshpit; forge tokens are read from files, not from the "
-                "environment%s", ", ".join(names), " (not re-executing: this is already a re-executed process)" if again else "")
-    for n in names:
-        del env[n]
-    if again:  # already re-executed once and the variables are back: no loop
-        return names
-    env[MARKER] = "1"
-    argv = list(orig_argv if orig_argv is not None else sys.orig_argv)
+def start_env_names() -> set[str]:
+    """The names in the environment this process was started with (`/proc/self/environ`). Where /proc is not there
+    (not Linux) the names of `os.environ`: the best that can be read."""
     try:
-        execve(sys.executable, [sys.executable, *argv[1:]], dict(env))
+        with open("/proc/self/environ", "rb") as f:
+            raw = f.read()
     except OSError:
-        log.warning("moshpit could not re-execute itself; its /proc environ may still hold the removed variables")
-    return names
+        return set(os.environ)
+    return {item.split(b"=", 1)[0].decode("utf-8", "replace") for item in raw.split(b"\0") if item}
 
 
-def require_clean_env(environ: MutableMapping[str, str] | None = None) -> None:
-    """For a server that did not start through `main` (uvicorn on the factory, a script): refuse to run."""
-    names = forge_names(environ)
+def forge_names(names: Iterable[str] | None = None) -> list[str]:
+    return sorted(n for n in (start_env_names() if names is None else names) if n.startswith(FORGE_PREFIX))
+
+
+def refuse_forge_env() -> None:
+    """Raise StartupRefused when the start environment has a MOSHPIT_FORGE_* variable."""
+    names = forge_names()
     if names:
-        raise RuntimeError(f"{', '.join(names)} is set: forge tokens are files, not environment variables. "
-                           "Unset it, or start moshpit with `moshpit serve`, which removes it.")
+        raise StartupRefused(f"{', '.join(names)} is set in the environment of moshpit. Forge tokens are read from "
+                             "files: move the token to <data dir>/forge/<name>.token and unset the variable.")
+
+
+def refuse_github_token_env(conn: sqlite3.Connection) -> None:
+    """Raise StartupRefused when GH_TOKEN or GITHUB_TOKEN is set and forge mode is on for any project. Called by
+    `create_app` right after the database is open, so before any agent or project command can run. A project added
+    to forge mode while moshpit runs is not seen here; no agent or project command gets these names in any case."""
+    names = sorted(n for n in start_env_names() if n in GITHUB_TOKEN_NAMES)
+    if not names:
+        return
+    from moshpit.integrations import forge_config  # imported here: startup is imported first, before the rest
+
+    for row in conn.execute("SELECT * FROM project ORDER BY id"):
+        if forge_config.forge_mode(conn, dict(row)).on:
+            raise StartupRefused(f"{', '.join(names)} is set in the environment of moshpit, and forge mode is on for "
+                                 "project " + row["id"] + ". moshpit passes each project its own token from a file: "
+                                 "move the token to <data dir>/forge/<name>.token and unset the variable.")
+
+
+def warn_credential_env() -> list[str]:
+    """Log the names (never the values) of cloud credentials and the ssh agent in the start environment. A warning
+    only: moshpit hands none of them to an agent or a project command."""
+    names = sorted(n for n in start_env_names() if n.startswith(WARN_PREFIXES) or n in WARN_NAMES)
+    if names:
+        log.warning("%s is set in the environment of moshpit; no agent or project command gets it, but moshpit does "
+                    "not need it either", ", ".join(names))
+    return names

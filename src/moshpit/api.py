@@ -228,9 +228,15 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
-    startup.require_clean_env()  # a server not started by `moshpit serve` must not hold a forge token either
+    startup.refuse_forge_env()  # also for a server not started by `moshpit serve`: uvicorn --factory, a script
+    startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
+    try:
+        startup.refuse_github_token_env(conn0)
+    finally:
+        conn0.close()
     app = FastAPI(title="moshpit", version="0.1.0")
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
