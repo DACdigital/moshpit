@@ -32,12 +32,30 @@ async def collect(adapter, handle, until="turn_end", n=1):
     return out
 
 
+def test_clean_env_sets_git_safe_bare_repository_next_to_existing_git_config():
+    env = clean_env({})
+    assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == (
+        "1", "safe.bareRepository", "explicit")
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    env = clean_env({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_KEY_1": "c.d"})
+    assert env["GIT_CONFIG_COUNT"] == "3" and env["GIT_CONFIG_KEY_2"] == "safe.bareRepository"
+    assert env["GIT_CONFIG_KEY_0"] == "a.b" and clean_env({"GIT_CONFIG_COUNT": "x"})["GIT_CONFIG_KEY_0"]
+
+
 def test_clean_env_drops_claude_and_anthropic_keeps_seat_dir():
     base = {"PATH": "/bin", "ANTHROPIC_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDECODE": "1",
             "CLAUDE_CONFIG_DIR": "/parent", "HOME": "/h"}
     env = clean_env(base, Seat("u", "/seat"))
     assert env == {"PATH": "/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": "/seat",
-                   "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+                   "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "GIT_CONFIG_COUNT": "1",
+                   "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
+                   "GIT_CONFIG_NOSYSTEM": "1", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}
+
+
+def test_clean_env_resets_the_bash_working_dir_and_drops_cdpath():
+    env = clean_env({"CDPATH": "/etc:/", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "0", "PATH": "/bin"})
+    assert env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == "1"
+    assert "CDPATH" not in env and env["PATH"] == "/bin"
 
 
 def test_tool_allowed_patterns():
@@ -454,3 +472,304 @@ def test_merge_check_send_back_says_rebase_on_local_main():
     for reason in ("conflict", "tests_fail"):
         text = merge_check_message({"reason": reason, "files": ["a.py"]}, "main")
         assert "git rebase main" in text and "never fetch or pull" in text
+
+
+CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "git diff | cd a", "ls\ncd a",
+            "git diff && eval c''d a", "git diff && builtin cd a", "git diff && $(echo cd) a", "(cd a)",
+            "git diff; \"cd\" a", "git diff && c\\d a", "git diff && { cd a; }", "git diff && command cd a",
+            "${X:-cd} a", "c{d,} a", "$'\\x63d' a", "$'\\143d' a", "`echo c`d a", "$(echo c)d a", "c${X}d a",
+            "X=c; ${X}d a", "git diff && ${X:-cd} a", "git diff && c{d,} a",
+            "c? ..", "[c]d ..", "eval c? ..", "builtin c?", "c(d|x) ..", ". <(printf 'c%s ..' d)",
+            "source <(echo rehto/.. dc | rev)", "printf 'c%s ..' d | . /dev/stdin", "git diff && c* ..", "ls *.py",
+            "trap 'c? ..' DEBUG", "trap 'eval c?' EXIT", "bash -c 'c? ..'", "sh -c '. /dev/stdin'",
+            "env bash -c 'c? ..'", "command bash -c '[c]d ..'", "find . -exec sh -c '[c]d ..' ';'",
+            "trap \"so'u'rce <(printf 'c%s ..' d)\" DEBUG", "bash -c \"e'v'al x\"", "trap : DEBUG",
+            "t'r'ap 'x' EXIT", "\"trap\" x EXIT", "ev\\al x"]
+
+
+def _plan_hook(tmp_path, allowed):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=allowed))
+        await collect(a, h)
+        return h, sdk.clients[0]
+
+    h, c = asyncio.run(go())
+    return a, h, c, c.options.hooks["PreToolUse"][0].hooks[0]
+
+
+@pytest.mark.parametrize("cmd", CD_FORMS)
+def test_read_only_role_hook_denies_every_cd_form(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
+    out = asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+def test_read_only_role_hook_lets_other_commands_and_build_roles_through(tmp_path):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
+    for cmd in ("git diff", "cat x | head", "cat abcd pushdown cdrom", "ls a/cd", "grep -rn cd src", "grep cd f | wc -l",
+                "grep 'a b' f", "git log -S 'foo' --oneline"):
+        assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == {
+            "continue_": True}, cmd
+    sdk = FakeSDK()
+    ad = ClaudeAdapter(sdk)
+
+    async def go():
+        hh = await ad.start(spec(tmp_path, mode="build"))
+        await collect(ad, hh)
+        return sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0]
+
+    bhook = asyncio.run(go())
+    assert asyncio.run(bhook({"tool_name": "Bash", "tool_input": {"command": "cd sub && pytest"}}, "t", None)) == {
+        "continue_": True}
+
+
+def test_after_a_cd_attempt_reads_stay_in_the_root_and_run_with_the_prefix(tmp_path):
+    import shlex
+    root = tmp_path / "wt"
+    (root / "a").mkdir(parents=True)
+    (root / "x").write_text("ROOT\n")
+    (tmp_path / "out.txt").write_text("OUT\n")
+    (root / "a" / "x").symlink_to("../../out.txt")
+    a, h, c, hook = _plan_hook(root, ["Read", "Bash(git diff*)"])
+
+    async def go():
+        out = {"hook": await hook({"tool_name": "Bash", "tool_input": {"command": "cd .."}}, "t1", None)}
+        for k, cmd in (("cd", "cd .."), ("up", "cat ../x")):
+            t = asyncio.create_task(c.call_tool_gate("Bash", {"command": cmd}))
+            await asyncio.sleep(0.05)
+            out[k] = t.done()  # a call that waits for a human is not accepted
+            t.cancel()
+        out["x"] = await c.call_tool_gate("Bash", {"command": "cat x | head -1 && ls"})
+        return out
+
+    out = asyncio.run(go())
+    assert out["hook"]["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["cd"] is False and out["up"] is False
+    assert isinstance(out["x"], PermissionResultAllow)
+    prefix = f"builtin cd -- {shlex.quote(os.path.realpath(root))} || exit 1\n"
+    updated = out["x"].updated_input["command"]
+    assert updated == prefix + "cat x | head -1 && ls"
+    import subprocess
+    run = subprocess.run(["bash", "-c", "cd a\n" + prefix + "cat x"], cwd=root, capture_output=True, text=True)
+    assert run.stdout == "ROOT\n"
+    run = subprocess.run(["bash", "-c", "cd a && cat x"], cwd=root, capture_output=True, text=True)
+    assert run.stdout == "OUT\n"  # the same command without the prefix reads outside: this is what the prefix stops
+
+
+@pytest.mark.parametrize("cmd", ["true & cat x", "false || cat x", "a; cat x", "a & cat x", "false; false || cat x"])
+def test_the_prefix_covers_every_part_of_a_compound_command(tmp_path, cmd):
+    import subprocess
+    from moshpit.workers.claude import in_root
+    root, other = tmp_path / "wt", tmp_path / "other"
+    root.mkdir()
+    other.mkdir()
+    (root / "x").write_text("ROOT\n")
+    (other / "x").write_text("WRONG\n")
+    full = in_root({"command": cmd}, str(root))["command"]
+    run = subprocess.run(["bash", "-c", full], cwd=other, capture_output=True, text=True)
+    assert "WRONG" not in run.stdout and "ROOT" in run.stdout, cmd
+
+
+def test_the_prefix_exits_without_running_anything_when_the_workdir_is_gone(tmp_path):
+    import subprocess
+    from moshpit.workers.claude import in_root
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x").write_text("WRONG\n")
+    for cmd in ("cat x", "false || cat x", "true & cat x", "a; cat x"):
+        full = in_root({"command": cmd}, str(tmp_path / "gone"))["command"]
+        run = subprocess.run(["bash", "-c", full], cwd=other, capture_output=True, text=True)
+        assert run.returncode != 0 and run.stdout == "", cmd
+
+
+def test_a_plan_mode_call_the_guard_rejects_but_the_allow_list_matches_runs_with_the_prefix(tmp_path):
+    from moshpit.workers.readonly import read_only_bash
+    cmd = "uv run pytest -q"
+    assert not read_only_bash(cmd, str(tmp_path))
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read", "Bash(uv run*)"]))
+        await collect(a, h)
+        return await sdk.clients[0].call_tool_gate("Bash", {"command": cmd})
+
+    r = asyncio.run(go())
+    assert isinstance(r, PermissionResultAllow)
+    assert r.updated_input["command"].startswith("builtin cd -- ") and r.updated_input["command"].endswith("\n" + cmd)
+
+
+def test_plan_mode_leaves_no_bash_pattern_in_allowed_tools_so_the_callback_adds_the_prefix(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read", "Bash(git diff*)", "Bash(pytest*)", "Bash"]))
+        await collect(a, h)
+        c = sdk.clients[0]
+        return c.options, await c.call_tool_gate("Bash", {"command": "git diff"}), \
+            await c.call_tool_gate("Bash", {"command": "pytest -q --lf"})
+
+    o, diff, py = asyncio.run(go())
+    assert not any(t.split("(")[0] == "Bash" for t in o.allowed_tools)
+    assert diff.updated_input["command"].endswith("\ngit diff")
+    assert py.updated_input["command"].startswith("builtin cd -- ") and py.updated_input["command"].endswith("\npytest -q --lf")
+
+
+def test_a_command_a_human_approves_once_in_a_read_only_role_runs_with_the_prefix(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read"]))
+        await collect(a, h)
+        task = asyncio.create_task(sdk.clients[0].call_tool_gate("Bash", {"command": "git -C dir log"}))
+        ev = await asyncio.wait_for(a.events(h).__anext__(), 30)
+        await a.answer(h, ev.data["request_id"], Decision(True, updated_input={"command": "git -C dir show"}))
+        edited = await task
+        task = asyncio.create_task(sdk.clients[0].call_tool_gate("Bash", {"command": "git -C dir log"}))
+        ev = await asyncio.wait_for(a.events(h).__anext__(), 30)
+        await a.answer(h, ev.data["request_id"], Decision(True))
+        return edited, await task
+
+    edited, plain = asyncio.run(go())
+    assert edited.updated_input["command"].startswith("builtin cd -- ")
+    assert edited.updated_input["command"].endswith(" || exit 1\ngit -C dir show")
+    assert plain.updated_input["command"].startswith("builtin cd -- ") and plain.updated_input["command"].endswith("\ngit -C dir log")
+
+
+def test_a_build_role_approved_command_gets_no_prefix(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="build"))
+        await collect(a, h)
+        task = asyncio.create_task(sdk.clients[0].call_tool_gate("Bash", {"command": "git push"}))
+        ev = await asyncio.wait_for(a.events(h).__anext__(), 30)
+        await a.answer(h, ev.data["request_id"], Decision(True))
+        return await task
+
+    assert asyncio.run(go()).updated_input is None
+
+
+@pytest.mark.parametrize("mode,main,expected", [("plan", False, "1"), ("build", True, "1"), ("build", False, "0")])
+def test_read_only_roles_pin_the_bash_working_dir_env_even_when_the_spec_sets_it(tmp_path, mode, main, expected):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await collect(a, await a.start(spec(tmp_path, mode=mode, main_checkout=main,
+                                            env={"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "0"})))
+        return sdk.clients[0].options.env
+
+    assert asyncio.run(go())["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == expected
+
+
+def test_build_roles_keep_their_bash_patterns_in_allowed_tools(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await collect(a, await a.start(spec(tmp_path, mode="build")))
+        return sdk.clients[0].options
+
+    assert "Bash(pytest*)" in asyncio.run(go()).allowed_tools
+
+
+def test_main_checkout_read_runs_with_the_prefix_too(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, main_checkout=True, allowed_tools=["Read"]))
+        await collect(a, h)
+        return await sdk.clients[0].call_tool_gate("Bash", {"command": "git status"})
+
+    r = asyncio.run(go())
+    assert r.updated_input["command"].endswith("\ngit status") and r.updated_input["command"].startswith("builtin cd -- ")
+
+
+def _decide(hook, cmd):
+    return asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None))
+
+
+@pytest.mark.parametrize("cmd", __import__("tests.test_readonly", fromlist=["LEAKED"]).LEAKED)
+def test_read_only_role_hook_denies_every_command_with_a_word_that_is_not_a_listed_program(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
+    assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+@pytest.mark.parametrize("cmd", ["mapfile -c 1 -C eval a < <(printf ';c%s ..' d)", "fc -e : -1", "-", "1",
+                                 "git -c a=b log", "./cat a", "cat a; r x=c xd"])
+def test_a_command_with_an_unlisted_word_leaves_a_program_class_in_its_audit_shape(tmp_path, cmd):
+    from moshpit.workers.claude import NO_BUILD_DENY
+    a, h, c, hook = _plan_hook(tmp_path, ["Read"])
+    out = _decide(hook, cmd)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == NO_BUILD_DENY
+    ev = next(e for e in a._get(h).queue._queue if e is not None and e.kind == "guard_deny")
+    assert "program" in ev.data["classes"] and set(ev.data) == {"first_word", "classes", "length"}
+
+
+@pytest.mark.parametrize("cmd", __import__("tests.test_readonly", fromlist=["ASKABLE"]).ASKABLE)
+def test_read_only_role_hook_lets_listed_reads_through_to_the_gate(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read"])
+    assert _decide(hook, cmd) == {"continue_": True}, cmd
+
+
+def test_the_deny_message_names_the_listed_programs_rule():
+    from moshpit.workers.claude import NO_BUILD_DENY
+    assert "listed" in NO_BUILD_DENY and "eval" in NO_BUILD_DENY and "quoted or not" not in NO_BUILD_DENY
+
+
+def test_a_program_a_human_added_is_askable_in_a_read_only_role(tmp_path):
+    from moshpit.workers.readonly import DEFAULT_PROGRAMS
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go(programs):
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read"], read_programs=programs))
+        await collect(a, h)
+        return sdk.clients[-1].options.hooks["PreToolUse"][0].hooks[0]
+
+    cmd = "column -t a"  # not a plain read of the guard's own list
+    assert _decide(asyncio.run(go(DEFAULT_PROGRAMS)), cmd)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _decide(asyncio.run(go(DEFAULT_PROGRAMS | {"column"})), cmd) == {"continue_": True}
+
+
+def test_role_rules_still_run_tests_but_not_with_an_unlisted_part(tmp_path):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(uv run*)"])
+    assert _decide(hook, "uv run pytest -q") == {"continue_": True}
+    for cmd in ("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", "uv run pytest && fc -e : -1",
+                "cat a && uv run pytest", "uv run pytest -q 2>&1 | tail -5"):
+        assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+REVIEWER_RULES = ["Read", "Grep", "Glob", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"]
+
+
+@pytest.mark.parametrize("cmd", ["git difftool -y -x ./script HEAD~1", "git diff --output=../x", "git log --output=x",
+                                 "git show --textconv x", "git diff --ext-diff", "git difftool -x ./s",
+                                 "git diff --stat | git difftool -x ./s", "git -C sub log"])
+def test_the_reviewer_rules_do_not_let_a_difftool_or_an_output_option_through(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, REVIEWER_RULES)
+    assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+def test_the_reviewer_rules_still_let_the_reads_a_reviewer_does_through(tmp_path):
+    a, h, c, hook = _plan_hook(tmp_path, REVIEWER_RULES)
+    for cmd in ("git diff main...branch --stat", "git log -p --oneline", "git show HEAD:x", "cat a | head"):
+        assert _decide(hook, cmd) == {"continue_": True}, cmd
+
+
+def test_a_rule_pattern_covers_a_command_up_to_a_word_boundary_only():
+    from moshpit.workers.claude import tool_allowed
+    rules = ["Read", "Bash(git diff*)"]
+    assert tool_allowed(rules, "Bash", {"command": "git diff"})
+    assert tool_allowed(rules, "Bash", {"command": "git diff --stat HEAD"})
+    assert not tool_allowed(rules, "Bash", {"command": "git difftool -y -x ./script HEAD~1"})
+    assert tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytest -q"})
+    assert not tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytester"})

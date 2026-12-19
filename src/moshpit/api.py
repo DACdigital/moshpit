@@ -41,6 +41,7 @@ from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.workers import readonly
 from moshpit.workers.claude import forge_mode_refusal, sandbox_status
 
 log = logging.getLogger(__name__)
@@ -307,6 +308,22 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     @app.get("/v1/health")
     def health():
         return {"status": "ok", "sandbox": sandbox_status()}
+
+    def read_programs_view() -> dict:
+        programs, problem = readonly.load_programs(app.state.runs.data_dir)
+        return {"defaults": sorted(readonly.DEFAULT_PROGRAMS), "added": sorted(programs - readonly.DEFAULT_PROGRAMS),
+                "programs": sorted(programs), "problem": problem}
+
+    @app.get("/v1/read-programs")
+    def get_read_programs():
+        """The programs a read-only role may use in a command that goes to the human gate (workers/readonly)."""
+        return read_programs_view()
+
+    @app.post("/v1/read-programs", status_code=201)
+    def add_read_program():
+        """Refused until the API can tell a human session from a project command: an agent that runs code as the
+        server user can reach this route. The list is changed by hand in the data dir until then."""
+        raise ApiError(403, "NEEDS_HUMAN_SESSION", "needs a human session")
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
