@@ -43,6 +43,16 @@ def repo(tmp_path: Path) -> Path:
     write(tmp_path, "tests/test_alphabet.py", "X = 1\n")  # name matches the stem alpha, imports nothing
     write(tmp_path, "tests/test_unrelated.py", "import moshpit.alphanumeric\n")
     write(tmp_path, "docs/readme.md", "x\n")
+    write(tmp_path, "src/moshpit/schema.sql", "create table t (a int);\n")
+    write(tmp_path, "src/moshpit/template/prompt.md", "prompt\n")
+    write(tmp_path, "scripts/run.sh", "echo run\n")
+    write(tmp_path, "scripts/lonely.sh", "echo lonely\n")
+    write(tmp_path, "ui/app.tsx", "export {}\n")
+    write(tmp_path, "tests/test_uses_sql.py", 'SQL = "schema.sql"\n')
+    write(tmp_path, "tests/test_uses_template.py", 'T = "template/prompt.md"\n')
+    write(tmp_path, "tests/test_uses_script.py", 'S = "scripts/run.sh"\n')
+    # the lookbehind: a longer or dotted prefix before "moshpit.gamma" is not an import of it
+    write(tmp_path, "tests/test_lookbehind.py", "import notmoshpit.gamma\nimport other.moshpit.gamma\n")
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-q", "-m", "base")
@@ -127,3 +137,64 @@ def test_main_prints_the_list_and_a_bad_base_exits_2(repo: Path, capsys: pytest.
     assert capsys.readouterr().out == "tests/test_uses_top.py\n"
     with mock.patch.object(sys, "argv", [*argv[:-1], "no-such-ref"]):
         assert st.main() == 2
+
+
+def _rename_alpha(repo: Path) -> None:
+    git(repo, "mv", "src/moshpit/alpha.py", "src/moshpit/alpha2.py")
+    git(repo, "commit", "-q", "-m", "rename")
+
+
+def _delete_gamma(repo: Path) -> None:
+    git(repo, "rm", "-q", "src/moshpit/gamma.py")
+    git(repo, "commit", "-q", "-m", "rm")
+
+
+def _dirty(repo: Path) -> None:
+    write(repo, "src/moshpit/alpha.py", "A = 2\n")  # tracked, not committed
+    write(repo, "tests/test_brand_new.py", "def test_x():\n    pass\n")  # untracked
+
+
+# Every changed file ends up mapped to tests or listed as unmapped: nothing is silently dropped.
+# (id, change, selected tests, unmapped files, dirty files)
+CASES = [
+    ("rename: tests of the old name run, the new name has none",
+     _rename_alpha, ["tests/test_alphabet.py", "tests/test_uses_alpha.py"], ["src/moshpit/alpha2.py"], []),
+    ("deleted module: its importers run", _delete_gamma, ["tests/test_uses_top.py"], [], []),
+    ("sql file: found by name in tests", lambda r: commit_change(r, "src/moshpit/schema.sql"),
+     ["tests/test_uses_sql.py"], [], []),
+    ("md template: found by name in tests", lambda r: commit_change(r, "src/moshpit/template/prompt.md"),
+     ["tests/test_uses_template.py"], [], []),
+    ("script with a test that names it", lambda r: commit_change(r, "scripts/run.sh"),
+     ["tests/test_uses_script.py"], [], []),
+    ("script no test names", lambda r: commit_change(r, "scripts/lonely.sh"), [], ["scripts/lonely.sh"], []),
+    ("ui file", lambda r: commit_change(r, "ui/app.tsx"), [], ["ui/app.tsx"], []),
+    ("conftest and the lock have no direct test", lambda r: commit_change(r, "tests/conftest.py", "# c\n"),
+     [], ["tests/conftest.py"], []),
+    ("docs only is not code", lambda r: commit_change(r, "docs/readme.md", "y\n"), [], [], []),
+    ("dirty and untracked files are included and named", _dirty,
+     ["tests/test_alphabet.py", "tests/test_brand_new.py", "tests/test_uses_alpha.py"], [],
+     ["src/moshpit/alpha.py", "tests/test_brand_new.py"]),
+    ("lookbehind: a prefixed name is not an import", lambda r: commit_change(r, "src/moshpit/gamma.py"),
+     ["tests/test_uses_top.py"], [], []),
+]
+
+
+@pytest.mark.parametrize("change,selected_tests,unmapped,dirty", [c[1:] for c in CASES], ids=[c[0] for c in CASES])
+def test_every_changed_file_is_mapped_to_tests_or_listed_as_unmapped(
+    repo: Path, change, selected_tests: list[str], unmapped: list[str], dirty: list[str]
+) -> None:
+    change(repo)
+    plan = st.plan(repo, "main", "HEAD")
+    assert plan.selected == selected_tests
+    assert plan.unmapped == unmapped
+    assert plan.dirty == dirty
+
+
+def test_main_prints_unmapped_and_dirty_files_on_their_own_lines(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    commit_change(repo, "ui/app.tsx")
+    write(repo, "tests/test_brand_new.py", "def test_x():\n    pass\n")
+    with mock.patch.object(sys, "argv", ["select_tests", "--repo", str(repo), "--base", "main"]):
+        assert st.main() == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "tests/test_brand_new.py", "unmapped: ui/app.tsx", "dirty: tests/test_brand_new.py"
+    ]
