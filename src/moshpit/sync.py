@@ -28,18 +28,18 @@ def _text(raw: str) -> str:
 
 
 def committed_gates(repo: Path, main_branch: str) -> str | None:
-    """gates.yaml as committed at the head of main. None only when main has never had the file (the caller then
-    reads the working tree, as a repo without the file always did). Raises LoadError when main cannot be read: the
-    branch does not resolve, the file was deleted on main, or it is not text. The lead and the phase roles work in
-    this checkout, so the working tree is never the fallback for those. `main_branch` is the one stored in the
-    database. It is resolved with --end-of-options and read by commit id, so it cannot act as a git option. Read
-    only; REPO_LOCK keeps it clear of a commit or merge in progress. No database lock is held here."""
+    """gates.yaml as committed at the head of main. None only when main has never had the file: the loader then
+    applies the default rules and notes that the file is not committed. The working tree is never read. Raises
+    LoadError when main cannot be read: the branch does not resolve, the file was deleted on main, or it is not
+    text. The lead and the phase roles work in this checkout, so the working tree is never the fallback for those.
+    `main_branch` is the one stored in the database. `show-ref --verify` resolves exactly refs/heads/<name> (no tag,
+    no option), and the file is read by commit id. Read only;
+    REPO_LOCK keeps it clear of a commit or merge in progress. No database lock is held here."""
     try:
         with REPO_LOCK:
             sha = None
             if main_branch and not main_branch.startswith("-"):
-                r = git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options",
-                        f"refs/heads/{main_branch}^{{commit}}", check=False)
+                r = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{main_branch}", check=False)
                 sha = r.stdout.strip() if r.returncode == 0 else None
             if sha is None:
                 if git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode != 0:
