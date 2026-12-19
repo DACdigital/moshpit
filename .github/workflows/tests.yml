@@ -103,7 +103,10 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ubuntu:24.04
-      options: --init  # an init process reaps zombies; the process-group tests wait for a killed child to vanish
+      # --init: an init process reaps zombies; the process-group tests wait for a killed child to vanish.
+      # --privileged: project commands run in bubblewrap, which needs namespaces that Docker's default profile
+      # blocks. The runner is ephemeral; the pytest job above stays the non-root, unprivileged sandbox reference.
+      options: --init --privileged
     defaults:
       run:
         shell: bash  # the container's default shell is sh, which has no pipefail
@@ -119,7 +122,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1  # libatomic1: Playwright's node
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap  # libatomic1: Playwright's node
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
             apt-get update

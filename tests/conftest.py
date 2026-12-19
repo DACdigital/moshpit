@@ -228,12 +228,29 @@ class _NoLiveSDK:
         raise RuntimeError("real Claude SDK session in a test; use a fake adapter or set MOSHPIT_LIVE=1")
 
 
+class _AgentSandboxView:
+    """The sandbox module as agent runs see it on a host without bwrap: the probe passes, unless a test replaced
+    sandbox.available itself (test_sandbox_refusals checks the failing probe). The runner keeps the real probe."""
+
+    def __init__(self, module):
+        self._module, self._real = module, module.available
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+    def available(self):
+        return (True, "") if self._module.available is self._real else self._module.available()
+
+
 @pytest.fixture(autouse=True)
 def _sandbox_tools(monkeypatch):
     """Tests do not depend on bubblewrap and socat being installed; test_claude_adapter checks the missing case."""
     if os.environ.get("MOSHPIT_LIVE") != "1":
+        from moshpit import sandbox
         from moshpit.workers import claude
         monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
+        if not shutil.which("bwrap"):
+            monkeypatch.setattr(claude, "project_sandbox", _AgentSandboxView(sandbox))
 
 
 @pytest.fixture(autouse=True)
