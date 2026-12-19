@@ -72,6 +72,8 @@ MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then on
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision, and call moshpit_done with a summary when the task is finished."
+    "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
+    "no reminders, no sign-offs."
 )
 
 

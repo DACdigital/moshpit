@@ -3,4 +3,5 @@
 - Never push. A human or the merge gate does that.
 - Never fetch or pull. The main branch is local and current: to update your branch, run `git rebase main` in your worktree.
 - If the spec is unclear, ask through the stuck gate instead of guessing.
+- Keep chat messages to a few lines. Never restate the brief, the task or the sources; no reminders, no sign-offs.
 - Write the test first when you add behaviour.

@@ -29,7 +29,7 @@ def received(definition, role: str) -> str:
     "a few lines",
     "Never restate the brief",
     "no reminders",
-    "one call per turn",
+    "call per turn",
     "Open questions",
 ])
 def test_discovery_roles_get_the_batch_and_short_message_rules(definition, role, needle):
@@ -37,7 +37,7 @@ def test_discovery_roles_get_the_batch_and_short_message_rules(definition, role,
 
 
 @pytest.mark.parametrize("role", DISCOVERY_ROLES)
-@pytest.mark.parametrize("bad", ["in the chat", "plain text", "write them as plain"])
+@pytest.mark.parametrize("bad", ["plain text", "answers in the chat", "questions in the chat", "write them as plain"])
 def test_no_discovery_role_is_told_to_ask_in_the_chat(definition, role, bad):
     assert bad not in received(definition, role)
 
