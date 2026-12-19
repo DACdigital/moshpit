@@ -9,8 +9,9 @@ You got a review round. Your job: fix the **class** of each finding, prove it wi
 and answer every finding by number. Do not widen the scope.
 
 Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before the
-`[done]` of the round, re-answer the [checklist](../review-pr/checklist.md) questions for the
-PR's surface tags in the PR body, and update the PR body last, so every claim is true for the head.
+`[done]` of the round, do the checklist step in
+[the brief template](../../../docs/worker-brief-template.md). Update the PR body last: every claim
+in it must be true for the head you push.
 
 ## 1. Read first
 

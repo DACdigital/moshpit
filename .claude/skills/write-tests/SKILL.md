@@ -7,9 +7,8 @@ description: Use when you write or change tests in this repo, or review them. It
 
 Short rules. They exist because of real flakes, weak tests and one out-of-memory crash.
 
-Builders and fixers: read this first. The tests you add must also cover the
-[checklist](../review-pr/checklist.md) questions for your PR's surface tags; answer them in
-the PR body before ready.
+Builders and fixers: read this first. Answer the checklist questions for your tags before
+ready ([rule](../../../docs/worker-brief-template.md)).
 
 ## Run tests
 

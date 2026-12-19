@@ -7,9 +7,8 @@ description: Use when you plan a feature or a fix into pull requests, before you
 
 Small pull requests get reviewed faster and break less. Plan the split before you code.
 
-Builders use this skill for small or security-tagged work. Plan with the
-[checklist](../review-pr/checklist.md) questions for your surface tags in hand, and answer them
-in the PR body before ready.
+Builders use this skill for small or security-tagged work. Answer the checklist questions for
+your tags before ready ([rule](../../../docs/worker-brief-template.md)).
 
 ## First step: split analysis
 

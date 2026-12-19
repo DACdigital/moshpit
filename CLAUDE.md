@@ -12,9 +12,8 @@ Short entry point for every Claude session in this repo. The full rule set is
 
 ## Before a pull request is ready
 
-- Get your surface tags from `tools/surface_tags.py`.
-- Answer every question of `.claude/skills/review-pr/checklist.md` for those tags, and for
-  "Always", in the PR body: yes, no, or n/a with a reason.
+Answer the review checklist in the PR body: see "Checklist before ready" in section 7 of
+[docs/worker-brief-template.md](docs/worker-brief-template.md).
 
 ## Commands
 
