@@ -773,3 +773,43 @@ def test_a_rule_pattern_covers_a_command_up_to_a_word_boundary_only():
     assert not tool_allowed(rules, "Bash", {"command": "git difftool -y -x ./script HEAD~1"})
     assert tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytest -q"})
     assert not tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytester"})
+
+
+def _build_hook(tmp_path, mode):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode=mode))
+        await collect(a, h)
+
+    asyncio.run(go())
+    return sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0]
+
+
+HOSTILE = {
+    "backslashes": "\\" * 1_000_000,
+    "escaped-space": "a\\ " * 340_000,
+    "nested-quotes": "'\"" * 500_000,
+    "dollar-paren": "$(" * 500_000,
+    "git-then-backslashes": "git status; " + "\\" * 1_000_000,
+}
+
+
+@pytest.mark.parametrize("mode", ["build", "plan"])
+@pytest.mark.parametrize("kind", HOSTILE)
+def test_the_hook_denies_a_huge_command_at_once_in_every_role(tmp_path, mode, kind):
+    import time
+    hook = _build_hook(tmp_path, mode)
+    t = time.perf_counter()
+    out = _decide(hook, HOSTILE[kind])
+    assert time.perf_counter() - t < 1.0
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "too long" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_the_hook_still_lets_a_command_at_the_cap_through_in_a_build_role(tmp_path):
+    from moshpit.shellwords import MAX_COMMAND
+    hook = _build_hook(tmp_path, "build")
+    assert _decide(hook, "echo " + "a" * (MAX_COMMAND - 5)) == {"continue_": True}
+    assert _decide(hook, "echo " + "a" * (MAX_COMMAND - 4))["hookSpecificOutput"]["permissionDecision"] == "deny"
