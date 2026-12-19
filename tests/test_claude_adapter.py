@@ -806,16 +806,27 @@ def test_a_rule_pattern_covers_a_command_up_to_a_word_boundary_only():
     assert not tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytester"})
 
 
-def _build_hook(tmp_path, mode):
+def _build_hook(tmp_path, mode, **kw):
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 
     async def go():
-        h = await a.start(spec(tmp_path, mode=mode))
+        h = await a.start(spec(tmp_path, mode=mode, **kw))
         await collect(a, h)
 
     asyncio.run(go())
     return sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0]
+
+
+@pytest.mark.parametrize("cmd, words", [
+    ("IFS=$'\\n'", "full shell parser"),
+    ("cat a\x01b", "control character"),
+    ("cat /elsewhere/secret", "Outside your workdir"),
+])
+def test_the_bash_hook_tells_the_agent_why_the_read_guard_refused(tmp_path, cmd, words):
+    hook = _build_hook(tmp_path, "build", deny_read=("/elsewhere",))
+    out = _decide(hook, cmd)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and words in out["permissionDecisionReason"], cmd
 
 
 HOSTILE = {
