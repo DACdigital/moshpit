@@ -551,7 +551,7 @@ FAULTS = {
 }
 # calls with no OS access: allowed without a row
 PURE_CALLS = {"os.environ.get", "?.strip", "Path", "stat.S_ISREG", "contextlib.suppress", "secrets.token_hex",
-              "f.with_name", "out.fileno", "os.fspath", "log.warning", "RuntimeError", "str.encode"}
+              "f.with_name", "out.fileno", "_create_token_file", "os.fspath", "log.warning", "RuntimeError", "str.encode"}
 
 FAULT_ROWS = [(call, row, setup, leftover) for call, rows in FAULTS.items() for row, setup, leftover in rows]
 

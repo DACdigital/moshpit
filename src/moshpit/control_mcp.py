@@ -58,12 +58,12 @@ def load_token(data_dir: Path) -> str:
     if env:
         return env
     f = Path(data_dir) / "mcp.token"
-    if f.is_file():
-        token = read_text_safe(f, follow_symlinks=True).strip()  # the operator's own file, may be a link to a secret store
-        if token:
-            return token
-    token = secrets.token_hex(32)
-    try:
+    try:  # ONE try around every OS call below: none can leak a host path or errno text
+        if f.is_file():
+            token = read_text_safe(f, follow_symlinks=True).strip()  # the operator's own file, may be a link to a secret store
+            if token:
+                return token
+        token = secrets.token_hex(32)
         f.parent.mkdir(parents=True, exist_ok=True)
         try:
             st = os.lstat(f)
@@ -73,13 +73,13 @@ def load_token(data_dir: Path) -> str:
             if not stat.S_ISREG(st.st_mode):
                 # a link, FIFO, socket, device or directory: a write through it would land somewhere else,
                 # and opening a FIFO would block forever. Refuse; lstat, not is_file, so a dangling link is caught.
-                raise RuntimeError(f"mcp.token is not a regular file; remove it or set {TOKEN_ENV}")
+                raise RuntimeError(f"mcp.token is not a regular file; remove it or set {TOKEN_ENV}") from None
             with contextlib.suppress(FileNotFoundError):  # a second server may unlink it first: carry on
                 os.unlink(f)  # the empty regular file: replace it; the create below never follows or truncates anything
         return _create_token_file(f, token)
-    except OSError as e:  # a RuntimeError (the refusals) is not an OSError and passes through
-        log.warning("mcp.token could not be written: %s", e)  # the detail (errno, host path) stays in the log
-        raise RuntimeError(f"mcp.token could not be written; check the data directory or set {TOKEN_ENV}") from None
+    except (OSError, ReadError) as e:  # a RuntimeError (the refusals) is neither and passes through
+        log.warning("mcp.token could not be used: %s", e)  # the detail (errno, host path) stays in the log
+        raise RuntimeError(f"mcp.token could not be read or written; check the data directory or set {TOKEN_ENV}") from None
 
 
 def _create_token_file(f: Path, token: str) -> str:
@@ -95,11 +95,8 @@ def _create_token_file(f: Path, token: str) -> str:
         try:
             os.link(tmp, f)  # fails if the name exists, and never follows a link planted there
         except FileExistsError:
-            try:
-                existing = read_text_safe(f, follow_symlinks=False).strip()  # no-follow, regular file, capped
-            except ReadError:
-                raise RuntimeError(f"mcp.token exists but cannot be used as a token file; remove it or set {TOKEN_ENV}") from None
-            if not existing:
+            existing = read_text_safe(f, follow_symlinks=False).strip()  # no-follow, regular file, capped; errors go to load_token
+            if not existing:  # an empty or blank winner is never a token
                 raise RuntimeError(f"mcp.token is empty; remove it or set {TOKEN_ENV}") from None
             return existing
     finally:
@@ -110,7 +107,7 @@ def _create_token_file(f: Path, token: str) -> str:
 
 def token_ok(header: str | None, token: str) -> bool:
     """`Authorization: Bearer <token>`, compared in constant time."""
-    if not header:
+    if not header or not token.strip():  # an empty expected token matches an empty bearer value: never valid
         return False
     scheme, _, value = header.partition(" ")
     if scheme.lower() != "bearer":
