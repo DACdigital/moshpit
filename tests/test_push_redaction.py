@@ -99,7 +99,14 @@ BAD = [
 def test_a_value_outside_a_closed_set_is_refused(sx, key, value):
     run_git(sx.repo, "config", key, value)
     problem = push._config_problem(sx.repo, push._env(KEY))
-    assert problem and "not allowed" in problem and value not in problem.rsplit(", id", 1)[0], problem
+    assert problem and value not in problem.rsplit(", id", 1)[0], problem
+    if key == "extensions.refstorage":
+        # git 2.45+ knows this key and refuses to read a config that holds a bad value, so the closed-set check
+        # never sees it. The push is refused all the same, with a fixed category and nothing from git or the config.
+        assert re.fullmatch(r"(the repo config cannot be read|.*not allowed.*)", problem), problem
+        assert "fatal" not in problem and "warning" not in problem and str(sx.repo) not in problem, problem
+    else:
+        assert "not allowed" in problem, problem
 
 
 def test_a_bool_probed_key_with_an_equals_sign_is_refused_because_git_dash_c_cannot_carry_it(sx):

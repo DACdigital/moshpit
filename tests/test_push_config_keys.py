@@ -93,6 +93,13 @@ HARMLESS = [
 ]
 
 
+# extensions.refstorage is left out of the two full-push tests below. A repo with it at format version 0 is one git
+# 2.45+ ignores ("repo version is 0, but v1-only extension found": every later `git config` exits 128), while git
+# before 2.45 refuses the version-1 repo that would make it valid. No repo can carry it on both, so a push cannot
+# be driven through it on both. The key stays in HARMLESS for test_each_harmless_key_is_allowed.
+PUSHABLE = [(k, v) for k, v in HARMLESS if k != "extensions.refstorage"]
+
+
 @pytest.mark.parametrize("key,value", HARMLESS, ids=[k for k, _ in HARMLESS])
 def test_each_harmless_key_is_allowed(sx, key, value):
     run_git(sx.repo, "config", key, value)
@@ -101,7 +108,7 @@ def test_each_harmless_key_is_allowed(sx, key, value):
 
 def test_a_task_push_with_those_keys_present_goes_to_the_configured_remote_only(sx):
     sha = task_commit(sx)
-    for k, v in HARMLESS:
+    for k, v in PUSHABLE:
         run_git(sx.repo, "config", k, v.replace("git@elsewhere.invalid:", str(sx.evil) + "#"))
     run_git(sx.repo, "config", "remote.upstream.url", str(sx.evil))
     run_git(sx.repo, "config", "submodule.lib.url", str(sx.evil))
@@ -117,7 +124,7 @@ def test_a_main_push_with_those_keys_present_goes_to_the_configured_remote_only(
     evil = tmp_path / "evil.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(evil)], check=True)
     env.configure()
-    for k, v in HARMLESS:
+    for k, v in PUSHABLE:
         run_git(env.repo, "config", k, v)
     run_git(env.repo, "config", "remote.upstream.url", str(evil))
     run_git(env.repo, "config", "submodule.lib.url", str(evil))
