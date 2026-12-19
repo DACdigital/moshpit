@@ -83,6 +83,14 @@ DOC = {"docs/x.md": "# x\n"}
     dict(write={".githooks/README.md": "a\n"}, expected=SEC),
     dict(write={".githooks/pre-push": "exit 0\n"}, expected=SEC),
     dict(write={"docs/hooks/pre-commit": "exit 0\n"}, expected=SEC),
+    # docs/** takes any file type on purpose
+    dict(write={"docs/x.sh": "echo hi\n"}),
+    # never-dirs match in any letter case, on every path part, old and new path
+    dict(write={".Claude/skills/x.md": "a\n"}, expected=SEC),
+    dict(write={".GitHub/x.md": "a\n"}, expected=SEC),
+    dict(write={"Scripts/x.md": "a\n"}, expected=SEC),
+    dict(write={"pkg/.CLAUDE/x.md": "a\n"}, expected=SEC),
+    dict(base={"docs/a.md": "a\n"}, mv=[("docs/a.md", ".Claude/a.md")], expected=SEC),
     # ui: style files only
     dict(base={"ui/a.css": "a{}\n"}, write={"ui/a.css": "b{}\n"}, expected=["UI"]),
     dict(write={"ui/src/a.scss": "b{}\n"}, expected=["UI"]),
@@ -114,6 +122,10 @@ DOC = {"docs/x.md": "# x\n"}
          expected=SEC),
     dict(write={"tests/conftest.py": "import os\n"}, expected=SEC),
     dict(write={"tests/data.json": "{}\n"}, expected=SEC),
+    # a data part anywhere under tests/, in any letter case, is fixture territory: never allowlisted
+    dict(write={"tests/data/test_x.py": TEST_A}, expected=SEC),
+    dict(write={"tests/fixtures/data/test_x.py": TEST_A}, expected=SEC),
+    dict(write={"tests/Data/test_x.py": TEST_A}, expected=SEC),
     dict(write={"tests/test_new.py": TEST_A, "src/app.py": "x = 1\n"}, expected=SEC),
     # paths git would quote (non-ASCII, tab): read raw, never as a quoted string
     dict(write={"docs/zażółć.md": "a\n"}),
@@ -123,7 +135,11 @@ DOC = {"docs/x.md": "# x\n"}
     dict(write={"src/a\tb.py": "a\n"}, expected=SEC),
     dict(base={"docs/zażółć.md": "a\n"}, mv=[("docs/zażółć.md", "src/żółć.py")], expected=SEC),
     dict(write={"docs/a b.md": "a\n"}),
-    # mode changes get no special pass: the path decides
+    # a mode change, or a new mode other than 100644, is security unless the path is under docs/
+    dict(base={"ui/a.css": "a{}\n"}, chmod=["ui/a.css"], expected=["security", "UI"]),
+    dict(base={"README.md": "a\n"}, chmod=["README.md"], expected=SEC),
+    dict(write={"tests/test_x.py": TEST_A}, chmod=["tests/test_x.py"], expected=SEC),
+    dict(base={"docs/a.sh": "echo hi\n"}, chmod=["docs/a.sh"]),
     dict(base=DOC, chmod=["docs/x.md"]),
     dict(base={"src/app.py": "x = 1\n"}, chmod=["src/app.py"], expected=SEC),
     dict(write={"src/run.sh": "echo hi\n"}, chmod=["src/run.sh"], expected=SEC),
