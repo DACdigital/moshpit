@@ -75,18 +75,19 @@ def scratch(tmp_path):
     return d
 
 
-REAL_VERSION_TEXT = gitsafe._git_version_text
+REAL_VERSION_TEXT = []  # the runner's own version probe, kept before the fixture replaces it
 
 
 @pytest.fixture(autouse=True)
 def _fresh_version_check(monkeypatch):
     """A new process each time, and a git that is new enough (a test that wants another says so)."""
-    monkeypatch.setattr(gitsafe, "_version_ok", None)
-    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.43.0")
+    REAL_VERSION_TEXT[:] = [getattr(gitsafe, "_git_version_text", None)]
+    monkeypatch.setattr(gitsafe, "_version_ok", None, raising=False)
+    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.43.0", raising=False)
 
 
 def test_the_real_git_here_is_new_enough():
-    assert gitsafe.check_git_version(REAL_VERSION_TEXT()) >= (2, 40)
+    assert gitsafe.check_git_version(REAL_VERSION_TEXT[0]()) >= (2, 40)
 
 
 # ---------------------------------------------------------------- the fixed env
