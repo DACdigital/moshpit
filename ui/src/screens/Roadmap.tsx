@@ -5,6 +5,7 @@ import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import '../roadmap.css'
+import StructuredDraft from './RoadmapDraft'
 import { Empty, ErrorBox, Guard, PageHead } from '../ui'
 
 const LANE: Record<RoadmapPhase['lane'], string> = { now: 'Now', next: 'Next', later: 'Later', done: 'Done' }
@@ -26,6 +27,7 @@ export default function Roadmap() {
   if (!pid) return <Navigate to="/" replace />
   const phases = q.data?.phases ?? []
   const draft = q.data?.draft ?? null
+  const structured = q.data?.draft_structured ?? null
 
   const ask = (m: Move) => { setMove(m); setReason(''); setErr(null); setDone(null); setWarn([]) }
   const save = async () => {
@@ -55,7 +57,9 @@ export default function Roadmap() {
       {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
-          ? (draft
+          ? (structured && structured.phases.length > 0
+            ? <StructuredDraft draft={structured} />
+            : draft
             ? <Draft draft={draft} />
             : <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>)
           : <div className="stack roadmap">{phases.map((p, i) => (

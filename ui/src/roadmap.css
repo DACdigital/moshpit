@@ -25,3 +25,16 @@
 .roadmap .rbar { height: 10px; border-radius: 5px; background: var(--well); border: 1.5px solid var(--ink-hard); overflow: hidden; }
 .roadmap .rbar i { display: block; height: 100%; background: var(--gold); }
 .roadmap .chip, .roadmap .pill { font-size: 12px; }
+/* The structured draft: lanes of cards. Lanes may scroll inside themselves; the page never does. */
+.draft-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.roadmap .draft-lane { min-width: 0; overflow-x: auto; overflow-wrap: anywhere; }
+.roadmap .draft-lane-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.roadmap .draft-lane-head h2 { margin: 0; min-width: 0; }
+.roadmap .draft-exit { display: block; width: 100%; min-height: 44px; text-align: left; background: none; border: 0; padding: 0; color: var(--text); font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.roadmap .draft-exit-full { margin: 0; }
+.roadmap .draft-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.roadmap .draft-card { border-top: 1.5px solid var(--seam-soft); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.roadmap .draft-card-h { display: flex; align-items: center; gap: 8px; }
+.roadmap .draft-size { flex: none; min-width: 28px; justify-content: center; }
+.roadmap button.chip { cursor: pointer; min-height: 44px; }
+.roadmap .draft-hl { outline: 2px solid var(--gold); outline-offset: 2px; }
