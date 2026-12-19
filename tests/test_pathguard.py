@@ -153,6 +153,7 @@ def test_a_symlink_loop_is_a_plain_refusal(env):
     assert code(str(home / "work" / "a"), data) == "PATH_INVALID"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_a_folder_that_cannot_be_read_is_a_plain_refusal(env):
     home, _, data = env
     locked = home / "work" / "locked"
