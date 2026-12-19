@@ -322,7 +322,13 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
     # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a
     # private loopback; the driver below starts the app, checks the pages and stops the app.
     total = START_WAIT_S + timeout * len(spec["viewports"]) + STOP_GRACE_S + 10
-    r = sandbox.run_project_command([sys.executable, "-m", "moshpit.flow.mobilecheck", "--drive", json.dumps(job)],
+    # The command runs with the worktree as its cwd, and an agent writes the worktree: `-I` keeps the cwd, PYTHONPATH and
+    # user site off sys.path, and the moshpit package comes from moshpit's own install (given by path, not found by
+    # `-m`), so a moshpit/flow/mobilecheck.py committed in the worktree is never imported.
+    install = str(Path(__file__).resolve().parents[2])
+    driver = ["import sys; sys.path.insert(0, sys.argv[1]); from moshpit.flow.mobilecheck import main; "
+              "sys.exit(main(sys.argv[2:]))"]
+    r = sandbox.run_project_command([sys.executable, "-I", "-c", *driver, install, "--drive", json.dumps(job)],
                                     kind="mobile", cwd=worktree, timeout=total,
                                     ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
     if r.limit == "timeout":
