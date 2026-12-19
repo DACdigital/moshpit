@@ -88,7 +88,9 @@ jobs:
     name: git matrix (${{ matrix.git }})
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      options: --init  # an init process reaps zombies; the process-group tests wait for a killed child to vanish
     defaults:
       run:
         shell: bash  # the container's default shell is sh, which has no pipefail
@@ -133,6 +135,23 @@ jobs:
         run: uv python install
       - name: Install dependencies
         run: uv sync --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI (the layout tests need it)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Playwright browser
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-git-matrix-${{ hashFiles('uv.lock') }}
+      - name: Install Chromium for Playwright tests
+        run: uv run playwright install --with-deps chromium
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
@@ -152,9 +171,9 @@ jobs:
       - name: No skipped test outside the allow list
         env:
           # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
-          # cannot fail.
+          # cannot fail. The live smoke test needs a real model and a flag; the pytest job skips it too.
           ALLOWED_SKIPS: >-
-            ^SKIPPED \[[0-9]+\] tests/[a-z_]+\.py:[0-9]+: (root reads any file|root ignores directory permissions|root can write to .*)$
+            ^SKIPPED \[[0-9]+\] tests/[a-z_]+\.py:[0-9]+: (root .*|set MOSHPIT_LIVE=1 to run)$
         run: |
           grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" || true
           unexpected="$(grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" | grep -Ev "$ALLOWED_SKIPS" || true)"
