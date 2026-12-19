@@ -94,7 +94,8 @@ def test_build_server_is_an_sdk_server_named_moshpit():
 
 def test_discovery_tools_are_routed_by_role():
     analyst, architect = tool_names(False, "analyst"), tool_names(False, "architect")
-    base = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done", "moshpit_html_text"}
+    base = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done", "moshpit_html_text",
+            "moshpit_ask_batch"}
     assert "moshpit_ask_po" not in tool_names(False, "fetcher")              # the fetcher never asks the PO
     assert "moshpit_answer" in tool_names(True, "lead") and "moshpit_answer" not in analyst
     assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write"}
