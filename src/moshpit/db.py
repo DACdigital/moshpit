@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -154,7 +154,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v8 adds project.sandbox_hosts. v9 adds task.owns. v10 adds roadmap_item.human_done and item_mark.
     v11 adds dispatch_state and dispatch_hold (new tables only). v12 adds run.model and the local run
     metering columns. v20 adds the run context token and window columns. v22 adds project.gates_uncommitted.
-    v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types)."""
+    v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types).
+    v25 adds start_queue (a new table only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),

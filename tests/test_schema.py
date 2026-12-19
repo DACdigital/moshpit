@@ -105,8 +105,23 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_24():
-    assert db.SCHEMA_VERSION == 24
+def test_schema_version_is_25():
+    assert db.SCHEMA_VERSION == 25
+
+
+def test_v24_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    db.init_db(path)
+    c = db.connect(path)
+    c.execute("DROP TABLE start_queue")
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version (version) VALUES (24)")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    c = db.connect(path)
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 25
+    assert c.execute("SELECT COUNT(*) n FROM start_queue").fetchone()["n"] == 0
 
 
 def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):

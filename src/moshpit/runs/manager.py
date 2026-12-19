@@ -1760,6 +1760,12 @@ class RunManager:
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
+        on_end = getattr(self.flow, "on_run_end", None)
+        if on_end:  # the one run-end path: a start the flow made and this manager refused as busy may go now
+            try:
+                on_end()
+            except Exception:  # the run has ended; a failing hook must not undo that
+                log.exception("run end hook failed after %s", live.run_id)
 
     async def _stick_failed_start(self, live: _Live) -> None:
         """The run crashed before its first event: its task leaves building (see `_stick_task`)."""

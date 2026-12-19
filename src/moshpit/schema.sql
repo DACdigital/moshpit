@@ -439,6 +439,20 @@ CREATE TABLE IF NOT EXISTS dispatch_hold (
   PRIMARY KEY (project_id, task_id)
 );
 
+-- An agent start the flow made and the run manager refused as busy (schema 25). One row per (project, task, kind);
+-- an item id is stored as 'item:<id>'. It is tried again when a run ends, at server start and when an agent is added.
+CREATE TABLE IF NOT EXISTS start_queue (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('builder_restart','review','scenarios')),
+  role TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  failures INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  queued_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id, kind)
+);
+
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

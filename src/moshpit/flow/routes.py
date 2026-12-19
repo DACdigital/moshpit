@@ -542,6 +542,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
     app.router.on_startup.append(flow.start_watch)
+    app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_shutdown.append(flow.stop_watch)
     if dispatch_auto:  # moshpit starts ready tasks by itself
         app.router.on_startup.append(flow.dispatcher.start)

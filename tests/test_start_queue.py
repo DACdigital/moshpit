@@ -65,12 +65,13 @@ def ready_and_dispatched(f, plan):
 def test_the_builder_restarts_after_review_changes_even_though_the_reviewer_run_is_live(flow):
     """The reviewer reports `changes` from inside its own run: the builder start is refused as task busy, then made
     when that run ends. Before the queue it was only audited and the task stayed in building."""
-    f, calls, reviews = flow, [], []
+    f, calls, reviews, release = flow, [], [], threading.Event()
 
     async def reviewer(client, text, tools):
         reviews.append(text)
         if len(reviews) == 1:
             await tools.review_report("changes", "fix it", BLOCKING)
+            await hold_open(release)  # the run is still live while the flow sends the task back
         else:
             await tools.review_report("approve", "ok", [])
 
@@ -78,6 +79,9 @@ def test_the_builder_restarts_after_review_changes_even_though_the_reviewer_run_
     f.script.on["reviewer"] = reviewer
     tid = ready_and_dispatched(f, ONE_ITEM)[0]
     f.ok(f.post("/build/dispatch"))
+    f.until(lambda: [r["kind"] for r in rows(f)] == ["builder_restart"], "the restart is queued, not lost")
+    assert len(calls) == 1
+    release.set()
     f.until(lambda: len(calls) == 2, "the builder was started again")
     f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 2, "second review")
     assert f.task(tid)["status"] == "review"
@@ -133,6 +137,9 @@ def test_a_queued_start_is_made_right_away_when_nothing_is_live(flow):
     f = flow
     tid = ready_and_dispatched(f, ONE_ITEM)[0]
     flow_svc = f.c.app.state.flow
+    for r in f.sql("SELECT id FROM run WHERE status = 'running'"):  # the planner's run lingers in the fixture
+        f.ok(f.post(f"/runs/{r['id']}/stop"))
+    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE status = 'running'"), "no run is live")
     f.c.portal.call(flow_svc.queue_start, "demo", tid, "review", "reviewer", {})
     f.until(lambda: rows(f) == [], "queue empty")
     assert "dropped queued start" in [a["action"] for a in f.get("/audit").json()["items"]]
@@ -233,6 +240,8 @@ def test_a_drain_asks_the_dispatcher_for_a_pass(build_api):
         f.script.on["backend-dev"] = idle
         f.ok(f.post("/build/dispatcher/pause", json={"reason": "test"}))
         tid = ready_and_dispatched(f, ONE_ITEM)[0]
+        f.until(lambda: "dispatch waits" in [a["action"] for a in f.get("/audit").json()["items"]],
+                "the pass saw the pause")
         write(f, "DELETE FROM dispatch_state")
         assert f.task(tid)["status"] == "ready"
         with f.c.app.state.flow.conn() as c:

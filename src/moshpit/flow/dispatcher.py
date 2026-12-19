@@ -85,6 +85,11 @@ class Dispatcher:
             except Exception:  # one bad event must not stop the listener
                 log.exception("dispatcher: event handling failed")
 
+    def wake(self, pid: str) -> None:
+        """Ask for a pass when the dispatcher is running (auto dispatch on); otherwise the human starts tasks."""
+        if self._queue is not None:
+            self.poke(pid)
+
     def poke(self, pid: str) -> None:
         """Schedule a pass for the project. An event that comes while one is pending makes it run once more,
         so a change committed during a pass is never missed."""
