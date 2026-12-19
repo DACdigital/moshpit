@@ -21,17 +21,21 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import git
+from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
-from moshpit.gates.errors import GateError
+from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
+
+# The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
+KEPT = "the decision is in the decisions file but not in the database"
+ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
@@ -829,7 +833,10 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
-            design.write_accepted(c, p)
+            try:
+                design.write_accepted(c, p)
+            except FileKept as e:  # the file stays on disk, uncommitted; the caller sees the first error
+                raise e.cause from None
             v = design.accepted_version(c, pid)
             roles = [f"{r['id']}: {r['purpose']}" for r in c.execute(
                 "SELECT id, purpose FROM role WHERE project_id = ? AND status = 'active'", (pid,))]
@@ -935,7 +942,7 @@ class FlowService:
                                  (pid, tid)).fetchone():
                     return
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
-                sha = (git(p["repo_path"], "rev-parse", "--short", t["branch"], check=False).stdout or "").strip()
+                sha = (git(p["repo_path"], "rev-parse", "--short", f"refs/heads/{t['branch']}", check=False).stdout or "").strip()
                 if sha:
                     review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
                                             pushed=review_post.sha_on_remote(p["repo_path"], sha))
@@ -1069,27 +1076,30 @@ class FlowService:
             reviewer = self.pick_agent(c, pid, "reviewer")
             res = checks.latest(c, pid, tid)
             summary = ", ".join(f"{k}: {v['outcome']}" for k, v in res.items()) or "no check results"
+            # Ids, not names: a tag an agent makes can shadow a bare branch name. The prompt names the same ids.
+            main_sha, head_sha = branch_sha(p["repo_path"], p["main_branch"]), branch_sha(p["repo_path"], t["branch"])
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
             if t["item_id"]:  # the spec as approved on main now; the branch may hold an older copy
                 rel = f".moshpit/specs/{t['item_id']}.md"
-                on_main = git(p["repo_path"], "show", f"{p['main_branch']}:{rel}", check=False)
-                on_branch = git(p["repo_path"], "show", f"{t['branch']}:{rel}", check=False)
+                on_main = git(p["repo_path"], "show", f"{main_sha}:{rel}", check=False)
+                on_branch = git(p["repo_path"], "show", f"{head_sha}:{rel}", check=False)
                 if on_main.returncode == 0:
                     spec = (f"Spec {rel} as it is on {p['main_branch']} now. Judge against this copy:\n"
                             f"{on_main.stdout.strip()}\n")
                     if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
                         spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
                                  "branch was cut). Do not report differences from the branch copy.\n")
-            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"],
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
             builder = t["agent_id"]
-        main_map = codemap.code_map(p["repo_path"], p["main_branch"])
-        prompt = (f"Review task {tid}: {t['title']}\nBranch {t['branch']} against {p['main_branch']}. "
-                  f"See the diff with `git diff {p['main_branch']}...{t['branch']}`.\n{spec}Checks: {summary}.\n\n"
+        main_map = codemap.code_map(p["repo_path"], main_sha)
+        prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
+                  f"(the {p['main_branch']} branch). "
+                  f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
@@ -1098,7 +1108,7 @@ class FlowService:
                       "(advisory) or not (blocking)? A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
-                  + (f"AI attribution in commit messages (`git log {p['main_branch']}..{t['branch']}`: Co-Authored-By, "
+                  + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
                      "\"Generated with\"), " if hygiene.attribution_rule_on(p) else "")
                   + "committed build output (__pycache__, .pyc, .venv, caches), absolute home paths "
                   "or real names in committed files, and new or changed dependency files (pyproject.toml, lockfiles, "
@@ -1142,7 +1152,8 @@ class FlowService:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
         if t.get("branch"):
-            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], owns)
+            outside = hygiene.outside_owns(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]),
+                                           branch_sha(p["repo_path"], t["branch"]), owns)
             named = {(f["file"] or "").strip().removeprefix("./") for f in clean}
             missing = [x for x in outside if x not in named]
             if missing:
@@ -1225,12 +1236,18 @@ class FlowService:
         wait = acceptance.merge_wait(c, p, t)  # done only when the item's scenarios pass
         if wait:
             raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
-        found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"], hygiene.attribution_rule_on(p),
+        # The gate pins what it was raised for: the branch head and the main head, read once, as commit ids. Every
+        # check below runs on these ids, so the commit that is scanned is the commit that is pinned, and no tag can
+        # stand in for a branch name.
+        head_sha = branch_sha(p["repo_path"], t["branch"])
+        main_sha = branch_sha(p["repo_path"], p["main_branch"])
+        found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
+        gates_changed = hygiene.gates_changed(p["repo_path"], main_sha, head_sha)
         claimed, acc_spec = False, None
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
@@ -1251,7 +1268,8 @@ class FlowService:
                 merged = checks.merged_with_main(p, t, timeout=self.check_timeout,
                                                  acceptance_spec=acc_spec,
                                                  data_dir=self.get_mgr().data_dir,
-                                                 mobile_spec=mobilecheck.plan(c, p, t))
+                                                 mobile_spec=mobilecheck.plan(c, p, t),
+                                                 main_sha=main_sha, head_sha=head_sha)  # the pinned commits
                 if not merged["ok"]:  # a clash with the current main never reaches a human
                     audit.record(c, pid, "merge check failed", "task", tid,
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
@@ -1259,19 +1277,27 @@ class FlowService:
                     c.commit()
                     raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
                                     + merged.get("log_tail", "")[-800:])
-            payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
+            # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
+            # lands later makes the merge reopen the gate (merge._approved_commit).
+            payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": bool(rev),
+                       "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
             if claimed and merged.get("warnings"):  # not configured, or no browser: shown, not blocking
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
-            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
                 payload["dependency_files"] = found["dependency_files"]
+            if gates_changed:  # a change to the gate rules is always the human's call, whatever the mode
+                shown = hygiene.display_keys(gates_changed)  # the keys come from a file the agent wrote
+                payload["gates_changed"] = shown
+                payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
             res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
                                        + (" (changes dependencies)" if found["dependency_files"] else "")
+                                       + (" (edits gate rules)" if gates_changed else "")
                                        + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
                                        task_id=tid,
                                        role=t["role_id"], payload=payload)
@@ -1504,9 +1530,52 @@ class FlowService:
                     "Change only what the note asks for, and rerun the tests.")
         return {"sent_back": tid}
 
+    def _reopen_merge(self, c, pid: str, tid: str, why: str) -> dict:
+        """A new merge gate for what the branch is now, after the approved one was refused. The checks and the review
+        did not run on this commit, so the gate says so and is always the human's call. Nothing is merged."""
+        p, t = self.project(c, pid), tasks.get(c, pid, tid)
+        open_gate = self._open_merge_gate(c, pid, tid)
+        if open_gate:
+            return open_gate
+        repo = p["repo_path"]
+        head_sha, main_sha = branch_sha(repo, t["branch"]), branch_sha(repo, p["main_branch"])  # ids, not names
+        rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, head_sha))
+        deps = hygiene.dependency_files(repo, main_sha, head_sha)
+        payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
+                                   "note": f"{why}. The checks and the review did not run on this commit."}
+        if rules:
+            payload["gates_changed"] = rules
+            payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
+        if deps:
+            payload["dependency_files"] = deps
+        # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
+        # a second caller waits here, then sees the first one's gate.
+        if not c.in_transaction:
+            db.begin_write(c)
+        try:
+            open_gate = self._open_merge_gate(c, pid, tid)
+            if open_gate:
+                c.rollback()
+                return open_gate
+            res = approvals.raise_gate(c, self.bus, pid, "merge",
+                                       f"Merge {t['branch']}: {t['title']} (new commit after approval)",
+                                       task_id=tid, role=t["role_id"], payload=payload)  # commits
+        finally:
+            if c.in_transaction:
+                c.rollback()
+        assert res.approval is not None  # human-only, so never denied
+        return res.approval
+
     def merge(self, c, pid: str, tid: str) -> dict:
-        r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                             actor_type="human", actor_id=self.actor)
+        try:
+            r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
+                                 actor_type="human", actor_id=self.actor)
+        except merge.BranchMoved as moved:  # nothing was merged: a new gate shows what the branch is now
+            audit.record(c, pid, "merge gate reopened", "task", tid, {"reason": moved.message}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+            gate = self._reopen_merge(c, pid, tid, moved.message)
+            raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
         return r
@@ -1630,27 +1699,69 @@ class FlowService:
                                 f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
         return d
 
+    @contextlib.contextmanager
+    def _step_guard(self, c, pid: str, a: dict, step: str, failed: str, *, repo: str | None = None,
+                    rel: str | None = None, kept: str = ""):
+        """Run one step after a decision. The gate is decided and stays so; when the step fails, leave nothing half done:
+        1. roll back, so no write transaction stays open (a rollback also drops the announce of a new decision);
+        2. with no DB lock held, put `rel` back, but only if git did not commit it (`restore_file` checks HEAD);
+        3. write one audit row, so a reload, another tab or the lead still shows what is missing.
+        Raises StepFailed with a short message (the reason has no path): `failed` when nothing was saved, `kept`
+        (when given) when the file is committed in git but the database does not know it."""
+        old, taken = None, False
+        try:
+            if rel and repo:  # no `rel`: the step puts its own file back (the accepted file)
+                old, taken = snapshot(repo, rel), True
+            yield
+        except Exception as e:
+            log.exception("%s for %s not saved", step, a.get("id"))
+            c.rollback()
+            file_kept = bool(taken and repo and rel and not restore_file(repo, rel, old))
+            if isinstance(e, FileKept):  # the step restored its own file and it stayed on disk
+                file_kept, e = True, e.cause
+            reason = clean_error(e, repo or "<none>")
+            message = f"approved, but {kept if file_kept and kept else failed}: {reason}"
+            try:
+                audit.record(c, pid, approvals.STEP_FAILED, "approval", a["id"],
+                             {"step": step, "error": reason, "file_kept": file_kept, "message": message},
+                             actor_type="moshpit", actor_id=self.actor)
+                c.commit()
+                approvals._publish(self.bus, "step_failed", approvals.get(c, pid, a["id"]))  # open tabs show the warning
+            except Exception:
+                c.rollback()
+                log.exception("audit row for the failed %s of %s not written", step, a.get("id"))
+            raise StepFailed(message) from None
+
     def record_cover(self, c, a: dict, covers: str, *, by: str) -> dict:
         """The PO approved a gate and asked to remember it. Write a decision whose Covers line answers the
-        same narrow kind of gate from now on, so it does not come back to the PO one by one."""
+        same narrow kind of gate from now on, so it does not come back to the PO one by one. A failure raises
+        StepFailed, already cleaned up."""
         p = self.project(c, a["project_id"])
-        answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
-        d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
-                               asked_by=a.get("agent_id") or "moshpit", covers=covers)
-        audit.record(c, p["id"], "recorded decision", "decision", d["id"],
-                     {"approval": a["id"], "by": by, "covers": d["covers"]}, actor_type="human" if by == "human" else "mcp",
-                     actor_id=by)
-        c.commit()
+        with self._step_guard(c, p["id"], a, "cover", "the decision was not saved", repo=p["repo_path"], rel=po.FILE,
+                              kept=KEPT):
+            answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
+            d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
+                                   asked_by=a.get("agent_id") or "moshpit", covers=covers)
+            audit.record(c, p["id"], "recorded decision", "decision", d["id"],
+                         {"approval": a["id"], "by": by, "covers": d["covers"]},
+                         actor_type="human" if by == "human" else "mcp", actor_id=by)
+            c.commit()
         return d
 
     def _exception_decision(self, c, a: dict) -> str | None:
         """An approved gate granted an exception (files outside owns, or the note asks for one). Record it as
         a decision, so the agents see it and do not ask the same thing again. One entry per approval: a replay of the
-        effects of this decision writes nothing and returns the D-number it already wrote."""
+        effects of this decision writes nothing and returns the D-number it already wrote. A failure raises
+        StepFailed, already cleaned up."""
         kinds = exception_kinds(a)
         if not kinds or a.get("gate") in ("question", "proposal"):
             return None
         p = self.project(c, a["project_id"])
+        with self._step_guard(c, p["id"], a, "exception decision", "the exception decision was not saved",
+                              repo=p["repo_path"], rel=po.FILE, kept=KEPT):
+            return self._write_exception_decision(c, a, p, kinds)
+
+    def _write_exception_decision(self, c, a: dict, p: dict, kinds: list[str]) -> str:
         # Already recorded: this is a replay. Only an entry moshpit wrote counts (it has an audit row), so a line
         # written by hand or by a merged branch that cites this approval does not block the real entry.
         for r in c.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
@@ -1994,9 +2105,8 @@ class FlowService:
                 did = self._exception_decision(c, a)
                 if did:
                     fx["exception_decision"] = did
-            except Exception as e:  # the gate is decided; say the entry was not saved instead of failing the decide
-                log.exception("exception decision for %s not saved", a.get("id"))
-                fx["exception_decision_error"] = f"approved, but the exception decision was not saved: {e}"[:300]
+            except StepFailed as e:  # the gate is decided; say the entry was not saved instead of failing the decide
+                fx["exception_decision_error"] = e.message
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
@@ -2036,15 +2146,26 @@ class FlowService:
         if a["gate"] == "phase":
             phase = a["payload"].get("phase_id")
             if phase == "design":
-                design.write_accepted(c, p)
+                try:  # the gate is decided; say the file was not updated instead of failing the decide
+                    with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",
+                                          repo=p["repo_path"], kept=ACCEPTED_KEPT):
+                        design.write_accepted(c, p)  # puts the file back itself when its commit fails
+                except StepFailed as e:
+                    fx["accepted_error"] = e.message
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
-                d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks", a["decision_note"].strip(),
-                           by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="moshpit",
-                           approval_id=a["id"])
-                audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
-                             actor_id=a["decided_by"] or self.actor)
-                c.commit()
-                fx["decision"] = d["id"]
+                try:  # likewise: the sign stands, say the note was not saved
+                    with self._step_guard(c, pid, a, "signing note", "the decision was not saved", repo=p["repo_path"],
+                                          rel=po.FILE, kept=KEPT):
+                        d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks",
+                                               a["decision_note"].strip(),
+                                               by="human" if a["decider_kind"] == "human" else "lead (autonomous)",
+                                               asked_by="moshpit", approval_id=a["id"])
+                        audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
+                                     actor_id=a["decided_by"] or self.actor)
+                        c.commit()
+                    fx["decision"] = d["id"]
+                except StepFailed as e:
+                    fx["decision_error"] = e.message
             self._stop_phase_runs(pid, phase)
             if self.advisor_auto:  # the advisor looks at each phase step
                 self._later(self.advisor_check, pid)

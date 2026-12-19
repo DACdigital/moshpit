@@ -30,7 +30,14 @@ function summary(a: Approval): string {
     return parts.filter(Boolean).join(' ')
   }
   if (a.gate === 'phase' && Array.isArray(p.incomplete) && p.incomplete.length) return `Open sections: ${p.incomplete.join(', ')}`
-  if (a.gate === 'merge' && Array.isArray(p.outside_owns) && p.outside_owns.length) return `Changes files outside its owns: ${p.outside_owns.join(', ')}`
+  if (a.gate === 'merge') {
+    const parts = [
+      p.reopened ? 'The branch has a new commit since the last approval; checks and review did not run on it.' : '',
+      Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
+      Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
+    ].filter(Boolean)
+    if (parts.length) return parts.join(' ')
+  }
   return ''
 }
 
@@ -44,6 +51,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const open = a.status === 'open'
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
   const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  // From the approval itself, so it shows after a reload, in another tab and for another person.
+  const notices = open || !a.decision_warning ? [] : [a.decision_warning]
   const waitingLead = open && a.mode !== 'human'
   // approve once and remember it for the same narrow kind of gate
   const [remember, setRemember] = useState(false)
@@ -65,6 +74,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
+        {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">

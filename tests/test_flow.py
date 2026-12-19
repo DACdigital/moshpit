@@ -1,5 +1,6 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import json
 import os
 import signal
 import struct
@@ -9,6 +10,9 @@ import pytest
 
 from moshpit.flow import discovery, render
 from moshpit.gates.errors import GateError
+from tests.decide_failures import (audit_of_decision_fails, check_left_clean, committed, counter_insert_fails,
+                                   counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
+                                   refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
 
 
@@ -424,6 +428,276 @@ def test_approve_design_opens_build_and_marks_accepted(design_flow):
     assert f.get("").json()["current_phase"] == "build"
 
 
+def _design_gate(f):
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, None)
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
+    # screens.yaml is on disk before the design run commits it: wait for the commit, or the run's git add and commit
+    # still hold .git/index.lock while the test goes on to run git itself
+    f.until(lambda: committed(f, ".moshpit/design/v1/screens.yaml") is not None, "design v1 committed")
+    return f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
+
+
+def _design_gate_with_unreadable_accepted(f):
+    a = _design_gate(f)
+    (f.repo / ".moshpit/design/accepted").mkdir()  # a directory where the file should be
+    return a
+
+
+def test_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
+    f = design_flow
+    a = _design_gate_with_unreadable_accepted(f)
+    done = f.ok(f.decide(a["id"], note="Go with the blue header."))
+    assert done["status"] == "approved"
+    err = done["effects"]["accepted_error"]
+    assert "accepted cannot be read" in err and str(f.repo) not in err and str(f.repo) not in str(done)
+    assert done["effects"]["decision"]  # the PO's note is still written as a decision
+    assert "Go with the blue header." in (f.repo / ".moshpit/decisions.md").read_text()
+    assert len(f.sql("SELECT 1 FROM approval WHERE id = ? AND status = 'approved'", a["id"])) == 1
+    assert f.phase()["build"] == "active"
+    assert f.decide(a["id"]).status_code == 409  # decided once; the retry conflicts as it should
+
+
+ACCEPTED = ".moshpit/design/accepted"
+DECISIONS = ".moshpit/decisions.md"
+_no_lock_left = no_lock_left
+
+
+def _skip_as_root():
+    if os.geteuid() == 0:
+        pytest.skip("root can write to a read-only directory")
+
+
+@pytest.fixture
+def lock_probe(monkeypatch, design_flow):
+    """Take the write lock from a second connection at the moment the decide goes on to stop the phase runs: that is
+    where a leaked transaction of the failed step would still be open."""
+    from moshpit.flow.service import FlowService
+    seen = []
+    real = FlowService._stop_phase_runs
+
+    def probe(self, pid, phase):
+        try:
+            _no_lock_left(design_flow)
+            seen.append("free")
+        except Exception as e:
+            seen.append(f"locked: {e}")
+        return real(self, pid, phase)
+
+    monkeypatch.setattr(FlowService, "_stop_phase_runs", probe)
+    return seen
+
+
+def _clean_after_failure(f, done, decisions_before=None, probe=None):
+    assert f.git("status", "--porcelain").strip() == ""
+    _no_lock_left(f)
+    assert probe is None or probe == ["free"]
+    assert str(f.repo) not in str(done) and "index.lock" not in str(done)
+    assert f.phase()["build"] == "active"
+    if decisions_before is not None:
+        assert (f.repo / ".moshpit/decisions.md").read_bytes() == decisions_before
+
+
+def _decisions_bytes(f):
+    p = f.repo / ".moshpit/decisions.md"
+    return p.read_bytes() if p.exists() else None
+
+
+NOTE = "Go with the blue header."
+SAVED = "approved, but the decision was not saved: "
+
+
+# Step 2: the accepted file is written. Step 3: it is committed.
+
+def test_step2_decide_leaves_nothing_behind_when_the_design_dir_is_read_only(design_flow, lock_probe):
+    _skip_as_root()
+    f = design_flow
+    a = _design_gate(f)
+    d = f.repo / ".moshpit/design"
+    d.chmod(0o500)
+    try:
+        done = f.ok(f.decide(a["id"]))
+    finally:
+        d.chmod(0o700)
+    err = done["effects"]["accepted_error"]
+    assert "PermissionError" in err and "Permission denied" in err
+    assert not (d / "accepted").exists()
+    _clean_after_failure(f, done, probe=lock_probe)
+    check_left_clean(f, done, step="accepted")
+
+
+def test_step3_decide_leaves_nothing_behind_when_the_accepted_commit_fails(design_flow, lock_probe):
+    f = design_flow
+    a = _design_gate(f)
+    refuse_commit_of(f.repo, ACCEPTED)
+    done = f.ok(f.decide(a["id"], note=NOTE))
+    assert done["status"] == "approved"
+    assert done["effects"]["accepted_error"].startswith("approved, but the accepted design file was not updated: git commit failed")
+    assert done["effects"]["decision"]  # the note is a separate step and is saved
+    assert not (f.repo / ACCEPTED).exists()  # the file is back as it was
+    assert committed(f, ACCEPTED) is None
+    _clean_after_failure(f, done, probe=lock_probe)
+    check_left_clean(f, done, step="accepted")
+    assert f.decide(a["id"]).status_code == 409
+
+
+@pytest.mark.parametrize("fail", [counter_insert_fails, audit_of_decision_fails, db_commit_fails],
+                         ids=["counter", "audit-row", "db-commit"])
+def test_step3_an_accepted_file_that_git_committed_stays_when_a_later_step_fails(design_flow, fail):
+    """The accepted commit lands in HEAD; the signing note then fails for a real database cause. The accepted file is
+    not restored, not deleted and not staged."""
+    f = design_flow
+    a = _design_gate(f)
+    fail(f)
+    done = f.ok(f.decide(a["id"], note=NOTE))
+    assert "accepted_error" not in done["effects"] and done["effects"]["decision_error"]
+    assert committed(f, ACCEPTED) == b"1\n" and (f.repo / ACCEPTED).read_bytes() == b"1\n"
+    assert "Accept design v1" in f.git("log", "--format=%s")
+    assert f.git("status", "--porcelain").strip() == ""
+    assert [r for r in failure_rows(f) if "accepted" in r["detail"]] == []
+
+
+# Step 4: the counter UPDATE. Step 5: decisions.md is written. Step 6: the note is committed.
+
+def test_step3_a_git_error_keeps_the_new_accepted_file_says_so_and_the_next_accept_commits_it(design_flow):
+    """The commit fails and the branch ref is garbage, so git cannot say what HEAD holds. The new bytes stay on disk,
+    uncommitted; the warning says so (not "not updated"); the next accept commits them instead of seeing the file
+    already right."""
+    import sqlite3
+    from moshpit.flow import design
+    f = design_flow
+    a = _design_gate(f)
+    branch = f.git("symbolic-ref", "--short", "HEAD").strip()
+    good = f.git("rev-parse", "HEAD").strip()
+    refuse_commit_and_break_branch(f.repo, branch, ACCEPTED)
+    done = f.ok(f.decide(a["id"]))
+    assert done["status"] == "approved"
+    err = done["effects"]["accepted_error"]
+    assert err.startswith("approved, but the accepted design file is kept but not committed: "), err
+    assert "not updated" not in err
+    assert (f.repo / ACCEPTED).read_bytes() == b"1\n"
+    rows = failure_rows(f)
+    assert len(rows) == 1 and json.loads(rows[0]["detail"])["file_kept"] is True
+    assert str(f.repo) not in err
+    (f.repo / ".git" / "refs" / "heads" / branch).write_text(good + "\n")  # the repo is repaired
+    (f.repo / ".git" / "hooks" / "pre-commit").unlink()
+    assert committed(f, ACCEPTED) is None
+    conn = sqlite3.connect(f.c.app.state.db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        design.write_accepted(conn, {"id": f.sql("SELECT id FROM project")[0]["id"], "repo_path": str(f.repo)})
+    finally:
+        conn.close()
+    assert committed(f, ACCEPTED) == b"1\n"
+    assert "Accept design v1" in f.git("log", "--format=%s")
+    assert f.git("status", "--porcelain").strip() == ""
+
+
+@pytest.mark.parametrize("fail, seeded", [(counter_insert_fails, False), (counter_update_fails, True)],
+                         ids=["new-counter", "counter-moved-past-hand-written-entries"])
+def test_step4_decide_leaves_nothing_behind_when_the_counter_update_fails(design_flow, lock_probe, fail, seeded):
+    f = design_flow
+    a = _design_gate(f)
+    if seeded:  # entries written by hand are above the counter, so po.add moves the counter with an UPDATE
+        from tests.test_exception_decisions import SEED
+        (f.repo / DECISIONS).write_text(SEED)
+        f.git("add", DECISIONS)
+        f.git("commit", "-q", "-m", "two decisions written by hand")
+    before = _decisions_bytes(f)
+    fail(f)
+    done = f.ok(f.decide(a["id"], note=NOTE))
+    assert done["status"] == "approved" and "accepted_error" not in done["effects"]
+    assert done["effects"]["decision_error"].startswith(SAVED) and "decision" not in done["effects"]
+    _clean_after_failure(f, done, before, lock_probe)
+    check_left_clean(f, done, step="signing note")
+    assert recorded_rows(f) == []
+    assert f.decide(a["id"]).status_code == 409
+
+
+def test_step5_decide_leaves_nothing_behind_when_decisions_file_cannot_be_written(design_flow, lock_probe):
+    _skip_as_root()
+    f = design_flow
+    a = _design_gate(f)
+    before = _decisions_bytes(f)
+    d = f.repo / ".moshpit"
+    d.chmod(0o500)
+    try:
+        done = f.ok(f.decide(a["id"], note=NOTE))
+    finally:
+        d.chmod(0o700)
+    assert done["effects"]["decision_error"].startswith(SAVED + "PermissionError")
+    _clean_after_failure(f, done, before, lock_probe)
+    check_left_clean(f, done, step="signing note")
+    assert recorded_rows(f) == []
+    assert f.sql("SELECT value FROM counter WHERE name = 'decision'") in ([], [{"value": 0}])
+
+
+def test_step6_decide_leaves_nothing_behind_when_the_note_commit_fails(design_flow, lock_probe):
+    f = design_flow
+    a = _design_gate(f)
+    before = _decisions_bytes(f)
+    refuse_commit_of(f.repo, DECISIONS)
+    done = f.ok(f.decide(a["id"], note=NOTE))
+    assert done["status"] == "approved" and "accepted_error" not in done["effects"]
+    assert done["effects"]["decision_error"].startswith(SAVED + "git commit failed")
+    assert "decision" not in done["effects"]
+    assert (f.repo / ACCEPTED).read_text().strip() == "1"  # the accepted commit stands
+    _clean_after_failure(f, done, before, lock_probe)
+    check_left_clean(f, done, step="signing note")
+    assert recorded_rows(f) == [] and committed(f, DECISIONS) == before  # no row, no commit: they agree
+    assert f.sql("SELECT value FROM counter WHERE name = 'decision'") in ([], [{"value": 0}])  # the counter went back
+    assert f.decide(a["id"]).status_code == 409
+
+
+def test_both_commits_failing_leave_nothing_behind(design_flow, lock_probe):
+    f = design_flow
+    a = _design_gate(f)
+    before = _decisions_bytes(f)
+    refuse_commit_of(f.repo, ACCEPTED, DECISIONS)
+    done = f.ok(f.decide(a["id"], note=NOTE))
+    assert "accepted_error" in done["effects"] and "decision_error" in done["effects"]
+    _clean_after_failure(f, done, before, lock_probe)
+    assert f.git("status", "--porcelain").strip() == "" and len(failure_rows(f)) == 2
+    assert f.decide(a["id"]).status_code == 409
+
+
+# Steps 7 and 8: the audit row, the DB commit. The note commit (6) is already in git: the file is not undone.
+
+@pytest.mark.parametrize("fail", [audit_of_decision_fails, db_commit_fails], ids=["audit-row", "db-commit"])
+def test_step7_8_a_committed_note_is_not_restored_when_the_audit_row_or_the_db_commit_fails(design_flow, lock_probe, fail):
+    f = design_flow
+    a = _design_gate(f)
+    fail(f)
+    done = f.ok(f.decide(a["id"], note=NOTE))
+    assert done["status"] == "approved" and "decision" not in done["effects"]
+    err = done["effects"]["decision_error"]
+    assert "decisions file" in err and "database" in err  # it says which part is missing
+    on_disk = (f.repo / DECISIONS).read_bytes()
+    assert NOTE.encode() in on_disk and committed(f, DECISIONS) == on_disk  # git has it, the file is as committed
+    assert "Record decision D-1" in f.git("log", "--format=%s")
+    _clean_after_failure(f, done, probe=lock_probe)
+    check_left_clean(f, done, step="signing note")
+    assert recorded_rows(f) == []  # the reply says which part is missing: the DB record
+    assert f.decide(a["id"]).status_code == 409
+
+
+def test_lead_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
+    import asyncio
+    f = design_flow
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+        c.commit()
+    a = _design_gate_with_unreadable_accepted(f)
+    gate = f.c.app.state.gate_client
+    done = asyncio.run(gate.decide(a["id"], "approve", "Go with the blue header.", "A-01", project_id="demo"))
+    assert done["status"] == "approved"
+    assert "accepted cannot be read" in done["effects"]["accepted_error"]
+    assert done["effects"]["decision"]
+
+
 # Build --------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -537,7 +811,9 @@ def test_review_and_test_result(build_flow):
     assert res["results"][0]["command"] == "python3 check.py" and res["results"][0]["commit_sha"]
     assert "ok" in open(res["results"][0]["log_ref"]).read()
     # the reviewer ran on the task branch, with the task prompt, and its report is stored
-    assert seen["cwd"] == t["worktree_path"] and f"git diff main...task/{ids[0]}" in seen["prompt"]
+    main_id = f.git("rev-parse", "refs/heads/main").strip()
+    head_id = f.git("rev-parse", f"refs/heads/task/{ids[0]}").strip()
+    assert seen["cwd"] == t["worktree_path"] and f"git diff {main_id}...{head_id}" in seen["prompt"]
     assert "tests: pass" in seen["prompt"] and "R-1.md" in seen["prompt"]
     assert "small context" in seen["prompt"]  # a fresh reviewer run on the diff, not the lead
     assert res["reviews"][0]["verdict"] == "approve" and res["reviews"][0]["findings"][0]["severity"] == "advisory"

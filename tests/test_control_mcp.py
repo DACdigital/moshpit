@@ -7,7 +7,7 @@ import stat
 import pytest
 
 from moshpit import control_mcp
-from tests.flow_env import make_api
+from tests.flow_env import MOCKUP, make_api
 
 HOST = {"Host": "127.0.0.1:8765"}  # the transport only accepts local host names
 
@@ -237,6 +237,27 @@ def test_decide_works_when_a_human_turned_it_on(mc):
     assert e[0]["detail"]["args"]["reason"] == "Checked the diff."
     # a human can still overturn it
     f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "no"}))
+
+
+def test_decide_reports_an_unreadable_accepted_file_in_the_reply_and_phases_on(mc):
+    f, m = mc
+    f.sign_discovery()
+
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, None)
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"][0]["screens"], "v1")
+    a = f.ok(f.post("/design/approve", {"version": 1}), 201)["approval"]
+    (f.repo / ".moshpit/design/accepted").mkdir()  # a directory where the file should be
+    f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
+    done = m.ok("decide", project_id="demo", approval_id=a["id"], outcome="approve", reason="Checked the design.",
+                note="Go with the blue header.")
+    assert done["status"] == "approved" and done["decider_kind"] == "mcp"
+    assert "accepted cannot be read" in done["effects"]["accepted_error"]
+    assert done["effects"]["decision"] and str(f.repo) not in json.dumps(done)
+    assert f.phase()["build"] == "active"
 
 
 def test_decide_answers_a_po_question_when_allowed(mc):
