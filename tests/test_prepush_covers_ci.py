@@ -8,11 +8,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 GLOB = "scripts/check-*.sh"
-CHECK_CALL = re.compile(r"scripts/check-[^\s\"'`;&|)]*\.sh")
+CHECK_CALL = re.compile(r"scripts/check[-_][^\s\"'`;&|)]*")
 
 
 def _ci_check_scripts(root: Path) -> set[str]:
-    """The check scripts named in the `run` of any step of any workflow."""
+    """The scripts/check* names in the `run` of any step of any workflow."""
     found: set[str] = set()
     for workflow in sorted((root / ".github" / "workflows").glob("*.yml")):
         doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
@@ -38,4 +38,6 @@ def test_every_check_script_ci_runs_exists_and_matches_the_glob():
 
 def test_prepush_runs_every_check_script_through_the_glob():
     prepush = (ROOT / "scripts" / "prepush.sh").read_text(encoding="utf-8")
-    assert GLOB in prepush, f"scripts/prepush.sh must run every {GLOB} by glob, not a hand-written list"
+    # The glob must be the input of the loop that runs the checks, not a hand-written list or a message.
+    loop_input = re.compile(r"done < <\(.*" + re.escape(GLOB) + r".*\)")
+    assert loop_input.search(prepush), f"scripts/prepush.sh must run every {GLOB} by glob, not a hand-written list"
