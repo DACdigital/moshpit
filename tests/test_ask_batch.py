@@ -39,6 +39,7 @@ BAD = [
     ("suggested missing", [{"question": "Q?", "why": "w"}], "question 1: suggested_answer is missing"),
     ("suggested too long", [item(suggested_answer="s" * 301)], "question 1: suggested_answer is over 300 characters"),
     ("suggested not a string", [item(suggested_answer=["a"])], "question 1: suggested_answer is not a string"),
+    ("why not a string", [item(why=7)], "question 1: why is not a string"),
     ("options not a list", [item(options="a")], "question 1: options is not a list"),
     ("too many options", [item(options=[str(i) for i in range(11)])], "question 1: options has more than 10 entries"),
     ("option not a string", [item(options=["a", 3])], "question 1: options entry 2 is not a string"),
@@ -53,6 +54,21 @@ def test_a_bad_batch_is_refused_with_a_fixed_message_that_names_the_item(raw, me
     with pytest.raises(questions.QuestionError) as e:
         questions.check_batch(raw)
     assert str(e.value) == message
+
+
+GOOD = [
+    ("question at 500", [item(question="q" * 500)], 1),
+    ("why at 300", [item(why="w" * 300)], 1),
+    ("suggested at 300", [item(suggested_answer="s" * 300)], 1),
+    ("option at 100", [item(options=["o" * 100])], 1),
+    ("ten options", [item(options=[f"opt {i}" for i in range(10)])], 1),
+    ("ten items", [item(question=f"Question {i}?") for i in range(10)], 10),
+]
+
+
+@pytest.mark.parametrize("raw,count", [(r, c) for _, r, c in GOOD], ids=[n for n, _, _ in GOOD])
+def test_a_field_at_exactly_its_limit_is_accepted(raw, count):
+    assert len(questions.check_batch(raw)) == count
 
 
 def test_the_secret_in_a_bad_field_is_never_echoed():
@@ -104,6 +120,34 @@ def test_questions_are_numbered_per_project_and_never_reused(conn, pid):
     approvals.decide(conn, EventBus(), pid, a[2]["id"], "answer", decider_kind="human", decider_id="human", answer="x")
     approvals.decide(conn, EventBus(), pid, a[1]["id"], "reject", decider_kind="human", decider_id="human", note="n")
     assert [x["payload"]["number"] for x in raise_batch(conn, pid, 2, start=10)] == [4, 5]
+
+
+def test_each_project_counts_from_one_and_batches_may_interleave(conn, pid, tmp_path):
+    from tests.conftest import init_repo
+    other_repo = init_repo(tmp_path / "other-repo")
+    write_template(other_repo, "Other", "other")
+    sync_project(conn, other_repo)
+    assert [x["payload"]["number"] for x in raise_batch(conn, pid, 2)] == [1, 2]
+    assert [x["payload"]["number"] for x in raise_batch(conn, "other", 3, start=10)] == [1, 2, 3]
+    assert [x["payload"]["number"] for x in raise_batch(conn, pid, 1, start=20)] == [3]
+    assert [x["payload"]["number"] for x in raise_batch(conn, "other", 1, start=30)] == [4]
+
+
+def test_an_old_numberless_question_next_to_a_batch_still_works_and_has_no_number(conn, pid):
+    old = approvals.raise_gate(conn, None, pid, "stuck", "Old question?", role="analyst", agent_id=DEV,
+                               payload={"question": "Old question?", "options": []}).approval
+    conn.commit()
+    assert [x["payload"]["number"] for x in raise_batch(conn, pid, 2)] == [1, 2]
+    answered = approvals.decide(conn, EventBus(), pid, old["id"], "answer", decider_kind="human", decider_id="human",
+                                answer="old answer")
+    assert answered["status"] == "answered" and "number" not in answered["payload"]
+    old2 = approvals.raise_gate(conn, None, pid, "stuck", "Older?", role="analyst", agent_id=DEV,
+                                payload={"question": "Older?", "options": []}).approval
+    conn.commit()
+    rejected = approvals.decide(conn, EventBus(), pid, old2["id"], "reject", decider_kind="human", decider_id="human",
+                                note="no")
+    assert rejected["status"] == "rejected" and "number" not in rejected["payload"]
+    assert [x["payload"]["number"] for x in raise_batch(conn, pid, 1, start=9)] == [3]
 
 
 def test_a_batch_that_fails_halfway_leaves_nothing_and_uses_no_number(conn, pid):
@@ -245,6 +289,30 @@ def test_an_answer_when_the_run_is_gone_is_kept_as_a_decision_for_the_next_run(b
     f.until(lambda: f.get(f"/runs/{run['id']}").json()["status"] != "running", "run stopped")
     f.ok(f.decide(qs[0]["id"], "answer", answer="Late answer"))
     assert po.list_decisions(f.repo)[0]["answer"] == "Late answer"
+
+
+GONE = [("answer", {"answer": "Port 8080"}, "Port 8080"),
+        ("reject", {"note": "not needed now"}, "not needed now")]
+
+
+@pytest.mark.parametrize("outcome,kw,shown", GONE, ids=[g[0] for g in GONE])
+def test_an_answer_or_rejection_when_the_run_is_gone_reaches_the_agents_next_run(build, outcome, kw, shown):
+    f = build
+    qs = sorted(start(f), key=lambda a: a["payload"]["number"])
+    q = qs[1]  # Q-2
+    run = next(r for r in f.get("/runs").json()["items"] if r["agent_id"] == q["agent_id"])
+    f.ok(f.post(f"/runs/{run['id']}/stop"))
+    f.until(lambda: f.get(f"/runs/{run['id']}").json()["status"] != "running", "run stopped")
+    f.ok(f.decide(q["id"], outcome, **kw))
+    f.script.on["backend-dev"] = None  # the next run only reads its prompt
+    f.ok(f.post("/runs", {"agent_id": q["agent_id"], "task_id": q["task_id"]}))
+
+    def next_prompt():
+        firsts = [t for role, t in f.script.calls if role == "backend-dev" and t.startswith("Task")]
+        return firsts[1] if len(firsts) > 1 else None  # the first one is the run that asked
+
+    prompt = f.until(next_prompt, "next run started")
+    assert "Q-2" in prompt and "Which port?" in prompt and shown in prompt
 
 
 def test_a_refused_batch_makes_no_question(build):
