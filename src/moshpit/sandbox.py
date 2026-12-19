@@ -103,6 +103,53 @@ def _term_descendants(root: int) -> None:
                 pass
 
 
+def _starttime(pid: int) -> str | None:
+    """Field 22 of /proc/<pid>/stat (the start time in ticks): with the pid it names one process, not a reused pid."""
+    try:
+        with Path(f"/proc/{pid}/stat").open("rb") as f:  # /proc: a bounded kernel file
+            tail = f.read(4096).decode(errors="replace").rpartition(")")[2].split()
+        return tail[19]
+    except (OSError, IndexError):
+        return None
+
+
+# What the watcher runs: wait for the end of stdin (moshpit's end of the pipe closes when moshpit dies, however it
+# dies), then SIGKILL the one process it was given, if it is still that very process.
+_WATCHER = ("import os, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "pid, start = int(sys.argv[1]), sys.argv[2]\n"
+            "try:\n"
+            "    with open('/proc/%d/stat' % pid, 'rb') as f:\n"
+            "        t = f.read(4096).decode(errors='replace').rpartition(')')[2].split()\n"
+            "    if t[19] == start:\n"
+            "        os.kill(pid, 9)\n"
+            "except (OSError, IndexError):\n"
+            "    pass\n")
+
+
+def _watch_parent(proc: subprocess.Popen) -> subprocess.Popen | None:
+    """Backup for the parent-death signal, which the kernel clears when the program changes its security domain on exec
+    (pasta under an AppArmor profile). A tiny watcher in its own session kills `proc` when moshpit's pipe end closes."""
+    start = _starttime(proc.pid)
+    if start is None:
+        return None
+    return subprocess.Popen([sys.executable, "-I", "-c", _WATCHER, str(proc.pid), start], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _stop_watcher(wd: subprocess.Popen | None) -> None:
+    """The run is over and moshpit is alive: the watcher must not fire."""
+    if wd is None:
+        return
+    wd.kill()
+    wd.wait()
+    if wd.stdin:
+        try:
+            wd.stdin.close()
+        except OSError:
+            pass
+
+
 class _Capture(threading.Thread):
     """Reads one pipe up to a byte cap. Over the cap it sets `over` and keeps draining without keeping."""
 
@@ -135,6 +182,7 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
                             stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True,
                             preexec_fn=_kill_me_with_my_parent(os.getpid()) if die_with_parent else None)
+    watcher = _watch_parent(proc) if die_with_parent else None
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:
@@ -163,6 +211,7 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
             pass
     _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
     proc.wait()
+    _stop_watcher(watcher)
     for r in readers:
         r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
     reason = {"timeout": f"timed out after {int(timeout)}s",

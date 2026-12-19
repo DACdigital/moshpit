@@ -59,6 +59,8 @@ def test_the_warning_survives_a_new_session_and_is_the_same_for_another_reader(e
     a, done = _risky_with_failed_cover(f)
     first = _warning(f, a["id"])
     f.c.cookies.clear()  # another tab or another human: nothing carried over from the deciding request
+    from tests.conftest import TEST_BASE  # ...who signs in the way a person does
+    f.c.get(f.c.app.state.session.new_login_url(TEST_BASE).removeprefix(TEST_BASE), follow_redirects=False)
     assert _warning(f, a["id"]) == first
 
 

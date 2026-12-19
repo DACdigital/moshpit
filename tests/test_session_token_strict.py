@@ -27,6 +27,9 @@ def app(tmp_path):
     app.add_api_route("/v1/dummy", dummy, methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     app.add_api_websocket_route("/v1/dummy/ws", socket)
     app.add_api_websocket_route("/ws-outside-v1", socket)
+    # A built UI mounts a catch-all at the end of create_app: the test routes must come before it (CI builds the UI).
+    added = [app.router.routes.pop() for _ in range(3)]
+    app.router.routes[0:0] = reversed(added)
     return app
 
 

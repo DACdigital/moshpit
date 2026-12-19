@@ -73,8 +73,10 @@ def _kill_moshpit_during_a_networked_run(tmp_path: Path, path_prefix: str = "") 
 
 def test_slirp4netns_is_not_a_fallback(tmp_path, monkeypatch):
     d = _shim(tmp_path, "slirp4netns", "#!/bin/sh\nexit 0\n")
-    monkeypatch.setenv("PATH", f"{d}:" + ":".join(p for p in os.environ["PATH"].split(":")
-                                                  if not (Path(p) / "pasta").exists()))
+    monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")  # pasta may sit next to bwrap: hide it by name, not by dir
+    real = shutil.which
+    monkeypatch.setattr(sandbox.shutil, "which",
+                        lambda name, *a, **k: None if name == "pasta" else real(name, *a, **k))
     assert sandbox.user_net_tool() is None
     r = sandbox.run_project_command("echo ran > ran.txt", kind="deps", cwd=tmp_path, timeout=20, network="user")
     assert r.limit == "unavailable" and "pasta" in r.reason and "slirp" not in r.reason
