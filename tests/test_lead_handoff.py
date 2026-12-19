@@ -1985,18 +1985,28 @@ def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
 # the reset never overwrites a row that something else settled during the switch -------------------------
 
 def test_stop_during_switch_when_the_fresh_run_finishes_first(env, monkeypatch):
-    crew = Crew(env); gate = gate_second_connect(monkeypatch, env)
+    crew = Crew(env)
+    gate = gate_second_connect(monkeypatch, env)
     real = env.mgr._stop_new_run
+
     async def stop_new(pid, run_id):
         await real(pid, run_id)
-        await env.until(lambda: (pid, run_id) not in env.mgr.live); await asyncio.sleep(0.05)
+        await env.until(lambda: (pid, run_id) not in env.mgr.live)
+        await asyncio.sleep(0.05)
+
     monkeypatch.setattr(env.mgr, "_stop_new_run", stop_new)
     seen = {}
+
     async def go():
         _, task = await open_overlap(env, crew)
-        await env.mgr.stop("demo", "A-01.1"); gate.set(); await task
-        await env.settle(); await asyncio.sleep(0.05)
-        seen["agent"] = env.agent("A-01"); await env.mgr.stop_all()
+        await env.mgr.stop("demo", "A-01.1")
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
     asyncio.run(go())
     assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]
 
