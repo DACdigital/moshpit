@@ -680,6 +680,47 @@ BYPASS_WRITES = [
     "def f(t, d):\n    t.extractall(d)\n",
     "def f(t, d):\n    t.extract('x', d)\n",
     "import shutil\ndef f(a, d):\n    shutil.unpack_archive(a, d)\n",
+    # the branches the first table left out
+    "import os\ndef f(p):\n    os.open(p, os.O_RDONLY | os.O_TRUNC)\n",
+    "import os\ndef f(p):\n    os.open(p, os.O_TRUNC | os.O_RDONLY)\n",
+    "import os\ndef f(p):\n    os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_APPEND)\n",
+    "import tempfile\ndef f(r):\n    tempfile.mkstemp('', '', r)\n",
+    "import tempfile\ndef f(r):\n    tempfile.NamedTemporaryFile('w+b', -1, None, None, '', '', r)\n",
+    "import tarfile\ndef f(p):\n    tarfile.TarFile(p, 'w')\n",
+    "import os\ndef f(fd):\n    os.fdopen(fd, 'w')\n",
+    "import io\ndef f(p):\n    io.FileIO(p, 'w')\n",
+    # a mode or flags the guard cannot read: starred and **kwargs arguments, for every opener
+    *[f"{imp}def f(p, *a, **k):\n    {call}\n" for imp, call in [
+        ("", "open(p, *a)"), ("", "open(*a)"), ("", "open(p, **k)"), ("", "p.open(*a)"), ("", "p.open(**k)"),
+        ("import os\n", "os.open(p, *a)"), ("import os\n", "os.open(p, **k)"),
+        ("import io\n", "io.open(p, *a)"), ("import io\n", "io.open(p, **k)"),
+        ("import gzip\n", "gzip.open(p, *a)"), ("import gzip\n", "gzip.open(p, **k)"),
+        ("import bz2\n", "bz2.open(p, *a)"), ("import lzma\n", "lzma.open(p, **k)"),
+        ("import codecs\n", "codecs.open(p, *a)"), ("import tarfile\n", "tarfile.open(p, *a)"),
+        ("import tarfile\n", "tarfile.TarFile(p, **k)"), ("import zipfile\n", "zipfile.ZipFile(p, *a)"),
+        ("import zipfile\n", "zipfile.ZipFile(p, **k)"), ("import os\n", "os.fdopen(p, *a)"),
+        ("import io\n", "io.FileIO(p, **k)"), ("import builtins\n", "builtins.open(p, *a)"),
+    ]],
+    # more openers and more calls that change a file
+    "import gzip\ndef f(p):\n    gzip.GzipFile(p, 'wb')\n",
+    "import bz2\ndef f(p):\n    bz2.BZ2File(p, 'w')\n",
+    "import lzma\ndef f(p):\n    lzma.LZMAFile(p, 'w')\n",
+    "import gzip\ndef f(p, m):\n    gzip.GzipFile(p, m)\n",
+    "def f(p, b):\n    p.replace(target=b)\n",
+    "import shelve\ndef f(p):\n    shelve.open(p)\n",
+    "import shelve\ndef f(p):\n    shelve.open(p, 'c')\n",
+    "import dbm\ndef f(p):\n    dbm.open(p, 'n')\n",
+    "import logging\ndef f(p):\n    logging.FileHandler(p)\n",
+    "from logging import FileHandler as FH\ndef f(p):\n    FH(p, 'w')\n",
+    "import sqlite3\ndef f(p):\n    sqlite3.connect(p)\n",
+    "import os\ndef f(p):\n    os.setxattr(p, 'user.x', b'1')\n",
+    "import os\ndef f(p):\n    os.removexattr(p, 'user.x')\n",
+    "import os\ndef f(p):\n    os.chflags(p, 0)\n",
+    "def f(p, d):\n    p.copy(d)\n",
+    "def f(p, d):\n    p.move(d)\n",
+    "def f(p, d):\n    p.copy_into(d)\n",
+    "def f(p, d):\n    p.move_into(d)\n",
+    "def f(p):\n    p.rmtree()\n",
 ]
 
 
@@ -706,6 +747,13 @@ def test_write_rule_sees_through_aliases_and_fails_closed_on_what_it_cannot_read
     "from PIL import Image\ndef f(m):\n    Image.open(m)\n",
     "import webbrowser\ndef f(u):\n    webbrowser.open(u)\n",
     "def f(p):\n    p.open('r')\n",
+    "import shelve\ndef f(p):\n    shelve.open(p, 'r')\n",
+    "import dbm\ndef f(p):\n    dbm.open(p, 'r')\n",
+    "def f(d):\n    d.copy()\n",
+    "import copy\ndef f(d):\n    copy.copy(d)\n",
+    "def f(s):\n    s.replace('a', 'b')\n",
+    "import gzip\ndef f(p):\n    gzip.GzipFile(p, 'rb')\n",
+    "import os\ndef f(p):\n    os.getxattr(p, 'user.x')\n",
 ])
 def test_write_rule_leaves_the_aliased_read_forms_alone(tmp_path, code):
     r = _check(_wtree(tmp_path, {"a.py": code}))
@@ -826,6 +874,11 @@ SERVE_CODE = [
     "from fastapi.responses import HTMLResponse as H\n\n\ndef get(p):\n    return H(p.read_text())\n",
     "from fastapi.responses import StreamingResponse\n\n\ndef get(p):\n    return StreamingResponse(open(p, 'rb'))\n",
     "from fastapi import Response as R\n\n\ndef get(p):\n    return R(p.open('rb').read())\n",
+    # a read saved in a variable and sent later
+    "from fastapi import Response\n\n\ndef get(p):\n    b = p.read_bytes()\n    return Response(b)\n",
+    "from fastapi import Response as R\n\n\ndef get(p):\n    b = p.read_bytes()\n    return R(content=b)\n",
+    "from fastapi.responses import HTMLResponse\n\n\ndef get(p):\n    t = p.read_text()\n    return HTMLResponse(t)\n",
+    "from fastapi.responses import Response\n\n\nasync def get(p):\n    t = p.read_text()\n    return Response(t, media_type='text/plain')\n",
 ]
 
 
@@ -851,6 +904,16 @@ def test_a_serve_site_is_allowed_by_function_and_the_class_is_a_scope(tmp_path):
     t2 = _wtree(tmp_path / "t2", {"a.py": code}, "src/moshpit/a.py:SpaFiles:serve: not agent-writable: x\n"
                                                   "src/moshpit/a.py:design_file:serve: pending: serve part 1\n")
     assert _check(t2).returncode == 0
+
+
+def test_the_guard_says_what_it_does_not_see_and_where_the_real_boundary_is():
+    """The guard is a tripwire. Its text names the boundary (the allow list and the sandbox) and every form it does
+    not flag, so a reader never takes a clean run for proof."""
+    text = (ROOT / "scripts" / "check_safe_writes.py").read_text()
+    doc = text.split('"""')[1]
+    for needed in ("tripwire", "allow list", "sandbox", "Known limits", "subprocess", "os.system", "posix_spawn",
+                   "getattr", "bound method", "eval", "importlib", "ctypes"):
+        assert needed in doc, needed
 
 
 def test_a_missing_write_allow_list_file_is_an_empty_list(tmp_path):
@@ -1185,7 +1248,28 @@ def test_data_that_is_not_bytes_leaves_no_file_and_the_name_stays_free(tmp_path,
     with pytest.raises(TypeError):
         write(root, ("d",), "fresh.txt", bad)
     assert sorted(p.name for p in (root / "d").iterdir()) == before
+    with pytest.raises(TypeError):  # a folder that is missing is not made for data that is refused
+        write(root, ("missing", "deeper"), "fresh.txt", bad)
+    assert not (root / "missing").exists()
     write_new_under(root, ("d",), "fresh.txt", b"OK")  # the name was never taken
+    assert (root / "d" / "fresh.txt").read_bytes() == b"OK"
+
+
+@pytest.mark.parametrize("write", [write_new_under, write_bytes_under], ids=["new", "bytes"])
+def test_an_interrupt_during_the_write_leaves_no_file_and_no_temp_file(tmp_path, monkeypatch, write):
+    """KeyboardInterrupt is not an OSError: the cleanup must run for it too."""
+    root, _ = under_tree(tmp_path)
+    before = sorted(p.name for p in (root / "d").iterdir())
+
+    def interrupted(fd, data):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            write(root, ("d",), "fresh.txt", b"data")
+    assert sorted(p.name for p in (root / "d").iterdir()) == before
+    write_new_under(root, ("d",), "fresh.txt", b"OK")  # the name stays free
     assert (root / "d" / "fresh.txt").read_bytes() == b"OK"
 
 
