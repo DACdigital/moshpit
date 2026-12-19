@@ -196,6 +196,20 @@ def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_b
         raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
 
 
+def plain_files_under(root: Path | str, parts: Sequence[str]) -> list[str]:
+    """The names of the regular files directly in `root/parts...`. A link, a FIFO, a device and a folder are left
+    out; no link below `root` is followed. The names are a snapshot: read each one with `read_bytes_under`, which
+    checks it again. Raises ReadError (the name of the failing part only)."""
+    dfd = _walk(root, parts)
+    try:
+        with os.scandir(dfd) as it:
+            return sorted(e.name for e in it if e.is_file(follow_symlinks=False))
+    except OSError as e:
+        raise ReadError(f"{parts[-1] if parts else 'folder'} cannot be listed: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
+
+
 def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes) -> None:
     """Write `data` as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
     to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
@@ -206,6 +220,8 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
     dfd = _walk(root, parts, create=True)
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     try:
+        # O_EXCL and O_NOFOLLOW are defence in depth: the name is random and made in a folder we hold open, so
+        # nothing can already stand there; they only matter if that ever stops being true.
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
                      0o644, dir_fd=dfd)
         try:

@@ -883,6 +883,10 @@ def test_a_folder_or_fifo_at_a_written_name_is_a_422_not_a_500(raced, conn_of, t
     call = (lambda: design.write_accepted(conn_of, project)) if site == "accepted" else (
         lambda: design.write_mockup(conn_of, None, project, "a" if site == "a.html" else "b", "<p>x</p>",
                                     actor_type="agent", actor_id="t"))
+    if (site, shape) == ("a.html", "fifo"):  # a FIFO is replaced by name, never written through
+        call()
+        assert target.is_file() and victims_kept(victims)
+        return
     with pytest.raises(GateError) as err:
         call()
     assert err.value.status == 422 and err.value.code in ("UNSAFE_DESIGN_PATH", "ACCEPTED_UNREADABLE")

@@ -6,7 +6,6 @@ Pins are stored as fractions 0 to 1 (design_comment); the API speaks percent 0 t
 
 import json
 import re
-import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -19,7 +18,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.safe_read import ReadError, plain_files_under, read_bytes_under, read_text_safe, write_bytes_under
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
@@ -64,7 +63,10 @@ def _read_screens_raw(repo: Path | str, version: int) -> list:
     f = vdir(repo, version) / "screens.yaml"
     if not f.exists():
         return []
-    data = yaml.safe_load(read_text_safe(f))
+    try:
+        data = yaml.safe_load(read_text_safe(f))
+    except (yaml.YAMLError, RecursionError):  # agent-written: a fixed sentence, never the parser's text
+        raise ReadError("screens.yaml cannot be read: not valid YAML") from None
     screens = data.get("screens") if isinstance(data, dict) else None
     return screens if isinstance(screens, list) else []
 
@@ -80,10 +82,20 @@ def _screen_names_ok(s: Any) -> bool:
     return (s.get("file"), s.get("png"), s.get("phone_png")) == (f"{sid}.html", f"{sid}.png", f"{sid}.phone.png")
 
 
-def read_screens(repo: Path | str, version: int) -> list[dict]:
+def read_screens_strict(repo: Path | str, version: int) -> list[dict]:
     """The well-formed screens. An entry that is not (agent-written screens.yaml) is left out, so no caller
-    meets a missing key or a name that points out of the folder."""
+    meets a missing key or a name that points out of the folder. A screens.yaml that cannot be read (a link, a
+    FIFO, not UTF-8, not YAML) raises ReadError: the writers refuse on it."""
     return [s for s in _read_screens_raw(repo, version) if _screen_names_ok(s)]
+
+
+def read_screens(repo: Path | str, version: int) -> list[dict]:
+    """Like `read_screens_strict`, for a page that only shows the screens: a screens.yaml that cannot be read
+    shows no screens."""
+    try:
+        return read_screens_strict(repo, version)
+    except ReadError:
+        return []
 
 
 def check_html(html: str) -> None:
@@ -106,14 +118,15 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     version = current_version(conn, pid) or 1
     _ensure_row(conn, pid, version)
     conn.commit()  # never hold the write lock while rendering and committing to git
-    unsafe = GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link or not a plain file")
+    unsafe = GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
+                       "or not valid")
     try:  # screens.yaml first: a link in its place is refused before anything is written
-        known = read_screens(repo, version)
+        known = read_screens_strict(repo, version)
     except ReadError:
         raise unsafe from None
     try:  # no link below the repo is followed, and a link in place of the file is replaced, not written through
         write_bytes_under(repo, vparts(version), f"{screen}.html", scrub_paths(html).encode())
-    except ReadError:
+    except (ReadError, OSError):  # OSError: a folder at the name, permission, a full disk
         raise unsafe from None
     warning = None
     try:
@@ -128,7 +141,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     screens.sort(key=lambda s: s["id"])
     try:
         write_bytes_under(repo, vparts(version), "screens.yaml", yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
-    except ReadError:
+    except (ReadError, OSError):
         raise unsafe from None
     commit = commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: {screen}")
     audit.record(conn, pid, "wrote mockup", "design", f"v{version}/{screen}",
@@ -141,7 +154,10 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
 def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     """Render every screen of a version again (for example after Chrome was installed)."""
     repo = Path(project["repo_path"])
-    screens = _read_screens_raw(repo, version)
+    try:
+        screens = _read_screens_raw(repo, version)
+    except ReadError:
+        raise GateError(422, "UNSAFE_DESIGN_PATH", "screens.yaml is a link, not a plain file, or not valid") from None
     if not screens:
         raise GateError(404, "VERSION_NOT_FOUND", f"design version v{version} has no screens")
     errors = []
@@ -169,7 +185,16 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
     if not cur:
         raise GateError(409, "NO_DESIGN", "there is no design version yet")
     new = cur + 1
-    shutil.copytree(vdir(repo, cur), vdir(repo, new))
+    try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
+        for name in plain_files_under(repo, vparts(cur)):
+            try:
+                data = read_bytes_under(repo, vparts(cur), name)
+            except ReadError:  # swapped for a link or a FIFO since the listing: left out
+                continue
+            write_bytes_under(repo, vparts(new), name, data)
+    except (ReadError, OSError):
+        raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
+                        "or not valid") from None
     _ensure_row(conn, pid, new)
     commit = commit_paths(repo, [f".moshpit/design/v{new}"], f"Design v{new}: start from v{cur}")
     audit.record(conn, pid, "started design version", "design", f"v{new}", {"from": cur, "commit": commit},
@@ -200,7 +225,11 @@ def write_accepted(conn, project: dict) -> None:
     old = snapshot(repo, rel)
     try:
         if cur.strip() != str(v):
-            write_bytes_under(repo, (".moshpit", "design"), "accepted", f"{v}\n".encode())
+            try:
+                write_bytes_under(repo, (".moshpit", "design"), "accepted", f"{v}\n".encode())
+            except OSError as e:  # a folder at the name, permission, a full disk: the error type, no path
+                raise GateError(422, "UNSAFE_DESIGN_PATH", f"the accepted file cannot be written ({type(e).__name__}: "
+                                f"{e.strerror or 'refused'})") from None
         commit_paths(repo, [rel], f"Accept design v{v}")
     except Exception as e:
         if not restore_file(repo, rel, old):  # the old bytes back, nothing staged
