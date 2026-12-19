@@ -228,6 +228,24 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     assert time.monotonic() - started < 3
 
 
+def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
+    """Chrome opens agent-written HTML: the forge tokens must not be in its environment."""
+    fake = tmp_path / "chrome"
+    seen = tmp_path / "env.txt"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
+                    f"env > {seen}\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setenv("MOSHPIT_FORGE_TOKEN_GITHUB", "fake-token-value")
+    monkeypatch.setenv("MOSHPIT_KEEP_ME", "kept")
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    render.render_png(html, tmp_path / "a.png")
+    text = seen.read_text()
+    assert "PATH=" in text and "MOSHPIT_KEEP_ME" not in text  # the fake saw the allow-listed env, not the process one
+    assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
+
+
 def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
     process that can exit cleanly writes its marker before the render gives up on it."""

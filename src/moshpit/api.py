@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
-from moshpit import audit, db, models, seat, seats
+from moshpit import audit, db, models, seat, seats, startup
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -37,12 +37,13 @@ from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sy
 from moshpit.integrations import config as integrations_config
 from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
+from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
-from moshpit.workers.claude import sandbox_status
+from moshpit.workers.claude import sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -155,6 +156,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
+    p["review_note"] = review_post.review_note(conn, pid)  # read only: the last audit row, no forge mode
     p["gates_uncommitted"] = {1: UNCOMMITTED_NOTE, 2: NOT_COMMITTED_NOTE}.get(p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
@@ -247,8 +249,16 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
+    startup.refuse_forge_env()  # also for a server not started by `moshpit serve`: uvicorn --factory, a script
+    startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
+    conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
+    try:
+        startup.refuse_github_token_env(conn0)
+    finally:
+        conn0.close()
     app = FastAPI(title="moshpit", version="0.1.0")
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name

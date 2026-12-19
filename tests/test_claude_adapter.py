@@ -37,9 +37,10 @@ def test_clean_env_sets_git_safe_bare_repository_next_to_existing_git_config():
     assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == (
         "1", "safe.bareRepository", "explicit")
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    # the agent env is an allow list: a git config of the parent env is not passed on, moshpit's own entry stands alone
     env = clean_env({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_KEY_1": "c.d"})
-    assert env["GIT_CONFIG_COUNT"] == "3" and env["GIT_CONFIG_KEY_2"] == "safe.bareRepository"
-    assert env["GIT_CONFIG_KEY_0"] == "a.b" and clean_env({"GIT_CONFIG_COUNT": "x"})["GIT_CONFIG_KEY_0"]
+    assert env["GIT_CONFIG_COUNT"] == "1" and env["GIT_CONFIG_KEY_0"] == "safe.bareRepository"
+    assert "GIT_CONFIG_KEY_1" not in env and clean_env({"GIT_CONFIG_COUNT": "x"})["GIT_CONFIG_KEY_0"]
 
 
 def test_clean_env_drops_claude_and_anthropic_keeps_seat_dir():
@@ -56,6 +57,14 @@ def test_clean_env_resets_the_bash_working_dir_and_drops_cdpath():
     env = clean_env({"CDPATH": "/etc:/", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "0", "PATH": "/bin"})
     assert env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == "1"
     assert "CDPATH" not in env and env["PATH"] == "/bin"
+
+
+def test_clean_env_never_passes_the_forge_token_to_an_agent():
+    base = {"PATH": "/bin", "MOSHPIT_FORGE_ACME": "FAKE-secret", "MOSHPIT_FORGE_OTHER": "x", "MOSHPIT_EXTRA_PATH": "/o"}
+    env = clean_env(base)
+    assert not any(k.startswith("MOSHPIT_FORGE_") for k in env)
+    assert "FAKE-secret" not in " ".join(env.values())
+    assert env["PATH"] and "MOSHPIT_EXTRA_PATH" not in env  # built from an allow list, not from a deny list
 
 
 def test_tool_allowed_patterns():
@@ -92,8 +101,11 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
     assert o.sandbox["allowUnsandboxedCommands"] is False
     assert o.hooks["PreToolUse"]
-    # the child started with a scrubbed environment, and ours is restored
-    assert "ANTHROPIC_API_KEY" not in c.env_at_connect and "CLAUDE_CODE_OAUTH_TOKEN" not in c.env_at_connect
+    # the CLI is started by the env -i wrapper with an allow list: the secret names are not on it, and our own
+    # environment was never changed
+    keep = set(o.env["MOSHPIT_CHILD_KEEP"].split())
+    assert "ANTHROPIC_API_KEY" not in keep and "CLAUDE_CODE_OAUTH_TOKEN" not in keep and "CLAUDE_CONFIG_DIR" in keep
+    assert o.cli_path.endswith("cli_env.sh") and o.env["MOSHPIT_CHILD_CLI"] == "/FAKE/claude"
     assert c.env_at_connect["CLAUDE_CONFIG_DIR"] == "/seat/dir"
     assert os.environ["ANTHROPIC_API_KEY"] == "secret"
 
@@ -377,7 +389,7 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     for k in ("read_in", "read_rel", "grep_in", "glob_in"):
         assert isinstance(out[k], PermissionResultAllow), k
     assert not {"Read", "Grep", "Glob"} & set(o.allowed_tools)
-    assert json.loads(o.settings)["permissions"]["deny"] == [f"Read(/{other}/**)"]
+    assert json.loads(o.settings)["permissions"]["deny"] == [f"Read(/{other})", f"Read(/{other}/**)"]  # the path does not exist: both forms
     hook = o.hooks["PreToolUse"][0].hooks[0]
 
     def bash(cmd):

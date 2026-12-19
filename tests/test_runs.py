@@ -167,6 +167,26 @@ def test_runs_may_not_read_moshpit_data_or_other_projects(env, tmp_path, monkeyp
     assert str(env.repo.resolve()) not in out
 
 
+def test_runs_may_not_read_the_forge_token_dir_or_the_deploy_keys(env, tmp_path):
+    import yaml
+
+    from moshpit.runs.manager import deny_read
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "integrations.yaml").write_text(yaml.safe_dump({
+        "demo": {"push": {"remote": "git@github.com:a/b.git", "key": str(tmp_path / "keys" / "own_key")}},
+        "other": {"push": {"remote": "git@github.com:c/d.git", "key": "~/.ssh/other_key"}}}))
+    env.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES"
+                     " ('other', 'u-other', 'Other', ?, '2026-01-01')", (str(tmp_path / "other-repo"),))
+    env.conn.commit()
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    out = deny_read(env.conn, project, data)
+    from pathlib import Path
+    assert str((data / "forge").resolve()) in out
+    assert str((tmp_path / "keys" / "own_key").resolve()) in out
+    assert str((Path.home() / ".ssh" / "other_key").resolve()) in out
+
+
 def test_lead_gets_lead_tools_and_plan_mode(env):
     env.sdk.behavior = finish_behavior()
     tid = env.task()
