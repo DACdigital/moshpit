@@ -132,7 +132,7 @@ export default function Discovery() {
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const items = m.data?.items ?? []
-  useStickToBottom(log, [items.length, m.data?.pending_questions.length])
+  const stick = useStickToBottom(log,[items.length, m.data?.pending_questions.length])
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -140,7 +140,7 @@ export default function Discovery() {
   const reload = () => { d.reload(); m.reload(); c.reload() }
   const sendMsg = async () => {
     const t = text.trim(); if (!t) return
-    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() }
+    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); stick.jumpNext(); reload() }
   }
   const sections = [...(disc?.brief.sections ?? []), ...(disc?.architecture.sections ?? [])]
   const bothReady = sections.filter((s) => s.required).every((s) => s.complete)
