@@ -7,6 +7,37 @@ description: Use when you plan a feature or a fix into pull requests, before you
 
 Small pull requests get reviewed faster and break less. Plan the split before you code.
 
+## First step: split analysis
+
+Before any code, write 5 to 10 lines in the PR body or the issue:
+
+- the concerns the work touches;
+- the estimated diff size (src plus tests);
+- the security surfaces;
+- the decision (split or not), with the PR list.
+
+Split when any of these is true:
+
+- more than one concern;
+- a new security mechanism;
+- an estimated diff over about 400 lines of src plus tests;
+- more than 3 modules.
+
+The default answer is split. Template:
+
+```
+Split analysis
+- Concerns: <list>
+- Estimated diff: <n> lines (src <n>, tests <n>)
+- Modules: <n>
+- Security surfaces: <list, or none>
+- Decision: split / no split
+- PRs: <numbered list, one sentence each>
+```
+
+For a big PR that is already open: at a design stop, consider a split first, before
+you patch.
+
 ## Default: small PRs
 
 - One concern per PR. If you need "and" to describe it, split it.
@@ -68,6 +99,7 @@ smaller design or a split. Ask the lead before you continue.
 
 ## Checklist
 
+- [ ] A split analysis is written before any code.
 - [ ] The plan lists the PRs, one concern each.
 - [ ] Security mechanisms are in their own PR.
 - [ ] A trust table exists before security code.
