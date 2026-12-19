@@ -535,7 +535,8 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
     try:
         if f is None or not f.is_file():
             from importlib import resources
-            text = read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "question-bank.yaml"))
+            text = read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "question-bank.yaml"),
+                                  follow_symlinks=True)  # a package file, may be linked
         else:
             text = read_text_safe(f)
     except ReadError as e:

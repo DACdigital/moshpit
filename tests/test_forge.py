@@ -56,6 +56,16 @@ def test_body_has_verdict_summary_and_general_findings():
     assert "Off by one." not in body  # it is an inline comment
 
 
+def test_should_fix_review_reads_changes_requested_and_labelled():
+    review = {"verdict": "changes", "summary": "One fix.", "findings": [
+        {"severity": "should-fix", "file": "src/a.py", "line": 3, "text": "Add a test."},
+        {"severity": "nit", "file": None, "line": None, "text": "Rename it."}]}
+    assert forge.review_body(review).startswith("Verdict: changes requested")
+    assert "**Nit.** Rename it." in forge.review_body(review)
+    inline, _ = forge.split_findings(review)
+    assert inline[0]["body"].startswith("**Should-fix.**")
+
+
 def test_approve_verdict_wording():
     assert forge.review_body({"verdict": "approve", "summary": "ok", "findings": []}).startswith("Verdict: approved")
 

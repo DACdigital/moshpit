@@ -209,8 +209,10 @@ def test_a_long_but_honest_command_inside_the_root_is_not_over_denied(tmp_path):
 
 def test_a_tilde_user_word_is_expanded_then_checked_and_an_unknown_user_is_refused(tmp_path):
     import getpass
+    import pwd
 
-    deny = (str(Path.home() / ".ssh"),)
+    # ~user comes from the passwd file, not from $HOME (the test session points HOME at a scratch dir)
+    deny = (str(Path(pwd.getpwnam(getpass.getuser()).pw_dir) / ".ssh"),)
     assert bash_reads_denied(f"cat ~{getpass.getuser()}/.ssh/k", deny, str(tmp_path))
     assert bash_reads_denied("cat ~nosuchuserFAKE/x", deny, str(tmp_path))
     assert bash_reads_denied("cat ~/work/x", deny, str(tmp_path)) is None
