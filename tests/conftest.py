@@ -20,6 +20,15 @@ def _no_user_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_cli(monkeypatch):
+    """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
+    sets its own)."""
+    from moshpit.workers import claude
+
+    monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
+
+
+@pytest.fixture(autouse=True)
 def _fresh_load_warning_dedup():
     """usage_by_role logs a project.yaml load problem once per process; every test starts with an empty record."""
     from moshpit.runs import routes

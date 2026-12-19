@@ -5,14 +5,13 @@ the allow list of that site. A name that is not on the list never reaches the ch
 
 import asyncio
 import os
-import subprocess
 import sys
 
 import pytest
 
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.workers import claude
-from moshpit.workers.claude import Seat, child_env, clean_env
+from moshpit.workers.claude import Seat, clean_env
 from moshpit.worktree import WorktreeManager
 from tests.test_forge_env_sites import Spy
 
@@ -154,11 +153,13 @@ def test_the_agent_env_is_an_allow_list(fakes):
     assert_allowed(clean_env(dict(os.environ)), AGENT)
 
 
-def test_the_agent_child_sees_only_the_allow_list(fakes):
-    # what the SDK builds: os.environ (without CLAUDECODE), then options.env
-    child = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, **child_env(Seat("u", "/seat"))}
-    shown = subprocess.run(["env"], capture_output=True, text=True, env=child).stdout
-    assert_allowed({k: v for k, v in parse(shown).items() if v != ""}, AGENT)
+def test_the_agent_launch_names_only_the_allow_list(fakes):
+    """The CLI is started by the wrapper with these names only (the child itself is run in test_env_no_mutation)."""
+    cli_path, env = claude.cli_launch(clean_env(os.environ, Seat("u", "/seat")))
+    assert cli_path.endswith("cli_env.sh")
+    keep = set(env["MOSHPIT_CHILD_KEEP"].split())
+    assert keep <= AGENT | set(claude.SDK_NAMES)
+    assert_allowed({k: v for k, v in env.items() if not k.startswith("MOSHPIT_CHILD_")}, AGENT)
     assert os.environ["GITHUB_TOKEN"] == FAKES["GITHUB_TOKEN"]  # never changed
 
 

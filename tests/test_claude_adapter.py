@@ -82,8 +82,11 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
     assert o.sandbox["allowUnsandboxedCommands"] is False
     assert o.hooks["PreToolUse"]
-    # the child gets the secret names empty, and our own environment was never changed
-    assert c.env_at_connect["ANTHROPIC_API_KEY"] == "" and c.env_at_connect["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+    # the CLI is started by the env -i wrapper with an allow list: the secret names are not on it, and our own
+    # environment was never changed
+    keep = set(o.env["MOSHPIT_CHILD_KEEP"].split())
+    assert "ANTHROPIC_API_KEY" not in keep and "CLAUDE_CODE_OAUTH_TOKEN" not in keep and "CLAUDE_CONFIG_DIR" in keep
+    assert o.cli_path.endswith("cli_env.sh") and o.env["MOSHPIT_CHILD_CLI"] == "/FAKE/claude"
     assert c.env_at_connect["CLAUDE_CONFIG_DIR"] == "/seat/dir"
     assert os.environ["ANTHROPIC_API_KEY"] == "secret"
 

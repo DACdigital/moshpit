@@ -9,7 +9,9 @@ import contextlib
 import fnmatch
 import json
 import os
+import re
 import shutil
+import stat
 import tempfile
 import uuid
 from datetime import datetime
@@ -84,15 +86,51 @@ def extra_path() -> str:
     return os.environ.get("MOSHPIT_EXTRA_PATH", "").strip(os.pathsep)
 
 
-def child_env(seat: Seat | None) -> dict[str, str]:
-    """The `env` of ClaudeAgentOptions: the allow-listed env of clean_env, and every other name of os.environ set to
-    an empty string. The SDK builds the child env as {**os.environ, **options.env}: options.env can add or override a
-    name but cannot remove one, and moshpit never changes os.environ after it starts (a coroutine or a thread that
-    reads one of its own MOSHPIT_* settings meanwhile would see it gone). So no inherited value reaches the child:
-    a name that is not on the list arrives empty. CLAUDECODE is left out: the SDK drops it itself."""
-    clean = clean_env(os.environ, seat)
-    blank = {k: "" for k in list(os.environ) if k not in clean and k != "CLAUDECODE"}
-    return {**blank, **clean}
+WRAPPER = Path(__file__).with_name("cli_env.sh")
+# Names the SDK itself sets for the CLI (subprocess_cli.py connect()); their values come from the SDK, not from us.
+SDK_NAMES = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE",
+             "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "CLAUDE_AGENT_SDK_CLIENT_APP",
+             "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP", "PWD")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_cli_path: str | None = None
+
+
+def resolve_cli() -> str:
+    """The absolute path of the real CLI, found the way the SDK finds it (bundled, then PATH) and cached."""
+    global _cli_path
+    if _cli_path is None:
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+        try:
+            found = SubprocessCLITransport(prompt="", options=ClaudeAgentOptions())._find_cli()
+        except Exception as e:
+            raise RuntimeError("the claude CLI was not found") from e
+        _cli_path = str(Path(found).resolve())
+    return _cli_path
+
+
+def cli_wrapper() -> str:
+    """The wrapper that starts the CLI with an allow-listed env. It lives in the installed package; a wrapper that
+    is not a regular executable file of this user, or that group or others can write, is refused."""
+    st = WRAPPER.stat() if WRAPPER.is_file() else None
+    if st is None or not st.st_mode & stat.S_IXUSR or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or st.st_uid != os.getuid():
+        raise RuntimeError("the CLI wrapper is missing, not executable, not owned by this user or writable by others")
+    return str(WRAPPER)
+
+
+def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """(cli_path, options.env) for ClaudeAgentOptions. The SDK starts the CLI with {**os.environ, **options.env} and
+    cannot remove a name, and moshpit never writes os.environ (a coroutine or a thread that reads one of its own
+    MOSHPIT_* settings meanwhile would see it gone). So the SDK starts the wrapper, which rebuilds the env from the
+    names of `env` and SDK_NAMES with `env -i` and execs the real CLI: every other name is absent in the CLI. The
+    wrapper's two inputs travel in options.env, so they never touch os.environ and are not passed on."""
+    cli = resolve_cli()
+    if not cli.startswith("/"):
+        raise RuntimeError("the path of the claude CLI must be absolute")
+    names = sorted({*env, *SDK_NAMES})
+    if not all(_NAME.fullmatch(n) for n in names):
+        raise ValueError("an environment name for the CLI is not a plain name")
+    return cli_wrapper(), {**env, "MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": " ".join(names)}
 
 
 # Allow list ----------------------------------------------------------------------------------
@@ -337,8 +375,9 @@ class ClaudeAdapter:
     async def usage(self, seat: Seat | None, timeout_s: float = 30.0) -> dict | None:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
+        cli_path, cli_env = cli_launch(clean_env(os.environ, seat))
         opts = ClaudeAgentOptions(cwd=tempfile.gettempdir(), model="haiku", strict_mcp_config=True,
-                                  setting_sources=[], env=child_env(seat), max_turns=1)
+                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
         client = self._factory(opts)
         try:
             await asyncio.wait_for(client.connect(), timeout_s)
@@ -376,8 +415,11 @@ class ClaudeAdapter:
                                                                                "of this project."}}
             return {"continue_": True}
 
+        cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
+                                        **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})})
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
+            cli_path=cli_path,
             model=spec.model,
             system_prompt={"type": "preset", "preset": "claude_code", "append": spec.system_append},
             mcp_servers=servers,
@@ -395,8 +437,7 @@ class ClaudeAdapter:
             disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
-            env={**child_env(spec.seat), **spec.env,
-                 **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})},
+            env=cli_env,
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:

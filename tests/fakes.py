@@ -64,7 +64,7 @@ class FakeClient:
         self._gate = asyncio.Event()
 
     async def connect(self):
-        # what the SDK's child gets: os.environ (without CLAUDECODE), then options.env on top
+        # what the wrapper gets from the SDK (os.environ, then options.env); the CLI itself gets only MOSHPIT_CHILD_KEEP
         self.env_at_connect = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, **self.options.env}
         self.connected = True
 
