@@ -79,39 +79,31 @@ def _inner_glob(pattern: str) -> str:
     return pattern[pattern.index("(") + 1:-1].replace(":*", "*")
 
 
-def _glob_fullmatch(pattern: str, text: str, *, steps: list[int] | None = None) -> bool:
+_SEGMENT_SEARCHES = 0  # a test reads this: how many literal-segment searches the last matches made
+
+
+def _glob_fullmatch(pattern: str, text: str) -> bool:
     """True when `text` equals `pattern` where every `*` stands for any run of characters, none or many, newlines
-    included: the same results as the old `.*`-joined regex under fullmatch with DOTALL. A greedy scan with a single
-    backtrack point and no regex, so a pathological rule (`Bash(*a*a*b*)` on a long text) costs a small multiple of
-    the text length instead of exponential backtracking. `steps`, when a caller passes it, receives the number of
-    scan steps: a test counts them and checks they grow linearly, without a wall-clock assert."""
-    pi = si = 0
-    star_pi = star_si = -1
-    n, m = len(pattern), len(text)
-    count = 0
-    while si < m:
-        count += 1
-        if pi < n and pattern[pi] == text[si]:
-            pi += 1
-            si += 1
-        elif pi < n and pattern[pi] == "*":
-            star_pi = pi
-            star_si = si
-            pi += 1
-        elif star_pi >= 0:
-            pi = star_pi + 1
-            si = star_si + 1
-            star_si += 1
-        else:
-            if steps is not None:
-                steps[0] = count
+    included: the same results as the old `.*`-joined regex under fullmatch with DOTALL. Only `*` is special; `?`,
+    `[`, `]` and `\\` are literals. The pattern is cut at its stars: the first piece must be a prefix, the last
+    piece a suffix, and each piece between takes the leftmost `str.find` after the previous one (leftmost is enough:
+    it leaves the most text for the rest). Each piece is searched once, in C, so the cost is about one pass over the
+    text plus the pattern, not a product of the two, and there is no backtracking."""
+    global _SEGMENT_SEARCHES
+    first, *rest = pattern.split("*")
+    if not rest:
+        return text == pattern
+    last = rest.pop()
+    if len(text) < len(first) + len(last) or not text.startswith(first) or not text.endswith(last):
+        return False
+    pos, end = len(first), len(text) - len(last)  # the middle pieces must fit between the prefix and the suffix
+    for piece in rest:
+        _SEGMENT_SEARCHES += 1
+        at = text.find(piece, pos, end)
+        if at < 0:
             return False
-    while pi < n and pattern[pi] == "*":
-        count += 1
-        pi += 1
-    if steps is not None:
-        steps[0] = count
-    return pi == n
+        pos = at + len(piece)
+    return True
 
 
 def match_every_command(pattern: str, action: str | None) -> bool:
