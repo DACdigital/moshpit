@@ -1980,3 +1980,66 @@ def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
     assert payload["kind"] == "crashed"
     assert home not in payload["message"] and "~/.claude/projects/demo" in payload["message"]
     assert len(payload["message"]) <= 300
+
+
+# the reset never overwrites a row that something else settled during the switch -------------------------
+
+def test_stop_during_switch_when_the_fresh_run_finishes_first(env, monkeypatch):
+    crew = Crew(env); gate = gate_second_connect(monkeypatch, env)
+    real = env.mgr._stop_new_run
+    async def stop_new(pid, run_id):
+        await real(pid, run_id)
+        await env.until(lambda: (pid, run_id) not in env.mgr.live); await asyncio.sleep(0.05)
+    monkeypatch.setattr(env.mgr, "_stop_new_run", stop_new)
+    seen = {}
+    async def go():
+        _, task = await open_overlap(env, crew)
+        await env.mgr.stop("demo", "A-01.1"); gate.set(); await task
+        await env.settle(); await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01"); await env.mgr.stop_all()
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]
+
+
+def old_run_ends_then_fresh_run_dies(env, monkeypatch, reason, final):
+    """The old lead ends by itself while the fresh run is still connecting; then the fresh run's connect fails."""
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    real = FakeClient.connect
+    gate = asyncio.Event()
+
+    async def connect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[1]:
+            await gate.wait()
+            raise RuntimeError("connect failed")
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "connect", connect)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        old = env.mgr.live[("demo", "A-01.1")]
+        old.exit_reason = reason
+        await env.mgr.adapter.stop(old.run_handle, reason)
+        await env.until(lambda: ("demo", "A-01.1") not in env.mgr.live)
+        await asyncio.sleep(0.05)
+        seen["mid"] = env.agent("A-01")
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["mid"]["status"] == final and seen["mid"]["ended_at"]  # the old run's end settled the row
+    assert seen["agent"]["status"] == final and seen["agent"]["ended_at"] == seen["mid"]["ended_at"]
+
+
+def test_the_old_lead_completing_during_the_switch_is_not_undone_when_the_fresh_run_dies(env, monkeypatch):
+    old_run_ends_then_fresh_run_dies(env, monkeypatch, "completed", "done")
+
+
+def test_the_old_lead_crashing_during_the_switch_is_not_undone_when_the_fresh_run_dies(env, monkeypatch):
+    old_run_ends_then_fresh_run_dies(env, monkeypatch, "crashed", "failed")
