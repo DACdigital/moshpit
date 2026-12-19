@@ -233,8 +233,8 @@ def write_accepted(conn, project: dict) -> None:
         try:  # a file left on disk by an earlier failed commit is not committed: do it now
             if head_blob(repo, rel) == read_bytes_under(repo, (".moshpit", "design"), "accepted"):
                 return
-        except ReadError as e:  # a link raced in since the text read
-            raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None
+        except ReadError:  # a link raced in since the text read
+            raise GateError(422, "ACCEPTED_UNREADABLE", "the accepted file is a link or not a plain file") from None
         except (GitReadError, OSError):
             pass
     old = snapshot(repo, rel)

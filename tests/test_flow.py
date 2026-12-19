@@ -397,7 +397,7 @@ def test_a_screens_yaml_alias_or_odd_title_gives_a_small_correct_answer_through_
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
     chain = ["a: &a [x, x, x, x, x, x, x, x, x]"] + [
-        f"{c}: &{c} [{', '.join('*' + p for _ in range(9))}]" for p, c in zip("abcd", "bcde")]
+        f"{c}: &{c} [{', '.join('*' + p for _ in range(9))}]" for p, c in zip("abcd", "bcde", strict=True)]
     (f.repo / ".moshpit/design/v1/screens.yaml").write_text(
         "\n".join(chain) + "\nscreens:\n- {id: home, file: home.html, png: home.png, phone_png: home.phone.png, "
         + field + "}\n")
