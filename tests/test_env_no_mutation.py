@@ -80,7 +80,7 @@ def settings(monkeypatch, tmp_path):
     monkeypatch.setenv("MOSHPIT_DENY_READ", str(tmp_path / "fake-deny"))
     monkeypatch.setenv("MOSHPIT_EXTRA_PATH", "/fake/extra/bin")
     monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "fake.db"))
+    monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "db" / "fake.db"))
     return tmp_path
 
 

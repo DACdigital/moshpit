@@ -213,7 +213,7 @@ def api(tmp_path, repo, monkeypatch):
     monkeypatch.setenv("MOSHPIT_ACTOR", "FAKE-owner")
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(FakeSDK()), FakeGate(),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
     with TestClient(app) as c:
