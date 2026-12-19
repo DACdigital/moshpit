@@ -40,11 +40,11 @@ def test_get_and_list_projects(client, project):
     assert [p["id"] for p in client.get("/v1/projects").json()["items"]] == ["demo"]
 
 
-def test_error_envelope(client, project):
+def test_error_envelope(client, project, tmp_path):
     r = client.get("/v1/projects/nope")
     assert r.status_code == 404
     assert r.json()["error"]["code"] == "PROJECT_NOT_FOUND"
-    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(client.app_state.db_path.parent / "nonexistent")})
+    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(tmp_path / "nonexistent")})
     assert r.status_code == 400 and r.json()["error"]["code"] == "REPO_NOT_FOUND"
     r = client.post("/v1/projects", json={"name": ""})
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"

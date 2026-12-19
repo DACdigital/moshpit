@@ -28,7 +28,8 @@ def env(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    cfg = tmp_path / "cfg.yaml"
+    cfg = tmp_path / "cfg" / "cfg.yaml"  # its own folder: the config folder is denied with everything below it
+    cfg.parent.mkdir()
     cfg.write_text(yaml.safe_dump({"fs": {"roots": [str(home)]}}))
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     return home, outside, data
@@ -65,7 +66,7 @@ def test_a_symlink_to_a_folder_that_contains_a_denied_dir_is_refused(env):
 
 
 def _cfg(env_tmp, monkeypatch, text):
-    cfg = env_tmp / "bad.yaml"
+    cfg = env_tmp / "cfg" / "bad.yaml"
     cfg.write_text(text)
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
 
@@ -119,14 +120,14 @@ def test_missing_key_or_missing_file_still_means_home(env, tmp_path, monkeypatch
     home, _, data = env
     _cfg(tmp_path, monkeypatch, "hygiene:\n  no_ai_attribution: true\n")
     assert check_dir(str(home / "work"), data) == home / "work"
-    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "nope.yaml"))
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "cfg" / "nope.yaml"))
     assert check_dir(str(home / "work"), data) == home / "work"
 
 
 def test_registration_refuses_on_invalid_roots_and_writes_nothing(env, tmp_path, monkeypatch):
     home, _, _ = env
     _cfg(tmp_path, monkeypatch, "fs:\n  roots: []\n")
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     with TestClient(app) as c:
         r = c.post("/v1/projects", json={"name": "Demo", "repo_path": str(home / "work" / "n"), "create_repo": True})
         assert r.status_code >= 400 and r.json()["error"]["code"] == "FS_ROOTS_INVALID", r.text
@@ -183,7 +184,7 @@ def test_test_config_roots_are_the_temp_area_only(tmp_path):
 
 def test_default_root_is_home(env, monkeypatch, tmp_path):
     home, outside, data = env
-    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "missing.yaml"))
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "cfg" / "missing.yaml"))
     assert check_dir(str(home / "work"), data) == home / "work"
     assert code(str(outside), data) == "PATH_OUTSIDE_ROOTS"
 
@@ -256,7 +257,7 @@ def test_not_a_directory_and_missing(env):
 def test_registration_applies_the_same_checks(env, tmp_path):
     home, outside, data = env
     (home / "link").symlink_to(outside)
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     with TestClient(app) as c:
         def post(path, **kw):
             return c.post("/v1/projects", json={"name": "Demo", "repo_path": path, "create_repo": True, **kw})

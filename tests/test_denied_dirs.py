@@ -94,7 +94,7 @@ def test_every_entry_point_denies_the_same_folders(world, monkeypatch, capsys, e
 
 def test_denied_dirs_is_built_from_the_real_locations(world):
     got = pathguard.denied_dirs(world / "w1" / "dbs" / "moshpit.db", world / "w3" / "datas")
-    paths = {d.path for d in got}
+    paths = set(got)
     assert {world / "w1" / "dbs", world / "w2" / "cfgs", world / "w3" / "datas", world / ".ssh", world / ".moshpit",
             world / ".config"} <= paths
 
@@ -103,4 +103,4 @@ def test_denied_dirs_follows_symlinks(world, tmp_path):
     (tmp_path / "real").mkdir()
     (world / "link").symlink_to(tmp_path / "real")
     got = pathguard.denied_dirs(world / "link" / "moshpit.db", None)
-    assert tmp_path / "real" in {d.path for d in got}
+    assert tmp_path / "real" in got

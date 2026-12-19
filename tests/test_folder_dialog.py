@@ -176,7 +176,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("DISPLAY", ":99")
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
     monkeypatch.setenv("SECRET_TOKEN", "do-not-pass")
-    cfg = tmp_path / "cfg.yaml"
+    cfg = tmp_path / "cfg" / "cfg.yaml"  # its own folder: the config folder is denied with everything below it
+    cfg.parent.mkdir()
     cfg.write_text(yaml.safe_dump({"fs": {"roots": [str(h)], "dialog_timeout_s": 0.4}}))
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     return h
@@ -184,7 +185,7 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def api(tmp_path, home):
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     with TestClient(app, base_url=LOCAL) as c:
         yield c
 
@@ -457,17 +458,17 @@ def test_the_uis_own_request_is_allowed(api, home, monkeypatch, headers):
 
 def test_the_check_uses_the_host_the_server_was_reached_on(tmp_path, home, monkeypatch):
     use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "o.db"), base_url="http://127.0.0.1:8765") as c:
+    with TestClient(create_app(tmp_path / "db" / "o.db"), base_url="http://127.0.0.1:8765") as c:
         assert choose(c, {"Origin": "http://127.0.0.1:8765"}).status_code == 200
         assert choose(c, {"Origin": "http://localhost:8765"}).status_code == 403
 
 
 def test_invalid_fs_roots_refuse_the_dialog_without_opening_it(tmp_path, home, monkeypatch):
-    cfg = tmp_path / "bad.yaml"
+    cfg = tmp_path / "cfg" / "bad.yaml"
     cfg.write_text("fs:\n  roots: []\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     w = use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "b.db"), base_url=LOCAL) as c:
+    with TestClient(create_app(tmp_path / "db" / "b.db"), base_url=LOCAL) as c:
         r = choose(c)
     assert r.status_code >= 400 and r.json()["error"]["code"] == "FS_ROOTS_INVALID"
     assert "fs.roots" in r.json()["error"]["message"]
@@ -478,7 +479,7 @@ def test_invalid_fs_roots_refuse_the_dialog_without_opening_it(tmp_path, home, m
 def test_a_rebound_host_is_refused_even_with_a_matching_origin(tmp_path, home, monkeypatch, host):
     """DNS rebinding: the page's Host and Origin agree and Sec-Fetch-Site says same-origin, but the Host is not loopback."""
     w = use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "r.db"), base_url=f"http://{host}") as c:
+    with TestClient(create_app(tmp_path / "db" / "r.db"), base_url=f"http://{host}") as c:
         r = choose(c, {"Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_HOST", r.text
     assert w.procs == []
@@ -488,7 +489,7 @@ def test_a_rebound_host_is_refused_even_with_a_matching_origin(tmp_path, home, m
 @pytest.mark.parametrize("host", ["127.0.0.1:8765", "localhost:5173", "localhost", "[::1]:8765"])
 def test_loopback_hosts_with_any_port_are_allowed(tmp_path, home, monkeypatch, host):
     use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "l.db"), base_url=f"http://{host}") as c:
+    with TestClient(create_app(tmp_path / "db" / "l.db"), base_url=f"http://{host}") as c:
         r = choose(c, {"Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 200, r.text
 
@@ -569,11 +570,11 @@ def test_zenity_cancel_with_unrelated_stderr_is_still_a_cancel(api, home, monkey
 @pytest.mark.parametrize("value", [".inf", "-.inf", ".nan", "0", "-5", "0.0", "'fast'", "'30'", "true", "false", "null",
                                    "[1]", "{a: 1}", "601", "1e12", "9.3e9", "1e400"])
 def test_a_bad_dialog_timeout_is_refused_with_a_stable_code_and_no_dialog(tmp_path, home, monkeypatch, value):
-    cfg = tmp_path / "t.yaml"
+    cfg = tmp_path / "cfg" / "t.yaml"
     cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     w = use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "t.db"), base_url=LOCAL) as c:
+    with TestClient(create_app(tmp_path / "db" / "t.db"), base_url=LOCAL) as c:
         r = choose(c)
     assert r.status_code == 409 and r.json()["error"]["code"] == "FS_DIALOG_TIMEOUT_INVALID", r.text
     assert "dialog_timeout_s" in r.json()["error"]["message"]
@@ -583,18 +584,18 @@ def test_a_bad_dialog_timeout_is_refused_with_a_stable_code_and_no_dialog(tmp_pa
 
 @pytest.mark.parametrize("value", ["0.4", "1", "120", "600", "600.0"])
 def test_a_good_dialog_timeout_is_accepted(tmp_path, home, monkeypatch, value):
-    cfg = tmp_path / "g.yaml"
+    cfg = tmp_path / "cfg" / "g.yaml"
     cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "g.db"), base_url=LOCAL) as c:
+    with TestClient(create_app(tmp_path / "db" / "g.db"), base_url=LOCAL) as c:
         assert choose(c).status_code == 200
 
 
 def test_no_dialog_timeout_key_means_120_seconds(tmp_path, home, monkeypatch):
     from moshpit import userconfig
 
-    cfg = tmp_path / "n.yaml"
+    cfg = tmp_path / "cfg" / "n.yaml"
     cfg.write_text(f"fs:\n  roots: ['{home}']\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     assert userconfig.fs_dialog_timeout() == 120.0
