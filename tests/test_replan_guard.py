@@ -177,7 +177,12 @@ def test_only_the_items_the_replan_names_are_blocked(build):
     r = begin(f)  # the note names R-2
     ids = {t["title"]: t["id"] for t in f.get("/tasks").json()["items"]}
     assert_blocked(probe(f, "R-2"), r.aid)
-    assert probe(f, "R-1").status_code == 200
+    before = _order_state(f)
+    moved = f.c.put(f.p + "/roadmap/item/R-1/after", json={"after": ["R-2"]})  # a real change: R-1 now waits for R-2
+    assert moved.status_code == 200, moved.text
+    rows, yaml_text, head = _order_state(f)
+    assert rows != before[0] and ("R-1", '["R-2"]') in rows, rows
+    assert yaml_text != before[1] and head != before[2]
     assert_blocked(f.post(f"/tasks/{ids['List bookings']}/transition", {"to": "cancelled"}), r.aid)
     assert f.post(f"/tasks/{ids['Cancel a booking']}/transition", {"to": "cancelled"}).status_code == 200
     r.release()
