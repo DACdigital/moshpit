@@ -168,7 +168,14 @@ def guard(monkeypatch):
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def dialog_timeout():
+    """fs.dialog_timeout_s in the test config. Long, so a slow machine never closes a dialog the test expects to be
+    open; a test that expects the timeout sets 0.4 with @pytest.mark.parametrize("dialog_timeout", [0.4])."""
+    return 30
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch, dialog_timeout):
     h = tmp_path / "home"
     (h / "work" / "proj").mkdir(parents=True)
     (h / ".ssh").mkdir()
@@ -178,7 +185,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_TOKEN", "do-not-pass")
     cfg = tmp_path / "cfg" / "cfg.yaml"  # its own folder: the config folder is denied with everything below it
     cfg.parent.mkdir()
-    cfg.write_text(yaml.safe_dump({"fs": {"roots": [str(h)], "dialog_timeout_s": 0.4}}))
+    cfg.write_text(yaml.safe_dump({"fs": {"roots": [str(h)], "dialog_timeout_s": dialog_timeout}}))
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     return h
 
@@ -265,6 +272,7 @@ def test_gdbus_that_cannot_start_falls_back_to_zenity(api, home, monkeypatch):
     assert slot_is_free()
 
 
+@pytest.mark.parametrize("dialog_timeout", [0.4])
 def test_portal_timeout_closes_the_dialog(api, home, monkeypatch):
     w = use(monkeypatch, World(portal="hang", path=str(home)))
     r = choose(api)
@@ -294,6 +302,7 @@ def test_zenity_cancel_does_not_try_kdialog(api, home, monkeypatch):
     assert "kdialog" not in w.names()
 
 
+@pytest.mark.parametrize("dialog_timeout", [0.4])
 def test_zenity_timeout_kills_the_process_group(api, home, monkeypatch):
     w = use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
     r = choose(api)
@@ -303,6 +312,7 @@ def test_zenity_timeout_kills_the_process_group(api, home, monkeypatch):
     assert slot_is_free()  # the slot is free again after a timeout
 
 
+@pytest.mark.parametrize("dialog_timeout", [0.4])
 def test_timeout_is_never_a_408(api, home, monkeypatch):
     use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
     assert choose(api).status_code != 408
@@ -325,9 +335,8 @@ def test_no_display_is_no_desktop_and_starts_nothing(api, home, monkeypatch):
 
 
 def test_second_request_is_busy(api, home, monkeypatch):
-    # The first dialog must stay open until this test kills it. The fixture's 0.4 s timeout would close it on a slow
-    # machine before the second request arrives, and then the second request opens its own dialog (504, not 409).
-    (home.parent / "cfg" / "cfg.yaml").write_text(yaml.safe_dump({"fs": {"roots": [str(home)], "dialog_timeout_s": 600}}))  # a backstop the test never reaches: the hold is the event and the kill below
+    # The first dialog stays open until this test kills it. The fixture timeout (30 s) is above the fake hang pipe's own
+    # 10 s cap (Pipe.read), so the only other end of the first dialog is that cap, far longer than this test runs.
     w = use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
     first = {}
     t = threading.Thread(target=lambda: first.update(r=choose(api)))
@@ -346,6 +355,7 @@ def test_second_request_is_busy(api, home, monkeypatch):
     assert choose(api).status_code == 200
 
 
+@pytest.mark.parametrize("dialog_timeout", [0.4])
 def test_slot_is_free_after_a_timeout_and_the_next_request_works(api, home, monkeypatch):
     use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
     assert choose(api).status_code == 504
@@ -529,6 +539,7 @@ def test_a_returned_path_gets_the_same_check_as_a_typed_one(api, home, tmp_path,
 # P4: the next tool is tried only when the one before it could not be reached at all
 
 
+@pytest.mark.parametrize("dialog_timeout", [0.4])
 def test_a_failed_close_after_a_portal_timeout_is_the_timeout_and_never_starts_zenity(api, home, monkeypatch):
     w = World(portal="hang", path=str(home))
     w.close_oserror = True
@@ -585,7 +596,7 @@ def test_a_bad_dialog_timeout_is_refused_with_a_stable_code_and_no_dialog(tmp_pa
     assert slot_is_free()
 
 
-@pytest.mark.parametrize("value", ["0.4", "1", "120", "600", "600.0"])
+@pytest.mark.parametrize("value", ["2.5", "1", "120", "600", "600.0"])
 def test_a_good_dialog_timeout_is_accepted(tmp_path, home, monkeypatch, value):
     cfg = tmp_path / "cfg" / "g.yaml"
     cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
