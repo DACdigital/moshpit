@@ -70,9 +70,23 @@ def _set_options(project_yaml: Path, project_type: str | None, share: float | No
     project_yaml.write_text(text)
 
 
+def _is_repo_top(repo: Path) -> bool:
+    """True when `repo` is the top directory of a git repository, not a subdirectory of one. The parent is a
+    ceiling, so git cannot look above `repo` for an enclosing repo."""
+    real = Path(repo).resolve()
+    env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
+    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                       env=env)
+    return r.returncode == 0 and Path(r.stdout.strip()).resolve() == real
+
+
 def ensure_identity(repo: Path, project_id: str) -> bool:
     """Give the repo a neutral local git identity if it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output. True when it was set."""
+    agent, so a person's name there reaches the crew and its output. True when it was set.
+    Only a path that is itself the top of a repo gets an identity: a plain directory inside another repo would
+    otherwise write into that repo's config."""
+    if not _is_repo_top(repo):
+        return False
     if git(repo, "config", "--local", "--get", "user.name", check=False).stdout.strip():
         return False
     git(repo, "config", "--local", "user.name", f"{project_id}-po")

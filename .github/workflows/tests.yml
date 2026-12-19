@@ -45,6 +45,8 @@ jobs:
         run: uv run deptry src tools
       - name: No tracker ids in code
         run: scripts/check-tracker-ids.sh
+      - name: No identity or unexpected keys in the repo git config
+        run: scripts/check-git-config.sh
       - name: Safe file reads
         run: scripts/check-safe-reads.sh
       - name: Ruff
