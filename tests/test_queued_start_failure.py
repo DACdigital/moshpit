@@ -500,7 +500,7 @@ def test_short_reason_scrubs_tokens_and_paths(text, kept, gone):
     ("json.decoder.JSONDecodeError: x", "json.decoder.JSONDecodeError: x", "<secret>"),
     ("OSError: x", "OSError: x", "<secret>"),
     ("AbcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzError: x", "x", "Abcdefghijklmnopqrstuvwxyzabc"),  # over 40
-    ("SecretToken: denied", "denied", "SecretToken"),  # no exception suffix
+    ("Token0123456789abcdefghijkl: denied", "denied", "Token0123456789"),  # no exception suffix
     ("boom SK-ABCDEFGH12345 tail", "tail", "SK-ABCDEFGH12345"),
     ("boom GHP_abc tail", "tail", "GHP_abc"),
     ("boom Github_Pat_abc tail", "tail", "Github_Pat_abc"),

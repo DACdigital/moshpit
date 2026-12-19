@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import random
-import re
 import sqlite3
 import sys
 import threading
@@ -29,7 +28,7 @@ from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import scrub_paths, short_reason
 from moshpit.runs import transcript
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -102,15 +101,7 @@ class RunError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
-def _short_reason(text: str) -> str:
-    """A failure reason for a task's history: the first line, no paths, no key-like tokens, at most 200 characters."""
-    line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-    line = re.sub(r"\S*/\S*", "<path>", line)  # every absolute path, not only one under the home directory
-    lead = re.match(r"[A-Za-z_][A-Za-z_.]*: ", line)  # only the leading exception name is spared: letters, no digits
-    head, line = (lead.group(0), line[lead.end():]) if lead else ("", line)
-    line = re.sub(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", "<secret>", line)  # `sk-` needs 8+ token characters, so `sk-learn` stays
-    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])", "<secret>", line)  # any long token, also before ": "
-    return (head + line)[:200]
+_short_reason = short_reason  # the scrubber lives in privacy.py, so the worker adapter can use it too
 
 
 def _start_failure(e: BaseException) -> str:
@@ -671,7 +662,7 @@ class RunManager:
                 why = "stopped during the switch" if live.exit_reason == "stopped" else "the fresh session did not start"
                 error, new_id = self._start_error.pop((pid, new_id), None) or why, None
                 recorded = self._run_error(pid, failed_run)  # it went live and died: its run has the error already
-                error = recorded or error
+                error = _short_reason(recorded or error)  # the adapter's own crashed event is on record too: scrub it here
             elif new_id and live.exit_reason == "stopped":  # the user stopped this run (or the project) meanwhile
                 await self._stop_new_run(pid, new_id)
                 error, new_id = "stopped during the switch", None
