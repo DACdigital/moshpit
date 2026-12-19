@@ -52,9 +52,12 @@ def _names(roles: list[str]) -> str:
     return " and ".join(roles).capitalize()
 
 
-def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool) -> dict:
-    """{actor, text, can_act}. `state` is discovery.state(); `live_roles` the Discovery roles with a live run."""
+def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase: str = "discovery") -> dict:
+    """{actor, text, can_act}. `state` is discovery.state(); `live_roles` the Discovery roles with a live run.
+    Past the Discovery phase nobody acts: the actor is "signed", a value of its own."""
     stage = state["stage"]
+    if phase != "discovery":
+        return {"actor": "signed", "text": "Signed. Discovery is done", "can_act": False}
     live = set(live_roles)
     if gate_open:
         return _out("human", "Waiting for you: approve or reject the Discovery gate", stage, "decide_gate")

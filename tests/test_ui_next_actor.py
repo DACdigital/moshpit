@@ -83,3 +83,30 @@ def test_the_stage_line_shows_the_next_actor_text_of_the_api(browser, app_url):
         assert "sign the brief and the architecture" not in page.locator(LINE).inner_text()
     finally:
         page.close()
+
+
+def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_would_fail(browser, app_url, tmp_path):
+    from moshpit.events import EventBus
+    from moshpit.gates import approvals
+
+    base_url, _ = app_url
+    conn = db.connect(tmp_path / "m.db")
+    gate = approvals.raise_gate(conn, EventBus(), DEMO_ID, "phase", "Sign the brief and architecture",
+                                payload={"phase_id": "discovery"}).approval
+    conn.execute("UPDATE approval SET status = 'approved', decided_by = 'Pat Owner', decider_kind = 'human',"
+                 " decided_at = '2026-12-01T10:30:00+00:00' WHERE project_id = ? AND id = ?", (DEMO_ID, gate["id"]))
+    conn.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (DEMO_ID,))
+    conn.commit()
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.locator(LINE).get_by_text("Signed. Discovery is done").wait_for()
+        card = page.locator("[aria-label='Signed']")
+        card.get_by_text("Signed by Pat Owner").wait_for()
+        assert card.locator("time").get_attribute("datetime") == "2026-12-01T10:30:00.000Z"
+        assert card.get_by_role("link", name="Go to Design").get_attribute("href").endswith(f"/p/{DEMO_ID}/design")
+        for name in ("Sign it", "Sign anyway", "Send back to fix", "Send"):
+            assert page.get_by_role("button", name=name, exact=True).count() == 0, name
+    finally:
+        page.close()

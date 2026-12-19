@@ -140,6 +140,7 @@ export default function Discovery() {
   const failing = (c.data?.checks ?? []).filter((x) => !x.ok && !x.warning)
   const warnings = (c.data?.checks ?? []).filter((x) => !x.ok && x.warning)
   const notBest = stage === 'ready' && disc?.verdict?.best === false
+  const signed = disc?.next.actor === 'signed'  // the phase is past Discovery: read-only, nothing to send or sign
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
   const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) nav(`/p/${pid}/approvals`) }
 
@@ -178,7 +179,7 @@ export default function Discovery() {
               })}
               {openAsks > 0 && <div className="note"><Link to={`/p/${pid}/questions`}>{openAsks} {openAsks === 1 ? 'question waits' : 'questions wait'} in Open questions</Link></div>}
             </div>
-            <div className="compose">
+            {signed ? <div className="compose"><div className="note">Discovery is signed. The chat is closed; the crew works in Design now.</div></div> : <div className="compose">
               <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write to the crew. Ctrl+Enter sends." aria-label="Message"
                 onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendMsg() }} />
               <div className="row wrap">
@@ -193,7 +194,7 @@ export default function Discovery() {
               </div>
               {(send.error || attach.error) && <ErrorBox error={send.error || attach.error} />}
               {(disc?.material?.length ?? 0) > 0 && <div className="plain">Material: {disc!.material!.map((x) => x.name).join(', ')}</div>}
-            </div>
+            </div>}
           </section>
 
           <div className="stack">
@@ -230,7 +231,13 @@ export default function Discovery() {
                 : <div className="checks">{c.data!.checks.map((x) => <div key={x.id} className="c"><span className={`tick ${x.ok ? 'ok' : x.warning ? 'warn' : 'bad'}`} title={x.ok ? 'passes' : x.warning ? 'warning: does not block signing' : 'failing'}><Icon name={x.ok ? 'check' : x.warning ? 'alert' : 'x'} /></span><div>{x.id.replace(/_/g, ' ')}{x.warning && !x.ok && ' (warning)'}{x.detail && <small>{x.detail}</small>}</div></div>)}</div>}
             </section>
 
-            <section className="card hi">
+            {signed ? (
+              <section className="card hi" aria-label="Signed">
+                <b>Signed</b>
+                <div className="muted" style={{ fontSize: 13 }}>Signed by {disc?.signed?.by ?? disc?.signed?.kind ?? 'unknown'}{disc?.signed?.at && <> on <Time ts={disc.signed.at} /></>}. The brief and the architecture are final.</div>
+                <div style={{ marginTop: 8 }}><Link className="btn btn-go" to={`/p/${pid}/design`}>Go to Design</Link></div>
+              </section>
+            ) : <section className="card hi">
               <div className="row wrap">
                 <div style={{ flex: 1, minWidth: 220 }}>
                   <b>Sign the brief and architecture</b>
@@ -243,7 +250,7 @@ export default function Discovery() {
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
               <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to Design.</div>
-            </section>
+            </section>}
           </div>
         </div>
       </Guard>

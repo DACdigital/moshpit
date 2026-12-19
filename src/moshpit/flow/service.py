@@ -486,7 +486,8 @@ class FlowService:
             "stage": st["stage"], "project_type": st["project_type"],
             "brief": discovery.get_doc(c, p, "brief"), "architecture": discovery.get_doc(c, p, "architecture"),
             "estimate": discovery.estimate_view(c, p), "challenge": discovery.read_challenge(p["repo_path"]),
-            "verdict": st["verdict"], "next": self.discovery_next(c, pid), "material": discovery.list_material(p["repo_path"]),
+            "verdict": st["verdict"], "next": self.discovery_next(c, pid), "signed": self.discovery_signed(c, pid),
+            "material": discovery.list_material(p["repo_path"]),
             "sources": sources.list_sources(p["repo_path"]),
             "ready": {"analyst": st["ba_ready"], "architect": st["architect_ready"]},
             "challenged": {"analyst": st["ba_challenged"], "architect": st["architect_challenged"]},
@@ -502,7 +503,14 @@ class FlowService:
                          " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
         live = [r for r in discovery.DOC_OF_ROLE if r in assume_live or self.live_run(pid, r)]
         lead = "lead" in assume_live or bool(self.get_mgr().lead_runs(pid))
-        return discovery_next.next_actor(discovery.state(c, p), live, lead, bool(gate))
+        return discovery_next.next_actor(discovery.state(c, p), live, lead, bool(gate), p["current_phase"])
+
+    def discovery_signed(self, c, pid: str) -> dict | None:
+        """Who signed Discovery and when: the decided phase gate, or None while it is not signed."""
+        r = c.execute("SELECT decided_by, decider_kind, decided_at FROM approval WHERE project_id = ? AND gate = 'phase'"
+                      " AND status = 'approved' AND json_extract(payload, '$.phase_id') = 'discovery'"
+                      " ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()
+        return {"by": r["decided_by"], "kind": r["decider_kind"], "at": r["decided_at"]} if r else None
 
     def next_line(self, c, pid: str, assume_live: tuple[str, ...] = ()) -> str:
         """The next-actor line that closes every Discovery text moshpit sends to an agent."""

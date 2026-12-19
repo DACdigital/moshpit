@@ -79,6 +79,15 @@ def test_an_agent_that_is_not_running_is_a_stuck_text_with_a_human_way_out():
     assert res["actor"] == "human" and res["text"].startswith("Stuck: the architect is not running") and res["can_act"]
 
 
+@pytest.mark.parametrize("phase", ["design", "build"])
+def test_after_discovery_nobody_acts_because_it_is_signed(phase):
+    """In any later phase, whatever the old Discovery state or flags say: signed, nobody, nothing to do."""
+    expect = {"actor": "signed", "text": "Signed. Discovery is done", "can_act": False}
+    for stage, best, lead, gate in itertools.product(discovery_next.STAGES, (None, True, False), (False, True), (False, True)):
+        assert next_actor(st(stage, best=best), BOTH, lead, gate, phase) == expect
+    assert next_actor(st("ready"), [], False, False, "discovery")["actor"] == "human"  # in Discovery it is not signed
+
+
 def test_gate_open_waits_for_the_human_to_decide():
     res = next_actor(st("ready", best=True), [], False, True)
     assert res == {"actor": "human", "text": "Waiting for you: approve or reject the Discovery gate", "can_act": True}
@@ -216,6 +225,14 @@ def test_sign_opens_the_gate_which_the_human_can_decide(flow):
     assert nxt(flow) == {"actor": "human", "text": "Waiting for you: approve or reject the Discovery gate", "can_act": True}
     flow.ok(flow.decide(a["id"], "approve"))
     assert flow.phase()["discovery"] == "done"
+    d = flow.get("/discovery").json()
+    assert d["next"] == {"actor": "signed", "text": "Signed. Discovery is done", "can_act": False}
+    assert d["signed"]["kind"] == "human" and d["signed"]["by"] and d["signed"]["at"]
+    assert flow.get("/next").json()["action"]["kind"] != "idle"
+
+
+def test_a_project_that_is_not_signed_has_no_signer(flow):
+    assert flow.get("/discovery").json()["signed"] is None
 
 
 def test_gate_rejected_goes_back_to_working(flow):
