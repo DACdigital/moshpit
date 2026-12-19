@@ -3,6 +3,7 @@
 A project repo is shared. The OS user name, an email, a personal name or a home path must not reach it.
 """
 
+import builtins
 import getpass
 import logging
 import os
@@ -11,6 +12,32 @@ from collections.abc import Mapping
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+_NAME_SUFFIX = ("Error", "Exception", "Warning", "Exit")
+_LEAD = re.compile(r"([A-Za-z_][A-Za-z0-9_.]{0,39}): ")
+
+
+def _exception_name(name: str) -> bool:
+    """True for a name that looks like an exception type: at most 40 characters, ending in Error, Exception,
+    Warning or Exit, or a built-in exception such as `KeyboardInterrupt`."""
+    last = name.rsplit(".", 1)[-1]
+    known = getattr(builtins, last, None)
+    return name.endswith(_NAME_SUFFIX) or (isinstance(known, type) and issubclass(known, BaseException))
+
+
+def short_reason(text: str) -> str:
+    """A failure reason for a task's history or a run event: the first line, no paths, no key-like tokens, at most
+    200 characters. Only a leading exception name is spared."""
+    line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    line = re.sub(r"\S*/\S*", "<path>", line)  # every absolute path, not only one under the home directory
+    lead = _LEAD.match(line)
+    head, line = (lead.group(0), line[lead.end():]) if lead and _exception_name(lead.group(1)) else ("", line)
+    # `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
+    line = re.sub(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", "<secret>", line,
+                  flags=re.IGNORECASE)
+    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])", "<secret>", line)  # any long token, also before ": "
+    return (head + line)[:200]
+
 
 NEUTRAL = "po"
 _warned: set[str] = set()
@@ -91,6 +118,9 @@ def git_env(base: dict | None = None) -> dict:
            if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
     # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    # A path from an agent or a user is a file name, never a pattern: `a*` must not also match `ab`, and `:(top)` or
+    # `:(exclude)` in a name is part of the name. Every git call of moshpit passes a path as a plain string.
+    env["GIT_LITERAL_PATHSPECS"] = "1"
     return env
 
 

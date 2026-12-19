@@ -48,7 +48,7 @@ class OkAdapter(ClaudeAdapter):
 
 class Env:
     def __init__(self, tmp_path, repo, monkeypatch, **mgr_kw):
-        self.db_path = tmp_path / "run.db"
+        self.db_path = tmp_path / "db" / "run.db"
         db.init_db(self.db_path)
         write_template(repo, "Demo", "demo")
         self.conn = db.connect(self.db_path)
