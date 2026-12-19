@@ -317,16 +317,30 @@ _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: 
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 
-ANSI_C_DENY = ("The command has a $'...' quote with a backslash escape inside (for example $'\\x2f'). The check "
-               "cannot decode those. Write the plain text, or use a normal quote.")
+NEEDS_PARSER_DENY = ("The command mixes a dollar sign, a quote and a backslash, or runs a re-parse (eval, source, "
+                     "xargs, -exec, sh -c) with a dollar sign or a backslash. The check needs the full shell parser "
+                     "for that, which is not built yet. Split the command or write it without them.")
+
+_REPARSE = re.compile(r"\b(?:eval|source|xargs)\b|(?:^|[\s;&|(`])\.\s|-exec")
+_SHELL_WORD = re.compile(r"\b(?:ba|z|da)?sh\b")
+_DASH_C = re.compile(r"(?:^|\s)-[A-Za-z]*c\b")
 
 
-def _ansi_c_escape(command: str) -> bool:
-    """A `$'` anywhere with a backslash anywhere after it. No shell context on purpose: pairing the quotes without
-    parsing the shell fails open (a `$'` inside another quote, a comment or a heredoc shifts the pairing). It
-    refuses some harmless commands (`IFS=$'\\n'`); a later change that decodes the escapes lifts that. Linear."""
-    i = command.find("$'")
-    return i >= 0 and "\\" in command[i:]
+def _needs_parser(command: str) -> bool:
+    """Refuse without parsing, on the raw string: (1) a dollar sign, a single quote and a backslash anywhere, in any
+    order; (2) a re-parse (eval, source, `. file`, xargs, -exec, sh/bash/zsh/dash -c) with a dollar sign or a
+    backslash anywhere. Bash joins text before it reads it (`$\\<newline>'`, `eval` rebuilding a quote), so any
+    reading of the text fails open; this fails closed. It refuses harmless commands (`IFS=$'\\n'`) until the full
+    shell parser. The re-parse words are also looked for with quotes and backslashes removed (`e"v"al`). Linear."""
+    has_d, has_b = "$" in command, "\\" in command
+    if has_d and has_b and "'" in command:
+        return True
+    if not (has_d or has_b):
+        return False
+    for text in (command, re.sub(r"[\\'\"]", "", command)):
+        if _REPARSE.search(text) or (_SHELL_WORD.search(text) and _DASH_C.search(text)):
+            return True
+    return False
 
 
 def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
@@ -338,8 +352,8 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
         return COMMAND_TOO_LONG_DENY
     if any(c < " " and c not in "\t\n" or c == "\x7f" for c in command):  # HOME_MARK must never collide
         return CONTROL_CHAR_DENY
-    if _ansi_c_escape(command):  # stopgap: fail closed until the escapes are decoded
-        return ANSI_C_DENY
+    if _needs_parser(command):  # raw string, before any stripping: fail closed until the full shell parser
+        return NEEDS_PARSER_DENY
     home = str(Path.home())
     # Expansion grows the text: `~/` (2 characters) becomes the home path plus `/`. Bound the expanded text for the
     # worst case, so a command within the cap is never refused for its expanded size.

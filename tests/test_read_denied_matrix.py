@@ -174,7 +174,7 @@ def test_any_dollar_quote_backslash_or_reparse_with_dollar_or_backslash_is_refus
             rng.shuffle(parts)
             inner = _filler(rng, 12) + parts[0] + _filler(rng, 12) + parts[1] + _filler(rng, 12) + parts[2] + _filler(rng, 12)
         else:  # a joining or rebuilding ingredient
-            inner = _filler(rng, 6) + rng.choice(_INGREDIENTS) + _filler(rng, 6)
+            inner = _filler(rng, 6) + "\n" + rng.choice(_INGREDIENTS) + "\n" + _filler(rng, 6)  # a command of its own
         cmd = rng.choice(_WRAPS).replace("{}", inner)
         cmd = _filler(rng, 8) + "\n" + cmd + "\n" + _filler(rng, 8)
         if any(c < " " and c not in "\t\n" for c in cmd):
