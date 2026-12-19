@@ -482,6 +482,211 @@ def test_a_start_that_fails_leaves_the_agent_row_and_the_restart_budget_alone(en
     assert len(env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'")) == 1
 
 
+def test_a_failed_switch_writes_one_error_event_with_the_scrubbed_reason(env, monkeypatch):
+    """The fresh run's connect fails mid-switch: the agent row is as it was before the switch, and exactly one
+    error event carries the exception's reason, scrubbed of the home path."""
+    from pathlib import Path
+
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    home = str(Path.home())
+    real = FakeClient.connect
+
+    async def connect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError(f"connect failed for {home}/.claude/projects/demo")
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "connect", connect)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        before = env.agent("A-01")
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["before"] = before
+        seen["agent"] = env.agent("A-01")
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["switching"] = dict(env.mgr.switching)
+        seen["wanted"], seen["note"] = lv.handoff_wanted, lv.note_path
+        seen["errors"] = env.q("SELECT run_id, payload FROM run_event"
+                               " WHERE project_id = 'demo' AND kind = 'error' ORDER BY seq")
+        seen["audits"] = env.q("SELECT object_id, detail FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"] == seen["before"]  # the row is as before the switch: nothing stuck mid-way
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert seen["wanted"] is False and seen["note"] is None
+    assert len(seen["audits"]) == 1 and seen["audits"][0]["object_id"] == "A-01.1"
+    assert len(seen["errors"]) == 1  # one error event for the failed switch, not one per run
+    (err,) = seen["errors"]
+    assert err["run_id"] == "A-01.1"  # on the old lead that keeps running
+    message = json.loads(err["payload"])["message"]
+    assert "connect failed" in message  # the real reason is not swallowed
+    assert home not in message and "~/.claude/projects/demo" in message  # scrubbed
+    assert len(message) <= 300  # a short reason
+
+
+# failure injection: a switch that fails at any step leaves the agent row as it was, with one error row ------
+
+def failed_switch(env, monkeypatch, inject):
+    """Make one lead switch (3 merges) and let it fail where `inject(env, monkeypatch)` says. Returns what the
+    agent row, the live runs, the error events and the audit rows looked like before and after."""
+    crew = Crew(env)
+    seen: dict = {"raised": None}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        seen["before"] = env.agent("A-01")
+        inject(env, monkeypatch)
+        env.now += 1000
+        try:
+            await merged(lead, 3)
+        except Exception as ex:  # the caller of the switch sees the original error
+            seen["raised"] = ex
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["switching"] = dict(env.mgr.switching)
+        seen["start_error"], seen["queue"] = dict(env.mgr._start_error), list(env.mgr.queue)
+        seen["wanted"], seen["note"] = lv.handoff_wanted, lv.note_path
+        seen["errors"] = env.q("SELECT run_id, payload FROM run_event WHERE project_id = 'demo' AND kind = 'error'")
+        seen["audits"] = env.q("SELECT object_id, detail FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    return seen
+
+
+def same_row(a, b):
+    """The agent rows are equal, but for the time of the last activity (a reset writes the row)."""
+    return {k: v for k, v in a.items() if k != "last_event_at"} == {k: v for k, v in b.items() if k != "last_event_at"}
+
+
+def assert_state_unchanged(seen):
+    assert same_row(seen["agent"], seen["before"])  # the row is as before the switch: nothing stuck mid-way
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert seen["wanted"] is False and seen["note"] is None
+
+
+def inject_build(env, monkeypatch):  # the note cannot be built: before any model or seat change
+    from moshpit import handoff
+
+    def broken(*a, **kw):
+        raise RuntimeError("no note")
+
+    monkeypatch.setattr(handoff, "build_handoff", broken)
+
+
+def inject_before(env, monkeypatch):  # the adapter raises before the seat is taken
+    async def broken(e):
+        raise RuntimeError("no seat")
+
+    monkeypatch.setattr(env.mgr, "_launch", broken)
+
+
+def inject_during(env, monkeypatch):  # the adapter raises while it connects
+    break_second_start(monkeypatch, env)
+
+
+def inject_after(env, monkeypatch):
+    """The adapter connects and the fresh run goes live (it takes the agent row), then its first prompt fails and it
+    is gone before the switch looks."""
+    from tests.fakes import FakeClient
+    real = FakeClient.query
+    handoff_run = env.mgr._handoff_run
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)
+        await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+    async def query(self, text):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError("prompt failed")
+        await real(self, text)
+
+    monkeypatch.setattr(FakeClient, "query", query)
+
+
+@pytest.mark.parametrize("inject, reason", [(inject_build, "no note"), (inject_before, "no seat"),
+                                            (inject_during, "connect failed"), (inject_after, "prompt failed")])
+def test_a_switch_that_fails_in_the_adapter_resets_the_agent_and_writes_one_error(env, monkeypatch, inject, reason):
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["audits"]) == 1 and reason in seen["audits"][0]["detail"]
+    assert len(seen["errors"]) == 1  # one error event for the failed switch, not one per run
+    run = "A-01.2" if inject is inject_after else "A-01.1"  # a fresh run that died holds the one error itself
+    assert seen["errors"][0]["run_id"] == run and reason in json.loads(seen["errors"][0]["payload"])["message"]
+    assert env.agent("A-01")["model"] is None  # the model that build() wrote is back to what it was
+
+
+def test_a_switch_whose_note_cannot_be_read_writes_one_error_and_does_not_stick_the_agent(env, monkeypatch):
+    from moshpit.runs import manager
+    from moshpit.safe_read import ReadError
+    real = manager.read_text_safe
+
+    def inject(env, monkeypatch):
+        def read(path, *a, **kw):
+            if str(path).endswith(".handoff.md"):
+                raise ReadError("note cannot be read: damaged")
+            return real(path, *a, **kw)
+
+        monkeypatch.setattr(manager, "read_text_safe", read)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["errors"]) == 1 and "damaged" in json.loads(seen["errors"][0]["payload"])["message"]
+    assert len(seen["audits"]) == 1
+
+
+def test_a_db_error_on_the_error_write_still_resets_the_model_and_is_not_swallowed(env, monkeypatch):
+    import sqlite3
+    real = env.mgr._event
+
+    def inject(env, monkeypatch):
+        inject_during(env, monkeypatch)
+
+        def event(live_or_pid, run_id, kind, payload=None):
+            if kind == "error":
+                raise sqlite3.OperationalError("database is locked")
+            return real(live_or_pid, run_id, kind, payload)
+
+        monkeypatch.setattr(env.mgr, "_event", event)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert isinstance(seen["raised"], sqlite3.OperationalError)  # the original error reaches the caller
+    assert same_row(seen["agent"], seen["before"]) and env.agent("A-01")["model"] is None
+    assert seen["switching"] == {} and seen["wanted"] is False
+    assert seen["errors"] == [] and len(seen["audits"]) == 1  # the one error row is the audit row
+
+
+def test_a_concurrent_model_change_survives_a_failed_switch(env, monkeypatch):
+    def inject(env, monkeypatch):
+        break_second_start(monkeypatch, env, before=lambda: set_model(env, "opus"))
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert seen["agent"]["status"] == seen["before"]["status"] and seen["agent"]["step"] == seen["before"]["step"]
+    assert seen["agent"]["model"] == "opus"  # the other writer's value is kept, not rolled back
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+
+
 def test_a_start_that_cannot_queue_leaves_the_agent_row_and_the_messages_alone(env, monkeypatch):
     crew = Crew(env)
     seen = {}
@@ -1508,3 +1713,1124 @@ def test_a_seat_mismatch_refuses_the_handoff_through_the_real_switch_and_the_old
     assert seen["outbox"] == [] and seen["sent"].index("kept one") < seen["sent"].index("kept two")
     failed = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
     assert len(failed) == 1 and "Ada Owner" in failed[0]["detail"] and "Bob Other" in failed[0]["detail"]
+
+
+# failure injection: the other transitions of a switch --------------------------------------------------
+
+def inject_seat_login(env, monkeypatch):
+    """The shadow start's seat check fails: the start ends in _fail_start (overlap branch), never in _drive."""
+    from moshpit.workers.base import AuthStatus
+    real = env.mgr.adapter.check
+
+    async def check(seat):
+        if env.mgr.switching:
+            return AuthStatus(False, detail="token expired")
+        return await real(seat)
+
+    monkeypatch.setattr(env.mgr.adapter, "check", check)
+
+
+def test_a_shadow_start_that_fails_the_seat_login_writes_one_error_and_keeps_no_stale_reason(env, monkeypatch):
+    seen = failed_switch(env, monkeypatch, inject_seat_login)
+    assert_state_unchanged(seen)
+    assert len(seen["errors"]) == 1 and seen["errors"][0]["run_id"] == "A-01.1"
+    assert "seat login failed: token expired" in json.loads(seen["errors"][0]["payload"])["message"]
+    assert seen["start_error"] == {}  # the reason was taken by the switch
+    assert len(seen["audits"]) == 1 and "seat login failed" in seen["audits"][0]["detail"]
+    assert env.run("A-01.2")["status"] == "failed"
+
+
+def inject_queued(env, monkeypatch):
+    """The seat is paused while the switch runs: the fresh run is queued and never goes live."""
+    monkeypatch.setattr(env.mgr, "seat_paused", lambda key: bool(env.mgr.switching))
+
+
+def test_a_fresh_run_that_stays_queued_is_dropped_and_the_switch_writes_one_error(env, monkeypatch):
+    seen = failed_switch(env, monkeypatch, inject_queued)
+    assert_state_unchanged(seen)
+    assert seen["queue"] == [] and seen["start_error"] == {}  # the queued entry is taken out again
+    assert len(seen["errors"]) == 1 and seen["errors"][0]["run_id"] == "A-01.1"
+    assert "did not start" in json.loads(seen["errors"][0]["payload"])["message"]
+    assert len(seen["audits"]) == 1
+
+
+def test_a_run_stopped_during_the_switch_stays_stopped_and_the_switch_writes_one_error(env, monkeypatch):
+    crew = Crew(env)
+    gate = gate_second_connect(monkeypatch, env)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        await env.mgr.stop("demo", "A-01.1")
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["switching"], seen["start_error"] = dict(env.mgr.switching), dict(env.mgr._start_error)
+        seen["errors"] = env.q("SELECT run_id, payload FROM run_event WHERE project_id = 'demo' AND kind = 'error'")
+        seen["audits"] = env.q("SELECT object_id FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]  # the stop is not undone
+    assert seen["live"] == [] and seen["switching"] == {} and seen["start_error"] == {}
+    assert len(seen["errors"]) == 1 and "stopped during the switch" in json.loads(seen["errors"][0]["payload"])["message"]
+    assert len(seen["audits"]) == 1
+
+
+def test_a_fresh_run_that_crashes_while_the_old_one_is_being_stopped_gets_a_crashed_error(env, monkeypatch):
+    """The switch has taken the fresh run as live and is in adapter.stop(old); the fresh run's stream breaks now."""
+    crew = Crew(env)
+    release = hold_handoff_stop(monkeypatch, env)
+    boom = asyncio.Event()
+    real_events = env.mgr.adapter.events
+    calls: list[int] = []
+
+    async def events(handle):
+        calls.append(1)
+        it = real_events(handle).__aiter__()
+        while True:
+            nxt = asyncio.ensure_future(it.__anext__())
+            if len(calls) < 2:  # the old lead
+                try:
+                    yield await nxt
+                except StopAsyncIteration:
+                    return
+                continue
+            stop = asyncio.ensure_future(boom.wait())
+            done, _ = await asyncio.wait({nxt, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if stop in done:
+                nxt.cancel()
+                raise RuntimeError("stream broke")
+            stop.cancel()
+            try:
+                yield nxt.result()
+            except StopAsyncIteration:
+                return
+
+    monkeypatch.setattr(env.mgr.adapter, "events", events)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        t = asyncio.create_task(env.mgr.handoff_now("demo", "A-01.1", lambda: "note"))
+        await env.until(lambda: ("demo", "A-01.2") in env.mgr.live and env.mgr.live[("demo", "A-01.1")].successor)
+        boom.set()
+        await env.until(lambda: ("demo", "A-01.2") not in env.mgr.live)
+        release.set()
+        await t
+        await env.settle()
+        seen["errors"] = env.events("A-01.2", "error")
+        seen["start_error"] = dict(env.mgr._start_error)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert len(seen["errors"]) == 1 and seen["errors"][0]["kind"] == "crashed"
+    assert "stream broke" in seen["errors"][0]["message"]
+    assert seen["start_error"] == {}  # nothing is left behind
+
+
+def test_a_reason_nobody_took_is_dropped_when_the_switch_ends(env, monkeypatch):
+    crew = Crew(env)
+
+    async def locked(live):
+        env.mgr._start_error[("demo", "A-01.9")] = "left over"
+
+    monkeypatch.setattr(env.mgr, "_switch_locked", locked)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.mgr._switch(env.mgr.live[("demo", "A-01.1")])
+        seen["start_error"], seen["switching"] = dict(env.mgr._start_error), dict(env.mgr.switching)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["start_error"] == {} and seen["switching"] == {}
+
+
+def set_agent_sync(env, **fields):
+    c = db.connect(env.db_path)
+    c.execute(f"UPDATE agent SET {', '.join(f'{k} = ?' for k in fields)} WHERE project_id = 'demo' AND id = 'A-01'",
+              tuple(fields.values()))
+    c.commit()
+    c.close()
+
+
+@pytest.mark.parametrize("change", [{"status": "paused"}, {"step": "hold"}, {"session_id": "taken-by-someone"},
+                                    {"ended_at": "2030-01-01T00:00:00+00:00"}])
+def test_a_change_between_the_read_and_the_write_of_the_reset_is_kept(env, monkeypatch, change):
+    """The fresh run took the agent row and died; a person changes the row after the reset has read it."""
+    def inject(env, monkeypatch):
+        inject_after(env, monkeypatch)
+        real = env.mgr._agent_fields
+        reads: list[int] = []
+
+        def fields(pid, agent_id):
+            row = real(pid, agent_id)
+            reads.append(1)
+            if len(reads) == 2:  # the first read is the one before the switch
+                set_agent_sync(env, **change)
+            return row
+
+        monkeypatch.setattr(env.mgr, "_agent_fields", fields)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    for k, v in change.items():
+        assert seen["agent"][k] == v  # the other writer's value is not rolled back
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+
+
+def test_a_failed_switch_that_flushes_kept_messages_leaves_the_old_session_running(env, monkeypatch):
+    """The fresh run took the row and died; the kept messages go out as a turn of the old lead, so the row says
+    running (not the idle state from before) and holds the old session."""
+    def inject(env, monkeypatch):
+        inject_after(env, monkeypatch)
+        env.mgr.live[("demo", "A-01.1")].outbox.append({"id": "m1", "text": "kept", "at": db.now()})
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert seen["agent"]["session_id"] == seen["before"]["session_id"] and seen["agent"]["ended_at"] is None
+    assert seen["agent"]["status"] in ("running", seen["before"]["status"]) and seen["agent"]["status"] != "failed"
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {}
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+
+
+# scrubbing outside a switch ----------------------------------------------------------------------------
+
+def long_home_reason():
+    from pathlib import Path
+    home = str(Path.home())
+    return home, f"broke at {home}/.claude/projects/demo " + "x" * 400
+
+
+def test_a_start_that_fails_outside_a_switch_scrubs_and_cuts_the_reason(env, monkeypatch):
+    from moshpit.workers.base import AuthStatus
+    crew = Crew(env)  # noqa: F841
+    home, reason = long_home_reason()
+
+    async def check(seat):
+        return AuthStatus(False, detail=reason)
+
+    monkeypatch.setattr(env.mgr.adapter, "check", check)
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run_event WHERE kind = 'error'"))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
+    message = json.loads(err["payload"])["message"]
+    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    step = env.agent("A-05")["step"]
+    assert home not in step and "~/.claude/projects/demo" in step and len(step) <= 300
+
+
+def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypatch):
+    crew = Crew(env)
+    home, reason = long_home_reason()
+
+    async def send(live, text):
+        raise RuntimeError(reason)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        lv.outbox.append({"id": "m1", "text": "kept", "at": db.now()})
+        monkeypatch.setattr(env.mgr, "_send", send)
+        await env.mgr._flush_outbox(lv)
+        monkeypatch.undo()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
+    message = json.loads(err["payload"])["message"]
+    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+
+
+def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, monkeypatch):
+    crew = Crew(env)  # noqa: F841
+    home, reason = long_home_reason()
+
+    async def start(spec):
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(env.mgr.adapter, "start", start)
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run_event WHERE kind = 'error'"))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
+    payload = json.loads(err["payload"])
+    assert payload["kind"] == "crashed"
+    assert home not in payload["message"] and "~/.claude/projects/demo" in payload["message"]
+    assert len(payload["message"]) <= 300
+
+
+# the reset never overwrites a row that something else settled during the switch -------------------------
+
+def test_stop_during_switch_when_the_fresh_run_finishes_first(env, monkeypatch):
+    crew = Crew(env)
+    gate = gate_second_connect(monkeypatch, env)
+    real = env.mgr._stop_new_run
+
+    async def stop_new(pid, run_id):
+        await real(pid, run_id)
+        await env.until(lambda: (pid, run_id) not in env.mgr.live)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(env.mgr, "_stop_new_run", stop_new)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        await env.mgr.stop("demo", "A-01.1")
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]
+
+
+def old_run_ends_then_fresh_run_dies(env, monkeypatch, reason, final):
+    """The old lead ends by itself while the fresh run is still connecting; then the fresh run's connect fails."""
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    real = FakeClient.connect
+    gate = asyncio.Event()
+
+    async def connect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[1]:
+            await gate.wait()
+            raise RuntimeError("connect failed")
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "connect", connect)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        old = env.mgr.live[("demo", "A-01.1")]
+        old.exit_reason = reason
+        await env.mgr.adapter.stop(old.run_handle, reason)
+        await env.until(lambda: ("demo", "A-01.1") not in env.mgr.live)
+        await asyncio.sleep(0.05)
+        seen["mid"] = env.agent("A-01")
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["mid"]["status"] == final and seen["mid"]["ended_at"]  # the old run's end settled the row
+    # the switch failed and the old lead is gone too: failed, with the reason, never idle or running
+    assert seen["agent"]["status"] == "failed" and seen["agent"]["ended_at"] == seen["mid"]["ended_at"]
+    assert "connect failed" in seen["agent"]["step"] and len(seen["agent"]["step"]) <= 300
+    assert seen["agent"]["session_id"] == seen["mid"]["session_id"]
+
+
+def test_the_old_lead_completing_during_the_switch_is_not_undone_when_the_fresh_run_dies(env, monkeypatch):
+    old_run_ends_then_fresh_run_dies(env, monkeypatch, "completed", "done")
+
+
+def test_the_old_lead_crashing_during_the_switch_is_not_undone_when_the_fresh_run_dies(env, monkeypatch):
+    old_run_ends_then_fresh_run_dies(env, monkeypatch, "crashed", "failed")
+
+
+def test_the_reason_in_the_failed_row_of_an_ended_old_lead_has_no_home_path(env, monkeypatch):
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    real = FakeClient.connect
+    gate = asyncio.Event()
+    home, reason = long_home_reason()
+
+    async def connect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[1]:
+            await gate.wait()
+            raise RuntimeError(reason)
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "connect", connect)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        old = env.mgr.live[("demo", "A-01.1")]
+        old.exit_reason = "completed"
+        await env.mgr.adapter.stop(old.run_handle, "completed")
+        await env.until(lambda: ("demo", "A-01.1") not in env.mgr.live)
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "failed"
+    assert home not in seen["agent"]["step"] and "~/.claude/projects/demo" in seen["agent"]["step"]
+    assert len(seen["agent"]["step"]) <= 300
+
+
+# a failed switch is not retried by itself ------------------------------------------------------------------
+
+def test_a_failed_switch_is_not_retried_by_the_next_checks_and_ticks(env, monkeypatch):
+    crew = Crew(env)
+    break_second_start(monkeypatch, env)
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        seen["clients"] = len(env.sdk.clients)
+        seen["audits"] = len(env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff failed'"))
+        for _ in range(3):  # the trigger still holds (3 merges); the loop checks again and again
+            env.now += 100
+            await lead.check_handoff("demo")
+            await lead.tick()
+            await env.settle()
+        seen["clients_after"] = len(env.sdk.clients)
+        seen["audits_after"] = len(env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff failed'"))
+        seen["wanted"], seen["switching"] = lv.handoff_wanted, dict(env.mgr.switching)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["audits"] == 1 and seen["clients_after"] == seen["clients"] and seen["audits_after"] == 1
+    assert seen["wanted"] is False and seen["switching"] == {}
+    assert seen["agent"]["status"] != "failed"  # the old lead was never ended
+
+
+# every old-run state against every way the fresh run can end ------------------------------------------------
+
+OLD_KEY = ("demo", "A-01.1")
+OLD_END = {"ended": "completed", "crashed": "crashed"}
+
+
+async def end_old(env, how):
+    """The old lead ends while the switch runs: by itself (completed, crashed) or by a human stop."""
+    if how == "stopped":
+        await env.mgr.stop("demo", "A-01.1")
+    elif how == "silent":  # the stream ends with an end event that carries no reason: exit_reason stays unset
+        await env.mgr.adapter.stop(env.mgr.live[OLD_KEY].run_handle, None)
+    else:
+        old = env.mgr.live[OLD_KEY]
+        old.exit_reason = OLD_END[how]
+        await env.mgr.adapter.stop(old.run_handle, OLD_END[how])
+    await env.until(lambda: OLD_KEY not in env.mgr.live)
+    await asyncio.sleep(0.02)
+
+
+def inject_fresh(env, monkeypatch, fresh, hook):
+    """Make the fresh run end as `fresh` says. `hook` (the old run ends) runs at that point, before the failure."""
+    from moshpit import handoff
+    from tests.fakes import FakeClient
+    real_connect, real_query, handoff_run = FakeClient.connect, FakeClient.query, env.mgr._handoff_run
+
+    async def pre():
+        if hook:
+            await hook()
+
+    def is_fresh(client):
+        return len(env.sdk.clients) >= 2 and client is env.sdk.clients[1]
+
+    if fresh == "note":
+        def broken(*a, **kw):
+            raise RuntimeError("no note")
+
+        monkeypatch.setattr(handoff, "build_handoff", broken)
+    elif fresh == "start":
+        async def launch(e):
+            await pre()
+            raise RuntimeError("start failed")
+
+        monkeypatch.setattr(env.mgr, "_launch", launch)
+    elif fresh in ("connect", "takeover_early"):
+        async def connect(self):
+            if is_fresh(self):
+                await pre()
+                if fresh == "connect":
+                    raise RuntimeError("connect failed")
+            await real_connect(self)
+
+        monkeypatch.setattr(FakeClient, "connect", connect)
+    elif fresh == "prompt":
+        async def query(self, text):
+            if is_fresh(self):
+                await pre()
+                raise RuntimeError("prompt failed")
+            await real_query(self, text)
+
+        monkeypatch.setattr(FakeClient, "query", query)
+
+        async def wait_dead(live, overlap=False):  # the fresh run is gone before the switch looks
+            new_id = await handoff_run(live, overlap)
+            await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+            return new_id
+
+        monkeypatch.setattr(env.mgr, "_handoff_run", wait_dead)
+    else:  # the fresh run is live when the hook runs: it ends (end_ok, end_crash) or goes on to the takeover
+        async def slow(live, overlap=False):
+            new_id = await handoff_run(live, overlap)
+            await pre()
+            nl = env.mgr.live.get(("demo", new_id))
+            if nl and fresh != "takeover_late":
+                reason = "completed" if fresh == "end_ok" else "crashed"
+                nl.exit_reason = nl.exit_reason or reason
+                await env.mgr.adapter.stop(nl.run_handle, reason)
+                await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+            return new_id
+
+        monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+
+def switch_matrix(env, monkeypatch, old, fresh):
+    """One lead switch (3 merges) with the old run in state `old` and the fresh run ending as `fresh`."""
+    crew = Crew(env)
+    seen: dict = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+        seen["before"] = env.agent("A-01")
+
+        async def hook():
+            await end_old(env, old)
+            seen["mid"] = env.agent("A-01")
+
+        inject_fresh(env, monkeypatch, fresh, hook if old != "running" else None)
+        env.now += 1000
+        seen["rows"] = rows = []
+        switch = asyncio.create_task(merged(lead, 3))
+
+        async def watch():  # the row at every moment of the switch, not only at its end
+            while not switch.done():
+                row = env.agent("A-01")
+                rows.append((row["status"], row["ended_at"]))
+                await asyncio.sleep(0)
+
+        watcher = asyncio.create_task(watch())
+        try:
+            await switch
+        except Exception as ex:
+            seen["raised"] = ex
+        await watcher
+        await env.settle()
+        await asyncio.sleep(0.15)  # a late takeover or a late write would show here
+        seen["agent"] = env.agent("A-01")
+        seen["live"] = sorted(r for _, r in env.mgr.live)
+        seen["switching"], seen["queue"] = dict(env.mgr.switching), list(env.mgr.queue)
+        seen["start_error"] = dict(env.mgr._start_error)
+        seen["clients"] = len(env.sdk.clients)
+        seen["open"] = [i for i, c in enumerate(env.sdk.clients) if c.connected and not c.disconnected]
+        seen["errors"] = env.q("SELECT run_id, payload FROM run_event WHERE project_id = 'demo' AND kind = 'error'")
+        seen["failed_audits"] = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
+        seen["handoff_audits"] = env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff'")
+        seen["old_run"] = env.run("A-01.1")
+        seen["fresh_run"] = env.run("A-01.2") if seen["clients"] > 1 else None
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    return seen
+
+
+def assert_nothing_stuck(seen):
+    assert seen["switching"] == {} and seen["queue"] == [] and seen["start_error"] == {}
+
+
+def check_row(seen, old, fresh):
+    a = seen["agent"]
+    assert_nothing_stuck(seen)
+    if fresh in ("takeover_early", "takeover_late") and old != "stopped":  # the fresh run is live: it takes the row
+        assert seen["live"] == ["A-01.2"] and a["status"] in ("running", "waiting") and a["ended_at"] is None
+        assert a["session_id"] == seen["fresh_run"]["session_id"]
+        assert seen["errors"] == [] and seen["failed_audits"] == [] and len(seen["handoff_audits"]) == 1
+        return
+    assert len(seen["errors"]) == 1  # one error event for the failed switch
+    assert len(seen["failed_audits"]) == 1 and seen["handoff_audits"] == []
+    if old == "running":  # the old lead goes on and the row is as it was
+        assert seen["live"] == ["A-01.1"] and seen["open"] == [0]
+        assert same_row(a, seen["before"])
+        assert seen["old_run"]["status"] == "running"
+        return
+    assert seen["live"] == [] and seen["open"] == []  # nothing keeps working
+    assert a["ended_at"] and a["session_id"] == seen["old_run"]["session_id"]  # the old run's own session and end
+    assert a["ended_at"] == seen["old_run"]["ended_at"] or old == "stopped"
+    if old == "stopped":
+        assert a["status"] == "stopped"
+    else:  # the old lead ended by itself and the switch failed: failed, never idle or running
+        assert a["status"] == "failed" and a["step"] and len(a["step"]) <= 300
+        (err,) = seen["errors"]
+        assert a["step"] == json.loads(err["payload"])["message"]  # the row says what the error event says
+
+
+RUNNING = ["note", "start", "connect", "prompt", "end_ok", "end_crash", "takeover_early"]
+ENDED = ["start", "connect", "prompt", "end_ok", "end_crash", "takeover_early", "takeover_late"]
+
+
+@pytest.mark.parametrize("old, fresh", [("running", f) for f in RUNNING]
+                         + [(o, f) for o in ("ended", "crashed", "silent", "stopped") for f in ENDED])
+def test_switch_state_table(env, monkeypatch, old, fresh):
+    seen = switch_matrix(env, monkeypatch, old, fresh)
+    check_row(seen, old, fresh)
+
+
+@pytest.mark.parametrize("old", ["ended", "crashed", "stopped"])
+def test_a_row_that_someone_else_took_is_not_overwritten_when_the_switch_fails(env, monkeypatch, old):
+    """After the old run ended, a person starts another session for the agent; the failed switch must leave it."""
+    crew = Crew(env)
+    seen: dict = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+
+        async def hook():
+            await end_old(env, old)
+            set_agent_sync(env, status="running", step=None, session_id="taken-by-someone", ended_at=None)
+
+        inject_fresh(env, monkeypatch, "connect", hook)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.1)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["session_id"] == "taken-by-someone" and seen["agent"]["status"] == "running"
+    assert seen["agent"]["ended_at"] is None
+
+
+def test_a_switch_that_fails_while_the_old_run_is_still_ending_waits_for_its_end_and_the_row_stays_failed(env, monkeypatch):
+    """The old lead completes, but its process is slow to close. The fresh run fails meanwhile. The old run's own end
+    must not turn the row back into `done` after the failed switch has said `failed`."""
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    gate = asyncio.Event()
+    real = FakeClient.disconnect
+    seen: dict = {}
+
+    async def disconnect(self):
+        if self is env.sdk.clients[0]:
+            await gate.wait()
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "disconnect", disconnect)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+
+        async def hook():  # the old run's end is under way, not written: it is still live, its driver still runs
+            old = env.mgr.live[OLD_KEY]
+            old.exit_reason = "completed"
+            seen["stop"] = asyncio.create_task(env.mgr.adapter.stop(old.run_handle, "completed"))
+            asyncio.get_running_loop().call_later(0.2, gate.set)
+
+        inject_fresh(env, monkeypatch, "connect", hook)
+        env.now += 1000
+        await merged(lead, 3)
+        await seen["stop"]
+        await env.settle()
+        await asyncio.sleep(0.15)
+        seen["agent"], seen["old_run"] = env.agent("A-01"), env.run("A-01.1")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "failed" and seen["agent"]["step"]
+    assert seen["agent"]["session_id"] == seen["old_run"]["session_id"] and seen["agent"]["ended_at"]
+
+
+def test_a_switch_stopped_while_the_fresh_run_is_still_closing_reports_only_when_that_run_has_ended(env, monkeypatch):
+    """A human stop reaches the old run while the fresh run is live but slow to close. The switch must wait for the
+    fresh run's end before it reports the failure, so the audit never shows a fresh run that still runs."""
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    gate = asyncio.Event()
+    connect_gate = gate_second_connect(monkeypatch, env)
+    real = FakeClient.disconnect
+    seen: dict = {"at_report": []}
+
+    async def disconnect(self):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[1]:
+            await gate.wait()
+        await real(self)
+
+    monkeypatch.setattr(FakeClient, "disconnect", disconnect)
+
+    async def go():
+        _, switch = await open_overlap(env, crew)
+        await env.mgr.stop("demo", "A-01.1")  # the fresh run has no process yet: it stops as soon as it is up
+        await env.until(lambda: OLD_KEY not in env.mgr.live)
+        connect_gate.set()
+        asyncio.get_running_loop().call_later(0.2, gate.set)  # its process is slow to close
+        while True:  # the first moment the failure is on record: what does the fresh run say?
+            if env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff failed'") and not seen["at_report"]:
+                seen["at_report"] = [env.run("A-01.2")["status"]]
+            if switch.done():
+                break
+            await asyncio.sleep(0)
+        await switch
+        await env.settle()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["at_report"] == ["interrupted"]
+
+
+@pytest.mark.parametrize("fresh", ["end_ok", "end_crash"])
+def test_the_end_of_a_fresh_run_never_shows_in_the_row_while_the_old_lead_goes_on(env, monkeypatch, fresh):
+    seen = switch_matrix(env, monkeypatch, "running", fresh)
+    assert seen["rows"] and all(ended is None and status not in ("done", "failed") for status, ended in seen["rows"])
+    assert seen["old_run"]["status"] == "running" and same_row(seen["agent"], seen["before"])
+
+
+def test_a_stop_and_then_a_crash_of_the_fresh_run_leaves_stopped(env, monkeypatch):
+    """The stop comes while the fresh run is still connecting; it then goes live and its first prompt fails."""
+    from tests.fakes import FakeClient
+    crew = Crew(env)
+    gate = gate_second_connect(monkeypatch, env)
+    real = FakeClient.query
+
+    async def query(self, text):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[1]:
+            raise RuntimeError("first prompt failed")
+        await real(self, text)
+
+    monkeypatch.setattr(FakeClient, "query", query)
+    handoff_run = env.mgr._handoff_run
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)
+        await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        await env.mgr.stop("demo", "A-01.1")
+        await env.until(lambda: OLD_KEY not in env.mgr.live)
+        seen["mid"] = env.agent("A-01")
+        gate.set()
+        await task
+        await env.settle()
+        await asyncio.sleep(0.1)
+        seen["agent"], seen["live"] = env.agent("A-01"), list(env.mgr.live)
+        seen["open"] = [c for c in env.sdk.clients if c.connected and not c.disconnected]
+        seen["errors"] = env.q("SELECT 1 FROM run_event WHERE kind = 'error'")
+        seen["audits"] = env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["mid"]["status"] == "stopped"
+    assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"] == seen["mid"]["ended_at"]
+    assert seen["live"] == [] and seen["open"] == []
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+
+
+def test_a_stop_before_the_fresh_run_connects_ends_it_and_it_never_takes_over(env, monkeypatch):
+    crew = Crew(env)
+    gate = gate_second_connect(monkeypatch, env)
+    seen = {}
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        await env.mgr.stop("demo", "A-01.1")
+        await env.until(lambda: OLD_KEY not in env.mgr.live)  # the stop is written
+        seen["rows"] = rows = []
+
+        async def watch():  # the row must say stopped at every moment, not only at the end
+            while not task.done():
+                rows.append((env.agent("A-01")["status"], env.agent("A-01")["session_id"]))
+                await asyncio.sleep(0)
+
+        watcher = asyncio.create_task(watch())
+        gate.set()
+        await task
+        await watcher
+        await env.settle()
+        await asyncio.sleep(0.15)
+        seen["agent"], seen["live"] = env.agent("A-01"), list(env.mgr.live)
+        seen["shadow"] = [lv for lv in env.mgr.live.values() if lv.shadow]
+        seen["open"] = [c for c in env.sdk.clients if c.connected and not c.disconnected]
+        seen["clients"] = len(env.sdk.clients)
+        seen["handoffs"] = env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff'")
+        seen["errors"] = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
+        seen["old_run"] = env.run("A-01.1")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]
+    # the fresh run's end is written before the switch settles the row, so it does not write the row again later
+    assert seen["agent"]["ended_at"] == seen["old_run"]["ended_at"]
+    assert {s for s, _ in seen["rows"]} <= {"stopped"} and len({sid for _, sid in seen["rows"]}) <= 1
+    assert seen["live"] == [] and seen["shadow"] == [] and seen["open"] == []
+    assert seen["clients"] == 2 and seen["handoffs"] == []
+    (err,) = seen["errors"]
+    assert json.loads(err["payload"])["message"] == "stopped during the switch"
+
+
+def test_a_stop_after_the_fresh_run_connects_and_before_it_takes_over_ends_it(env, monkeypatch):
+    crew = Crew(env)
+    handoff_run = env.mgr._handoff_run
+    seen = {}
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)  # the fresh run is live and has its prompt
+        await env.mgr.stop("demo", "A-01.1")
+        await env.until(lambda: not env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.15)
+        seen["agent"], seen["live"] = env.agent("A-01"), list(env.mgr.live)
+        seen["open"] = [c for c in env.sdk.clients if c.connected and not c.disconnected]
+        seen["clients"] = len(env.sdk.clients)
+        seen["handoffs"] = env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff'")
+        seen["errors"] = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
+        seen["audits"] = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]
+    assert seen["live"] == [] and seen["open"] == []
+    assert seen["clients"] == 2 and seen["handoffs"] == []
+    (err,), (audit,) = seen["errors"], seen["audits"]  # the switch says why it failed, in the event and the audit
+    assert json.loads(err["payload"])["message"] == "stopped during the switch"
+    assert json.loads(audit["detail"])["error"] == "stopped during the switch"
+
+
+def test_a_stop_after_the_fresh_run_is_live_and_then_its_stream_raises_stays_interrupted(env, monkeypatch):
+    """The stop ends both runs while the switch still waits; the fresh run's stream then raises. A stop is final:
+    its run says `interrupted`, no crash is reported and the lead exit hook does not fire."""
+    crew = Crew(env)
+    handoff_run, real_events = env.mgr._handoff_run, env.mgr.adapter.events
+    seen: dict = {"hook": []}
+
+    async def hook(pid, run_id, reason):
+        seen["hook"].append((run_id, reason))
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)  # the fresh run is live and has its prompt
+        await env.mgr.stop("demo", "A-01.1")
+        await env.until(lambda: not env.mgr.live)
+        return new_id
+
+    async def events(handle):
+        async for ev in real_events(handle):
+            yield ev
+        if handle.run_id == "A-01.2":
+            raise RuntimeError("stream broke after the stop")
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+    monkeypatch.setattr(env.mgr.adapter, "events", events)
+
+    async def go():
+        env.mgr.lead_exit_hook = hook
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.15)
+        seen["fresh"], seen["agent"] = env.run("A-01.2"), env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["fresh"]["status"] == "interrupted" and seen["fresh"]["exit_reason"] == "stopped"
+    assert seen["agent"]["status"] == "stopped"
+    assert seen["hook"] == []
+
+
+# a failed switch consumes its trigger ------------------------------------------------------------------------
+
+def die_once_live(env):
+    """Every switch: the fresh run goes live, then dies, and the old lead goes on (the abandoned path)."""
+    orig = env.mgr.handoff_now
+
+    def chain(real):
+        async def both(new_id, error):
+            if real:
+                await real(new_id, error)
+            if new_id:
+                await crash_run(env, new_id)
+                await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+                await asyncio.sleep(0.05)
+        return both
+
+    async def spy(pid, rid, build, on_switch=None, *a, **kw):
+        return await orig(pid, rid, build, chain(on_switch), *a, **kw)
+
+    env.mgr.handoff_now = spy
+
+
+def consume_case(env, monkeypatch, kind, how="start"):
+    """The switch fails for `kind` (`how`: the fresh run does not start, or it goes live and dies). The clock then
+    runs far past the back-off over several ticks; only a new trigger event may start the next switch."""
+    crew = Crew(env)
+    if kind == "context_size":
+        env.sdk.contexts = [{"totalTokens": 120_000, "maxTokens": 1_000_000}]
+    if how == "start":
+        break_second_start(monkeypatch, env)
+    else:
+        die_once_live(env)
+    seen: dict = {}
+
+    def count():
+        return len(env.sdk.clients), len(env.q("SELECT 1 FROM audit_event WHERE action = 'lead handoff failed'"))
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[OLD_KEY]
+        await env.until(lambda: not lv.turn_active)
+        await lead.tick()  # takes the baseline
+        env.now += 1000
+        if kind == "merged_tasks":
+            await merged(lead, 3)
+        elif kind == "phase_change":
+            env.conn.execute("UPDATE project SET current_phase = 'second' WHERE id = 'demo'")
+            env.conn.commit()
+            await lead.check_handoff("demo")
+        else:
+            await lead.tick()
+        await env.settle()
+        seen["first"] = count()
+        for _ in range(4):  # the trigger still reads as true; the clock is far past the back-off
+            env.now += 700
+            await lead.check_handoff("demo")
+            await lead.tick()
+            await env.settle()
+            await asyncio.sleep(0.05)
+        seen["after"] = count()
+        env.now += 700
+        if kind == "merged_tasks":
+            await merged(lead, 3)
+        elif kind == "phase_change":
+            env.conn.execute("UPDATE project SET current_phase = 'third' WHERE id = 'demo'")
+            env.conn.commit()
+            await lead.check_handoff("demo")
+        else:
+            env.sdk.contexts[:] = [{"totalTokens": 150_000, "maxTokens": 1_000_000}]
+            await env.mgr.send_message("demo", "A-01.1", "more work")
+            await env.until(lambda: not lv.turn_active)
+            await lead.tick()
+        await env.settle()
+        await asyncio.sleep(0.05)
+        seen["new_event"] = count()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    return seen
+
+
+@pytest.mark.parametrize("kind", ["merged_tasks", "phase_change", "context_size"])
+def test_a_failed_switch_consumes_its_trigger_until_a_new_event(env, monkeypatch, kind):
+    seen = consume_case(env, monkeypatch, kind)
+    assert seen["first"] == (2, 1)
+    assert seen["after"] == seen["first"]  # no new client, no second audit row, however long we wait
+    assert seen["new_event"] == (3, 2)  # a new trigger event starts one switch
+
+
+def test_a_failed_switch_of_an_old_session_does_not_reset_the_merge_count_of_a_newer_session(env, monkeypatch):
+    """The old lead ends during its switch. A merge then starts a new session, keyed to the fresh run, which counts
+    it. The fresh run fails, and that late failure belongs to the old session: the count of the new one stays."""
+    crew = Crew(env)
+    seen: dict = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+
+        async def hook():  # the old run is gone; the fresh run, not yet failed, is the only lead
+            await end_old(env, "crashed")
+            await merged(lead, 2)
+            seen["during"] = {k: (v.run_id, v.merged) for k, v in lead._sessions.items()}
+
+        inject_fresh(env, monkeypatch, "connect", hook)
+        env.now += 1000
+        await merged(lead, 3)  # the old session's third merge: the switch starts, and fails after the hook
+        await env.settle()
+        seen["after"] = {k: (v.run_id, v.merged) for k, v in lead._sessions.items()}
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["during"] == {"demo": ("A-01.2", 2)}  # a session of its own, for the fresh run
+    assert seen["after"] == seen["during"]  # the failed switch of the old session did not touch its count
+
+
+@pytest.mark.parametrize("kind", ["merged_tasks", "phase_change", "context_size"])
+def test_an_abandoned_switch_consumes_its_trigger_until_a_new_event(env, monkeypatch, kind):
+    """The fresh run goes live, then dies, and the old lead keeps running: the trigger is used up all the same."""
+    seen = consume_case(env, monkeypatch, kind, how="live_then_dies")
+    assert seen["first"] == (2, 1)
+    assert seen["after"] == seen["first"]  # the back-off is long over: still no new client, no second audit row
+    assert seen["new_event"] == (3, 2)  # a new trigger event starts exactly one switch
+
+
+# a home path reaches the switch error by three routes -----------------------------------------------------
+
+def inject_fresh_error_event_with_home(env, monkeypatch):
+    """The fresh run goes live, its first prompt fails inside the adapter, which writes an error event that carries
+    a home path. That event is what `_run_error` reads."""
+    from tests.fakes import FakeClient
+    real = FakeClient.query
+    handoff_run = env.mgr._handoff_run
+    _, reason = long_home_reason()
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)
+        await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+    async def query(self, text):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError(reason)
+        await real(self, text)
+
+    monkeypatch.setattr(FakeClient, "query", query)
+
+
+def inject_builder_with_home(env, monkeypatch):
+    from moshpit import handoff
+    _, reason = long_home_reason()
+
+    def broken(*a, **kw):
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(handoff, "build_handoff", broken)
+
+
+@pytest.mark.parametrize("inject", [inject_fresh_error_event_with_home, inject_builder_with_home])
+def test_the_reason_a_failed_switch_reports_has_no_home_path_and_is_cut(env, monkeypatch, inject):
+    seen = failed_switch(env, monkeypatch, inject)
+    home, _ = long_home_reason()
+    (audit,) = seen["audits"]
+    assert home not in audit["detail"] and "~/.claude/projects/demo" in audit["detail"]
+    if inject is inject_builder_with_home:  # the switch wrote this error event itself
+        (err,) = seen["errors"]
+        message = json.loads(err["payload"])["message"]
+        assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+
+
+# the crash right after the start returns, while the switch still runs -------------------------------------
+
+def test_a_fresh_run_whose_event_stream_breaks_at_once_is_reported_once_by_the_switch(env, monkeypatch):
+    def inject(env, monkeypatch):  # the old lead is already streaming: this is the first call, the fresh run's
+        async def events(handle):
+            raise RuntimeError("stream broke at once")
+            yield
+
+        monkeypatch.setattr(env.mgr.adapter, "events", events)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+    (err,) = seen["errors"]
+    assert err["run_id"] == "A-01.1" and json.loads(err["payload"])["kind"] == "handoff"  # the switch's, not a crash event
+    assert "stream broke at once" in json.loads(err["payload"])["message"]
+
+
+# messages that cannot be forwarded or resumed ------------------------------------------------------------
+
+def test_a_message_that_cannot_be_forwarded_to_the_fresh_run_scrubs_and_cuts_the_reason(env, monkeypatch):
+    crew = Crew(env)  # noqa: F841
+    home, reason = long_home_reason()
+
+    async def send_message(pid, run_id, text):
+        raise RuntimeError(reason)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        await env.until(lambda: not lv.turn_active)
+        lv.outbox.append({"id": "m1", "text": "kept", "at": db.now()})
+        monkeypatch.setattr(env.mgr, "send_message", send_message)
+        await env.mgr._forward_outbox(lv, "A-01.2")
+        monkeypatch.undo()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
+    message = json.loads(err["payload"])["message"]
+    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+
+
+def test_a_message_that_cannot_be_sent_at_the_resume_of_a_cut_turn_scrubs_and_cuts_the_reason(env, monkeypatch):
+    crew = Crew(env)
+    home, reason = long_home_reason()
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        flag, nl = await paused_handoff(env, crew, monkeypatch)
+        nl.cut = True
+
+        async def send(live, text):
+            raise RuntimeError(reason)
+
+        monkeypatch.setattr(env.mgr, "_send", send)
+        await resume(env, flag, nl)
+        seen["errors"] = env.events("A-01.2", "error")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    (err,) = seen["errors"]
+    assert err["kind"] == "message_send"
+    assert home not in err["message"] and "~/.claude/projects/demo" in err["message"] and len(err["message"]) <= 300
