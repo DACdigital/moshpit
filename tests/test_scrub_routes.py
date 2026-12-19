@@ -169,8 +169,56 @@ def route_finish_handoff(env, monkeypatch):
     return "ConnectionError"
 
 
-START_ROUTES = [route_start, route_fail_start, route_queued_start, route_queued_fail_start, route_driver_crash]
-LEAD_ROUTES = [route_lead_switch_launch, route_lead_switch_fresh_prompt, route_finish_handoff]
+def route_seat_login(env, monkeypatch):
+    """`_fail_start` called with the caller's own raw text (the seat login detail)."""
+    from moshpit.workers.base import AuthStatus
+
+    async def check(seat):
+        return AuthStatus(False, None, LEAK)
+
+    async def go():
+        monkeypatch.setattr(env.mgr.adapter, "check", check)
+        env.mgr.auth_check = True
+        r = await env.mgr.start_run("demo", "A-05", env.task())
+        await env.until(lambda: env.run(r["id"])["status"] == "failed", what="failed")
+        await env.settle()
+    qs.run(go())
+    return "seat login failed"
+
+
+def route_handoff_note_unreadable(env, monkeypatch):
+    """`_handoff_run`: the note cannot be read, and the run's `handoff` error event says why."""
+    from moshpit.runs import manager
+    from moshpit.safe_read import ReadError
+    from tests.test_runs import handoff_behavior
+    real = manager.read_text_safe
+
+    def read(path, *a, **kw):
+        if "/handoff/" in str(path):
+            raise ReadError(f"note cannot be read: {LEAK}")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(manager, "read_text_safe", read)
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0}]
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.settle()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(go())
+    assert env.q("SELECT 1 FROM run_event WHERE kind = 'error' AND payload LIKE '%\"handoff\"%'")  # the event was written
+    return "note cannot be read"
+
+
+START_ROUTES = [route_start, route_fail_start, route_queued_start, route_queued_fail_start, route_driver_crash,
+                route_seat_login]
+LEAD_ROUTES = [route_lead_switch_launch, route_lead_switch_fresh_prompt, route_finish_handoff,
+               route_handoff_note_unreadable]
 
 
 @pytest.mark.parametrize("route", START_ROUTES + LEAD_ROUTES, ids=lambda r: r.__name__)
