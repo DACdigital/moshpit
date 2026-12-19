@@ -670,7 +670,8 @@ def test_planner_output_becomes_roadmap_specs_and_tasks(build_flow):
             {"id": "R-1", "title": "Add function", "spec": "1. add(1, 2) returns 3.",
              "tasks": [{"title": "Implement add()", "owns": ["implement_add.py"], "description": "Write add.py."}]},
             {"id": "R-2", "title": "Smart hints", "spec": "Hints.\n\n1. A hint is shown for a wrong sum.",
-             "tasks": [{"title": "Hint model", "owns": ["hint_model.py"], "description": "LLM hint.", "role": "agentic-engineer"},
+             "tasks": [{"title": "Hint model", "owns": ["hint_model.py"], "description": "LLM hint.", "role": "agentic-engineer",
+                        "covers": "1"},
                        {"title": "Hint button", "owns": ["hint_button.py"], "description": "UI.", "role": "frontend-dev"}]}]}]}
     out = {}
 
@@ -709,7 +710,7 @@ def test_spec_gate_readies_tasks_and_dispatch_picks_agents_by_role(build_flow):
     f = build_flow
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
         {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [
-            {"title": "Add fn", "owns": ["add_fn.py"], "role": "backend-dev"}, {"title": "Hint LLM", "owns": ["hint_llm.py"], "role": "agentic-engineer"}]}]}]}
+            {"title": "Add fn", "owns": ["add_fn.py"], "role": "backend-dev", "covers": "1"}, {"title": "Hint LLM", "owns": ["hint_llm.py"], "role": "agentic-engineer"}]}]}]}
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
     f.script.on["agentic-engineer"] = noop
     ids = f.plan_and_approve_specs(plan)
@@ -940,7 +941,7 @@ def test_merge_request_needs_passing_checks_and_eval(tmp_path, repo, monkeypatch
 def test_merge_conflict_moves_task_to_stuck(manual):
     f = manual
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
-        {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"]}, {"title": "Add two", "owns": ["add_two.py"]}]}]}]}
+        {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"], "covers": "1"}, {"title": "Add two", "owns": ["add_two.py"]}]}]}]}
     versions = iter([GOOD_ADD, GOOD_ADD.replace("a + b", "b + a")])
 
     async def backend(client, text, tools):
@@ -1164,7 +1165,7 @@ def test_merge_request_checks_the_branch_merged_with_the_current_main(manual):
     """A branch that clashes with what main got since it started never reaches the merge gate."""
     f = manual
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
-        {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"]}, {"title": "Add two", "owns": ["add_two.py"]}]}]}]}
+        {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"], "covers": "1"}, {"title": "Add two", "owns": ["add_two.py"]}]}]}]}
     versions = iter([GOOD_ADD, GOOD_ADD.replace("a + b", "b + a")])
 
     async def backend(client, text, tools):
@@ -1222,7 +1223,7 @@ def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):
     """A later task of the same item that owns some of the same files waits until the earlier one is done."""
     f = build_flow
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [{"id": "R-1", "title": "Store", "spec": "1. works.",
-            "tasks": [{"title": "Store base", "owns": ["app/store.py"]},
+            "tasks": [{"title": "Store base", "owns": ["app/store.py"], "covers": "1"},
                       {"title": "Store roles", "owns": ["app/store.py", "app/roles.py"]},
                       {"title": "Docs", "owns": ["docs/store.md"]}]}]}]}
     ids = f.plan_and_approve_specs(plan)
@@ -1249,8 +1250,8 @@ def test_the_reviewer_judges_only_the_task_part_of_a_shared_spec(build_flow):
     f.script.on["docs-writer"] = noop
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
         {"id": "R-1", "title": "Add", "spec": "1. add works.\n2. add is documented.", "tasks": [
-            {"title": "Implement add()", "owns": ["add.py"], "description": "Covers 1.", "role": "backend-dev"},
-            {"title": "Document add()", "owns": ["docs/add.md"], "description": "Covers 2.", "role": "docs-writer"}]}]}]}
+            {"title": "Implement add()", "owns": ["add.py"], "description": "Covers 1.", "role": "backend-dev", "covers": "1"},
+            {"title": "Document add()", "owns": ["docs/add.md"], "description": "Covers 2.", "role": "docs-writer", "covers": "2"}]}]}]}
     tid = build_one(f, plan=plan)[0]
     f.until(lambda: seen, "review prompt")
     assert "This task's scope: Covers 1." in seen[0]
@@ -1278,7 +1279,7 @@ def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual
     f = manual
     f.c.app.state.flow.auto_merge_request = True
     plan = {"milestones": [{"id": "M1", "name": "Core", "items": [
-        {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"]},
+        {"id": "R-1", "title": "Add", "spec": "1. add works.", "tasks": [{"title": "Add one", "owns": ["add_one.py"], "covers": "1"},
                                                                          {"title": "Add two", "owns": ["add_two.py"]}]}]}]}
     versions = iter([GOOD_ADD, GOOD_ADD.replace("a + b", "b + a"), GOOD_ADD.replace("a + b", "b + a")])
 
