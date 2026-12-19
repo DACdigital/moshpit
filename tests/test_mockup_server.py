@@ -16,6 +16,7 @@ from moshpit.flow import design, render
 from moshpit.flow.mockup_server import LISTENER_NAME, MOCKUP_CSP, MOCKUP_HOST, ServerError, serve_one
 from moshpit.gates.errors import GateError
 from tests.conftest import init_repo
+from tests.waiting import until
 
 NEEDS_CHROME = pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
 FOLDER = (".moshpit", "design", "v1")
@@ -116,6 +117,42 @@ def test_after_the_block_the_listener_and_every_handler_thread_have_ended():
         for _ in range(3):
             raw(port, request("GET", "/m.html", OK, port))
     assert alive_server_threads() == []
+
+
+def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
+    """The client asks for a big page and never reads it: the handler blocks in its write. Leaving the block must
+    not wait for the client (the socket time limit is far over the wait here), and no handler is left."""
+    port_of, left, release = [], threading.Event(), threading.Event()
+
+    def run():
+        with serve_one("m.html", b"x" * (32 * 1024 * 1024)) as port:
+            port_of.append(port)
+            release.wait(30)
+        left.set()
+
+    t = threading.Thread(target=run)
+    t.start()
+    until(lambda: port_of, "the server is up")
+    s = socket.create_connection(("127.0.0.1", port_of[0]), timeout=5)
+    s.sendall(request("GET", "/m.html", OK, port_of[0]))
+    until(lambda: any("process_request_thread" in t.name for t in threading.enumerate()), "the handler is writing")
+    release.set()
+    until(left.is_set, "the block ended", wait_s=5)
+    t.join()
+    assert alive_server_threads() == []
+    s.close()
+    assert capfd.readouterr().err == ""
+
+
+def test_a_client_that_resets_the_connection_leaves_no_traceback(capfd):
+    with serve_one("m.html", b"x" * (32 * 1024 * 1024)) as port:
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends a reset
+        s.sendall(request("GET", "/m.html", OK, port))
+        until(lambda: any("process_request_thread" in t.name for t in threading.enumerate()))
+        s.close()
+    assert alive_server_threads() == []
+    assert capfd.readouterr().err == ""
 
 
 def test_the_threads_have_ended_when_the_block_fails_too():
