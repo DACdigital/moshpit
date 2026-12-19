@@ -448,6 +448,7 @@ class RunManager:
             setup = resolve_setup(role, agent)
             self._named_servers(Path(project["repo_path"]), setup["mcp_servers"])
             lead = project["lead_role"] == role["id"]
+            before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (task_id, project_id, agent_id))
@@ -455,8 +456,33 @@ class RunManager:
             c.commit()
         decisions = decisions_block(project["repo_path"])
         text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
-        entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
-        return await self._enqueue(entry, setup["mode"])
+        try:
+            entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
+            return await self._enqueue(entry, setup["mode"])
+        except RunError:
+            self._give_back(project_id, agent_id, task_id, run_id, before)
+            raise
+
+    def _give_back(self, pid: str, agent_id: str, task_id: str, run_id: str, before: tuple) -> None:
+        """A start refused after the task was taken (a config that changed meanwhile): nothing runs, so the task
+        and the agent go back to what they were. A run that did start, or a queued one, keeps them."""
+        if (pid, run_id) in self.live or any(e.run_id == run_id for e in self.queue):
+            return
+        status, task_agent, agent_task = before
+        with self._db() as c:
+            if c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone():
+                return
+            now = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
+            if now and now["status"] != status:
+                c.execute("UPDATE task SET status = ? WHERE project_id = ? AND id = ?", (status, pid, task_id))
+                audit.record(c, pid, "changed task status", "task", task_id,
+                             {"from": now["status"], "to": status, "note": "start refused", "via": "moshpit"},
+                             actor_type="moshpit", actor_id="moshpit")
+            c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (task_agent, pid, task_id))
+            c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (agent_task, pid, agent_id))
+            c.commit()
+        if self.bus:
+            self.bus.publish({"project_id": pid, "run_id": None, "kind": "task", "task_id": task_id, "status": status})
 
     async def start_lead(self, project_id: str, prompt: str | None = None) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
@@ -1016,7 +1042,10 @@ class RunManager:
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
-        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"], strict=True)["id"]
+        try:
+            uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"], strict=True)["id"]
+        except seat_rule.SeatConfigError as e:
+            raise RunError(409, "SEAT_CONFIG", str(e)) from None
         row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
         return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 
