@@ -82,8 +82,10 @@ def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
                    'while [ "$1" != "--" ] && [ $# -gt 0 ]; do shift; done\n[ "${1:-}" = "--" ] && shift\nexec "$@"')
     else:
         _fake_tool(bin_dir, "systemd-run", "exit 1")
+    plain = tmp_path / "plain-cgroup"  # the real cgroup may itself be a scope (tests run under test.sh)
+    plain.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/term.service\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "TEST_SH_IN_SCOPE"}
-    env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", **(extra_env or {})})
+    env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "TEST_SH_CGROUP_FILE": str(plain), **(extra_env or {})})
     proc = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60,
                           check=False, cwd=tmp_path)
     return proc, (log.read_text(encoding="utf-8") if log.exists() else "")

@@ -13,8 +13,22 @@ if command -v timeout >/dev/null 2>&1; then
   cmd=(timeout "$limit" "${cmd[@]}")
 fi
 
-if [ -z "${TEST_SH_IN_SCOPE:-}" ] && command -v systemd-run >/dev/null 2>&1 \
+# Already inside a systemd transient scope under the user manager (for example a caller's own `systemd-run --scope`)?
+# Then do not nest a second one. TEST_SH_CGROUP_FILE only exists so a test can fake /proc/self/cgroup.
+in_scope() {
+  [ -n "${TEST_SH_IN_SCOPE:-}" ] && return 0
+  local line
+  line="$(head -n 1 "${TEST_SH_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null || true)"
+  case "$line" in
+    */user@*.service/*.scope) return 0 ;;
+  esac
+  return 1
+}
+
+if ! in_scope && command -v systemd-run >/dev/null 2>&1 \
     && systemd-run --user --scope -- true >/dev/null 2>&1; then
+  echo "test.sh: scope (6G memory cap)" >&2
   exec systemd-run --user --scope -p MemoryMax=6G -p OOMPolicy=continue -- env TEST_SH_IN_SCOPE=1 "${cmd[@]}"
 fi
+echo "test.sh: direct" >&2
 exec "${cmd[@]}"
