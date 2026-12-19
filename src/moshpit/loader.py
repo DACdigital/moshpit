@@ -7,6 +7,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from moshpit.gates.engine import STRICTNESS
 from moshpit.safe_read import ReadError, read_text_safe
 
 SLUG = r"^[a-z0-9][a-z0-9-]*$"
@@ -184,6 +185,126 @@ class GatesFile(Strict):
     roles: dict[str, dict[GateName, GateDef]] = {}
 
 
+_APPLIED_SHOWN = 20  # the note lists at most this many applied rules, the same ceiling as hygiene.display_keys
+_APPLIED_LENGTH = 80
+
+
+def _rank(mode: GateMode) -> int:
+    return STRICTNESS[mode]
+
+
+def _tighter_mode(base_mode: GateMode, over_mode: GateMode | None, *, risky: bool,
+                  over_role: str | None, base_role: str | None) -> GateMode | None:
+    """The stricter of two modes, or None when the uncommitted one is not strictly stricter. deny outside the
+    risky gate and reviewer without a reviewer_role never pass validation, so they are never taken."""
+    if over_mode is None or _rank(over_mode) <= _rank(base_mode):
+        return None
+    if over_mode == "deny" and not risky:
+        return None
+    if over_mode == "reviewer" and not (over_role or base_role):
+        return None
+    return over_mode
+
+
+def _merge_gate(name: GateName, bd: GateDef | None, od: GateDef, baseline: GateMode,
+                applied: list[str], prefix: str) -> GateDef | None:
+    """The tightened rule for one gate position: the base rule with only the strictly stricter fields of the
+    uncommitted one added. `baseline` is the mode that applies at this position without the uncommitted rule.
+    None when nothing stricter was taken and the base has no rule for this position."""
+    risky = name == "risky"
+    out = bd.model_copy(deep=True) if bd is not None else GateDef()
+    over_mode = (od.default or od.mode) if risky else od.mode
+    base_eff = ((bd.default or bd.mode) if risky else bd.mode) if bd is not None else None
+    eff = base_eff or baseline
+    new_mode = _tighter_mode(eff, over_mode, risky=risky,
+                             over_role=od.reviewer_role, base_role=bd.reviewer_role if bd else None)
+    if new_mode:
+        if risky:
+            out.default, out.mode = new_mode, None
+        else:
+            out.mode = new_mode
+        role = od.reviewer_role or (bd.reviewer_role if bd else None)
+        out.reviewer_role = role if new_mode == "reviewer" else None
+        applied.append(f"{prefix}{name}.{'default' if risky and od.default else 'mode'}={new_mode}")
+    caps = dict(out.cap or {})
+    for k, v in (od.cap or {}).items():
+        if k not in caps or v < caps[k]:  # a cap the base does not have, or a lower one, is stricter
+            caps[k] = v
+            applied.append(f"{prefix}{name}.cap.{k}={v:g}")
+    out.cap = caps or None
+    if risky and od.actions:
+        eff_default = out.default or out.mode or eff
+        actions = dict(out.actions or {})
+        for pat, mode in od.actions.items():
+            if mode == "reviewer":
+                continue  # an action rule carries no reviewer role: that combination never passes validation
+            existing = actions.get(pat)
+            if _rank(mode) > _rank(eff_default) and (existing is None or _rank(mode) > _rank(existing)):
+                actions[pat] = mode  # stricter than the default and than anything the base already has
+                applied.append(f"{prefix}{name}.actions[{pat}]={mode}")
+        out.actions = actions
+    if bd is None and not (out.mode or out.default or out.cap or out.actions):
+        return None
+    return out
+
+
+def _project_baseline(g: GatesFile, name: GateName) -> GateMode:
+    d = g.gates.get(name)
+    if d is None:
+        return g.default
+    eff = (d.default or d.mode) if name == "risky" else d.mode
+    return eff or g.default  # a gate without an effective mode falls back to the project default, as elsewhere
+
+
+def merge_tighter(base: GatesFile, over: GatesFile, role_ids: set[str]) -> tuple[GatesFile, list[str]]:
+    """The tightened of two gates.yaml models: per field only the strictly stricter value of `over` (the
+    uncommitted working-tree copy) is taken; a tie, a looser value or a field without a clear order keeps `base`
+    (the defaults). Field order: modes deny > human > lead > reviewer > auto (gates.engine.STRICTNESS), caps
+    lower is stricter, an action pattern against the mode that applies to it without the uncommitted rule, a
+    role override against the rule that applies without it. autonomy tightens supervised over autonomous;
+    lead_role is not a strictness field and keeps the base. Returns the merged model and the applied rules as
+    display strings: at most _APPLIED_SHOWN of them plus a "+N more" entry, each at most _APPLIED_LENGTH long."""
+    applied: list[str] = []
+    out = base.model_copy(deep=True)
+    if out.autonomy == "autonomous" and over.autonomy == "supervised":
+        out.autonomy = "supervised"
+        applied.append("autonomy=supervised")
+    if _rank(over.default) > _rank(out.default):
+        out.default = over.default
+        applied.append(f"default={over.default}")
+    for name, od in over.gates.items():
+        merged = _merge_gate(name, base.gates.get(name), od, _project_baseline(base, name), applied, "gates.")
+        if merged is not None:
+            out.gates[name] = merged
+    for role, rgates in over.roles.items():
+        if role not in role_ids:
+            continue  # an unknown role in the untrusted file cannot be validated: never taken
+        for name, od in rgates.items():
+            bd = (base.roles.get(role) or {}).get(name)
+            own = ((bd.default or bd.mode) if name == "risky" else bd.mode) if bd else None
+            merged = _merge_gate(name, bd, od, own or _project_baseline(base, name), applied, f"roles.{role}.")
+            if merged is not None:
+                out.roles.setdefault(role, {})[name] = merged
+    if len(applied) > _APPLIED_SHOWN:
+        applied = applied[:_APPLIED_SHOWN] + [f"+{len(applied) - _APPLIED_SHOWN} more"]
+    return out, [a[:_APPLIED_LENGTH] for a in applied]
+
+
+def _lenient_gates(path: Path) -> GatesFile | None:
+    """The working-tree gates.yaml as a model, or None when it is absent, unreadable, not a mapping, invalid
+    YAML or invalid against the schema: the uncommitted copy is untrusted and optional here, so nothing is
+    reported and the defaults stand."""
+    if not path.is_file():
+        return None
+    try:
+        data = yaml.safe_load(read_text_safe(path))
+        if not isinstance(data, dict):
+            return None
+        return GatesFile(**data)
+    except (ReadError, ValidationError, yaml.YAMLError):
+        return None
+
+
 class Definition(BaseModel):
     project: ProjectDef
     roles: dict[str, RoleDef]
@@ -191,6 +312,7 @@ class Definition(BaseModel):
     rule_sets: dict[str, str]
     gates: GatesFile
     gate_rules: list[dict] = []
+    applied_uncommitted: list[str] = []  # the stricter rules taken from the uncommitted working-tree gates.yaml
 
 
 def _parse_yaml_text(name: str, text: str) -> dict:
@@ -272,8 +394,9 @@ def _gate_rules(g: GatesFile, problems: list[str]) -> list[dict]:
 
 def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] | None = None) -> Definition:
     """`gates_source(main_branch)` gives the text of gates.yaml as committed on main, or None when main has never
-    had the file: then the default rules apply and the working-tree file is not read. It raises LoadError when
-    main cannot be read. Without a `gates_source` the working tree is read (tools that have no database)."""
+    had the file: then the default rules apply and only the stricter rules of the uncommitted working-tree copy
+    are taken, listed in `applied_uncommitted`. It raises LoadError when main cannot be read. Without a
+    `gates_source` the working tree is read (tools that have no database)."""
     root = Path(repo) / ".moshpit"
     if not root.is_dir():
         raise LoadError([f".moshpit: folder not found in {repo}"])
@@ -295,6 +418,7 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
             project = _parse(ProjectDef, "project.yaml", data, problems)
     committed = None
     unreadable = False
+    uncommitted_gates: GatesFile | None = None
     try:
         committed = gates_source(project.main_branch) if gates_source and project else None
     except LoadError as e:  # main cannot be read: never fall back to the working tree
@@ -303,9 +427,11 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
     if unreadable:
         pass
     elif gates_source and committed is None and project:
-        # Main has never committed the file. The working-tree copy can be written by an agent, so it is not read:
-        # the default rules apply. (Taking the stricter of the two per gate is a follow-up.)
+        # Main has never committed the file. The working-tree copy can be written by an agent, so it is read
+        # only for its stricter rules: merge_tighter below, once the roles are known, takes per field what
+        # makes gates stricter and leaves the defaults for everything else.
         gates = GatesFile()
+        uncommitted_gates = _lenient_gates(root / "gates.yaml")
     elif committed is None and not (root / "gates.yaml").is_file():
         problems.append("gates.yaml: file not found")
     else:
@@ -323,6 +449,11 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
                 if r.id != f.stem:
                     problems.append(f"roles/{f.name}: id '{r.id}' must match the file name")
                 roles[r.id] = r
+
+    applied: list[str] = []
+    if uncommitted_gates is not None:
+        assert gates is not None  # the never-committed branch above always builds the default model
+        gates, applied = merge_tighter(gates, uncommitted_gates, set(roles))
 
     agents: dict[str, AgentDef] = {}
     for f in sorted((root / "agents").glob("*.md")):
@@ -349,7 +480,7 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
     if problems:
         raise LoadError(problems)
     return Definition(project=project, roles=roles, agents=agents, rule_sets=rule_sets,
-                      gates=gates, gate_rules=rules)
+                      gates=gates, gate_rules=rules, applied_uncommitted=applied)
 
 
 def _check_refs(project, roles, agents, rule_sets, gates, problems):

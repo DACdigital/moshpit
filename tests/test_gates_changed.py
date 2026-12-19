@@ -216,9 +216,6 @@ def test_a_committed_change_is_loaded(conn, repo):
     assert _audit_rows(conn) == []
 
 
-NOT_COMMITTED = "gates.yaml is not committed on main; the default rules apply. Commit it to make it active."
-
-
 def _not_committed_rows(conn):
     return conn.execute("SELECT detail FROM audit_event WHERE action = 'gates not committed'").fetchall()
 
@@ -229,21 +226,25 @@ def _loosen(repo):
     return f
 
 
-def test_a_repo_without_a_commit_of_gates_yaml_gets_the_default_rules_and_a_note(conn, repo):
+def test_a_repo_without_a_commit_of_gates_yaml_gets_the_defaults_plus_its_stricter_rules_and_a_note(conn, repo):
     write_template(repo, "Demo", commit=False)
     sync_project(conn, repo)
     assert conn.execute("SELECT lead_role, autonomy FROM project").fetchone()[:] == ("lead", "supervised")
-    assert project_detail(conn, "demo")["gates_uncommitted"] == NOT_COMMITTED
+    note = project_detail(conn, "demo")["gates_uncommitted"]
+    assert note.startswith("gates.yaml is not committed on main")
+    assert "gates.budget.cap.usd_per_task=20" in note  # the template's stricter rules are applied and listed
+    assert "risky.actions[Bash(rm -rf*)]=deny" in note
 
 
-def test_an_uncommitted_file_that_loosens_a_gate_is_ignored_and_the_defaults_apply(conn, repo):
+def test_an_uncommitted_file_that_loosens_gates_keeps_the_defaults_and_applies_only_its_stricter_rules(conn, repo):
     write_template(repo, "Demo", commit=False)
     _loosen(repo)
     assert "autonomy: autonomous" in (repo / GATES).read_text()  # the edit is on disk
     sync_project(conn, repo)
     row = conn.execute("SELECT lead_role, autonomy, default_gate_mode FROM project").fetchone()
-    assert tuple(row) == ("lead", "supervised", "human")
-    assert conn.execute("SELECT COUNT(*) FROM gate_rule").fetchone()[0] == 0
+    assert tuple(row) == ("lead", "supervised", "human")  # the loosened fields are ignored
+    rules = [tuple(r) for r in conn.execute("SELECT gate, action_pattern, mode FROM gate_rule").fetchall()]
+    assert rules == [("risky", "Bash(rm -rf*)", "deny")]  # the template's deny is stricter: applied
 
 
 def test_one_audit_row_per_change_of_the_uncommitted_file_and_none_on_a_second_sync(conn, repo):
