@@ -288,7 +288,7 @@ def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gat
     async def behavior(client, text):
         yield init_msg()
         client.out = await client.options.hooks["PreToolUse"][0].hooks[0](
-            {"tool_name": "Bash", "tool_input": {"command": "git -C dir log"}}, "t1", None)
+            {"tool_name": "Bash", "tool_input": {"command": "cat a > out"}}, "t1", None)
         await tools_of(client).done("all done", ["abc123"])
         yield result_msg()
 

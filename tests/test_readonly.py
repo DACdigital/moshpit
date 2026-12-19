@@ -4,17 +4,22 @@ import os
 
 import pytest
 
-import tempfile
 import time
 
 from moshpit.workers import readonly as _ro
 from moshpit.workers.readonly import html_to_text
 
-_WORKDIR = tempfile.mkdtemp(prefix="moshpit-ro-")
+_WD = {"path": ""}
 
 
-def read_only_bash(command, workdir=_WORKDIR):
-    return _ro.read_only_bash(command, workdir)
+@pytest.fixture(autouse=True)
+def _workdir(tmp_path):
+    """An empty workdir for each test (no directory is made when the module is imported)."""
+    _WD["path"] = str(tmp_path)
+
+
+def read_only_bash(command, workdir=None):
+    return _ro.read_only_bash(command, workdir or _WD["path"])
 
 
 READS = [
@@ -264,9 +269,9 @@ def test_unknown_workdir_goes_to_the_gate():
 def test_a_one_megabyte_command_is_gated_quickly():
     cmd = "echo " + "a" * 1_000_000
     t = time.perf_counter()
-    assert not _ro.read_only_bash(cmd, _WORKDIR)
+    assert not _ro.read_only_bash(cmd, _WD["path"])
     assert time.perf_counter() - t < 0.1
-    assert _ro.read_only_bash("echo " + "a" * 1000, _WORKDIR)  # a normal command still passes
+    assert _ro.read_only_bash("echo " + "a" * 1000, _WD["path"])  # a normal command still passes
 
 
 def test_the_guard_fails_closed_on_any_exception(monkeypatch):
@@ -515,11 +520,32 @@ LEAKED = [
     "git", "git -C", "git --no-pager -c a=b diff", "cat a | git -c a=b log", "git config core.pager sh",
     "git grep -Osh x", "git grep --open-files-in-pager=sh x", "git bisect run sh", "git rebase --exec sh",
     "git fetch --upload-pack=sh", "git help -w log",
+    # git: another repo's config runs a program (diff.external), abbreviated and combined options, subcommands that
+    # are not on the read list, options that run or write
+    "git --git-dir=sub --work-tree=. diff", "git -C sub show --ext-diff", "git -C dir log", "git -C sub status",
+    "git --git-dir sub log", "git --work-tree=. log", "git --namespace=x log", "git grep --open=./x c",
+    "git grep --o=./x c", "git grep --open-files=./x c", "git grep -iO./x c", "git grep -nOx c", "git grep -O x c",
+    "git log --ext-diff", "git log --ext", "git show --textconv x", "git cat-file --textconv HEAD:x",
+    "git cat-file --filters HEAD:x", "git diff --output=../x", "git diff --outp=../x", "git log --output=x",
+    "git difftool -y -x ./script HEAD~1", "git mergetool", "git config core.pager sh", "git archive HEAD",
+    "git format-patch -1", "git diff --no-index a b", "git status --stat", "git log --cached", "git log --onelin",
+    "git diff --stat --ignore-all", "git --no-pager -C sub log", "git -P -C sub log", "git blame --contents x a",
+    "git reflog", "git remote -v", "git stash list", "git branch -D x", "git tag -d x", "git notes list",
+    "git bisect log", "git worktree list", "git submodule status", "git fsck", "git gc", "git var -l",
     # find: actions that run, write or delete
     *[f"find . -name x {a} y" for a in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
                                          "-fprintf", "-fls")],
-    "find . '-exec' cat '{}' ';'", "cat a | find . -delete",
+    "find . '-exec' cat '{}' ';'", "cat a | find . -delete", "find . -delete#", "find . -name x -delete#",
+    "find . -printf x", "find . -ls", "find . -newermt x", "find . -files0-from x", "find . -D x", "find . -L",
+    "find . -follow", "find . -quit", "find . -execdi x", "find . -fprint2 x",
+    # a glob character of the operator's shell (EXTENDED_GLOB): `x#`, `^x`, `x~y`
+    "find . -delet#", "find . ^x", "find . -name x~y", "cat a#", "ls ^a", "ls a~b", "git log HEAD~1",
+    # tail follows a file until the call times out
+    "tail -f a", "tail -F a", "tail --follow a", "tail --follow=name a", "tail -fn 5 a", "tail -n 5 -f a",
+    "tail --retry a", "tail -s 1 a",
     # rg and sort: options that run a program
+    "rg --hostname-bin=./x foo", "rg --hostname-bin ./x foo", "rg --hostname-b=./x foo", "rg --hostname=./x foo",
+    "rg --pr=cat x", "rg -z x", "rg --search-zip x", "rg --follow x", "rg -L x", "rg --no-config x",
     "rg --pre cat x", "rg --pre=cat x", "rg --pre-glob '*' x", "rg --pre-glob='*' x", "cat a | rg --pre cat x",
     "sort --compress-program=sh a", "sort --compress-prog=sh a", "sort --compress-program sh a",
     # paths to programs
@@ -527,7 +553,17 @@ LEAKED = [
     "~/bin/cat a", "/bin/eval x", "/usr/bin/git -c a=b log", "/usr/bin/find . -exec x ;", "cat a | ./x",
 ]
 ASKABLE = ["find . -name '*.py'", "grep -rn 'foo bar' src", "rg 'a[.]b' src", "git diff", "git log -p",
-           "rg -g '*.py' foo", "cat a | grep b", "git -C dir log", "git --no-pager log -p", "cat a > out",
+           "rg -g '*.py' foo", "cat a | grep b", "git --no-pager log -p", "cat a > out",
+           "git diff --stat 'HEAD~1'", "git diff --cached -w", "git diff -U5 a", "git log --oneline -5 --author=x",
+           "git log -n 5 --since=2.weeks", "git log --pretty=format:'%h %s' -S x", "git show --stat HEAD",
+           "git status --short -b", "git status --porcelain=v2", "git blame -L 1,5 -w a", "git grep -n -i foo",
+           "git grep -iw -e foo -e bar", "git grep -C3 foo", "git ls-files -o --exclude-standard", "git ls-tree -r HEAD",
+           "git rev-parse --show-toplevel", "git rev-parse --abbrev-ref HEAD", "git cat-file -p HEAD:x",
+           "git shortlog -sn", "git describe --tags", "git rev-list --count HEAD", "git for-each-ref --format='%(refname)'",
+           "git show-ref --tags", "git merge-base --is-ancestor a b", "git name-rev --name-only HEAD",
+           "rg -n -i foo src", "rg --type py -l foo", "rg --files-with-matches --max-count 1 foo", "tail -n 5 a",
+           "tail -5 a", "find . -type f -mtime -3 -size +1M", "find . '(' -name a -o -name b ')' -print",
+           "find . -not -path './x/*' -name '*.md'", "find src -maxdepth 2 -mindepth 1 -type d",
            "grep -rn x src 2>/dev/null | head -5", "find . -name '*.py' -print0", "(cat a)", "cat a; ls",
            "git log --oneline | head", "jq . a.json", "/usr/bin/cat a", "/bin/ls -la", "/usr/bin/git log",
            "cat a && sort b | uniq -c", "tree -L 2", "diff a b", "stat a", "file a", "wc -l a", "cut -d: -f1 a",
@@ -636,3 +672,179 @@ def test_add_program_writes_the_file_and_refuses_bad_names(tmp_path):
         with pytest.raises(ValueError):
             _ro.add_program(tmp_path, bad)
     assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
+
+
+# Options: an allow list per git subcommand, for rg and for find. Anything not listed is refused, so abbreviations,
+# combined short options and glued values are checked as the option they are.
+REVIEWER_RULES = ["Read", "Grep", "Glob", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"]
+
+
+def _ask(cmd, rules=None):
+    return _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS, rules)
+
+
+@pytest.mark.parametrize("cmd", [
+    "git log --cached", "git status --stat", "git diff --porcelain", "git blame --stat a", "git rev-parse --oneline",
+    "git ls-files --stat", "git show --cached", "git grep --stat x", "git shortlog --stat", "git describe --stat"])
+def test_each_git_subcommand_has_its_own_option_list(cmd):
+    assert not _ask(cmd), cmd
+    sub = cmd.split()[1]
+    assert _ask(f"git {sub}"), sub  # the subcommand itself stays askable
+
+
+@pytest.mark.parametrize("cmd", ["git log --onelin", "git log --oneli=x", "rg --ignore-cas foo", "rg --max-coun 1 foo",
+                                 "git diff --sta", "git grep --line-n x", "git log --prett=x", "find . -nam x"])
+def test_an_abbreviated_long_option_is_refused(cmd):
+    assert not _ask(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd,ok", [
+    ("git grep -iO./x c", False), ("git grep -in c", True), ("git grep -ni c", True), ("git grep -inO c", False),
+    ("git grep -Oi c", False), ("git log -pw", True), ("git log -pQ", False), ("git log -pn5", True),
+    ("rg -iz foo", False), ("rg -in foo", True), ("git diff -wb", True), ("git diff -wO./x", False)])
+def test_combined_short_options_are_split_and_each_letter_is_checked(cmd, ok):
+    assert _ask(cmd) is ok, cmd
+
+
+@pytest.mark.parametrize("cmd,ok", [
+    ("git log --pretty=oneline", True), ("git log --max-count=3", True), ("git log --bogus=1", False),
+    ("git log --output=x", False), ("git diff --stat=40", True), ("git diff --output=x", False),
+    ("rg --max-count=1 foo", True), ("rg --hostname-bin=x foo", False), ("rg --pre=x foo", False),
+    ("git grep -e=x", True)])
+def test_a_value_glued_with_an_equals_sign_is_checked_as_that_option(cmd, ok):
+    assert _ask(cmd) is ok, cmd
+
+
+def test_find_allows_tests_only_and_never_an_action():
+    assert _ask("find . -name '*.py' -type f -mtime -3 -size +1k -print")
+    assert _ask("find . '(' -name a -o -name b ')' -not -path x")
+    for action in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-ls",
+                   "-printf", "-quit", "-files0-from", "-L", "-H", "-D", "-newermt", "-follow", "-made-up"):
+        assert not _ask(f"find . -name x {action} y"), action
+        assert not _ask(f"find . {action} y"), action
+
+
+# The word that follows an option is its value, not an option: `--glob -x` is not an option -x, and an operand is
+# an operand. Tail may not follow a file.
+def test_tail_may_not_follow():
+    assert _ask("tail -n 5 a") and _ask("tail -5 a") and _ask("cat a | tail -c 10")
+    for bad in ("tail -f a", "tail -F a", "tail --follow a", "tail --follow=descriptor a", "tail -fn1 a"):
+        assert not _ask(bad), bad
+
+
+# Rule patterns of a role. A pattern matches only up to a word boundary, and a part that a rule matches still has
+# to pass the argument rules of its program.
+def test_a_rule_pattern_matches_only_up_to_a_word_boundary():
+    assert _ro.rule_pattern_match("git diff*", "git diff") and _ro.rule_pattern_match("git diff*", "git diff --stat")
+    assert _ro.rule_pattern_match("git diff*", "git diff\t--stat")
+    assert not _ro.rule_pattern_match("git diff*", "git difftool -y -x ./script HEAD~1")
+    assert not _ro.rule_pattern_match("git diff*", "git diffstat")
+    assert _ro.rule_pattern_match("git diff *", "git diff x") and not _ro.rule_pattern_match("git diff *", "git diff")
+    assert _ro.rule_pattern_match("pytest", "pytest") and not _ro.rule_pattern_match("pytest", "pytest -q")
+
+
+def test_a_rule_that_stops_at_a_word_boundary_decides_a_listed_only_verdict():
+    assert _ask("foo x", ["Bash(foo*)"]) and _ask("foo", ["Bash(foo*)"])
+    assert not _ask("foobar x", ["Bash(foo*)"])
+    assert not _ask("foo x", ["Read"])
+
+
+def test_the_argument_rules_apply_to_a_part_a_rule_matches_too():
+    # `git diff*` matches these, but the guard's own list refuses the option, so no rule may let them through
+    for cmd in ("git diff --output=../x", "git diff --ext-diff", "git log --output=x", "git show --textconv x"):
+        assert not _ask(cmd, REVIEWER_RULES), cmd
+        assert not _ask(cmd + " | head", REVIEWER_RULES), cmd
+    assert not _ask("git -C sub diff", ["Bash(git*)"]) and not _ask("find . -delete", ["Bash(find*)"])
+    assert not _ask("rg --pre=x foo", ["Bash(rg*)"]) and not _ask("tail -f a", ["Bash(tail*)"])
+    assert _ask("git diff --stat | head", REVIEWER_RULES)
+    assert _ask("git log -p", REVIEWER_RULES)
+
+
+def test_the_reviewer_rules_deny_difftool_and_diff_output():
+    for cmd in ("git difftool -y -x ./script HEAD~1", "git difftool -x ./script", "git diff --output=../x",
+                "git diff --output ../x", "git log -p --output=../x"):
+        assert not _ask(cmd, REVIEWER_RULES), cmd
+
+
+# A linear parser with a hard input cap.
+def test_a_command_over_the_cap_is_denied_before_any_walk():
+    assert _ask("cat " + "a" * (_ro.MAX_COMMAND - 4))
+    assert not _ask("cat " + "a" * (_ro.MAX_COMMAND - 3))  # 8193 characters
+    assert len("cat " + "a" * (_ro.MAX_COMMAND - 3)) == 8193
+    assert not _ask("cat a " * 2000, REVIEWER_RULES + ["Bash"])  # a bare Bash rule does not lift the cap
+
+
+@pytest.mark.parametrize("cmd", ["cat " + "a" * 100_000, "cat '" + "a" * 100_000 + "'", "cat \"" + "a" * 100_000 + "\"",
+                                 "cat $(" * 20_000, "cat " + "\\a" * 50_000, "cat " + "(" * 100_000,
+                                 "cat " + "a " * 50_000, "cat " + "`a" * 50_000])
+def test_a_100_kb_command_is_refused_quickly(cmd):
+    t = time.perf_counter()
+    assert not _ask(cmd)
+    assert not _ask(cmd, REVIEWER_RULES + ["Bash"])
+    assert time.perf_counter() - t < 0.5
+
+
+@pytest.mark.parametrize("cmd", ["cat " + "a" * 100_000, "cat '" + "a" * 100_000 + "'", "cat \"" + "a" * 100_000 + "\"",
+                                 "cat " + "\\a" * 50_000, "cat $(" * 20_000 + "x"])
+def test_the_walk_itself_is_linear(cmd):
+    t = time.perf_counter()
+    _ro._simple_commands(cmd)  # the verdict may be either; the time may not
+    assert time.perf_counter() - t < 0.5
+
+
+# An unquoted `#`, `^` or `~` inside a word is a glob when the shell has EXTENDED_GLOB.
+@pytest.mark.parametrize("cmd,classes", [
+    ("find . -delete#", ["glob"]), ("cat a#", ["glob"]), ("ls ^a", ["glob"]), ("ls a~b", ["glob"]),
+    ("git log HEAD~1", ["glob"]), ("ls a#b c", ["glob"]),
+    ("git log 'HEAD~1'", []), ("grep '^a#b' f", []), ("ls ~/x", []), ("cat a # b", []), ("find . -name 'a~b'", [])])
+def test_an_unquoted_extended_glob_character_inside_a_word_is_a_glob(cmd, classes):
+    assert _ro.build_classes(cmd) == classes, cmd
+
+
+@pytest.mark.parametrize("cmd", ["find . -delete#", "cat a#", "ls ^a", "ls a~b", "cat a ^b", "git log HEAD~1"])
+def test_the_walk_places_no_word_with_an_extended_glob_character(cmd):
+    assert _ro._simple_commands(cmd) is None, cmd
+
+
+def test_a_quoted_extended_glob_character_is_plain_text_in_the_walk():
+    assert _ro._simple_commands("grep '^a#b~c' f") == [["grep", "^a#b~c", "f"]]
+
+
+# The programs file: its size and its kind.
+def test_a_programs_file_over_64_kib_is_refused(tmp_path):
+    (tmp_path / _ro.PROGRAMS_FILE).write_text('{"added": ["nl"]}' + " " * _ro.MAX_PROGRAMS_FILE)
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS, "file too big")
+    (tmp_path / _ro.PROGRAMS_FILE).write_text('{"added": ["nl"]}' + " " * (_ro.MAX_PROGRAMS_FILE - 20))
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
+
+
+def test_a_programs_file_that_is_not_a_regular_file_is_refused(tmp_path):
+    os.mkfifo(tmp_path / _ro.PROGRAMS_FILE)
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS, "not a regular file")
+
+
+# The never-list: compared after lowercasing and stripping a trailing version, and it includes the shell escapes.
+ESCAPES = ["less", "more", "most", "vim", "vi", "view", "vimdiff", "rview", "nano", "emacs", "ed", "ex", "awk", "gawk",
+           "mawk", "nawk", "sed", "perl", "ruby", "node", "python", "tclsh", "wish", "expect", "ssh", "scp", "man", "tar",
+           "zip", "unzip", "git-shell", "nsenter", "systemd-run", "bwrap", "osascript", "pwsh", "rbash", "Rscript"]
+SPELLINGS = ["python3.12", "python3", "perl5.36", "PYTHON", "SH", "Bash", "Python3.12", "tclsh8.6", "wish8.6", "RUBY3.2",
+             "Rscript", "VIM", "Node22", "Awk", "GAWK5", "Less"]
+
+
+@pytest.mark.parametrize("name", ESCAPES + SPELLINGS)
+def test_a_shell_escape_or_interpreter_is_never_listed_in_any_spelling(name, tmp_path):
+    assert _ro.program_refusal(name), name
+    (tmp_path / _ro.PROGRAMS_FILE).write_text('{"added": ["%s"]}' % name)
+    programs, problem = _ro.load_programs(tmp_path)
+    assert programs == _ro.DEFAULT_PROGRAMS and problem, name
+    assert not _ro.listed_only(f"{name} x", _ro.DEFAULT_PROGRAMS | {name}), name
+
+
+@pytest.mark.parametrize("name", ["nl", "basename", "jq2", "cut", "uniq", "column", "xxd", "realpath"])
+def test_ordinary_names_are_still_listable(name):
+    assert _ro.program_refusal(name) is None, name
+
+
+def test_the_normal_form_strips_case_and_a_trailing_version():
+    assert _ro.normal_program("Python3.12") == "python" and _ro.normal_program("SH") == "sh"
+    assert _ro.normal_program("tclsh86") == "tclsh" and _ro.normal_program("a.b") == "a.b"

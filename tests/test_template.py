@@ -37,6 +37,18 @@ def test_roles_have_label_band_avatar_and_empty_mcp(repo):
         assert r.mcp_servers == []
 
 
+def test_the_reviewer_reads_and_runs_no_code(repo):
+    write_template(repo, "x")
+    role = load_definition(repo).roles["reviewer"]
+    assert role.mode == "plan"
+    rules = list(role.tools.allow)
+    assert rules and not any(r.startswith("Bash(") and not r.startswith(("Bash(git diff", "Bash(git log",
+                                                                         "Bash(git show")) for r in rules), rules
+    assert "Bash" not in rules
+    assert "pytest" not in role.prompt and "uv run" not in role.prompt
+    assert "test_command" in role.prompt
+
+
 def test_one_agent_per_role_with_stage_names(repo):
     d = load_definition((write_template(repo, "x"), repo)[1])
     assert sorted(a.role for a in d.agents.values()) == sorted(ROLES)

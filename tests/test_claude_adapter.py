@@ -510,7 +510,7 @@ def test_read_only_role_hook_denies_every_cd_form(tmp_path, cmd):
 def test_read_only_role_hook_lets_other_commands_and_build_roles_through(tmp_path):
     a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
     for cmd in ("git diff", "cat x | head", "cat abcd pushdown cdrom", "ls a/cd", "grep -rn cd src", "grep cd f | wc -l",
-                "grep 'a b' f", "git -C dir log", "git log -S 'foo' --oneline"):
+                "grep 'a b' f", "git log -S 'foo' --oneline"):
         assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == {
             "continue_": True}, cmd
     sdk = FakeSDK()
@@ -746,3 +746,30 @@ def test_role_rules_still_run_tests_but_not_with_an_unlisted_part(tmp_path):
     for cmd in ("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", "uv run pytest && fc -e : -1",
                 "cat a && uv run pytest"):
         assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+REVIEWER_RULES = ["Read", "Grep", "Glob", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"]
+
+
+@pytest.mark.parametrize("cmd", ["git difftool -y -x ./script HEAD~1", "git diff --output=../x", "git log --output=x",
+                                 "git show --textconv x", "git diff --ext-diff", "git difftool -x ./s",
+                                 "git diff --stat | git difftool -x ./s", "git -C sub log"])
+def test_the_reviewer_rules_do_not_let_a_difftool_or_an_output_option_through(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, REVIEWER_RULES)
+    assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+def test_the_reviewer_rules_still_let_the_reads_a_reviewer_does_through(tmp_path):
+    a, h, c, hook = _plan_hook(tmp_path, REVIEWER_RULES)
+    for cmd in ("git diff main...branch --stat", "git log -p --oneline", "git show HEAD:x", "cat a | head"):
+        assert _decide(hook, cmd) == {"continue_": True}, cmd
+
+
+def test_a_rule_pattern_covers_a_command_up_to_a_word_boundary_only():
+    from moshpit.workers.claude import tool_allowed
+    rules = ["Read", "Bash(git diff*)"]
+    assert tool_allowed(rules, "Bash", {"command": "git diff"})
+    assert tool_allowed(rules, "Bash", {"command": "git diff --stat HEAD"})
+    assert not tool_allowed(rules, "Bash", {"command": "git difftool -y -x ./script HEAD~1"})
+    assert tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytest -q"})
+    assert not tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytester"})

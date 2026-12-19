@@ -198,30 +198,24 @@ def data_dir(client, tmp_path):
     return d
 
 
-def test_read_programs_lists_the_defaults_and_a_human_addition_writes_an_audit_row(client, data_dir):
+def test_read_programs_lists_the_defaults_and_an_addition_needs_a_human_session(client, data_dir):
     from moshpit.workers.readonly import DEFAULT_PROGRAMS, PROGRAMS_FILE
     r = client.get("/v1/read-programs").json()
     assert r == {"defaults": sorted(DEFAULT_PROGRAMS), "added": [], "programs": sorted(DEFAULT_PROGRAMS),
                  "problem": None}
+    # an addition needs a human session: no route writes the file for a caller that is not one
     r = client.post("/v1/read-programs", json={"name": "nl"})
-    assert r.status_code == 201 and r.json()["added"] == ["nl"] and "nl" in r.json()["programs"]
-    assert (data_dir / PROGRAMS_FILE).is_file()
-    with db.connect(client.app_state.db_path) as c:
-        rows = c.execute("SELECT project_id, actor_type, action, object_type, object_id, detail FROM audit_event "
-                         "WHERE action = 'added read program'").fetchall()
-    assert [tuple(x) for x in rows] == [(None, "human", "added read program", "read_program", "nl", "{}")]
-    assert client.post("/v1/read-programs", json={"name": "nl"}).status_code == 409
-    assert client.post("/v1/read-programs", json={"name": "cat"}).status_code == 409
-
-
-@pytest.mark.parametrize("name", ["a/b", "/usr/bin/nl", "a b", "c*", "c?", "eval", "source", ".", "trap", "mapfile",
-                                  "sh", "bash", "zsh", "python", "env", "xargs", "sudo", "timeout", "nice", "uv",
-                                  "pytest", "", "-x"])
-def test_read_programs_refuses_paths_globs_builtins_and_programs_that_run_their_arguments(client, data_dir, name):
-    from moshpit.workers.readonly import PROGRAMS_FILE
-    r = client.post("/v1/read-programs", json={"name": name})
-    assert r.status_code == 422, name
-    assert r.json()["error"]["code"] in ("PROGRAM_REFUSED", "VALIDATION_ERROR")
+    assert r.status_code == 403 and "needs a human session" in r.json()["error"]["message"]
     assert not (data_dir / PROGRAMS_FILE).exists()
+    assert client.get("/v1/read-programs").json()["added"] == []
     with db.connect(client.app_state.db_path) as c:
         assert c.execute("SELECT 1 FROM audit_event WHERE action = 'added read program'").fetchall() == []
+
+
+@pytest.mark.parametrize("body", [{"name": "nl"}, {"name": "cat"}, {"name": "eval"}, {"name": "a/b"}, {"name": ""},
+                                  {"name": "python3.12"}, {}, {"x": 1}])
+def test_posting_a_read_program_is_refused_with_403_whatever_the_body(client, data_dir, body):
+    from moshpit.workers.readonly import PROGRAMS_FILE
+    r = client.post("/v1/read-programs", json=body)
+    assert r.status_code == 403, body
+    assert not (data_dir / PROGRAMS_FILE).exists()
