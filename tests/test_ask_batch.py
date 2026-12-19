@@ -232,7 +232,7 @@ def start(f, batch=BATCH):
     f.c.app.state.runs.idle_nudge = True
     f.plan_and_approve_specs(PLAN1)
     f.ok(f.post("/build/dispatch"))
-    return f.until(lambda: len(open_qs(f)) == len(batch) and open_qs(f), "questions raised")
+    return f.until(lambda: len(qs := open_qs(f)) == len(batch) and qs, "questions raised")
 
 
 def open_qs(f):

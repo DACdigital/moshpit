@@ -375,7 +375,7 @@ def test_next_sign_when_the_phase_gate_is_open_and_wait_when_agents_run(flow):
     scripted(f)
     f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
     f.until(lambda: stage(f) == "ready", "ready")
-    n = f.until(lambda: next_of(f)["action"]["kind"] == "sign" and next_of(f), "sign card before the gate")
+    n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "sign" and x, "sign card before the gate")
     assert n["action"]["title"] == "Sign the brief and architecture" and n["progress"]["done"] == 12
     f.ok(f.post("/discovery/sign"), 201)
     n = next_of(f)
@@ -407,7 +407,7 @@ def test_next_design_review_and_planning(flow):
     f = flow
     scripted(f)
     f.sign_discovery()
-    n = f.until(lambda: next_of(f)["action"]["kind"] == "start_design" and next_of(f), "start_design")
+    n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "start_design" and x, "start_design")
     assert n["phase"] == "design" and n["action"]["title"] == "Start the design"
     assert [p["status"] for p in n["phases"]] == ["done", "active", "pending"]
 
@@ -417,7 +417,7 @@ def test_next_design_review_and_planning(flow):
     f.script.on["designer"] = designer
     f.script.on["architect"] = lambda *a: asyncio.sleep(0)
     f.ok(f.post("/design/start"), 201)
-    n = f.until(lambda: next_of(f)["action"]["kind"] == "review_design" and next_of(f), "review_design")
+    n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "review_design" and x, "review_design")
     assert n["action"]["title"] == "Review design v1"
     # the architect's feasibility check starts shortly after the last screen: wait for it, or "idle" can be seen
     # in the gap before it starts and the next step reads "wait"
@@ -511,9 +511,9 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     f.script.on["analyst"], f.script.on["architect"] = asker, waiter
     try:
         f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
-        q = f.until(lambda: f.approvals("stuck") and f.approvals("stuck")[-1], "question")
+        q = f.until(lambda: (a := f.approvals("stuck")) and a[-1], "question")
         f.ok(f.decide(q["id"], "answer", answer="The team lead"))
-        d = f.until(lambda: po.list_decisions(f.repo) and po.list_decisions(f.repo)[0], "decision")
+        d = f.until(lambda: (ds := po.list_decisions(f.repo)) and ds[0], "decision")
         assert d["question"] == "Who signs off releases?" and d["answer"] == "The team lead"
         assert "analyst" in d["asked_by"]
         # The architect's turn is live, so the FYI is queued, not sent: it is delivered when the turn ends.
