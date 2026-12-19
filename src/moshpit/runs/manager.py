@@ -6,22 +6,26 @@ It talks to a WorkerAdapter and a GateClient only. See docs/spec/worker-adapter.
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import os
 import random
 import sqlite3
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models
+from moshpit import audit, db, models, seats
+from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates.errors import GateError
+from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.runs import transcript
 from moshpit.safe_read import ReadError, read_text_safe
@@ -126,7 +130,10 @@ def local_target(model: str | None, project_id: str, data_dir: Path | str, role_
     loc = models.parse(model)
     eps: dict[str, models.Endpoint] = {}
     try:
-        if loc:  # only a local model needs the endpoints; a broken file must not stop the seat agents
+        # only a local model needs the endpoints here. A seat start does not read them, but it is still refused on a
+        # broken file by the auth check (auth_for): integrations.yaml now holds the credentials choice (seat or API
+        # key), so a broken file must refuse every start rather than silently bill the owner's seat.
+        if loc:
             eps = models.endpoints(data_dir, project_id)
         problem = models.check(model, role_id, eps)
     except ConfigError as e:
@@ -228,12 +235,17 @@ def _env_stale_s() -> float:
     return v if v >= 0 else 900.0
 
 
-def _env_cap() -> int:
-    """Global cap on live runs: MOSHPIT_MAX_AGENTS, default 30."""
+def _env_cap() -> int | None:
+    """Global cap on live runs: MOSHPIT_MAX_AGENTS. Opt-in: unset (or not a number) means no global cap; the
+    per-project cap (max_parallel_agents) always applies."""
+    raw = os.environ.get("MOSHPIT_MAX_AGENTS")
+    if raw is None:
+        return None
     try:
-        return max(1, int(os.environ.get("MOSHPIT_MAX_AGENTS", "30")))
+        return max(1, int(raw))
     except ValueError:
-        return 30
+        log.warning("MOSHPIT_MAX_AGENTS is not a number, so there is no global cap")
+        return None
 
 
 @dataclass
@@ -359,7 +371,7 @@ class RunManager:
         self.done_grace = float(os.environ.get("MOSHPIT_DONE_GRACE", "120"))  # stop a run with done but no turn end
         self.db_retry_s = 0.5  # back-off step when the database is busy
         self.transcripts_root: Path | None = None  # None: the seat's Claude config dir
-        self.global_cap = global_cap if global_cap is not None else _env_cap()
+        self.global_cap: int | None = global_cap if global_cap is not None else _env_cap()
         # Seat thresholds over any window that has not reset: warn once per window, pause every run on the seat
         # until the window resets, then resume on its own (MOSHPIT_WARN_AT, MOSHPIT_PAUSE_AT).
         self.warn_at = _env_share("MOSHPIT_WARN_AT", 0.75)
@@ -368,6 +380,8 @@ class RunManager:
         self.stale_s = _env_stale_s()  # 0: the stale rule is off
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
+        self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
+        self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
         self.seats: dict[str, dict] = {}
@@ -455,8 +469,8 @@ class RunManager:
                 raise RunError(404, "NO_LEAD_AGENT", "the project has no active lead agent")
             agent_id = row["id"]
             self._check_free(project_id, agent_id)
+            _, agent, _, role = self._load(c, project_id, agent_id, None)  # may refuse: before any write
             c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (project_id, agent_id))
-            _, agent, _, role = self._load(c, project_id, agent_id, None)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             text = prompt or lead_prompt(c, project_id)
             c.commit()
@@ -628,6 +642,7 @@ class RunManager:
             raise RunError(404, "AGENT_NOT_FOUND", f"agent '{agent_id}' not found")
         if agent["def_status"] != "active":
             raise RunError(409, "AGENT_NOT_ACTIVE", f"agent '{agent_id}' is {agent['def_status']}")
+        self._check_seat(c, pid, agent_id)
         role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         tid = task_id or agent["task_id"]
         task = c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone() if tid else None
@@ -636,8 +651,60 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
-        local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
+        local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
+        # A broken auth or seats config refuses the start before any side effect. For a local model only the seats
+        # are checked; callers ignore the ("seat", {}) that comes back then.
+        self.auth_for(c, pid, seats_only=bool(local))
         return dict(project), agent, task, role
+
+    def auth_for(self, c, pid: str, seats_only: bool = False) -> tuple[str, dict[str, str]]:
+        """models.auth for a start, and the project seats check. A broken integrations.yaml is a 422 that names the
+        file and what to do, and the change of state (broken, fixed) is audited once, not once per refused start.
+        `seats_only`: a local model run uses no credentials, so only the seats are checked."""
+        try:
+            res = ("seat", {}) if seats_only else models.auth(self.data_dir, pid)
+            seats.for_project(c, self.data_dir, pid)
+        except ConfigError as err:
+            msg = f"{err}. Fix {config.FILE} and start again."
+            self._note_auth(c, pid, msg)
+            raise RunError(422, "AUTH_CONFIG", msg) from None
+        self._note_auth(c, pid, None)
+        return res
+
+    def config_error(self, c, pid: str) -> str | None:
+        """The standing problem with the project's auth config (a message), or None. Computed on every read, and
+        read-only: it writes no audit row (only the start paths do, through auth_for)."""
+        try:
+            models.auth(self.data_dir, pid)
+            seats.for_project(c, self.data_dir, pid)
+        except ConfigError as err:
+            return f"{err}. Fix {config.FILE} and start again."
+        return None
+
+    def _note_auth(self, c, pid: str, msg: str | None) -> None:
+        """Audit a change of state once. The lock makes check, write and remember one step across threads; the state
+        is remembered only after the row is written, so a failed write is tried again by the next refused start."""
+        with self._auth_lock:
+            if bool(msg) == bool(self._auth_seen.get(pid)):
+                if msg:
+                    self._auth_seen[pid] = msg
+                return
+            audit.record(c, pid, "integrations config broken" if msg else "integrations config fixed", "project", pid,
+                         {"error": msg[:300]} if msg else {}, actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+            if msg:
+                self._auth_seen[pid] = msg
+            else:
+                self._auth_seen.pop(pid, None)
+
+    @staticmethod
+    def _check_seat(c, pid: str, agent_id: str) -> None:
+        """One project, one owner's seat: an agent set to another person's seat does not start. Every start path
+        reaches this through `_load` (before any side effect, and again when a queued entry launches) or
+        `_entry` (the handoff continuation)."""
+        wrong = seat_rule.mismatch(c, pid, agent_id)
+        if wrong:
+            raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
 
     def _check_free(self, pid: str, agent_id: str) -> None:
         if any(k[0] == pid and v.agent_id == agent_id for k, v in self.live.items()) or \
@@ -668,6 +735,9 @@ class RunManager:
                 pass
 
     def _entry(self, pid, agent_id, run_id, prompt, task, lead, agent) -> _Entry:
+        with self._db() as c:
+            self._check_seat(c, pid, agent_id)
+            seat_key = seat_rule.key(c, pid, agent["seat_user_id"])
         self._seq += 1
         with self._db() as c:
             row = c.execute("SELECT created_at, rowid FROM task WHERE project_id = ? AND id = ?",
@@ -678,7 +748,7 @@ class RunManager:
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created,
                       seq=self._seq,
-                      seat_key=f"local:{loc[0]}" if loc else agent["seat_user_id"] or "default")
+                      seat_key=f"local:{loc[0]}" if loc else seat_key)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
         if self._can_start(entry):
@@ -784,7 +854,7 @@ class RunManager:
                 self._poll_soon(e.seat_key)
                 self._retry_stale(e.seat_key)
             return False
-        return (active < p["max_parallel_agents"] and len(self.live) + self._launching - extra < self.global_cap
+        return (active < p["max_parallel_agents"] and (self.global_cap is None or len(self.live) + self._launching - extra < self.global_cap)
                 and not self.seat_paused(e.seat_key) and self.utilization(e.seat_key) < p["queue_at"])
 
     def _running(self, pid: str) -> int:
@@ -871,7 +941,13 @@ class RunManager:
             rules = [r["body"] for r in c.execute(
                 f"SELECT body FROM rule_set WHERE project_id = ? AND id IN ({','.join('?' * len(setup['rule_sets']))})",
                 (e.project_id, *setup["rule_sets"]))] if setup["rule_sets"] else []
-        if self.auth_check and not target:  # a local run never uses the seat login
+        auth_mode, auth_env = "seat", cast(dict[str, str], {})
+        if not target:  # a bad auth section fails the start; the key only ever lives in the run env
+            with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
+                auth_mode, auth_env = self.auth_for(c, e.project_id)
+            if auth_mode == "api_key":
+                seat = dataclasses.replace(seat, auth="api_key")
+        if self.auth_check and not target and auth_mode == "seat":  # a local or API key run never uses the seat login
             st = await self.adapter.check(seat)
             if not st.ok:
                 with self._db() as c:
@@ -895,7 +971,7 @@ class RunManager:
             workdir=task["worktree_path"] if task else project["repo_path"],
             system_append="\n\n".join([role["prompt"], agent["prompt_additions"], *rules]).strip() + RULES_FOOTER
             + bash_hint(list(setup["tools"].get("allow", []))),
-            model=target[1] if target else setup["model"], mode=setup["mode"], env=local_env,
+            model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
             max_turns=budget.get("max_turns"), budget=Budget(max_usd=budget.get("usd_per_task")),
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
@@ -938,9 +1014,10 @@ class RunManager:
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
 
     def _seat(self, c, agent: dict) -> Seat:
-        uid = agent["seat_user_id"]
-        row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone() if uid else None
-        return Seat(uid or "default", row["claude_config_dir"] if row else None, agent["auth_mode"])
+        """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
+        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"])["id"]
+        row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
+        return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 
     def _cost_baseline(self, c, session_id: str) -> float:
         row = c.execute(
@@ -1208,8 +1285,8 @@ class RunManager:
         keys = set(self.known_seats) | set(self.seats) | {e.seat_key for e in self.queue}
         with contextlib.suppress(Exception):
             with self._db() as c:
-                keys |= {r["seat_user_id"] or "default" for r in c.execute(
-                    "SELECT DISTINCT seat_user_id FROM agent WHERE def_status = 'active'")}
+                keys |= {seat_rule.key(c, r["project_id"], r["seat_user_id"]) for r in c.execute(
+                    "SELECT DISTINCT project_id, seat_user_id FROM agent WHERE def_status = 'active'")}
         return sorted(k for k in keys if not k.startswith("local:"))  # a local endpoint is not a seat
 
     async def meter_loop(self, interval_s: float = 300.0) -> None:
