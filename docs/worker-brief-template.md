@@ -66,8 +66,8 @@ Review workers do only step 5: no commit, no push. Build and fix workers do step
 1. Commit.
 2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`. A `PASS (skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it.
 3. Push.
-4. Non-Qwen build workers: if the PR is still a draft, run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
-5. Send the `[done]` message to the lead. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
+4. Non-Qwen build workers: if the PR is still a draft, do the checklist step of section 7 first, then run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
+5. Send the `[done]` message to the lead. A fix worker first does the checklist step of section 7. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
 
 - **PR state, non-Qwen build workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched through `scripts/test.sh`), run `gh pr ready N` before any review is requested or run. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed. Non-Qwen fix workers: fix rounds stay on the ready PR; never switch it back to draft.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
@@ -92,6 +92,10 @@ Split analysis
 
 Then list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. The split analysis goes into that same `[question]`. Then wait.
 
+- **Skills:** the split analysis above is the first step for every build and fix worker; [plan-and-split](../.claude/skills/plan-and-split/SKILL.md) is the skill that gives it. A build worker reads [write-tests](../.claude/skills/write-tests/SKILL.md) first, and plan-and-split in full for small or security-tagged work. A fix worker reads [fix-findings](../.claude/skills/fix-findings/SKILL.md) and write-tests first.
+- **Checklist before ready:** the brief names your surface tags (`tools/surface_tags.py` computes them). Before `gh pr ready` (or before the `[done]` of a fix round), answer every question of [the review checklist](../.claude/skills/review-pr/checklist.md) for those tags and for "Always", in the PR body: yes, no, or n/a with a reason.
+- **Policy code** (code that decides what is allowed): send the design note and trust table in the first `[question]`; the lead (or one Opus pass) approves it before any code. The rules are in [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#design-note-before-security-sensitive-code).
+- **Review rounds:** no spec change (see [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#during-review)); update the PR body last (see [fix-findings](../.claude/skills/fix-findings/SKILL.md)).
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
 - **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Fail-to-pass in [the review-pr skill](../.claude/skills/review-pr/SKILL.md).
 - List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
@@ -114,3 +118,9 @@ Not part of the worker brief.
 - Give each worker its own schema version number and its own owned paths. Workers touch only those.
 - Do not let workers edit the README. Collect their README changes and make them in one change.
 - Answer each worker's open-decision `[question]` before it starts to code.
+- Paste sections 1 to 7 unchanged into every build and fix brief. Add these, made by you before launch:
+  - (a) the call sites, callers, routes or states the change must cover (paste the grep output);
+  - (b) the other open PRs that touch the same files, with their schema number and guards;
+  - (c) the owner rules already decided for the area;
+  - (d) fix briefs only: the class ledger classes, each as "all instances, one table test".
+- Name the skills of section 7 and the surface tags in every brief.
