@@ -10,8 +10,8 @@ Three more rules close the other ways to hand the process env to a child:
 - every call that starts a process (subprocess, os.system and os.exec*, os.spawn*, asyncio.create_subprocess_*) names
   its `env=` and it is not None; a start function that is only referenced (functools.partial) or fetched with a built
   name (`getattr`) is refused;
-- `git_env`, `minimal_env` and `project_env` read os.environ: they may appear only in push.py and review_post.py, and
-  only as the `env=` of a `git` call.
+- `git_env`, `minimal_env` and `project_env` read os.environ: they may appear only in push.py (which runs git and
+  nothing else) and in review_post.py, there only as the `env=` of a `git` call.
 """
 
 import ast
@@ -24,7 +24,8 @@ from moshpit import integrations
 ENV_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 MAY_CALL_FORGE_FREE_ENV = {"push.py"}
 MAY_USE_PROCESS_ENV_FOR_GIT = {"push.py", "review_post.py"}
-PROCESS_ENV_HELPERS = {"git_env", "minimal_env", "project_env"}
+GIT_ONLY_MODULES = {"push.py"}  # every process it starts is git: the helpers may build its env anywhere in the module
+PROCESS_ENV_HELPERS ={"git_env", "minimal_env", "project_env"}
 START_MODULES = {"subprocess", "os", "asyncio", "pty"}
 START_FUNCS = {
     "subprocess": {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
@@ -104,8 +105,8 @@ def violations(source: str, name: str = "forge.py") -> list[str]:
                     # climb through the call of the helper and through `env=git_env() if env is None else env`
                     while isinstance(up, (ast.Call, ast.IfExp)) and not (isinstance(up, ast.Call) and up.func is not child):
                         child, up = up, parents.get(up)
-                    ok = (may_process_env and isinstance(up, ast.keyword) and up.arg == "env"
-                          and _is_git_call(parents.get(up)))
+                    ok = may_process_env and (name in GIT_ONLY_MODULES or (  # push.py runs git and nothing else
+                        isinstance(up, ast.keyword) and up.arg == "env" and _is_git_call(parents.get(up))))
                     if not ok:
                         add(node, f"{n} outside the env of a git call")
 
@@ -191,7 +192,7 @@ BYPASSES = {
 }
 BYPASS_MODULE = {  # modules that may use the process env for git: the bypass is that the call is not git
     "git_env for a tool that is not git": "review_post.py",
-    "git_env into a variable": "push.py",
+    "git_env into a variable": "review_post.py",
 }
 
 

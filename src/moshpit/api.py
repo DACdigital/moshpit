@@ -34,6 +34,8 @@ from moshpit.loader import LoadError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sync_project
+from moshpit.integrations import config as integrations_config
+from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
@@ -135,6 +137,16 @@ def _with_model(agent: dict, roles: list[dict]) -> dict:
     return agent
 
 
+def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | None:
+    """A note (not an error) for a project with a push config while no moshpit mirror exists: no push runs. An
+    unreadable integrations.yaml is shown as `config_error` elsewhere, so it adds no note here."""
+    try:
+        has_push = bool(integrations_config.section(data_dir, pid, "push"))
+    except ConfigError:
+        return None
+    return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
+
+
 def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
     """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
@@ -146,6 +158,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["seat_owner"] = seat.owner(conn, pid)
     p["review_note"] = review_post.review_note(conn, pid)  # read only: the last audit row, no forge mode
     p["gates_uncommitted"] = {1: UNCOMMITTED_NOTE, 2: NOT_COMMITTED_NOTE}.get(p.pop("gates_uncommitted", 0) or 0)
+    p["push_note"] = _push_note(p, data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
@@ -162,6 +175,10 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
+    if is_repo and ((repo / ".git").is_symlink() or not (repo / ".git").is_dir()):
+        raise ApiError(400, "REPO_GIT_NOT_A_DIRECTORY",
+                       f"{body.repo_path}: its .git is not a real directory (a linked worktree, a submodule checkout, "
+                       "a --separate-git-dir clone or a symlink). Register the main clone instead.")
     try:
         pid = body.id or slugify(body.name)
     except TemplateError as e:
