@@ -571,3 +571,11 @@ def test_flipping_autonomy_leaves_other_staged_and_working_files_out_of_the_comm
     set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
     assert git(repo, "show", "--name-only", "--format=", "main").split() == [GATES]
     assert git(repo, "diff", "--cached", "--name-only").split() == ["other.txt"]  # still staged
+
+
+def test_template_creation_never_commits_a_gates_yaml_that_is_already_in_the_working_tree(repo):
+    (repo / ".moshpit").mkdir()
+    (repo / GATES).write_text(HOSTILE)
+    with pytest.raises(Exception, match="already exists"):
+        write_template(repo, "Demo")
+    assert GATES not in git(repo, "ls-tree", "-r", "--name-only", "main")
