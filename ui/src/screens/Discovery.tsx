@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Md } from '../lib/md'
+import { useStickToBottom } from '../useStickToBottom'
 import { isOpenQuestion } from './Questions'
 import { api, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
 import { useAsync } from '../hooks'
@@ -131,7 +132,7 @@ export default function Discovery() {
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const items = m.data?.items ?? []
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [items.length, m.data?.pending_questions.length])
+  useStickToBottom(log, [items.length, m.data?.pending_questions.length])
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
