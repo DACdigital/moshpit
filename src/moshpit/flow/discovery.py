@@ -112,15 +112,16 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
 
 # documents (brief.md, architecture.md) ---------------------------------------------------------------
 
-def read_sections(repo: Path | str, doc: str) -> dict[str, str]:
-    """Section texts of a document. Only headings with a known title split sections, so text may use other headings."""
+def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -> dict[str, str]:
+    """Section texts of a document. Only headings with a known title split sections, so text may use other headings.
+    `max_bytes` refuses a bigger file (default: the safe-read default)."""
     path = ddir(repo) / f"{doc}.md"
     if not path.exists():
         return {}
     by_title = {t: k for k, (t, _) in DOCS[doc].items()}
     out: dict[str, list[str]] = {}
     cur = None
-    for line in read_text_safe(path).splitlines():
+    for line in read_text_safe(path, max_bytes=max_bytes).splitlines():
         m = re.match(r"^## (.+?)\s*$", line)
         if m and m.group(1) in by_title:
             cur = by_title[m.group(1)]
@@ -570,4 +571,5 @@ def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> st
     else:
         names = ", ".join(f"'{t['id']}'" for t in found)
         head = f"Question bank for project types {names} (the questions of every type, none twice), your groups:"
-    return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items())])
+    note = "Put the questions you need in one moshpit_ask_batch call. Do not write them in the chat."
+    return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items()), note])

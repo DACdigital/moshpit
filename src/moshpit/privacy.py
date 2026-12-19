@@ -125,6 +125,9 @@ def git_env(base: dict | None = None) -> dict:
            if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
     # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    # A path from an agent or a user is a file name, never a pattern: `a*` must not also match `ab`, and `:(top)` or
+    # `:(exclude)` in a name is part of the name. Every git call of moshpit passes a path as a plain string.
+    env["GIT_LITERAL_PATHSPECS"] = "1"
     return env
 
 
