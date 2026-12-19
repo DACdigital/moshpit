@@ -19,6 +19,10 @@ PATHS = [
     "~/../../etc/sh''adow",
     "$HOME/../../etc/sh''adow",
     '"$HOME/../../etc/sh\'\'adow"',
+    "/etc/sha\\\ndow",
+    "/etc/$'shadow'",
+    "/etc/sha$''dow",
+    '/etc/sha$""dow',
 ]
 
 POISON = ["a~", "a~/b", "*.py", "$X", '"${Y}"', "# c", "HEAD~1", "<<EOF", "$(true)", ""]
@@ -64,6 +68,22 @@ def test_a_control_character_in_a_command_is_refused(tmp_path, ch):
     link.symlink_to("/etc/shadow")
     got = claude.bash_reads_denied(f"cat .\\/{ch}", DENY, str(tmp_path))
     assert got and "control character" in got
+
+
+def test_a_nul_in_a_plain_command_is_refused(tmp_path):
+    got = claude.bash_reads_denied("ls a\x00b", DENY, str(tmp_path))
+    assert got and "control character" in got
+
+
+@pytest.mark.parametrize("cmd", ["cat $'\\x2fetc/shadow'", "cat $'\\x73'hadow", "ls $'a\\nb'", "ls $\"x\" $'ab\\'"])
+def test_an_ansi_c_quote_with_a_backslash_is_refused(tmp_path, cmd):
+    got = claude.bash_reads_denied(cmd, DENY, str(tmp_path))
+    assert got and "$'" in got and "backslash" in got
+
+
+@pytest.mark.parametrize("cmd", ["ls $'a b'", "echo $'x' $'y z'", "echo '$' 'a\\b'", "echo $x\\y"])
+def test_an_ansi_c_quote_without_a_backslash_is_not_refused(tmp_path, cmd):
+    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) is None
 
 
 def test_tab_and_newline_are_not_control_characters_for_the_guard(tmp_path):
