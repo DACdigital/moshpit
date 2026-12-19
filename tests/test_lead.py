@@ -298,7 +298,7 @@ def test_daily_handoff_starts_a_fresh_lead_with_digest_and_note(env):
     crew = Crew(env)
 
     async def go():
-        lead = lead_agent(env, clock=lambda: time.time() + 25 * 3600)
+        lead = lead_agent(env, clock=lambda: time.time() + 25 * 3600)  # noqa: TID251  a timestamp value (a day ahead), not a duration
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         assert await LeadAgent(lambda: env.mgr, env.db_path, env.bus).tick() == []  # not a day old yet

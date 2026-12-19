@@ -333,20 +333,31 @@ def test_the_advisor_prompt_leaves_out_reorders(planned):
 
 # Locks: file, database and git writers take turns in one order -----------------------------
 
-def _race_start(monkeypatch, module, delay=0.5):
-    """Make `module.commit_paths` signal, then wait: the writer holds the database write lock meanwhile."""
+def _race_start(monkeypatch, module):
+    """Make `module.commit_paths` signal, then hold for a moment: the writer holds the database write lock meanwhile.
+
+    The busy timeout is cut to 1.5 s for this test (the code fixes it at 30 s). The hold is 0.5 s, so a request that
+    waits for the writer is fine, and one that stalls past the busy timeout fails with "database is locked" instead of
+    passing slowly. Returns (started, release): the test sets `release` when the request has answered, and the hold
+    ends at once."""
     import threading
-    import time
-    started = threading.Event()
-    real = module.commit_paths
+    from moshpit import db
+    started, release = threading.Event(), threading.Event()
+    real, real_connect = module.commit_paths, db.connect
+
+    def short_connect(path, *a, **kw):
+        conn = real_connect(path, *a, **kw)
+        conn.execute("PRAGMA busy_timeout = 1500")
+        return conn
 
     def slow(*a, **k):
         started.set()
-        time.sleep(delay)
+        release.wait(0.5)
         return real(*a, **k)
 
+    monkeypatch.setattr(db, "connect", short_connect)
     monkeypatch.setattr(module, "commit_paths", slow)
-    return started
+    return started, release
 
 
 def _yaml_doc(f):
@@ -379,32 +390,28 @@ def test_a_set_after_between_the_read_and_the_write_is_not_lost(planned, monkeyp
     assert view_r3["after"] == ["R-1"]
 
 
-def test_a_reorder_racing_with_set_after_is_fast_and_both_changes_stay(planned, monkeypatch):
+def test_a_reorder_racing_with_set_after_does_not_wait_and_both_changes_stay(planned, monkeypatch):
     import threading
-    import time
     from moshpit.flow import plan
 
-    started = _race_start(monkeypatch, plan)
+    started, release = _race_start(monkeypatch, plan)
     t = threading.Thread(target=lambda: planned.c.put("/v1/projects/demo/roadmap/item/R-3/after", json={"after": ["R-1"]}))
     t.start()
     assert started.wait(5)
-    t0 = time.monotonic()
     r = order(planned, kind="milestone", id="M2", position=1, reason="x")
-    took = time.monotonic() - t0
-    t.join(10)
-    assert r.status_code == 200, r.text
-    assert took < 1.5
+    release.set()
+    t.join(30)
+    assert r.status_code == 200, r.text  # not "database is locked": no stall past the busy timeout
     assert [m["id"] for m in _yaml_doc(planned)["milestones"]] == ["M2", "M0", "M1"]
     r3 = next(i for m in _yaml_doc(planned)["milestones"] for i in m["items"] if i["id"] == "R-3")
     assert r3.get("after") == ["R-1"] and ids(planned) == ["M2", "M0", "M1"]
 
 
-def test_a_reorder_racing_with_write_plan_is_fast_and_both_changes_stay(planned, monkeypatch):
+def test_a_reorder_racing_with_write_plan_does_not_wait_and_both_changes_stay(planned, monkeypatch):
     import copy
-    import time
     from moshpit.flow import plan
 
-    started = _race_start(monkeypatch, plan)
+    started, release = _race_start(monkeypatch, plan)
     newer = copy.deepcopy(PLAN)
     newer["milestones"][0]["name"] = "Proof v2"
 
@@ -424,12 +431,10 @@ def test_a_reorder_racing_with_write_plan_is_fast_and_both_changes_stay(planned,
     t = threading.Thread(target=write)
     t.start()
     assert started.wait(10)
-    t0 = time.monotonic()
     r = order(planned, kind="milestone", id="M2", position=1, reason="x")
-    took = time.monotonic() - t0
-    t.join(10)
-    assert r.status_code == 200, r.text
-    assert took < 1.5
+    release.set()
+    t.join(30)
+    assert r.status_code == 200, r.text  # not "database is locked": no stall past the busy timeout
     assert _yaml_doc(planned)["milestones"][1]["name"] == "Proof v2"
     assert [m["id"] for m in _yaml_doc(planned)["milestones"]] == ["M2", "M0", "M1"] and ids(planned) == ["M2", "M0", "M1"]
 

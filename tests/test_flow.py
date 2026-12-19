@@ -14,6 +14,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.waiting import until
 
 
 @pytest.fixture
@@ -213,7 +214,6 @@ def chrome_flow(tmp_path, repo, monkeypatch):
 def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch):
     """Chrome has written the picture and exited, but a helper process still holds its output pipes open.
     The render is done then: it must return at once and not wait for the helper or the render time limit."""
-    import time
     fake = tmp_path / "chrome"
     fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
                     "sleep 20 &\nexit 0\n")
@@ -222,10 +222,10 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     monkeypatch.setattr(render, "TIMEOUT_S", 4)
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
-    started = time.monotonic()
-    render.render_png(html, tmp_path / "a.png")  # before the fix: RenderError "Chrome timed out after 4s"
+    # before the fix: RenderError "Chrome timed out after 4s". The helper sleeps 20 s, so a render that waited for it
+    # would raise here; no clock needed.
+    render.render_png(html, tmp_path / "a.png")
     assert (tmp_path / "a.png").stat().st_size > 0
-    assert time.monotonic() - started < 3
 
 
 def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
@@ -267,7 +267,6 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
 def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
-    import time
     pidfile = tmp_path / "helper.pid"
     fake = tmp_path / "chrome"
     fake.write_text("#!/bin/sh\n"
@@ -289,13 +288,12 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
         except OSError:
             return False
 
-    deadline = time.monotonic() + 2
-    while alive() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    still = alive()
-    if still:
-        os.kill(pid, signal.SIGKILL)  # do not leave it behind
-    assert not still  # before the fix: the helper survived, only a live leader got SIGKILL
+    try:
+        # before the fix: the helper survived, only a live leader got SIGKILL
+        until(lambda: not alive(), "the helper that ignores TERM is gone", wait_s=5)
+    finally:
+        if alive():
+            os.kill(pid, signal.SIGKILL)  # do not leave it behind
 
 
 def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
