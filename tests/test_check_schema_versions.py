@@ -12,10 +12,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = "src/moshpit/db.py"
 
 
-def make_db(sv: int, cols=(), doc: str = "v2 adds a. v20 adds b.", widen_doc: str = "v4 added x.") -> str:
+def make_db(
+    sv: int, cols=(), doc: str = "v2 adds a. v20 adds b.", widen_doc: str = "v4 added x.",
+    wanted: str = '{"approval": ("\'question\'",)}', decl: str = "TEXT",
+) -> str:
     """A small db.py: cols is a list of (table, column, label or None)."""
     rows = "".join(
-        f'        ("{t}", "{c}", "TEXT"),' + (f"  # v{v}" if v else "") + "\n" for t, c, v in cols
+        f'        ("{t}", "{c}", "{decl}"),' + (f"  # v{v}" if v else "") + "\n" for t, c, v in cols
     )
     return (
         f"SCHEMA_VERSION = {sv}\n\n\n"
@@ -27,15 +30,17 @@ def make_db(sv: int, cols=(), doc: str = "v2 adds a. v20 adds b.", widen_doc: st
         "        pass\n\n\n"
         "def _widen_checks(conn, schema):\n"
         f'    """{widen_doc}"""\n'
+        f"    wanted = {wanted}\n"
     )
 
 
 BASE_COLS = [("run", "model", None), ("run", "context_tokens", 20), ("run", "context_window", None)]
 BASE = make_db(20, BASE_COLS)
+BASE_SQL = "-- the schema\nCREATE TABLE IF NOT EXISTS a (\n  x INT -- a note\n);\nCREATE INDEX IF NOT EXISTS i ON a (x);\n"
 
 
-def problems(head: str, base: str = BASE) -> list[str]:
-    return csv.check(base, head)
+def problems(head: str, base: str = BASE, head_sql: str = BASE_SQL, base_sql: str = BASE_SQL) -> list[str]:
+    return csv.check(base, head, base_sql, head_sql)
 
 
 def test_unchanged_passes():
@@ -56,8 +61,88 @@ def test_two_new_versions_pass():
     assert problems(head) == []
 
 
-def test_version_raised_without_new_migration_passes():
-    assert problems(make_db(21, BASE_COLS)) == []
+def test_version_raised_without_new_migration_fails():
+    errs = problems(make_db(21, BASE_COLS))
+    assert any("SCHEMA_VERSION raised with no schema change" in e for e in errs)
+
+
+def test_version_raised_with_a_schema_sql_change_passes():
+    assert problems(make_db(21, BASE_COLS), head_sql=BASE_SQL + "CREATE TABLE b (y INT);\n") == []
+
+
+def test_new_table_in_schema_sql_fails():
+    errs = problems(BASE, head_sql=BASE_SQL + "CREATE TABLE IF NOT EXISTS b (y INT);\n")
+    assert any("schema changed but SCHEMA_VERSION was not raised" in e for e in errs)
+
+
+def test_new_index_in_schema_sql_fails():
+    errs = problems(BASE, head_sql=BASE_SQL + "CREATE INDEX IF NOT EXISTS j ON a (x);\n")
+    assert any("schema changed but SCHEMA_VERSION was not raised" in e for e in errs)
+
+
+def test_new_trigger_in_schema_sql_fails():
+    sql = BASE_SQL + "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END;\n"
+    assert any("not raised" in e for e in problems(BASE, head_sql=sql))
+
+
+def test_changed_statement_in_schema_sql_fails():
+    sql = BASE_SQL.replace("x INT", "x TEXT")
+    assert any("not raised" in e for e in problems(BASE, head_sql=sql))
+
+
+def test_dropped_statement_in_schema_sql_fails():
+    assert any("not raised" in e for e in problems(BASE, head_sql=BASE_SQL.split("CREATE INDEX")[0]))
+
+
+def test_comment_and_whitespace_only_change_in_schema_sql_passes():
+    sql = "-- another title\n\n" + BASE_SQL.replace("-- a note", "-- a new note").replace("  x INT", "x    INT") + "-- end\n"
+    assert problems(BASE, head_sql=sql) == []
+
+
+def test_changed_widen_marker_fails():
+    head = make_db(20, BASE_COLS, wanted='{"approval": ("\'question\'", "\'mcp\'")}')
+    errs = problems(head)
+    assert any("schema changed but SCHEMA_VERSION was not raised" in e and "_widen_checks" in e for e in errs)
+
+
+def test_changed_widen_marker_with_raised_version_passes():
+    head = make_db(21, BASE_COLS, wanted='{"approval": ("\'question\'", "\'mcp\'")}')
+    assert problems(head) == []
+
+
+def test_changed_column_declaration_fails():
+    errs = problems(make_db(20, BASE_COLS, decl="INTEGER"))
+    assert any("schema changed but SCHEMA_VERSION was not raised" in e for e in errs)
+
+
+def test_new_widen_label_without_raising_version_fails():
+    head = make_db(20, BASE_COLS, widen_doc="v4 added x. v21 added y.")
+    assert any("not raised" in e for e in problems(head))
+
+
+def test_new_widen_label_with_raised_version_passes():
+    head = make_db(21, BASE_COLS, widen_doc="v4 added x. v21 added y.")
+    assert problems(head, head_sql=BASE_SQL + "CREATE TABLE b (y INT);\n") == []
+
+
+def test_missing_add_columns_is_an_error():
+    head = BASE.replace("def _add_columns", "def _renamed")
+    with pytest.raises(csv.CannotParse, match="_add_columns"):
+        problems(head)
+
+
+def test_add_columns_without_rows_is_an_error():
+    with pytest.raises(csv.CannotParse, match="_add_columns"):
+        problems(make_db(20, ()))
+
+
+def test_real_files_parse():
+    parsed = csv.parse((ROOT / DB_PATH).read_text())
+    assert isinstance(parsed.version, int)
+    assert len(parsed.columns) >= 28  # the real file has 28 rows today; the review's 40 was a miscount
+    assert parsed.labels
+    assert csv.statements((ROOT / "src/moshpit/schema.sql").read_text())
+    assert parsed.wanted
 
 
 def test_lower_schema_version_fails():
@@ -136,10 +221,11 @@ def git(repo: Path, *args: str) -> str:
     ).stdout
 
 
-def commit(repo: Path, text: str, msg: str) -> None:
+def commit(repo: Path, text: str, msg: str, sql: str = BASE_SQL) -> None:
     f = repo / DB_PATH
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(text)
+    (repo / "src/moshpit/schema.sql").write_text(sql)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", msg)
 
@@ -193,6 +279,33 @@ def test_cli_reads_the_head_from_a_ref(repo):
     git(repo, "checkout", "-q", "main")
     assert run_cli(repo, "--base", "main", "--head", "feature").returncode == 1
     assert run_cli(repo, "--base", "main", "--head", "main").returncode == 0
+
+
+def test_cli_fails_for_a_schema_sql_change_without_a_raise(repo):
+    commit(repo, BASE, "table", sql=BASE_SQL + "CREATE TABLE b (y INT);\n")
+    r = run_cli(repo, "--base", "main")
+    assert r.returncode == 1
+    assert "schema changed but SCHEMA_VERSION was not raised" in r.stdout
+
+
+def test_cli_passes_for_a_comment_only_schema_sql_change(repo):
+    commit(repo, BASE, "comment", sql=BASE_SQL + "-- more\n")
+    assert run_cli(repo, "--base", "main").returncode == 0
+
+
+def test_cli_schema_path_option(repo):
+    other = repo / "other.sql"
+    other.write_text("CREATE TABLE z (q INT);\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "other")
+    assert run_cli(repo, "--base", "main", "--schema-path", "other.sql").returncode == 2  # absent on the base
+
+
+def test_cli_exit_2_when_add_columns_has_no_rows(repo):
+    commit(repo, make_db(20, ()), "empty")
+    r = run_cli(repo, "--base", "main")
+    assert r.returncode == 2
+    assert "_add_columns" in r.stderr
 
 
 def test_cli_exit_2_for_an_unknown_base(repo):

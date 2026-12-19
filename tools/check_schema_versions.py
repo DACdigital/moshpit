@@ -11,7 +11,10 @@ The file is parsed, not imported. A migration version is a label in src/moshpit/
 - SCHEMA_VERSION is not lower than the base's.
 - A label is not repeated within one docstring, or among the comments of one function.
 - New labels are above the base's SCHEMA_VERSION, with no gap, and reach SCHEMA_VERSION.
-- SCHEMA_VERSION is raised when a migration or column is new.
+- SCHEMA_VERSION is raised when the schema changed: a new label or column row, a changed `_widen_checks` `wanted`
+  marker, or a changed statement in schema.sql (`--schema-path`; comments and whitespace are ignored).
+- SCHEMA_VERSION is not raised without such a change.
+- `_add_columns` must be found and yield rows, or the tool exits 2.
 It passes when nothing schema-related changed. Old labels have gaps (there is no v1, v6, v13 label), so the old
 history is not required to be contiguous: only the new part is.
 Head defaults to the file in the working tree. Exit 0: ok. Exit 1: problems. Exit 2: the tool could not run.
@@ -43,6 +46,14 @@ class Schema:
     repeated: set[int] = field(default_factory=set)  # labelled twice in one place
     columns: dict[str, int | None] = field(default_factory=dict)  # "table.column" -> the label on its own line, if any
     entries: set[tuple[int, str]] = field(default_factory=set)  # docstring sentences "vN adds ..."
+    rows: set[tuple[str, str, str]] = field(default_factory=set)  # (table, column, declaration) of _add_columns
+    wanted: dict[str, tuple[str, ...]] = field(default_factory=dict)  # the `wanted` markers of _widen_checks
+
+
+def statements(sql: str) -> frozenset[str]:
+    """schema.sql as a set of statements: `--` comments removed, whitespace collapsed."""
+    no_comments = re.sub(r"--[^\n]*", "", sql)
+    return frozenset(s for s in (" ".join(p.split()) for p in no_comments.split(";")) if s)
 
 
 def parse(src: str) -> Schema:
@@ -76,12 +87,27 @@ def parse(src: str) -> Schema:
                         and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in sub.elts)):
                     own = [n for line, n in labelled if line == sub.lineno]  # only a label on the row's own line
                     out.columns[f"{sub.elts[0].value}.{sub.elts[1].value}"] = own[0] if own else None  # type: ignore[attr-defined]
+                    out.rows.add(tuple(e.value for e in sub.elts))  # type: ignore[attr-defined]
+        else:
+            for sub in ast.walk(node):
+                if (isinstance(sub, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "wanted" for t in sub.targets)
+                        and isinstance(sub.value, ast.Dict)):
+                    try:
+                        out.wanted = {k: tuple(v) for k, v in ast.literal_eval(sub.value).items()}
+                    except (ValueError, TypeError) as e:
+                        raise CannotParse(f"cannot read the `wanted` markers of _widen_checks: {e}") from e
+    if not out.columns:
+        raise CannotParse("`_add_columns` is missing or yields no (table, column, declaration) rows: "
+                          "it was renamed or its row shape changed, so the check cannot see migrations")
     return out
 
 
-def check(base_src: str, head_src: str) -> list[str]:
+def check(base_src: str, head_src: str, base_sql: str = "", head_sql: str = "") -> list[str]:
     """The problems of head against base, as messages. Empty means it passes."""
     base, head = parse(base_src), parse(head_src)
+    sql_changed = statements(base_sql) != statements(head_sql)
+    widen_changed = base.wanted != head.wanted
+    rows_changed = base.rows != head.rows
     errs: list[str] = []
     if head.version < base.version:
         errs.append(f"SCHEMA_VERSION is {head.version}, lower than the base's {base.version}.")
@@ -96,10 +122,20 @@ def check(base_src: str, head_src: str) -> list[str]:
         errs.append(f"v{n} is new on this branch but not above the base's SCHEMA_VERSION {base.version}. "
                     f"Existing databases at {base.version} never run it. Rebase and use {base.version + 1} or higher.")
     fresh = sorted(x for x in new_labels if x > base.version)
-    if (fresh or new_columns or any(x <= base.version for x in new_labels)) and head.version <= base.version:
+    changed = bool(new_labels or new_columns or sql_changed or widen_changed or rows_changed)
+    if changed and head.version <= base.version:
         what = [f"v{x}" for x in fresh] + new_columns
-        errs.append(f"SCHEMA_VERSION was not raised (still {head.version}, the base's) but a migration or column is new"
-                    + (f": {', '.join(what)}." if what else "."))
+        if rows_changed and not new_columns:
+            what.append("_add_columns rows")
+        if sql_changed:
+            what.append("schema.sql")
+        if widen_changed:
+            what.append("_widen_checks markers")
+        errs.append(f"schema changed but SCHEMA_VERSION was not raised (still {head.version}, the base's): "
+                    + (f"{', '.join(what)}." if what else "an older migration label is new."))
+    elif head.version > base.version and not changed:
+        errs.append(f"SCHEMA_VERSION raised with no schema change (base {base.version}, head {head.version}): "
+                    "no new label, column, schema.sql statement or _widen_checks marker. Revert the bump.")
     elif fresh:
         for n in range(base.version + 1, max(fresh) + 1):
             if n not in new_labels:
@@ -125,12 +161,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--head", help="read the head from this ref instead of the working tree")
     ap.add_argument("--repo", default=".", help="the git repository (default .)")
     ap.add_argument("--path", default="src/moshpit/db.py")
+    ap.add_argument("--schema-path", default="src/moshpit/schema.sql")
     a = ap.parse_args(argv)
     repo = Path(a.repo)
     try:
-        base_src = git_show(repo, a.base, a.path)
-        head_src = git_show(repo, a.head, a.path) if a.head else (repo / a.path).read_text()
-        errs = check(base_src, head_src)
+        def head_file(p: str) -> str:
+            return git_show(repo, a.head, p) if a.head else (repo / p).read_text()
+
+        errs = check(git_show(repo, a.base, a.path), head_file(a.path),
+                     git_show(repo, a.base, a.schema_path), head_file(a.schema_path))
     except (CannotParse, OSError) as e:
         print(f"check_schema_versions: {e}", file=sys.stderr)
         return 2
