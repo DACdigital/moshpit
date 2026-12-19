@@ -31,7 +31,10 @@ AGENT = BASE | {"CLAUDE_CONFIG_DIR", "ENABLE_CLAUDEAI_MCP_SERVERS", "CLAUDE_BASH
 @pytest.fixture
 def fakes(request, monkeypatch):
     """Set after the repo is made. A fake GIT_DIR would break the git calls of a test that has a repo, so such a
-    test gets the other fake GIT_* name only."""
+    test gets the other fake GIT_* name only. No locale in the parent, as in a bare container: a python child in the
+    C locale sets LC_CTYPE in its own env (PEP 538), so every row checks that case on every host."""
+    for k in ("LANG", "LC_ALL", "LC_CTYPE"):
+        monkeypatch.delenv(k, raising=False)
     has_git = "repo" in request.fixturenames or "conn" in request.fixturenames
     for k, v in FAKES.items():
         if not (has_git and k == "GIT_DIR"):
@@ -97,7 +100,12 @@ def test_the_acceptance_command_gets_the_acceptance_allow_list(tmp_path, fakes):
     assert_allowed(parse((wt / "acceptance.env").read_text()), ACCEPTANCE)
 
 
-def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypatch, fakes, real_home):
+@pytest.mark.parametrize("lang", [None, "en_US.UTF-8"], ids=["c-locale", "lang-set"])
+def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypatch, fakes, real_home, lang):
+    """The start command is started by the checker, a python inside the sandbox: its env is still the project list,
+    with or without a locale in moshpit's env."""
+    if lang:
+        monkeypatch.setenv("LANG", lang)
     bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     spec = {"config": {"start_command": f"env > {tmp_path}/mobile.env; exit 1", "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
