@@ -264,6 +264,107 @@ def test_new_column_with_raised_version_passes_without_label():
     assert problems(make_db(21, BASE_COLS + [("task", "a", None)])) == []
 
 
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "v2 adds a. v20 added b.",  # adds -> added
+        "v2 adds a. v20 adds bee.",  # a typo fix
+        "v2 adds a. v20 adds b (ticket 12).",  # a tracker id added or removed
+        "v2 adds a. v20 adds b, with a longer reason.",
+    ],
+)
+def test_reworded_docstring_sentence_without_a_bump_passes(doc):
+    assert problems(make_db(20, BASE_COLS, doc=doc)) == []
+    assert problems(make_db(20, BASE_COLS, doc=doc), base=make_db(20, BASE_COLS, doc="v2 adds a. v20 adds b (ticket 12).")) == []
+
+
+def test_reworded_widen_sentence_without_a_bump_passes():
+    assert problems(make_db(20, BASE_COLS, widen_doc="v4 adds x, reworded.")) == []
+
+
+def test_new_docstring_label_without_a_bump_fails():
+    head = make_db(20, BASE_COLS, doc="v2 adds a. v20 adds b. v21 added c.")
+    errs = problems(head)
+    assert any("not raised" in e and "v21" in e for e in errs)
+    assert not any("Rebase" in e for e in errs)
+
+
+def test_extra_sentence_for_an_old_label_without_a_bump_fails():
+    head = make_db(20, BASE_COLS, doc="v2 adds a. v20 adds b. v2 adds c.")
+    assert problems(head) != []
+
+
+def test_extra_sentence_for_an_old_label_is_counted_as_new():
+    # the count of v20 sentences rises from 1 to 2 and v20 is not above the base
+    head = make_db(21, BASE_COLS, doc="v2 adds a. v20 adds b. v20 adds c.")
+    assert any("v20" in e and "not above" in e for e in problems(head, head_sql=BASE_SQL + "CREATE TABLE b (y INT);\n"))
+
+
+@pytest.mark.parametrize("sql", ["CREATE TABLE a (x TEXT DEFAULT 'oops);\nCREATE TABLE b (y INT);\n",
+                                 'CREATE TABLE a (x TEXT DEFAULT "oops);\n'])
+def test_unterminated_string_is_an_error(sql):
+    with pytest.raises(csv.CannotParse, match="unterminated"):
+        csv.statements(sql)
+
+
+def test_unclosed_trigger_body_is_an_error():
+    sql = "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1;\nCREATE TABLE b (y INT);\n"
+    with pytest.raises(csv.CannotParse, match="BEGIN"):
+        csv.statements(sql)
+
+
+def test_unterminated_string_in_schema_sql_is_an_error_for_check():
+    with pytest.raises(csv.CannotParse):
+        problems(BASE, head_sql=BASE_SQL + "CREATE TABLE b (y TEXT DEFAULT 'x);\n")
+
+
+def test_block_comment_edit_passes():
+    base = "CREATE TABLE a (x INT /* old note */);\n"
+    assert problems(BASE, base_sql=base, head_sql=base.replace("old", "a longer new")) == []
+    assert problems(BASE, base_sql=base, head_sql="/* a header */\n" + base + "/* end */\n") == []
+
+
+def test_block_comment_with_an_apostrophe_does_not_open_a_string():
+    sql = "/* don't */ CREATE TABLE a (x INT); CREATE TABLE b (y INT);\n"
+    assert len(csv.statements(sql)) == 2
+    base = "CREATE TABLE a (x INT);\n"
+    assert problems(BASE, base_sql=base, head_sql="/* don't */\n" + base) == []
+
+
+def test_block_comment_markers_inside_a_string_or_line_comment_are_kept_or_ignored():
+    assert csv.statements("CREATE TABLE a (x TEXT DEFAULT '/* x */');") == frozenset(
+        {"CREATE TABLE a (x TEXT DEFAULT '/* x */')"}
+    )
+    assert csv.statements("CREATE TABLE a (x INT); -- /* not a comment\nCREATE TABLE b (y INT);") == frozenset(
+        {"CREATE TABLE a (x INT)", "CREATE TABLE b (y INT)"}
+    )
+    assert csv.statements("/* a -- b */ CREATE TABLE a (x INT);") == frozenset({"CREATE TABLE a (x INT)"})
+
+
+def test_block_comment_change_inside_a_trigger_body_passes():
+    base = "CREATE TRIGGER t AFTER INSERT ON a BEGIN /* x; y */ SELECT 1; END;\n"
+    assert problems(BASE, base_sql=base, head_sql=base.replace("x; y", "z")) == []
+
+
+def test_unterminated_block_comment_is_an_error():
+    with pytest.raises(csv.CannotParse, match="unterminated"):
+        csv.statements("CREATE TABLE a (x INT); /* never closed\n")
+
+
+def test_bump_of_five_with_a_new_table_and_no_label_fails():
+    errs = problems(make_db(25, BASE_COLS), head_sql=BASE_SQL + "CREATE TABLE b (y INT);\n")
+    assert any("exactly" in e and "21" in e for e in errs)
+
+
+def test_bump_of_five_with_a_new_column_and_no_label_fails():
+    errs = problems(make_db(25, BASE_COLS + [("task", "a", None)]))
+    assert any("exactly" in e and "21" in e for e in errs)
+
+
+def test_bump_of_one_with_a_new_table_and_no_label_passes():
+    assert problems(make_db(21, BASE_COLS), head_sql=BASE_SQL + "CREATE TABLE b (y INT);\n") == []
+
+
 def test_no_python_import_of_the_package():
     # The script reads the file; it must not need the package to import.
     assert "import moshpit" not in (ROOT / "tools" / "check_schema_versions.py").read_text()

@@ -15,10 +15,16 @@ The file is parsed, not imported. A migration version is a label in src/moshpit/
   marker, or a changed statement in schema.sql (`--schema-path`; comments and whitespace are ignored, quoted text is
   not; a CREATE TRIGGER body is one statement).
 - schema.sql must have statements on both sides, or the tool exits 2.
-- SCHEMA_VERSION is not raised without such a change.
+- SCHEMA_VERSION is not raised without such a change. With no new label the raise is exactly +1.
+- A docstring sentence is new only when its label is not among the base's, or the number of sentences for that label
+  rises. Rewording a sentence is not a migration.
+- schema.sql: `--` and `/* */` comments are dropped outside quotes. An unterminated string or `/*`, or a trigger
+  `BEGIN` with no `END`, exits 2.
 - `_add_columns` must be found and yield rows, or the tool exits 2.
-It passes when nothing schema-related changed. Old labels have gaps (there is no v1, v6, v13 label), so the old
-history is not required to be contiguous: only the new part is.
+The check proves a bump, not that the change reaches existing databases: an `IF NOT EXISTS` object whose body changed
+still needs a DROP or `_widen_checks`.
+It passes when nothing schema-related changed. Old history has unlabelled bumps (v6, v17 and v22 were
+real ones), so it is not required to be contiguous: only the new part is.
 Head defaults to the file in the working tree. Exit 0: ok. Exit 1: problems. Exit 2: the tool could not run.
 """
 
@@ -29,6 +35,7 @@ import re
 import subprocess
 import sys
 import tokenize
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,7 +54,7 @@ class Schema:
     labels: set[int] = field(default_factory=set)
     repeated: set[int] = field(default_factory=set)  # labelled twice in one place
     columns: dict[str, int | None] = field(default_factory=dict)  # "table.column" -> the label on its own line, if any
-    entries: set[tuple[int, str]] = field(default_factory=set)  # docstring sentences "vN adds ..."
+    entries: Counter[int] = field(default_factory=Counter)  # docstring sentences "vN adds ...", counted per label
     rows: set[tuple[str, str, str]] = field(default_factory=set)  # (table, column, declaration) of _add_columns
     wanted: dict[str, tuple[str, ...]] = field(default_factory=dict)  # the `wanted` markers of _widen_checks
 
@@ -108,6 +115,8 @@ def statements(sql: str) -> frozenset[str]:
                         continue
                     break
                 j += 1
+            else:
+                raise CannotParse(f"schema.sql has an unterminated {c} string near: {sql[i:i + 40]!r}")
             if space and buf:
                 buf.append(" ")
             space = False
@@ -117,6 +126,12 @@ def statements(sql: str) -> frozenset[str]:
         elif sql.startswith("--", i):
             j = sql.find("\n", i)
             i = n if j < 0 else j
+            space = True
+        elif sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            if j < 0:
+                raise CannotParse(f"schema.sql has an unterminated /* comment near: {sql[i:i + 40]!r}")
+            i = j + 2
             space = True
         elif c == ";" and not body:
             end_statement()
@@ -132,6 +147,9 @@ def statements(sql: str) -> frozenset[str]:
             if c.isalnum() or c == "_":
                 word.append(c)
             i += 1
+    end_word()
+    if body:
+        raise CannotParse("schema.sql has a CREATE TRIGGER with a BEGIN and no closing END")
     end_statement()
     return frozenset(out)
 
@@ -155,7 +173,7 @@ def parse(src: str) -> Schema:
             continue
         doc = " ".join((ast.get_docstring(node) or "").split())
         sentences = [(int(m.group(1)), m.group(0)) for m in ENTRY_RE.finditer(doc)]
-        out.entries.update(sentences)
+        out.entries.update(n for n, _ in sentences)
         labelled = [(line, int(m.group(1))) for line, text in comments
                     if node.lineno <= line <= (node.end_lineno or node.lineno) and (m := COMMENT_RE.match(text))]
         for place in ([n for n, _ in sentences], [n for _, n in labelled]):
@@ -198,10 +216,10 @@ def check(base_src: str, head_src: str, base_sql: str, head_sql: str) -> list[st
         errs.append(f"SCHEMA_VERSION is {head.version}, lower than the base's {base.version}.")
     for n in sorted(head.repeated):
         errs.append(f"v{n} is labelled more than once in one place. Each migration version appears once.")
-    # A label is new when its value is new, or it sits on a new docstring sentence or a new column row:
-    # two branches may both say v21 while main already has one.
+    # A label is new when its value is new, when its docstring sentence count rises, or when it sits on a new column
+    # row: two branches may both say v21 while main already has one. A reworded sentence is not new.
     new_columns = sorted(set(head.columns) - set(base.columns))
-    new_labels = (head.labels - base.labels) | {n for n, _ in head.entries - base.entries} \
+    new_labels = (head.labels - base.labels) | {n for n, c in head.entries.items() if c > base.entries[n]} \
         | {head.columns[c] for c in new_columns if head.columns[c] is not None}  # type: ignore[misc]
     for n in sorted(x for x in new_labels if x <= base.version):
         errs.append(f"v{n} is new on this branch but not above the base's SCHEMA_VERSION {base.version}. "
@@ -221,6 +239,9 @@ def check(base_src: str, head_src: str, base_sql: str, head_sql: str) -> list[st
     elif head.version > base.version and not changed:
         errs.append(f"SCHEMA_VERSION raised with no schema change (base {base.version}, head {head.version}): "
                     "no new label, column, schema.sql statement or _widen_checks marker. Revert the bump.")
+    elif not fresh and head.version > base.version + 1:
+        errs.append(f"SCHEMA_VERSION was raised from {base.version} to {head.version} with no new label. "
+                    f"Without labels the bump must be exactly +1, to {base.version + 1}.")
     elif fresh:
         for n in range(base.version + 1, max(fresh) + 1):
             if n not in new_labels:
