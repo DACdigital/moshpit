@@ -59,7 +59,7 @@ def shell_with(word):
 
 def test_git_env_drops_forge_variables_and_identity_ones():
     env = privacy.git_env({"PATH": "/bin", VAR: SECRET, "MOSHPIT_FORGE_OTHER": "FAKE", "GIT_AUTHOR_NAME": "n"})
-    assert env == {"PATH": "/bin", "GIT_NO_REPLACE_OBJECTS": "1"}
+    assert env == {"PATH": "/bin", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1"}
     assert VAR not in privacy.git_env()
 
 
