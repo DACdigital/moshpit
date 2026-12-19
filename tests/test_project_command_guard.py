@@ -30,7 +30,7 @@ RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
-DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "_posixsubprocess", "ctypes",
+DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
                      "concurrent.futures", "moshpit.sandbox"}
 
 
@@ -92,8 +92,14 @@ def _kind(q: str | None, attr: str) -> str | None:
         return "subprocess"
     if mod in ("asyncio", "asyncio.subprocess") and name in ASYNC_CALLS:
         return "asyncio-subprocess"
-    if mod == "os" and OS_START.match(name):
+    if mod in ("os", "posix", "nt") and OS_START.match(name):
         return "os"
+    if OS_START.match(name) and mod.split(".")[-1] in ("os", "_os"):  # `shutil.os.system`
+        return "os"
+    if mod == "anyio" and name in ("run_process", "open_process"):
+        return "anyio-process"
+    if q == "anyio.to_process" or q.startswith("anyio.to_process."):
+        return "anyio-process"
     if q == "pty" or q.startswith("pty."):
         return "pty"
     if q.split(".")[0] == "multiprocessing" or q.startswith("concurrent.futures.ProcessPoolExecutor"):

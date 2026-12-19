@@ -17,10 +17,12 @@ FORBIDDEN = {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing
              "runpy", "cffi", "builtins"}
 # Not modules the import-linter contract can name: builtins is compiled into the interpreter. The AST check covers it.
 NOT_IN_CONTRACT = {"builtins"}
-OS_LIKE = {"os", "posix"}
+OS_LIKE = {"os", "posix", "nt"}
+OS_ATTRS = {"os", "_os"}  # `shutil.os.system`: a module that imported os hands it on
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 # Starters that sit in modules nobody can forbid (asyncio, concurrent.futures): flagged by name, however reached.
-STARTER = re.compile(r"(create_subprocess_\w+|subprocess_exec|subprocess_shell|ProcessPoolExecutor)$")
+STARTER = re.compile(r"(create_subprocess_\w+|subprocess_exec|subprocess_shell|ProcessPoolExecutor"
+                     r"|run_process|open_process|to_process)$")  # the last three: anyio
 CODE_RUNNERS = ("exec", "eval", "__import__", "compile")
 # file -> (the modules it may import, or the dotted starter calls it may make; why). Each is a file that starts only a
 # fixed tool of moshpit's own or names a subprocess type; the old call guard (test_project_command_guard.py) still
@@ -62,8 +64,12 @@ def violations(source: str, rel: str) -> list[str]:
                     os_names.add(a.asname)
                 if _root(a.name) in FORBIDDEN and _root(a.name) not in allowed:
                     bad.append(f"{rel}:{n.lineno} import {a.name}")
+                if "to_process" in a.name.split("."):  # import anyio.to_process
+                    bad.append(f"{rel}:{n.lineno} import {a.name}")
         elif isinstance(n, ast.ImportFrom):
             mod = n.module or ""
+            if "to_process" in mod.split("."):  # from anyio.to_process import run_sync
+                bad.append(f"{rel}:{n.lineno} from {mod} import ...")
             if _root(mod) in FORBIDDEN and _root(mod) not in allowed:
                 bad.append(f"{rel}:{n.lineno} from {mod} import ...")
             for a in n.names:
@@ -87,6 +93,8 @@ def violations(source: str, rel: str) -> list[str]:
             on_os = isinstance(n.value, ast.Name) and n.value.id in os_names
             if on_os and (OS_START.match(n.attr) or n.attr == "__dict__"):
                 bad.append(f"{rel}:{n.lineno} os.{n.attr}")
+            elif n.attr in OS_ATTRS:
+                bad.append(f"{rel}:{n.lineno} .{n.attr} reached through another object")  # shutil.os.system
             elif STARTER.match(n.attr) and ast.unparse(n) not in allowed:
                 bad.append(f"{rel}:{n.lineno} {ast.unparse(n)}")  # asyncio.create_subprocess_*, loop.subprocess_*
             elif n.attr in FORBIDDEN and not (isinstance(n.value, ast.Name) and n.value.id == "asyncio"):
@@ -102,7 +110,7 @@ def violations(source: str, rel: str) -> list[str]:
             literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
             if f in CODE_RUNNERS or last == "__import__":
                 bad.append(f"{rel}:{n.lineno} {f}()")
-            elif last == "import_module" and (not literal or _root(first.value) in FORBIDDEN):  # type: ignore[union-attr]
+            elif last == "import_module" and (not literal or _root(first.value) in FORBIDDEN | OS_LIKE):  # type: ignore[union-attr]
                 bad.append(f"{rel}:{n.lineno} {f} of a name that is not a safe literal")
             elif f in ("getattr", "vars") and first is not None and ast.unparse(first) in os_names:
                 second = n.args[1] if len(n.args) > 1 else None
