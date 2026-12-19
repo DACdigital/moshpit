@@ -79,22 +79,30 @@ jobs:
     # job above runs the full suite on the runner's own git; this job pins the range. Update GIT_TESTS when a
     # test file starts or stops invoking git: grep -l 'f\.git(\|\["git",\|subprocess.*"git"' tests/test_*.py.
     name: git matrix (${{ matrix.git }})
+    # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
+    container: ubuntu:24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         git: ["2.43", "latest"]
     steps:
+      - name: Install git (apt 2.43, or the latest from the git-core PPA)
+        env:
+          LEG: ${{ matrix.git }}
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates curl software-properties-common
+          if [ "$LEG" = "latest" ]; then
+            add-apt-repository -y ppa:git-core/ppa
+            apt-get update
+            apt-get install -y git
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Install the latest stable git from the git-core PPA
-        if: matrix.git == 'latest'
-        run: |
-          sudo add-apt-repository -y ppa:git-core/ppa
-          sudo apt-get update
-          sudo apt-get install -y git
       - name: The git under test
         env:
           LEG: ${{ matrix.git }}
