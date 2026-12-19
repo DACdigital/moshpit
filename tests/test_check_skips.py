@@ -218,19 +218,21 @@ def test_missing_report_file_fails_closed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "line",
+    ("line", "says"),
     [
-        pytest.param("tests/x.py::t", id="no separator"),
-        pytest.param("no colon here", id="no colon"),
-        pytest.param("tests/x.py:t reason", id="a colon without a space"),
-        pytest.param("tests/x.py::t[a: reason", id="an unclosed bracket"),
-        pytest.param("tests/x.py::t]a: reason", id="a closing bracket with no opening one"),
-        pytest.param("tests/x.py::t[a: b: reason", id="an unclosed bracket with a later separator"),
+        pytest.param("tests/x.py::t", "node id: reason", id="no separator"),
+        pytest.param("no colon here", "node id: reason", id="no colon"),
+        pytest.param("tests/x.py:t reason", "node id: reason", id="a colon without a space"),
+        pytest.param("tests/x.py::t[a: reason", "bracket", id="an unclosed bracket"),
+        pytest.param("tests/x.py::t]a: reason", "bracket", id="a closing bracket with no opening one"),
+        pytest.param("tests/x.py::t[a: b: reason", "bracket", id="an unclosed bracket with a later separator"),
     ],
 )
-def test_malformed_allow_list_line_fails_closed(tmp_path, line, capsys):
+def test_malformed_allow_list_line_fails_closed(tmp_path, line, says, capsys):
     assert run(tmp_path, report_json([]), [line]) == 2
-    assert line in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert line in err
+    assert says in err
 
 
 def test_a_duplicate_node_id_is_an_error_that_names_it(tmp_path, capsys):
@@ -352,11 +354,34 @@ EXPECTED_SKIPS = [
 def suite_run(pytester, monkeypatch, *args):
     """Run the small suite in a real pytest process with the plugin; the report as (path, parsed skips)."""
     monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    monkeypatch.setenv("PROBE_FILE", str(pytester.path / "probe.txt"))
     pytester.makepyfile(test_suite=SUITE, test_mod=MODULE)
+    pytester.makeconftest(PROBE)
     report = pytester.path / "out" / "skips.json"
     report.parent.mkdir(exist_ok=True)
     result = pytester.runpytest_subprocess("-p", "tests.skip_report", f"--skip-report={report}", "-p", "no:cacheprovider", *args)
     return result, report
+
+
+# Each pytest process says whether it is an xdist worker and whether the plugin records in it.
+PROBE = '''
+import os
+
+
+def pytest_sessionfinish(session):
+    config = session.config
+    with open(os.environ["PROBE_FILE"], "a") as f:
+        f.write(f"worker={hasattr(config, 'workerinput')} records={config.pluginmanager.get_plugin('skip-recorder') is not None}\\n")
+'''
+
+
+@pytest.mark.parametrize(("workers", "expected"), [
+    ("0", {"worker=False records=True"}),
+    ("2", {"worker=False records=True", "worker=True records=False"}),
+])
+def test_only_the_controller_records(pytester, monkeypatch, workers, expected):
+    suite_run(pytester, monkeypatch, "-n", workers)
+    assert set((pytester.path / "probe.txt").read_text().splitlines()) == expected
 
 
 @pytest.mark.parametrize("workers", ["0", "2"])
