@@ -85,6 +85,7 @@ class World:
         self.tools, self.portal, self.zenity, self.kdialog, self.path = set(tools), portal, zenity, kdialog, path
         self.zenity_out, self.exec_fail = zenity_out, set(exec_fail)
         self.procs: list[Proc] = []
+        self.started = threading.Event()  # set when the first fake process exists: the dialog is open
         self.stopped: list[Proc] = []  # what the module's own _stop was asked to kill
         self.monitor: Out | None = None
         self.close_oserror = False  # the portal Request.Close spawn fails (EMFILE and the like)
@@ -141,6 +142,7 @@ class World:
         else:
             raise AssertionError(f"unexpected process {argv}")
         self.procs.append(p)
+        self.started.set()
         return p
 
     def stop(self, p):  # the module's own _stop seam: the whole group is killed there
@@ -325,13 +327,16 @@ def test_no_display_is_no_desktop_and_starts_nothing(api, home, monkeypatch):
 
 
 def test_second_request_is_busy(api, home, monkeypatch):
+    # The first dialog must stay open until this test kills it. The fixture's 0.4 s timeout would close it on a slow
+    # machine before the second request arrives, and then the second request opens its own dialog (504, not 409).
+    (home.parent / "cfg" / "cfg.yaml").write_text(yaml.safe_dump({"fs": {"roots": [str(home)], "dialog_timeout_s": 600}}))  # a backstop the test never reaches: the hold is the event and the kill below
     w = use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
     first = {}
     t = threading.Thread(target=lambda: first.update(r=choose(api)))
     t.start()
-    until(lambda: w.procs, "the first dialog never started", wait_s=5)
+    assert w.started.wait(5), "the first dialog never started"
     r = choose(api)
-    assert r.status_code == 409 and r.json()["error"]["code"] == "FOLDER_DIALOG_BUSY"
+    assert r.status_code == 409 and r.json()["error"]["code"] == "FOLDER_DIALOG_BUSY", (r.status_code, r.text)
     assert not slot_is_free()  # busy until the first one ends
     w.procs[0].kill()  # the first dialog goes away
     t.join(5)
