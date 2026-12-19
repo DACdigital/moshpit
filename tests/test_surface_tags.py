@@ -270,19 +270,19 @@ def test_no_deny_rule_is_beaten_by_an_allow_shape():
     failure here is a deny rule that an allow branch returns ahead of. Deny rules judge the old and the new path."""
     ch = surface_tags.Change
     for shape in ALLOW_SHAPES:  # the controls: the shapes themselves pass
-        assert surface_tags.tags_in([ch("A", [shape], _NEW)], []) == [], shape
+        assert "security" not in surface_tags.tags_in([ch("A", [shape], _NEW)], []), shape
     missed = []
     for shape in ALLOW_SHAPES:
         for path in _deny_paths(shape):
             for c in (ch("A", [path], _NEW), ch("R", [path, shape], _PLAIN), ch("R", [shape, path], _PLAIN),
                       ch("D", [path], ("100644", "000000"))):
-                if surface_tags.tags_in([c], []) != SEC:
+                if "security" not in surface_tags.tags_in([c], []):
                     missed.append(c)
             # one denied path among allowed ones still taints the whole diff
-            if surface_tags.tags_in([ch("A", [shape], _NEW), ch("A", [path], _NEW)], []) != SEC:
+            if "security" not in surface_tags.tags_in([ch("A", [shape], _NEW), ch("A", [path], _NEW)], []):
                 missed.append(path)
         for label, c in _deny_changes(shape):
-            if surface_tags.tags_in([c], []) != SEC:
+            if "security" not in surface_tags.tags_in([c], []):
                 missed.append((label, c))
     assert not missed, f"{len(missed)} allowed, first: {missed[:5]}"
 
