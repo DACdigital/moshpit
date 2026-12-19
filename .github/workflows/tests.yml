@@ -49,6 +49,8 @@ jobs:
         run: scripts/check-git-config.sh
       - name: Safe file reads
         run: scripts/check-safe-reads.sh
+      - name: No raw exception text in route responses
+        run: scripts/check-raw-exceptions.sh
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy
@@ -90,3 +92,129 @@ jobs:
         run: scripts/test.sh -rs -p no:cacheprovider
       - name: Only the sandbox runner imports what starts a process (import-linter)
         run: uv run lint-imports
+
+  git-matrix:
+    # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
+    # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
+    # runner's own git; this job pins the range. A skipped test would hide a git difference, so the job fails on
+    # any SKIPPED line that ALLOWED_SKIPS does not list exactly (one "path:line: reason" line per skip).
+    name: git matrix (${{ matrix.git }})
+    # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:24.04
+      options: --init  # an init process reaps zombies; the process-group tests wait for a killed child to vanish
+    defaults:
+      run:
+        shell: bash  # the container's default shell is sh, which has no pipefail
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        git: ["2.43", "latest"]
+    steps:
+      - name: Install git (apt 2.43, or the latest from the git-core PPA)
+        env:
+          LEG: ${{ matrix.git }}
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1  # libatomic1: Playwright's node
+          if [ "$LEG" = "latest" ]; then
+            add-apt-repository -y ppa:git-core/ppa
+            apt-get update
+            apt-get install -y git
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The git under test
+        env:
+          LEG: ${{ matrix.git }}
+        run: |
+          git --version
+          if [ "$LEG" = "2.43" ]; then
+            git --version | grep -q 'version 2\.43\.'  # Ubuntu 24.04's apt git; fail loudly if the image drifts
+          else
+            # the PPA git must be newer than the oldest leg, or both legs test the same git
+            dpkg --compare-versions "$(git --version | awk '{print $3}')" gt 2.43.99
+          fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.11.17"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Install dependencies
+        run: uv sync --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI (the layout tests need it)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Playwright browser
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-git-matrix-${{ hashFiles('uv.lock') }}
+      - name: Install Chromium for Playwright tests
+        run: uv run playwright install --with-deps chromium
+      - name: Tell the browser tests where the browser is
+        # The test session moves HOME to a scratch dir (tests/git_isolation.py), so the tests cannot find the
+        # Playwright browser under ~/.cache. The runner image has Chrome on PATH; this container has not.
+        run: |
+          chrome="$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | tail -n 1)"
+          # Chrome refuses to start as root without --no-sandbox, and the screenshot test does not pass it.
+          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$chrome" > /usr/local/bin/chrome-no-sandbox
+          chmod +x /usr/local/bin/chrome-no-sandbox
+          echo "MOSHPIT_CHROME=/usr/local/bin/chrome-no-sandbox" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
+          uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
+      - name: Git identity for tests that commit
+        run: |
+          git config --global user.name "moshpit ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Run the whole suite
+        env:
+          TEST_SH_WORKERS: "4"
+          LEG: ${{ matrix.git }}
+        run: |
+          set -o pipefail
+          start=$SECONDS
+          status=0
+          scripts/test.sh -rs -p no:cacheprovider 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
+          echo "git $LEG suite time: $((SECONDS - start)) s (exit $status)"
+          exit "$status"
+      - name: No skipped test outside the allow list
+        env:
+          # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
+          # cannot fail. The live smoke test needs a real model and a flag; the pytest job skips it too.
+          # One entry per skip, as pytest prints it without the [n] count. A new skip, or a changed line or
+          # reason, fails the job until it is listed here.
+          ALLOWED_SKIPS: |
+            tests/test_autonomy_flip.py:115: root ignores directory permissions
+            tests/test_cover.py:219: root reads any file
+            tests/test_flow.py:487: root can write to a read-only directory
+            tests/test_flow_templates.py:80: root can write to read-only files and directories
+            tests/test_gitio_restore.py:217: root reads any file
+            tests/test_live_smoke.py:42: set MOSHPIT_LIVE=1 to run
+            tests/test_readonly.py:672: root reads any file
+            tests/test_safe_read.py:50: root can read any file
+        run: |
+          grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" || true
+          allowed="$RUNNER_TEMP/allowed-skips.txt"
+          printf '%s\n' "$ALLOWED_SKIPS" > "$allowed"
+          # Whole-line, fixed-string match: the [n] count is dropped first, so each entry is exact.
+          unexpected="$(grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" | sed -E 's/^SKIPPED \[[0-9]+\] //' | grep -Fxv -f "$allowed" || true)"
+          if [ -n "$unexpected" ]; then
+            echo "Skipped tests outside the allow list:"
+            echo "$unexpected"
+            exit 1
+          fi

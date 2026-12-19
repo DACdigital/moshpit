@@ -106,7 +106,7 @@ _short_reason = short_reason  # the scrubber lives in privacy.py, so the worker 
 
 def _start_failure(e: BaseException) -> str:
     """Why a start failed, scrubbed once here: a RunError says it; anything else gives its type and message.
-    Every place a start failure is recorded (task note, run event, agent step) gets this text, never `str(e)`."""
+    Every place a start failure is recorded (task note, run event, agent step) gets this text, never the raw exception."""
     return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}")
 
 
@@ -1100,7 +1100,15 @@ class RunManager:
         """Global view: cap, live runs, the queue and the per project counts."""
         with self._db() as c:
             rows = c.execute("SELECT id, share, max_parallel_agents FROM project ORDER BY id").fetchall()
-        return {"cap": self.global_cap, "running": len(self.live), "queued": self.queued(),
+        queued = self.queued()
+        waiting = {e["project_id"] for e in queued}
+        busy = [r for r in rows if self._running(r["id"]) or r["id"] in waiting]
+        total = self.global_cap if self.global_cap is not None else len(self.live)  # no cap: out of the agents running
+        # The live split, only when projects compete (two or more busy). Share orders the queue by running/share,
+        # so as slots free up the running counts move toward the ratio of the shares.
+        split = [{"project_id": r["id"], "running": self._running(r["id"]), "of": total, "share": r["share"]}
+                 for r in busy] if len(busy) >= 2 else []
+        return {"cap": self.global_cap, "running": len(self.live), "queued": queued, "split": split,
                 "by_project": [{"project_id": r["id"], "running": self._running(r["id"]),
                                 "share": r["share"], "cap": r["max_parallel_agents"]} for r in rows]}
 

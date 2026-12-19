@@ -228,7 +228,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
 
 @pytest.fixture
 def later_env(tmp_path):
-    path = tmp_path / "l.db"
+    path = tmp_path / "db" / "l.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("CREATE TABLE IF NOT EXISTS scratch (n INTEGER)")

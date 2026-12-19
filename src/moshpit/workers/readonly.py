@@ -58,10 +58,15 @@ check does not try to model bash. It fails closed: anything bash could expand or
 
 import fnmatch
 import json
+import logging
 import os
 import re
 import stat
 from html.parser import HTMLParser
+
+from moshpit import shellwords as _shellwords
+
+log = logging.getLogger(__name__)
 
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
                  "sort", "uniq", "diff", "stat", "file", "tree", "basename", "dirname", "true", "nl", "cut", "tr"}
@@ -69,7 +74,7 @@ GIT_READ = {"log", "show", "diff", "status", "ls-files", "blame", "rev-parse"}
 KEYWORDS = {"for", "while", "until", "if", "elif", "else", "fi", "case", "esac", "select", "function", "do", "done",
             "then", "time", "coproc", "eval", "exec", "source", ".", "export", "declare", "typeset", "local",
             "readonly", "set", "unset", "alias", "command", "builtin", "trap", "{", "}", "!", "[[", "in"}
-MAX_COMMAND = 8192
+MAX_COMMAND = _shellwords.MAX_COMMAND
 MAX_WORDS = 256
 MAX_COMPONENTS = 64
 MAX_PATHS = 512  # candidate paths per command
@@ -77,7 +82,12 @@ MAX_LINKS = 40  # symlink expansions per path, like ELOOP
 MAX_STEPS = 4096  # path components walked per command
 # Every scan loop in this module must add to WORK, or the linear-work tests cannot see it.
 WORK = [0]  # characters and path components looked at so far; tests read it to prove a bound, nothing else does
-TOO_MANY_PATHS = "the command has too many paths to check"
+# The reasons the read guard gives. The guard returns one of these, never a word or a path of the command.
+OUTSIDE_DENY = "Outside your workdir: read only files of this project."
+TOO_MANY_PATHS = ("The command has too many paths to check. Split it into smaller commands, "
+                  "each naming fewer files.")
+PATH_UNCHECKABLE = ("A path in the command cannot be checked (a symlink loop, a path with too many parts, or an "
+                    "unknown ~user). Use a plain path inside your workdir.")
 MAX_FIRST_WORD = 32  # characters of the first word kept in an audit row
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}
 PLAIN = set("-_./=:,@+%")
@@ -520,6 +530,8 @@ def _simple_commands(command: str) -> list[list[str]] | None:
     words. None when a word cannot be placed for certain: `$` other than `$(`, an unquoted glob character, a `(`
     outside command position, an unquoted `{` that is not a group, a comment, a here-document, `$` or a backtick
     inside double quotes, an open quote or an unbalanced bracket."""
+    if len(command) > MAX_COMMAND:
+        return None
     out: list[list[str]] = []
     # closer, and the outer state: words, word being read, pending redirect, redirection seen in this part; None as
     # word: a subshell, else the substitution is (part of) a word of the outer command
@@ -757,20 +769,42 @@ def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[s
         return False
 
 
-def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) -> str | None:
+HOME_MARK = "\x01"  # stands for the home path in the shell view, so that view keeps the length the agent sent
+
+
+def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, limit: int = MAX_COMMAND,
+                    shell_text: str | None = None) -> str | None:
     """A denied path that a word of `text` reaches once resolved: `~` as the home directory, `.`, `..` and `//`
     collapsed, symlinks followed (a path that does not exist yet resolves through its existing parent), relative
-    words against the real workdir. Returns the denied path, or the word when it cannot be resolved (a symlink loop,
-    too many links or components: refused). A `~user` word is expanded, then checked; one that stays unexpanded
-    (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
+    words against the real workdir. Returns a fixed reason (OUTSIDE_DENY for a denied path, PATH_UNCHECKABLE for a
+    word that cannot be resolved: a symlink loop, too many links or components, TOO_MANY_PATHS past the limits),
+    never a word or a path: the word goes to the server log. A `~user` word is expanded, then checked; one that
+    stays unexpanded (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
     backslashes removed). Past MAX_PATHS words or MAX_STEPS components the command is refused too: a path that is
-    not checked is not let through."""
+    not checked is not let through. A text past `limit` (MAX_COMMAND unless the caller expanded the command and sized
+    the bound for that) is refused before any walk. The shell words come from `shell_text` (default `text`): the
+    command as sent, with `$HOME` replaced by HOME_MARK, so it is parsed within MAX_COMMAND. A shell view that is
+    over the cap is a refusal, never an empty view. HOME_MARK is the home path again in each word; a leading `~` is
+    expanded in the walk below."""
+    shell_text = text if shell_text is None else shell_text
+    if len(text) > limit or len(shell_text) > MAX_COMMAND:
+        return TOO_MANY_PATHS
     deny = {p.rstrip("/") for p in deny_read if p} | {os.path.realpath(p).rstrip("/") for p in deny_read if p}
     root = os.path.realpath(workdir) if workdir else None
     budget = [MAX_STEPS]
     pieces = re.compile(r"[^\s;|&<>()'\"`=:,]+")
-    shell = [x for part in _simple_commands(text) or [] for w in part for x in pieces.findall(w)]
-    words = list(dict.fromkeys(pieces.findall(text) + shell))
+    home = os.path.expanduser("~")
+    shell = [x for part in _simple_commands(shell_text) or [] for w in part
+             for x in pieces.findall(w.replace(HOME_MARK, home))]
+    # The rule: one more view, always. The words of the raw command and of the expanded text with every quote and
+    # backslash removed, as the shell would join them. It only adds candidate paths, so it only fails closed.
+    unquote = str.maketrans("", "", "'\"\\")
+
+    def stripped(s: str) -> str:  # `\<newline>` goes first; `$'` and `$"` are quotes
+        return s.replace("\\\n", "").replace("$'", "'").replace('$"', '"').translate(unquote)
+
+    joined = pieces.findall(stripped(shell_text.replace(HOME_MARK, home))) + pieces.findall(stripped(text))
+    words = list(dict.fromkeys(pieces.findall(text) + shell + joined))
     if len(words) > MAX_PATHS:
         return TOO_MANY_PATHS
     for w in words:
@@ -778,19 +812,25 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) 
         if w.startswith("~"):
             w = os.path.expanduser(w)
             if w.startswith("~"):
-                return w
+                log.warning("read guard: unknown ~user word %r", w)
+                return PATH_UNCHECKABLE
         if not w:
             continue
         if not w.startswith("/") and root is None:
             continue
         if w.count("/") >= MAX_COMPONENTS:
-            return w
+            log.warning("read guard: path with too many components %r", w)
+            return PATH_UNCHECKABLE
         real = _resolve("/", w[1:], budget) if w.startswith("/") else _resolve(root or "/", w, budget)
         if real is None:
-            return TOO_MANY_PATHS if budget[0] < 0 else w
+            if budget[0] < 0:
+                return TOO_MANY_PATHS
+            log.warning("read guard: path cannot be resolved %r", w)
+            return PATH_UNCHECKABLE
         for d in deny:
             if real == d or real.startswith(d + os.sep):
-                return d
+                log.warning("read guard: denied path %r", d)
+                return OUTSIDE_DENY
     return None
 
 

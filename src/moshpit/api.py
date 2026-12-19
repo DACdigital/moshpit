@@ -23,6 +23,8 @@ from moshpit.compare import install as install_compare_routes
 from moshpit.session import LOGIN_TTL_S, Session, SessionGate
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
+from moshpit.fs_routes import install as install_fs_routes
+from moshpit.pathguard import FsError, check_dir
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
@@ -41,7 +43,7 @@ from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
-from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
+from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
@@ -78,7 +80,8 @@ class CreateProject(BaseModel):
     repo_path: str = Field(min_length=1)
     id: str | None = None
     create_repo: bool = False
-    project_type: str | None = None
+    project_type: str | list[str] | None = None  # one id or a list of ids; always handled as a list
+    max_parallel_agents: int | None = Field(default=None, ge=1, le=200, strict=True)
     share: float | None = Field(default=None, gt=0, le=100)
     first_message: str | None = None
     sources: list["WizardSource"] = Field(default_factory=list, max_length=50)
@@ -177,10 +180,21 @@ def blocking_warnings() -> list[str]:
 
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
-    repo = Path(body.repo_path).expanduser()
-    if body.project_type is not None and body.project_type not in PROJECT_TYPE_IDS:
-        raise ApiError(422, "VALIDATION_ERROR", "invalid request",
-                       [f"project_type: must be one of {', '.join(PROJECT_TYPE_IDS)}"])
+    try:
+        typed = str(Path(body.repo_path).expanduser())
+    except RuntimeError:  # ~user that does not exist
+        typed = body.repo_path
+    try:  # the same check as a path from the folder dialog
+        repo = check_dir(typed, app.state.runs.data_dir, db_path=app.state.db_path, must_exist=False)
+    except FsError as e:
+        raise ApiError(e.status, e.code, e.message)
+    types = None
+    if body.project_type is not None:
+        try:
+            types = as_list(body.project_type)
+        except ValueError:
+            raise ApiError(422, "VALIDATION_ERROR", "invalid request",
+                           [f"project_type: choose at least one type, each one of {', '.join(PROJECT_TYPE_IDS)}"])
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
@@ -205,7 +219,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     try:
         ensure_identity(repo, pid)
         if not (repo / ".moshpit").exists():
-            write_template(repo, body.name, pid, project_type=body.project_type, share=body.share)
+            write_template(repo, body.name, pid, project_type=types, share=body.share,
+                           max_agents=body.max_parallel_agents)
         sync_project(conn, repo, actor_id=app.state.actor)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
@@ -247,7 +262,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "blocking_warnings": blocking_warnings()})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
-                                                            "queued": len(q["queued"])},
+                                                            "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status()}
 
 
@@ -287,6 +302,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     install_compare_routes(app)
+    install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
     app.router.on_shutdown.append(app.state.plane.stop)
