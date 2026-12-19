@@ -11,8 +11,8 @@ special pass. The allowlist is small on purpose, because a miss costs a skipped 
   - style files under ui/ (.css, .scss, .sass, .less), not ui code;
   - tests/**/test_*.py that are NEW files. Changing, deleting or renaming an existing test is security, because
     that is how a guard is weakened.
-Never allowlisted, whatever the extension: a path inside .claude, .github, scripts, .githooks or a hooks directory, and
-a symlink or submodule.
+Never allowlisted, whatever the extension: a path inside .claude, .github, scripts, .githooks or a hooks directory,
+AGENTS.md, CLAUDE.md and GEMINI.md at any depth (they steer agents), and a symlink or submodule.
 
 After `security` come the keyword tags (SURFACES, in table order). They are hints only: a tag fires when a changed
 path (old or new) matches a path pattern or an added line (never a removed line) matches a line pattern. They
@@ -82,6 +82,7 @@ _TABLE = [(tag, re.compile("|".join(paths) or _NEVER.pattern, re.IGNORECASE),
 
 SECURITY = "security"
 _NEVER_DIRS = {".claude", ".github", "scripts", ".githooks", "hooks", ".husky"}  # any path component
+_AGENT_FILES = {"AGENTS.MD", "CLAUDE.MD", "GEMINI.MD"}  # steer agents, at any depth (compared in upper case)
 _STYLE_SUFFIXES = (".css", ".scss", ".sass", ".less")
 _SYMLINK, _SUBMODULE = "120000", "160000"
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
@@ -96,7 +97,7 @@ class Change(NamedTuple):
 def _path_ok(path: str, status: str) -> bool:
     """Is this one path, changed with this status, on the allowlist?"""
     parts = path.split("/")
-    if _NEVER_DIRS & set(parts):
+    if _NEVER_DIRS & set(parts) or parts[-1].upper() in _AGENT_FILES:
         return False
     low = path.lower()
     if (parts[0] == "docs" and len(parts) > 1) or low.endswith(".md"):
