@@ -53,6 +53,15 @@ def fmt(browser, tz, ts):
     ("Europe/Warsaw", "not a date", "not a date"),                        # invalid input is shown as it came
     ("Europe/Warsaw", "", ""),
     ("Europe/Warsaw", None, ""),
-], ids=["example", "local-zone", "midnight", "padding", "one-digit-day", "past-year", "local-year", "invalid", "empty", "none"])
+    # spring forward, 2026-03-29: at 01:00Z the clock jumps from 02:00 to 03:00, so 02:xx never exists
+    ("Europe/Warsaw", "2026-03-29T00:59:00Z", "29 Mar 01:59"),            # the last minute before the change
+    ("Europe/Warsaw", "2026-03-29T01:00:00Z", "29 Mar 03:00"),            # the first minute after it
+    ("Europe/Warsaw", "2026-03-29T01:30:00Z", "29 Mar 03:30"),
+    # fall back, 2026-10-25: at 01:00Z the clock goes from 03:00 back to 02:00, so 02:xx happens twice
+    ("Europe/Warsaw", "2026-10-25T00:30:00Z", "25 Oct 02:30"),            # first 02:30, summer time
+    ("Europe/Warsaw", "2026-10-25T01:00:00Z", "25 Oct 02:00"),            # the repeated hour starts, winter time
+    ("Europe/Warsaw", "2026-10-25T01:30:00Z", "25 Oct 02:30"),            # second 02:30, winter time
+], ids=["example", "local-zone", "midnight", "padding", "one-digit-day", "past-year", "local-year", "invalid", "empty", "none",
+        "spring-before", "spring-after", "spring-0130Z", "fall-first-0230", "fall-repeat-start", "fall-second-0230"])
 def test_format_stamp(browser, tz, ts, want):
     assert fmt(browser, tz, ts) == want
