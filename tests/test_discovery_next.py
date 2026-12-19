@@ -5,6 +5,7 @@ Real app, fake SDK client. The agent texts are read where moshpit sends them (pa
 
 import asyncio
 import itertools
+import re
 import threading
 
 import pytest
@@ -100,6 +101,38 @@ def test_a_gate_the_lead_decides_names_the_lead():
     res = next_actor(st("ready", best=True), [], False, True, gate_decider="lead")
     assert res == {"actor": "lead", "text": "Lead deciding the Discovery gate", "can_act": True}
     assert next_actor(st("ready", best=True), [], False, True)["actor"] == "human"
+
+
+GATE_MODES = ("human", "lead", "reviewer", "auto")
+
+
+def test_every_gate_mode_names_its_real_decider_and_only_the_human_is_you():
+    for mode, stage, lead, live in itertools.product(GATE_MODES, discovery_next.STAGES, (False, True), (BOTH, [])):
+        res = next_actor(st(stage), live, lead, True, gate_decider=mode)
+        assert res["actor"] == mode and res["can_act"], (mode, stage, res)
+        assert bool(re.search(r"\byou\b", res["text"], re.I)) == (mode == "human"), (mode, res)
+        assert "Discovery gate" in res["text"]
+
+
+def test_the_gate_modes_of_the_table_are_the_modes_the_approval_table_allows(flow):
+    with flow.c.app.state.flow.conn() as c:
+        sql = c.execute("SELECT sql FROM sqlite_master WHERE name = 'approval'").fetchone()[0]
+    allowed = re.search(r"\n\s*mode TEXT NOT NULL CHECK \(mode IN \(([^)]*)\)", sql).group(1)
+    assert tuple(m.strip("' ") for m in allowed.split(",")) == GATE_MODES
+    assert set(GATE_MODES) <= set(discovery_next.GATE_DECIDERS)
+
+
+@pytest.mark.parametrize("mode", GATE_MODES)
+def test_the_view_names_the_decider_of_the_open_gate(flow, mode):
+    complete(flow)
+    project_state(flow, stage="ready", verdict=VERDICT, **DONE)
+    a = flow.ok(flow.post("/discovery/sign"), 201)["approval"]
+    with flow.c.app.state.flow.conn() as c:
+        c.execute("UPDATE approval SET mode = ? WHERE project_id = ? AND id = ?", (mode, PID, a["id"]))
+        c.commit()
+    n = nxt(flow)
+    assert n["actor"] == mode and n["can_act"]
+    assert bool(re.search(r"\byou\b", n["text"], re.I)) == (mode == "human")
 
 
 def test_gate_open_waits_for_the_human_to_decide():

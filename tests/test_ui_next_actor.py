@@ -85,7 +85,9 @@ def test_the_stage_line_shows_the_next_actor_text_of_the_api(browser, app_url):
         page.close()
 
 
-def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_would_fail(browser, app_url, tmp_path):
+@pytest.mark.parametrize("phase, name, route", [("design", "Design", "design"), ("build", "Build", "roadmap")])
+def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_would_fail(browser, app_url, tmp_path, phase,
+                                                                                         name, route):
     from moshpit.events import EventBus
     from moshpit.gates import approvals
 
@@ -95,7 +97,7 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
                                 payload={"phase_id": "discovery"}).approval
     conn.execute("UPDATE approval SET status = 'approved', decided_by = 'Pat Owner', decider_kind = 'human',"
                  " decided_at = '2026-12-01T10:30:00+00:00' WHERE project_id = ? AND id = ?", (DEMO_ID, gate["id"]))
-    conn.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (DEMO_ID,))
+    conn.execute("UPDATE project SET current_phase = ? WHERE id = ?", (phase, DEMO_ID))
     conn.commit()
     conn.close()
     page = browser.new_page()
@@ -105,9 +107,11 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
         card = page.locator("[aria-label='Signed']")
         card.get_by_text("Signed by Pat Owner").wait_for()
         assert card.locator("time").get_attribute("datetime") == "2026-12-01T10:30:00.000Z"
-        assert card.get_by_role("link", name="Go to Design").get_attribute("href").endswith(f"/p/{DEMO_ID}/design")
-        for name in ("Sign it", "Sign anyway", "Send back to fix", "Send"):
-            assert page.get_by_role("button", name=name, exact=True).count() == 0, name
+        assert card.get_by_role("link", name=f"Go to {name}").get_attribute("href").endswith(f"/p/{DEMO_ID}/{route}")
+        page.get_by_text(f"the crew works in {name} now").wait_for()
+        assert page.get_by_text("the crew works in Design now").count() == (1 if phase == "design" else 0)
+        for button in ("Sign it", "Sign anyway", "Send back to fix", "Send"):
+            assert page.get_by_role("button", name=button, exact=True).count() == 0, button
     finally:
         page.close()
 
