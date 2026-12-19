@@ -24,6 +24,15 @@ def head(repo: Path | str, ref: str = "HEAD") -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def branch_sha(repo: Path | str, branch: str) -> str:
+    """The commit a local branch points at, as a full id. A bare name is never handed to git for a gate decision: git
+    resolves `main` to refs/tags/main before refs/heads/main, and an agent can create a tag. Resolving
+    `refs/heads/<name>` gives the branch or an error."""
+    if not branch or branch.startswith("-"):
+        raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' is not a branch name")
+    return git(repo, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{branch}^{{commit}}").stdout.strip()
+
+
 def identity_args(repo: Path | str) -> list[str]:
     """Always commit as the repo's own neutral identity, never the global git user."""
     def local(key: str) -> str:

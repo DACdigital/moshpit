@@ -21,7 +21,7 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import git
+from moshpit.flow.gitio import branch_sha, git
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
@@ -914,7 +914,7 @@ class FlowService:
                                  (pid, tid)).fetchone():
                     return
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
-                sha = (git(p["repo_path"], "rev-parse", "--short", t["branch"], check=False).stdout or "").strip()
+                sha = (git(p["repo_path"], "rev-parse", "--short", f"refs/heads/{t['branch']}", check=False).stdout or "").strip()
                 if sha:
                     review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
                                             pushed=review_post.sha_on_remote(p["repo_path"], sha))
@@ -1051,22 +1051,23 @@ class FlowService:
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
             if t["item_id"]:  # the spec as approved on main now; the branch may hold an older copy
                 rel = f".moshpit/specs/{t['item_id']}.md"
-                on_main = git(p["repo_path"], "show", f"{p['main_branch']}:{rel}", check=False)
-                on_branch = git(p["repo_path"], "show", f"{t['branch']}:{rel}", check=False)
+                on_main = git(p["repo_path"], "show", f"{branch_sha(p['repo_path'], p['main_branch'])}:{rel}", check=False)
+                on_branch = git(p["repo_path"], "show", f"{branch_sha(p['repo_path'], t['branch'])}:{rel}", check=False)
                 if on_main.returncode == 0:
                     spec = (f"Spec {rel} as it is on {p['main_branch']} now. Judge against this copy:\n"
                             f"{on_main.stdout.strip()}\n")
                     if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
                         spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
                                  "branch was cut). Do not report differences from the branch copy.\n")
-            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"],
+            outside = hygiene.outside_owns(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]),
+                                           branch_sha(p["repo_path"], t["branch"]),
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
             builder = t["agent_id"]
-        main_map = codemap.code_map(p["repo_path"], p["main_branch"])
+        main_map = codemap.code_map(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]))
         prompt = (f"Review task {tid}: {t['title']}\nBranch {t['branch']} against {p['main_branch']}. "
                   f"See the diff with `git diff {p['main_branch']}...{t['branch']}`.\n{spec}Checks: {summary}.\n\n"
                   + (f"This task's scope: {desc}\n" if desc else "")
@@ -1121,7 +1122,8 @@ class FlowService:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
         if t.get("branch"):
-            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], owns)
+            outside = hygiene.outside_owns(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]),
+                                           branch_sha(p["repo_path"], t["branch"]), owns)
             named = {(f["file"] or "").strip().removeprefix("./") for f in clean}
             missing = [x for x in outside if x not in named]
             if missing:
@@ -1204,16 +1206,18 @@ class FlowService:
         wait = acceptance.merge_wait(c, p, t)  # done only when the item's scenarios pass
         if wait:
             raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
-        found = hygiene.scan(p["repo_path"], p["main_branch"], t["branch"], hygiene.attribution_rule_on(p),
+        # The gate pins what it was raised for: the branch head and the main head, read once, as commit ids. Every
+        # check below runs on these ids, so the commit that is scanned is the commit that is pinned, and no tag can
+        # stand in for a branch name.
+        head_sha = branch_sha(p["repo_path"], t["branch"])
+        main_sha = branch_sha(p["repo_path"], p["main_branch"])
+        found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
-        # The gate pins what it was raised for: the branch head and the main head. The merge merges that commit only.
-        head_sha = git(p["repo_path"], "rev-parse", "--verify", f"refs/heads/{t['branch']}^{{commit}}").stdout.strip()
-        main_sha = git(p["repo_path"], "rev-parse", "--verify", f"refs/heads/{p['main_branch']}^{{commit}}").stdout.strip()
-        gates_changed = hygiene.gates_changed(p["repo_path"], p["main_branch"], head_sha)
+        gates_changed = hygiene.gates_changed(p["repo_path"], main_sha, head_sha)
         claimed, acc_spec = False, None
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
@@ -1234,7 +1238,8 @@ class FlowService:
                 merged = checks.merged_with_main(p, t, timeout=self.check_timeout,
                                                  acceptance_spec=acc_spec,
                                                  data_dir=self.get_mgr().data_dir,
-                                                 mobile_spec=mobilecheck.plan(c, p, t))
+                                                 mobile_spec=mobilecheck.plan(c, p, t),
+                                                 main_sha=main_sha, head_sha=head_sha)  # the pinned commits
                 if not merged["ok"]:  # a clash with the current main never reaches a human
                     audit.record(c, pid, "merge check failed", "task", tid,
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
@@ -1242,9 +1247,8 @@ class FlowService:
                     c.commit()
                     raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
                                     + merged.get("log_tail", "")[-800:])
-            if claimed and git(p["repo_path"], "rev-parse", "--verify", f"refs/heads/{t['branch']}^{{commit}}"
-                               ).stdout.strip() != head_sha:  # the checks may have run on another commit
-                raise GateError(409, "BRANCH_MOVED", f"task {tid}: the branch changed during the merge check; ask again")
+            # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
+            # lands later makes the merge reopen the gate (merge._approved_commit).
             payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": bool(rev),
                        "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
@@ -1252,7 +1256,7 @@ class FlowService:
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
-            outside = hygiene.outside_owns(p["repo_path"], p["main_branch"], t["branch"], (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
@@ -1504,10 +1508,9 @@ class FlowService:
         if open_gate:
             return open_gate
         repo = p["repo_path"]
-        head_sha = git(repo, "rev-parse", "--verify", f"refs/heads/{t['branch']}^{{commit}}").stdout.strip()
-        main_sha = git(repo, "rev-parse", "--verify", f"refs/heads/{p['main_branch']}^{{commit}}").stdout.strip()
-        rules = hygiene.display_keys(hygiene.gates_changed(repo, p["main_branch"], head_sha))
-        deps = hygiene.dependency_files(repo, p["main_branch"], head_sha)
+        head_sha, main_sha = branch_sha(repo, t["branch"]), branch_sha(repo, p["main_branch"])  # ids, not names
+        rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, head_sha))
+        deps = hygiene.dependency_files(repo, main_sha, head_sha)
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
                                    "note": f"{why}. The checks and the review did not run on this commit."}
         if rules:
@@ -1515,8 +1518,21 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
-        res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']} (new commit after approval)",
-                                   task_id=tid, role=t["role_id"], payload=payload)
+        # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
+        # a second caller waits here, then sees the first one's gate.
+        if not c.in_transaction:
+            db.begin_write(c)
+        try:
+            open_gate = self._open_merge_gate(c, pid, tid)
+            if open_gate:
+                c.rollback()
+                return open_gate
+            res = approvals.raise_gate(c, self.bus, pid, "merge",
+                                       f"Merge {t['branch']}: {t['title']} (new commit after approval)",
+                                       task_id=tid, role=t["role_id"], payload=payload)  # commits
+        finally:
+            if c.in_transaction:
+                c.rollback()
         assert res.approval is not None  # human-only, so never denied
         return res.approval
 

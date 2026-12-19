@@ -3,12 +3,11 @@
 import re
 import subprocess
 import threading
-from pathlib import Path
 
 import pytest
 
 from moshpit import db, privacy, sync
-from moshpit.flow import checks, hygiene, merge
+from moshpit.flow import checks, hygiene
 from moshpit.gates import approvals
 from moshpit.gates.approvals import human_only
 from moshpit.gates.errors import GateError
@@ -136,7 +135,7 @@ def test_the_scan_runs_on_the_commit_the_gate_pins(build_flow, monkeypatch):
     def scan_then_a_commit_lands(repo, base, ref, *a, **kw):
         scanned.append(ref)
         out = real(repo, base, ref, *a, **kw)
-        commit_in(f.task(tid)["worktree_path"], {"late/__pycache__/x.pyc": "x"}, "lands after the scan")
+        commit_in(f.task(tid)["worktree_path"], {"late.py": "x = 1\n"}, "lands after the scan")
         return out
 
     monkeypatch.setattr(hygiene, "scan", scan_then_a_commit_lands)

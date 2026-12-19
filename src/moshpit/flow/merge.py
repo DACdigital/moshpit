@@ -8,7 +8,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow import hygiene, po
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import REPO_LOCK, git, head
+from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
 from moshpit.gates import approvals, tasks
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
@@ -88,13 +88,16 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     taken from the payload: a gate raised some other way can lack them, and a lead or the auto rule must not decide
     a merge that edits gate rules or dependencies. The gate also pins the head it was raised for."""
     tid, payload = task["id"], approval["payload"]
-    sha = git(repo, "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}").stdout.strip()
-    rules = hygiene.display_keys(hygiene.gates_changed(repo, main, sha))
-    deps = hygiene.dependency_files(repo, main, sha)
+    sha = branch_sha(repo, task["branch"])
+    main_sha = branch_sha(repo, main)  # an id: a tag named like the main branch must not stand in for it
+    rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha))
+    deps = hygiene.dependency_files(repo, main_sha, sha)
     if (rules or deps) and approval["decider_kind"] != "human":
         raise GateError(403, "HUMAN_ONLY", f"task {tid}: this merge edits gate rules or dependencies; only the human "
                         "can approve it")
-    if payload.get("head") not in (None, sha):
+    if not payload.get("head"):
+        raise BranchMoved(tid, "the gate does not name the commit it was approved for")
+    if payload["head"] != sha:
         raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
     if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
         raise BranchMoved(tid, "the gate did not show what this branch changes")
@@ -112,9 +115,10 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
     approval = approvals.get(conn, pid, latest["id"])
     main = project["main_branch"]
-    cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    if cur != main:
-        raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur}', not '{main}'; check out {main} first")
+    cur = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()  # a full ref name: no tag can match it
+    if cur != f"refs/heads/{main}":
+        raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur.removeprefix('refs/heads/') or 'no branch'}', "
+                        f"not '{main}'; check out {main} first")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
     # Read the opt-out from main BEFORE the merge, so a task cannot switch it on for itself (review of #17).

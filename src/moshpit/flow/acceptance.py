@@ -39,6 +39,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
 
 DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
@@ -347,7 +348,7 @@ def protected_files(repo: str, base: str, branch: str) -> list[str]:
     """Files the branch changes under a protected folder. -z keeps odd names whole; --no-renames lists both sides of
     a rename, so moving a file out of tests/acceptance is seen."""
     out = subprocess.run(["git", "-C", repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}"],
-                         capture_output=True, check=True).stdout.decode("utf-8", "replace").split("\0")
+                         capture_output=True, check=True, env=git_env()).stdout.decode("utf-8", "replace").split("\0")
     return [f for f in out if f.startswith(PROTECTED)]
 
 

@@ -49,7 +49,11 @@ class WorktreeManager:
         self._exclude_root()
         self.root.mkdir(parents=True, exist_ok=True)
         branch = self.branch_for(task_id)
-        _git(self.repo, "worktree", "add", "-b", branch, str(path), self.main_branch)
+        if not self.main_branch or self.main_branch.startswith("-"):
+            raise WorktreeError(f"'{self.main_branch[:60]}' is not a branch name")
+        # By commit id: a tag named like the main branch would win over the branch if the bare name were used.
+        start = _git(self.repo, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{self.main_branch}^{{commit}}")
+        _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
         self.run_setup(path)
         return Worktree(path, branch, _git(path, "rev-parse", "HEAD"))
 
