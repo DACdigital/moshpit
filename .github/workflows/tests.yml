@@ -174,11 +174,13 @@ jobs:
         env:
           TEST_SH_WORKERS: "4"
           LEG: ${{ matrix.git }}
+          # So that -p tests.skip_report below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
+          PYTHONPATH: ${{ github.workspace }}
         run: |
           set -o pipefail
           start=$SECONDS
           status=0
-          scripts/test.sh -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/junit.xml" 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
+          scripts/test.sh -rs -p no:cacheprovider -p tests.skip_report --skip-report="$RUNNER_TEMP/skips.json" 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
           echo "git $LEG suite time: $((SECONDS - start)) s (exit $status)"
           exit "$status"
       - name: No skipped test outside the allow list
@@ -186,9 +188,9 @@ jobs:
           # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
           # cannot fail. The live smoke test needs a real model and a flag; the pytest job skips it too.
           # One entry per skipped test, as "node id: reason" (path::test_name, plus the parameter id of a
-          # parametrized test). The run above writes junit.xml; tools/check_skips.py matches each skipped
-          # test's node id and reason against these entries, so line numbers play no part and an edit above
-          # a skip cannot break the job. A new skip, or a changed reason, fails the job until it is listed.
+          # parametrized test). The run above loads tests/skip_report.py, which writes skips.json with pytest's
+          # own node id and reason of each skipped test; tools/check_skips.py matches both exactly against
+          # these entries, so line numbers play no part and an edit above a skip cannot break the job. A new skip, or a changed reason, fails the job until it is listed.
           ALLOWED_SKIPS: |
             tests/test_autonomy_flip.py::test_a_write_failure_leaves_the_file_old_and_the_next_sync_says_so: root ignores directory permissions
             tests/test_cover.py::test_an_unreadable_decisions_file_means_not_covered: root reads any file
@@ -205,6 +207,7 @@ jobs:
           grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" || true
           allowed="$RUNNER_TEMP/allowed-skips.txt"
           printf '%s\n' "$ALLOWED_SKIPS" > "$allowed"
-          # Node id plus reason, never the line: the junit file of the run above is the only data source.
-          # A missing or unparseable junit file, or a malformed entry here, fails the job (exit 2).
-          uv run python tools/check_skips.py --junit "$RUNNER_TEMP/junit.xml" --allowed "$allowed"
+          # Node id plus reason, never the line: the skip report of the run above is the only data source.
+          # A missing or malformed report, a run that saw no test, or a malformed or repeated entry here
+          # fails the job (exit 2). Entries no skip matched are printed as stale, not failed.
+          uv run python tools/check_skips.py --skips "$RUNNER_TEMP/skips.json" --allowed "$allowed"

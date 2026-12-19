@@ -383,6 +383,6 @@ def test_the_gate_accepts_exactly_the_skips_of_a_real_run(pytester, monkeypatch,
 def test_the_plugin_writes_nothing_without_the_option(pytester, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(ROOT))
     pytester.makepyfile(test_suite=SUITE)
-    before = {p.name for p in pytester.path.iterdir()}
-    pytester.runpytest_subprocess("-p", "tests.skip_report", "-p", "no:cacheprovider")
-    assert {p.name for p in pytester.path.iterdir()} - before <= {"__pycache__"}
+    result = pytester.runpytest_subprocess("-p", "tests.skip_report", "-p", "no:cacheprovider")
+    assert result.ret == 0
+    assert [p for p in pytester.path.rglob("*") if p.suffix in (".json", ".tmp")] == []
