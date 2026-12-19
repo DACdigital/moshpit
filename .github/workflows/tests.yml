@@ -159,7 +159,10 @@ jobs:
         # Playwright browser under ~/.cache. The runner image has Chrome on PATH; this container has not.
         run: |
           chrome="$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | tail -n 1)"
-          echo "MOSHPIT_CHROME=$chrome" >> "$GITHUB_ENV"
+          # Chrome refuses to start as root without --no-sandbox, and the screenshot test does not pass it.
+          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$chrome" > /usr/local/bin/chrome-no-sandbox
+          chmod +x /usr/local/bin/chrome-no-sandbox
+          echo "MOSHPIT_CHROME=/usr/local/bin/chrome-no-sandbox" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
           uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
       - name: Git identity for tests that commit
