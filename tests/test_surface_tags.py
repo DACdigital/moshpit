@@ -1,5 +1,10 @@
-"""surface_tags: the tag table over small fake diffs, and the git call on a tiny real repo."""
+"""surface_tags: a diff is `security` unless every changed path is allowlisted; keyword tags are hints only.
 
+Every case runs through a real tiny git repo, so paths, renames, modes and quoting reach the tool exactly as git
+prints them.
+"""
+
+import os
 import subprocess
 from pathlib import Path
 
@@ -7,45 +12,7 @@ import pytest
 
 from tools import surface_tags
 
-
-def diff(added: list[str], path: str = "src/app.py") -> str:
-    """A fake `git diff` of one file `path` with the given added lines."""
-    body = "\n".join("+" + ln for ln in added)
-    return (f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
-            f"@@ -0,0 +1,{len(added)} @@\n{body}\n")
-
-
-@pytest.mark.parametrize("name,d,expected", [
-    ("an added subprocess call", diff(["handle = subprocess.Popen(['ls', '-la'])"]), ["subprocess"]),
-    ("an added file read", diff(["text = Path('notes.txt').read_text()"]), ["files"]),
-    ("a quoted git command", diff(["run(['git', 'push', 'origin', 'main'])"]), ["git"]),
-    ("a shell escape", diff(["os.system('make all')"]), ["shell"]),
-    ("an added request", diff(["r = requests.get('https://example.invalid/x')"]), ["HTTP"]),
-    ("an added credential read", diff(["password = os.environ['DB_PASSWORD']"]), ["secrets"]),
-    ("an added DDL line", diff(["CREATE TABLE item (id INTEGER)"]), ["migrations"]),
-    ("an added async function", diff(["async def go():", "await lock.acquire()"]), ["concurrency"]),
-    ("an added DOM touch", diff(["document.getElementById('x')"]), ["UI"]),
-    # the tag comes from the changed path alone
-    ("a changed migration file", diff(["-- a comment"], path="db/migrations/0002.sql"), ["migrations"]),
-    ("a changed UI file", diff(["export const x = 1"], path="ui/src/App.tsx"), ["UI"]),
-    ("a changed env file", diff(["# config"], path=".env"), ["secrets"]),
-    # several tags, in the order of the table
-    ("a check_output of git", diff(["out = check_output(['git', 'rev-parse', 'HEAD'])"]), ["subprocess", "git"]),
-    ("a subprocess with a shell", diff(["subprocess.run('ls -la', shell=True)"]), ["subprocess", "shell"]),
-])
-def test_the_table(name, d, expected):
-    assert surface_tags.tags_in(d) == expected
-
-
-def test_removed_lines_do_not_tag():
-    d = ("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
-         "@@ -1 +1 @@\n-import subprocess\n+import os\n")
-    assert surface_tags.tags_in(d) == []
-
-
-def test_a_diff_without_added_or_matching_paths_tags_nothing():
-    d = "diff --git a/src/app.py b/src/app.py\nold mode 100644\nnew mode 100755\n"
-    assert surface_tags.tags_in(d) == []
+TEST_A = "def test_a():\n    assert 1\n"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -54,30 +21,191 @@ def _git(repo: Path, *args: str) -> str:
     return r.stdout
 
 
+def _commit(repo: Path, msg: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+def _put(repo: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+
+def run_case(tmp_path: Path, base=None, write=None, delete=(), mv=(), chmod=()) -> list[str]:
+    """Commit `base`, then apply write/delete/mv/chmod and commit again; the tags of that second commit."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _put(repo, base or {})
+    first = _commit(repo, "base")
+    for old, new in mv:
+        (repo / new).parent.mkdir(parents=True, exist_ok=True)
+        _git(repo, "mv", old, new)
+    for rel in delete:
+        (repo / rel).unlink()
+    _put(repo, write or {})
+    for rel in chmod:
+        (repo / rel).chmod(0o755)
+    second = _commit(repo, "head")
+    return surface_tags.tags_of(first, second, repo)
+
+
+SEC = ["security"]
+DOC = {"docs/x.md": "# x\n"}
+
+
+@pytest.mark.parametrize("kw", [
+    # allowlisted: docs and *.md, but never under a .claude dir; scripts, hooks and CI are never allowlisted
+    dict(write={"docs/x.md": "# new\n"}),
+    dict(base=DOC, write={"docs/x.md": "# changed\n"}),
+    dict(base={"docs/img.txt": "a\n"}, write={"docs/img.txt": "b\n"}),
+    dict(base={"README.md": "a\n"}, write={"README.md": "b\n"}),
+    dict(write={"src/notes.md": "a\n"}),
+    dict(write={".claude/skills/x.md": "a\n"}, expected=SEC),
+    dict(write={".claude/settings.json": "{}\n"}, expected=SEC),
+    dict(write={"pkg/.claude/x.md": "a\n"}, expected=SEC),
+    dict(write={"docs/.claude/x.md": "a\n"}, expected=SEC),
+    dict(write={".github/README.md": "a\n"}, expected=SEC),
+    dict(write={".github/workflows/ci.yml": "on: push\n"}, expected=SEC),
+    dict(write={"scripts/notes.md": "a\n"}, expected=SEC),
+    dict(write={"scripts/run.sh": "echo hi\n"}, expected=SEC),
+    dict(write={".githooks/README.md": "a\n"}, expected=SEC),
+    dict(write={".githooks/pre-push": "exit 0\n"}, expected=SEC),
+    dict(write={"docs/hooks/pre-commit": "exit 0\n"}, expected=SEC),
+    # ui: style files only
+    dict(base={"ui/a.css": "a{}\n"}, write={"ui/a.css": "b{}\n"}, expected=["UI"]),
+    dict(write={"ui/src/a.scss": "b{}\n"}, expected=["UI"]),
+    dict(write={"ui/a.tsx": "export const a = 1\n"}, expected=["security", "UI"]),
+    dict(write={"ui/a.svg": "<svg/>\n"}, expected=SEC),
+    dict(write={"src/app.py": "x = 1\n"}, expected=SEC),
+    dict(write={"a.css": "a{}\n"}, expected=["security", "UI"]),
+    # removed and renamed files are judged on the old and the new path
+    dict(base=DOC, delete=["docs/x.md"]),
+    dict(base={"src/app.py": "x = 1\n"}, delete=["src/app.py"], expected=SEC),
+    dict(base={".githooks/pre-push": "exit 0\n"}, delete=[".githooks/pre-push"], expected=SEC),
+    dict(base={".claude/x.md": "a\n"}, delete=[".claude/x.md"], expected=SEC),
+    dict(base={"docs/x.md": "# x\n"}, mv=[("docs/x.md", "docs/y.md")]),
+    dict(base={"docs/x.md": "# x\n"}, mv=[("docs/x.md", "src/x.py")], expected=SEC),
+    dict(base={"src/x.py": "# x\n"}, mv=[("src/x.py", "docs/x.md")], expected=SEC),
+    dict(base={"docs/x.md": "# x\n"}, mv=[("docs/x.md", ".claude/x.md")], expected=SEC),
+    dict(base={".claude/x.md": "# x\n"}, mv=[(".claude/x.md", "docs/x.md")], expected=SEC),
+    # tests: only a new test file counts; any change to an existing test, or its removal, is security
+    dict(write={"tests/test_new.py": TEST_A}),
+    dict(write={"tests/sub/test_new.py": TEST_A}),
+    dict(write={"tests/test_new.py": TEST_A, "docs/x.md": "# x\n"}),
+    dict(base={"tests/test_a.py": TEST_A}, write={"tests/test_a.py": TEST_A.replace("1", "2")}, expected=SEC),
+    dict(base={"tests/test_a.py": TEST_A}, write={"tests/test_a.py": TEST_A + "\ndef test_b():\n    pass\n"},
+         expected=SEC),
+    dict(base={"tests/test_a.py": TEST_A}, delete=["tests/test_a.py"], expected=SEC),
+    dict(base={"tests/test_a.py": TEST_A + "x = 1\n"}, write={"tests/test_a.py": TEST_A}, expected=SEC),
+    dict(base={"tests/test_a.py": TEST_A}, mv=[("tests/test_a.py", "tests/test_b.py")], expected=SEC),
+    dict(base={"tests/test_a.py": TEST_A}, write={"tests/test_new.py": TEST_A, "tests/test_a.py": "x = 1\n"},
+         expected=SEC),
+    dict(write={"tests/conftest.py": "import os\n"}, expected=SEC),
+    dict(write={"tests/data.json": "{}\n"}, expected=SEC),
+    dict(write={"tests/test_new.py": TEST_A, "src/app.py": "x = 1\n"}, expected=SEC),
+    # paths git would quote (non-ASCII, tab): read raw, never as a quoted string
+    dict(write={"docs/zażółć.md": "a\n"}),
+    dict(write={"src/zażółć.py": "a\n"}, expected=SEC),
+    dict(write={".claude/skills/zażółć.md": "a\n"}, expected=SEC),
+    dict(write={"docs/a\tb.md": "a\n"}),
+    dict(write={"src/a\tb.py": "a\n"}, expected=SEC),
+    dict(base={"docs/zażółć.md": "a\n"}, mv=[("docs/zażółć.md", "src/żółć.py")], expected=SEC),
+    dict(write={"docs/a b.md": "a\n"}),
+    # mode changes get no special pass: the path decides
+    dict(base=DOC, chmod=["docs/x.md"]),
+    dict(base={"src/app.py": "x = 1\n"}, chmod=["src/app.py"], expected=SEC),
+    dict(write={"src/run.sh": "echo hi\n"}, chmod=["src/run.sh"], expected=SEC),
+    dict(write={"docs/x.sh": "echo hi\n"}, chmod=["docs/x.sh"]),
+    # an empty diff touches nothing
+    dict(),
+])
+def test_the_allowlist(tmp_path, kw):
+    kw = dict(kw)
+    expected = kw.pop("expected", [])
+    assert run_case(tmp_path, **kw) == expected
+
+
+def test_a_new_symlink_is_never_allowlisted(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    first = _commit(repo, "base")
+    (repo / "docs").mkdir()
+    os.symlink("/etc/hostname", repo / "docs" / "x.md")
+    second = _commit(repo, "head")
+    assert surface_tags.tags_of(first, second, repo) == SEC
+
+
+# keyword tags are hints: they print whatever the allowlist says. The file is docs/x.md, so only hints show.
+@pytest.mark.parametrize("line,tags", [
+    ("handle = subprocess.Popen(['ls', '-la'])", ["subprocess"]),
+    ("text = Path('notes.txt').read_text()", ["files"]),
+    ("run(['git', 'push', 'origin', 'main'])", ["git"]),
+    ("os.system('make all')", ["shell"]),
+    ("r = requests.get('https://example.invalid/x')", ["HTTP"]),
+    ("password = os.environ['DB_PASSWORD']", ["secrets"]),
+    ("CREATE TABLE item (id INTEGER)", ["migrations"]),
+    ("async def go():", ["concurrency"]),
+    ("document.getElementById('x')", ["UI"]),
+    ("out = check_output(['git', 'rev-parse', 'HEAD'])", ["subprocess", "git"]),
+    ("subprocess.run('ls -la', shell=True)", ["subprocess", "shell"]),
+    ("nothing of interest", []),
+])
+def test_keyword_hints(tmp_path, line, tags):
+    assert run_case(tmp_path, base=DOC, write={"docs/x.md": f"# x\n{line}\n"}) == tags
+
+
+@pytest.mark.parametrize("name,kw,expected", [
+    # the first tag is `security`, then the hints in table order
+    ("hints after security", dict(write={"src/app.py": "subprocess.run(['ls'])\n"}), ["security", "subprocess"]),
+    # an added line that starts with `++` is an added line, not a header
+    ("a ++ line in code", dict(base={"src/app.py": "x = 1\n"}, write={"src/app.py": "x = 1\n++ subprocess.run(1)\n"}),
+     ["security", "subprocess"]),
+    ("a ++ line in docs", dict(base=DOC, write={"docs/x.md": "# x\n++ subprocess.run(1)\n"}), ["subprocess"]),
+    # a header-looking added line is text, never a path
+    ("a header-looking line", dict(base=DOC, write={"docs/x.md": "# x\n++ b/src/app.py\n+++ b/src/app.py\n"}), []),
+    ("a diff-looking line", dict(base=DOC, write={"docs/x.md": "# x\ndiff --git a/src/a.py b/src/a.py\n"}), []),
+    # removed lines never hint
+    ("a removed line", dict(base={"src/app.py": "import subprocess\n"}, write={"src/app.py": "import os\n"}),
+     ["security"]),
+    ("a removed -- line", dict(base={"docs/x.md": "-- subprocess.run\nkeep\n"}, write={"docs/x.md": "keep\n"}), []),
+    # a path pattern hints on the old and the new path of a rename
+    ("a hint from a path", dict(write={"docs/migrations/0001.sql": "-- a\n"}), ["migrations"]),
+    ("a hint from a renamed path",
+     dict(base={"docs/migrations/0001.sql": "-- a\n"}, mv=[("docs/migrations/0001.sql", "docs/x.md")]),
+     ["migrations"]),
+    ("a CR in an added line", dict(base=DOC, write={"docs/x.md": "# x\nok\rsubprocess.run(1)\n"}), ["subprocess"]),
+])
+def test_order_and_line_parsing(tmp_path, name, kw, expected):
+    assert run_case(tmp_path, **kw) == expected
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A tiny repo: one quiet commit, then one that adds a subprocess call."""
+    """A tiny repo: one quiet commit, then one that adds a subprocess call in src."""
     r = tmp_path / "repo"
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
     (r / "a.py").write_text("x = 1\n")
-    _git(r, "add", ".")
-    _git(r, "commit", "-q", "-m", "base")
+    _commit(r, "base")
     (r / "b.py").write_text("import subprocess\nsubprocess.run(['ls'])\n")
-    _git(r, "add", ".")
-    _git(r, "commit", "-q", "-m", "head")
+    _commit(r, "head")
     return r
 
 
-def test_the_git_call_reads_the_diff_of_two_revisions(repo):
+def test_the_git_call_reads_two_revisions(repo):
     base = _git(repo, "rev-parse", "HEAD~1").strip()
-    assert surface_tags.tags_in(surface_tags.diff_of(base, "HEAD", repo)) == ["subprocess"]
+    assert surface_tags.tags_of(base, "HEAD", repo) == ["security", "subprocess"]
 
 
 def test_main_prints_one_tag_per_line(repo, capsys):
     base = _git(repo, "rev-parse", "HEAD~1").strip()
     assert surface_tags.main([base, "HEAD", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out.split() == ["subprocess"]
+    assert capsys.readouterr().out.split() == ["security", "subprocess"]
 
 
 def test_main_reports_a_revision_it_cannot_read(tmp_path, capsys):
