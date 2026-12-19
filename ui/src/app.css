@@ -37,11 +37,15 @@
 .chip.gold { background: var(--gold); color: var(--ink); }
 .chip.live { color: var(--cyan); }
 .chip.danger { color: var(--danger); }
+.chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .sandbox-warn.off { color: var(--amber); border-color: var(--amber); }
 .top.warn { flex-wrap: wrap; }
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
+.chip .hc.seats { width: 280px; text-transform: none; letter-spacing: 0; white-space: normal; }
+.chip .hc.seats .seat-row { display: block; margin-top: 4px; }
+.chip .hc.seats .seat-row > span { display: inline-block; min-width: 76px; font-weight: 700; }
 .meter { display: flex; align-items: center; gap: 10px; }
 .meter .bars { display: flex; flex-direction: column; gap: 4px; width: 120px; }
 .meter .bar { position: relative; height: 8px; border-radius: 4px; background: var(--well); border: 1.5px solid var(--ink-hard); overflow: hidden; }

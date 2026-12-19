@@ -66,6 +66,8 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     plus the built-in upload and text. Refused when a kind lists a write-like tool."""
     try:
         raw = (yaml.safe_load(_kinds_file(repo)) or {}).get("kinds") or {}
+    except ReadError as e:
+        raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None
     except yaml.YAMLError as e:
         raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}")
     out: dict[str, dict] = {}
