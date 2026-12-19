@@ -77,7 +77,7 @@ export interface MeterWindow { utilization?: number; resets_at?: number | string
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
 export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; message: string | null }
 export interface Overview {
-  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number }; sandbox?: SandboxStatus
+  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -175,7 +175,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
-  stage: string; project_type?: string; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
+  stage: string; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
@@ -194,7 +194,7 @@ export interface Design { current: number | null; accepted: number | null; versi
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {
-  name: string; repo_path: string; id?: string; create_repo?: boolean; project_type?: string; share?: number; first_message?: string; sources?: SourceDraft[]
+  name: string; repo_path: string; id?: string; create_repo?: boolean; project_type?: string[]; max_parallel_agents?: number; share?: number; first_message?: string; sources?: SourceDraft[]
 }
 
 // ---- endpoints -----------------------------------------------------------------------------
@@ -221,7 +221,7 @@ export const api = {
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
-  queue: () => get<{ cap: number | null; running: number }>('/v1/queue'),
+  queue: () => get<{ cap: number | null; running: number; default_max_agents?: number }>('/v1/queue'),
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
     get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),

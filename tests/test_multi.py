@@ -107,9 +107,70 @@ def test_global_queue_endpoint(env, tmp_path):
     assert out["cap"] == 2 and out["running"] == 2
     assert out["queued"] == [{"project_id": "other", "run_id": "A-02.1", "agent_id": "A-02", "position": 1}]
     assert out["by_project"] == [
-        {"project_id": "demo", "running": 2, "share": 1.0, "cap": 30},
-        {"project_id": "other", "running": 0, "share": 2.0, "cap": 30},
+        {"project_id": "demo", "running": 2, "share": 1.0, "cap": 6},
+        {"project_id": "other", "running": 0, "share": 2.0, "cap": 6},
     ]
+
+
+def _split_after(env, tmp_path, starts, share_other=2, cap=6):
+    add_project(env, tmp_path)
+    env.conn.execute("UPDATE project SET share = ? WHERE id = 'other'", (share_other,))
+    env.conn.commit()
+    env.mgr.global_cap = cap
+    env.sdk.behavior = hang_behavior()
+
+    async def go():
+        for pid, agent in starts:
+            await env.mgr.start_run(pid, agent, task(env, pid))
+        out = env.mgr.overview_queue()
+        await env.mgr.stop_all()
+        return out
+
+    return run(go())
+
+
+def test_split_of_two_busy_projects_with_shares_one_and_two(env, tmp_path):
+    out = _split_after(env, tmp_path, [("demo", "A-02"), ("demo", "A-03"), ("other", "A-02"), ("other", "A-03"),
+                                       ("other", "A-04"), ("other", "A-05")])
+    assert out["split"] == [{"project_id": "demo", "running": 2, "of": 6, "share": 1.0},
+                            {"project_id": "other", "running": 4, "of": 6, "share": 2.0}]
+
+
+def test_split_is_hidden_with_one_busy_project(env, tmp_path):
+    out = _split_after(env, tmp_path, [("demo", "A-02"), ("demo", "A-03")])
+    assert out["split"] == []
+
+
+def test_a_queued_project_counts_as_busy(env, tmp_path):
+    out = _split_after(env, tmp_path, [("demo", "A-02"), ("demo", "A-03"), ("demo", "A-04"), ("other", "A-02")], cap=2)
+    assert [(s["project_id"], s["running"], s["of"]) for s in out["split"]] == [("demo", 2, 2), ("other", 0, 2)]
+
+
+def test_split_without_a_global_cap_is_out_of_the_agents_running(env, tmp_path):
+    out = _split_after(env, tmp_path, [("demo", "A-02"), ("other", "A-02"), ("other", "A-03")], cap=None)
+    assert [(s["project_id"], s["running"], s["of"]) for s in out["split"]] == [("demo", 1, 3), ("other", 2, 3)]
+
+
+def test_priority_gives_about_the_shares_ratio_as_slots_free_up(env, tmp_path):
+    add_project(env, tmp_path)
+    env.conn.execute("UPDATE project SET share = 2 WHERE id = 'other'")
+    env.conn.commit()
+    env.mgr.global_cap = 6
+    env.sdk.behavior = hang_behavior()
+
+    async def go():
+        agents = ["A-02", "A-03", "A-04", "A-05", "A-06", "A-07", "A-08", "A-09"]
+        demo_runs = [await env.mgr.start_run("demo", a, task(env, "demo")) for a in agents]
+        for a in agents:
+            await env.mgr.start_run("other", a, task(env, "other"))
+        assert live_count(env, "demo") == 6 and live_count(env, "other") == 0  # demo got there first
+        for r in demo_runs[:4]:  # slots free up one at a time and the queue refills by running/share
+            await env.mgr.stop("demo", r["id"])
+            await env.until(lambda: len(env.mgr.live) == 6 and live_count(env, "other") > 0)
+        await env.until(lambda: (live_count(env, "demo"), live_count(env, "other")) == (2, 4))  # the 1:2 split
+        await env.mgr.stop_all()
+
+    run(go())
 
 
 # wizard ---------------------------------------------------------------------------------------

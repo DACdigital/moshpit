@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_23():
-    assert db.SCHEMA_VERSION == 23
+def test_schema_version_is_24():
+    assert db.SCHEMA_VERSION == 24
 
 
 def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
@@ -129,7 +129,7 @@ def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
     assert {k: types.get(k) for k in FORGE_COLUMNS} == FORGE_COLUMNS
     row = c.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone()
     assert row["title"] == "Old task" and all(row[k] is None for k in FORGE_COLUMNS)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 23
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
 def test_v3_database_gets_the_question_and_proposal_gates(tmp_path):

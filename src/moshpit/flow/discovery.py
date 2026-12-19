@@ -15,6 +15,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_data, scrub_paths
+from moshpit.project_types import DEFAULT_TYPES, as_list, dump_stored, parse_stored
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
 from moshpit.safe_read import ReadError, read_text_safe
@@ -80,13 +81,14 @@ def ensure_row(conn: sqlite3.Connection, project: dict) -> None:
     if conn.execute("SELECT 1 FROM discovery WHERE project_id = ?", (project["id"],)).fetchone():
         return
     conn.execute("INSERT OR IGNORE INTO discovery (project_id, project_type, updated_at) VALUES (?,?,?)",
-                 (project["id"], settings(project["repo_path"]).type, db.now()))
+                 (project["id"], dump_stored(settings(project["repo_path"]).type), db.now()))
 
 
 def state(conn: sqlite3.Connection, project: dict) -> dict:
     ensure_row(conn, project)
     r = conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
     d = dict(r)
+    d["project_type"] = parse_stored(d["project_type"])
     d["verdict"] = json.loads(d["verdict"]) if d["verdict"] else None
     for k in ("ba_ready", "architect_ready", "ba_challenged", "architect_challenged"):
         d[k] = bool(d[k])
@@ -548,12 +550,24 @@ def project_types(repo: Path | str | None = None) -> list[dict]:
     return [{"id": t["id"], "name": t["name"], "description": t["description"]} for t in read_bank(repo)]
 
 
-def bank_text(repo: Path | str, ptype: str, role: str) -> str:
-    """The question groups of one role for a project type, as prompt text."""
-    t = next((x for x in read_bank(repo) if x["id"] == ptype), None) or next((x for x in read_bank(repo) if x["id"] == "generic"), None)
-    if not t:
+def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """The question groups of one role for the project's types, as prompt text. Several types give the union:
+    a group of the same name is merged, and a question that two types share is asked once."""
+    bank = read_bank(repo)
+    ids = as_list(ptypes) if ptypes else list(DEFAULT_TYPES)
+    found = [t for i in ids if (t := next((x for x in bank if x["id"] == i), None))]
+    if not found:
+        found = [t for t in bank if t["id"] == "generic"][:1]
+    if not found:
         return ""
-    lines = [f"Question bank for project type '{t['id']}' ({t['name']}), your groups:"]
-    for g in t.get(role, []):
-        lines.append(f"- {g['group']}: " + " ".join(g["questions"]))
-    return "\n".join(lines)
+    groups: dict[str, list[str]] = {}
+    for t in found:
+        for g in t.get(role, []):
+            seen = groups.setdefault(g["group"], [])
+            seen.extend(q for q in g["questions"] if q not in seen)
+    if len(found) == 1:
+        head = f"Question bank for project type '{found[0]['id']}' ({found[0]['name']}), your groups:"
+    else:
+        names = ", ".join(f"'{t['id']}'" for t in found)
+        head = f"Question bank for project types {names} (the questions of every type, none twice), your groups:"
+    return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items())])
