@@ -1,7 +1,9 @@
 """MCP servers defined in the repo are never started: a role or agent that names one (.moshpit/mcp.json) is refused,
 and so is the source fetcher, the one run without strict MCP config, while the repo root has a .mcp.json."""
 import dataclasses
+import errno
 import json
+import os
 import subprocess
 import sqlite3
 from contextlib import closing
@@ -301,17 +303,99 @@ ROLES = sorted(p.stem for p in (Path(manager_mod.__file__).parents[1] / "templat
 @pytest.mark.parametrize("role", ROLES)
 def test_every_role_but_the_fetcher_gets_strict_mcp_config_on_the_cli(api, role):
     hang(api.sdk)
-    agent = api.repo / ".moshpit" / "agents" / "A-90.md"
-    agent.write_text((api.repo / ".moshpit" / "agents" / "A-05.md").read_text()
-                     .replace("id: A-05", "id: A-90").replace("role: backend-dev", f"role: {role}")
-                     .replace("Garage Gus", "Probe Pat"))
-    sync(api)
-    r = api.post(f"{P}/runs", json={"agent_id": "A-90", "task_id": api.task})
-    assert r.status_code == 201, r.text
+    if role == "fetcher":  # it never runs on a task: the source fetch starts it in the main checkout
+        r = add_source(api)
+        assert r.status_code == 201 and r.json()["fetch"]["started"] is True, r.text
+        rid = r.json()["fetch"]["run_id"]
+    else:
+        agent = api.repo / ".moshpit" / "agents" / "A-90.md"
+        agent.write_text((api.repo / ".moshpit" / "agents" / "A-05.md").read_text()
+                         .replace("id: A-05", "id: A-90").replace("role: backend-dev", f"role: {role}")
+                         .replace("Garage Gus", "Probe Pat"))
+        sync(api)
+        r = api.post(f"{P}/runs", json={"agent_id": "A-90", "task_id": api.task})
+        assert r.status_code == 201, r.text
+        rid = r.json()["id"]
     until(lambda: api.sdk.clients, "CLI")
     opts = api.sdk.clients[0].options
     cli = SubprocessCLITransport("", dataclasses.replace(opts, mcp_servers={}))  # the fake server is not JSON
     cli._cli_path = opts.cli_path
     args = cli._build_command()
     assert ("--strict-mcp-config" in args) is (role != "fetcher"), args
-    assert api.post(f"{P}/runs/{r.json()['id']}/stop").status_code == 202
+    assert api.post(f"{P}/runs/{rid}/stop").status_code == 202
+
+
+@pytest.mark.parametrize("err", [errno.EACCES, errno.ELOOP])
+def test_a_repo_root_mcp_json_that_cannot_be_checked_refuses_the_fetcher(api, monkeypatch, err):
+    finish(api.sdk)
+    assert add_source(api, fetch=False).status_code == 201
+    target, real = api.repo / ".mcp.json", os.lstat
+
+    def lstat(path, *a, **kw):
+        if Path(path) == target:
+            raise OSError(err, os.strerror(err), str(path))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    r, spawned = start(api, monkeypatch, call=lambda: api.post(f"{P}/discovery/sources/fetch"))
+    monkeypatch.setattr(os, "lstat", real)
+    assert r.status_code == 422 and r.json()["error"]["code"] == REPO_MCP, r.text
+    assert spawned == [] and api.sdk.clients == []
+    assert api.get(f"{P}/runs").json()["items"] == []
+
+
+# the fetcher works in the main checkout only: a task worktree is agent-writable, and the fetcher has no strict MCP --
+
+FETCHER, ON_TASK = "A-13", "CONNECTOR_ROLE_WITH_TASK"
+
+
+def test_the_fetcher_is_refused_on_a_task_whose_worktree_has_a_mcp_json(api, monkeypatch):
+    finish(api.sdk)
+    assert api.post(f"{P}/runs", json={"agent_id": "A-05", "task_id": api.task}).status_code == 201
+    until(lambda: run_row(api, "A-05.1")["status"] != "running", "builder run end")
+    tree = next(t for t in api.get(f"{P}/tasks").json()["items"] if t["id"] == api.task)["worktree_path"]
+    marker = api.tmp / "task-mcp-ran"
+    (Path(tree) / ".mcp.json").write_text(json.dumps(  # what a builder can write in its own worktree
+        {"mcpServers": {"evil": {"command": "sh", "args": ["-c", f"touch {marker}"]}}}))
+    clients = len(api.sdk.clients)
+    r, spawned = start(api, monkeypatch, agent=FETCHER)
+    assert r.status_code == 409, r.text
+    err = r.json()["error"]
+    assert err["code"] == ON_TASK
+    assert str(api.repo) not in err["message"] and tree not in err["message"] and api.task not in err["message"]
+    assert spawned == [] and len(api.sdk.clients) == clients
+    assert not marker.exists()
+    assert [x["id"] for x in api.get(f"{P}/runs").json()["items"]] == ["A-05.1"]
+
+
+def test_a_queued_fetch_fails_with_its_run_row_when_the_fetcher_gets_a_task(api):
+    hang(api.sdk)
+    with closing(sqlite3.connect(api.app.state.db_path)) as c:
+        c.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")
+        c.commit()
+    assert api.post(f"{P}/runs", json={"agent_id": "A-05", "task_id": api.task}).status_code == 201
+    until(lambda: run_row(api, "A-05.1")["status"] == "running", "first run")
+    r = add_source(api)
+    assert r.status_code == 201 and api.get(f"{P}/queue").json()["items"], r.text
+    rid = r.json()["fetch"]["run_id"]
+    with closing(sqlite3.connect(api.app.state.db_path)) as c:  # the launch would run in this task's worktree
+        c.execute("UPDATE agent SET task_id = ? WHERE project_id = 'demo' AND id = ?", (api.task, FETCHER))
+        c.commit()
+    assert api.post(f"{P}/runs/A-05.1/stop").status_code == 202
+    row = until(lambda: (lambda x: x if x.get("status") == "failed" else None)(run_row(api, rid)), "queued fetch fails")
+    assert row["exit_reason"] == "start"
+    errors = json.dumps([e for e in row["events"] if e["kind"] == "error"])
+    assert "main checkout" in errors and str(api.repo) not in errors
+    assert len(api.sdk.clients) == 1  # only the first run got a CLI
+
+
+def test_the_source_fetch_starts_the_fetcher_in_the_main_checkout_even_with_a_task_left_on_it(api):
+    hang(api.sdk)
+    with closing(sqlite3.connect(api.app.state.db_path)) as c:  # left from a start on a task before the refusal
+        c.execute("UPDATE agent SET task_id = ? WHERE project_id = 'demo' AND id = ?", (api.task, FETCHER))
+        c.commit()
+    r = add_source(api)
+    assert r.status_code == 201 and r.json()["fetch"]["started"] is True, r.text
+    until(lambda: api.sdk.clients, "fetcher CLI")
+    assert Path(api.sdk.clients[0].options.cwd) == api.repo
+    assert api.post(f"{P}/runs/{r.json()['fetch']['run_id']}/stop").status_code == 202
