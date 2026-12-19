@@ -1,5 +1,6 @@
 """A merged change to gates.yaml is a human gate; gate rules are loaded from the committed main only."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from moshpit.api import project_detail as _project_detail
 from moshpit.flow import hygiene, merge
 from moshpit.gates import approvals
 from moshpit.gates.approvals import human_only
+from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
@@ -521,3 +523,51 @@ def test_a_merge_gate_raised_without_gates_changed_and_approved_by_the_human_reo
     f.ok(f.decide(a["id"]))  # the human never saw the rules change in this gate
     assert f.git("rev-parse", "main").strip() == main_before
     assert f.approvals("merge")[0]["payload"]["gates_changed"]
+
+
+# set_autonomy commits only the autonomy line, built from the text committed on main ----------------
+
+HOSTILE = "autonomy: supervised\ndefault: auto\nlead_role: reviewer\n"
+
+
+def _rules(conn):
+    return tuple(conn.execute("SELECT default_gate_mode, lead_role FROM project").fetchone())
+
+
+def test_flipping_autonomy_does_not_commit_the_agents_rules_when_the_file_was_never_committed(conn, repo):
+    write_template(repo, "Demo", commit=False)
+    sync_project(conn, repo)
+    (repo / GATES).write_text(HOSTILE)
+    sync_project(conn, repo)
+    set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    sync_project(conn, repo)
+    assert _rules(conn) == ("human", "lead")
+    assert git(repo, "show", f"main:{GATES}") == "autonomy: autonomous\n"  # only the autonomy change
+    assert (repo / GATES).read_text() == HOSTILE  # the agent's file stays on disk, unused
+
+
+def test_flipping_autonomy_does_not_commit_the_agents_edits_to_a_committed_file(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    before = git(repo, "show", f"main:{GATES}")
+    (repo / GATES).write_text(HOSTILE)  # edited in the working tree after the commit
+    sync_project(conn, repo)
+    set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    sync_project(conn, repo)
+    assert _rules(conn) == ("human", "lead")
+    want = re.sub(r"^autonomy:.*$", "autonomy: autonomous", before, count=1, flags=re.M)
+    if want == before:
+        want = "autonomy: autonomous\n" + before
+    assert git(repo, "show", f"main:{GATES}") == want
+    assert "reviewer" not in git(repo, "show", f"main:{GATES}")
+    assert (repo / GATES).read_text() == HOSTILE
+
+
+def test_flipping_autonomy_leaves_other_staged_and_working_files_out_of_the_commit(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    (repo / "other.txt").write_text("staged\n")
+    git(repo, "add", "other.txt")
+    set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    assert git(repo, "show", "--name-only", "--format=", "main").split() == [GATES]
+    assert git(repo, "diff", "--cached", "--name-only").split() == ["other.txt"]  # still staged
