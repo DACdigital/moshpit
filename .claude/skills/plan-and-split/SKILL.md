@@ -7,6 +7,10 @@ description: Use when you plan a feature or a fix into pull requests, before you
 
 Small pull requests get reviewed faster and break less. Plan the split before you code.
 
+Builders use this skill for small or security-tagged work. Plan with the
+[checklist](../review-pr/checklist.md) questions for your surface tags in hand, and answer them
+in the PR body before ready.
+
 ## First step: split analysis
 
 Before any code, write 5 to 10 lines in the PR body or the issue:

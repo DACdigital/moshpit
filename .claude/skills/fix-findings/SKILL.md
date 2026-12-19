@@ -8,6 +8,10 @@ description: Use when you are the fix worker answering a review round on a pull 
 You got a review round. Your job: fix the **class** of each finding, prove it with tests,
 and answer every finding by number. Do not widen the scope.
 
+Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before the
+`[done]` of the round, re-answer the [checklist](../review-pr/checklist.md) questions for the
+PR's surface tags in the PR body, and update the PR body last, so every claim is true for the head.
+
 ## 1. Read first
 
 - Read the whole review. Number the findings if the reviewer did not.
