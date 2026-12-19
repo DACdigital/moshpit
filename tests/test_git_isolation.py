@@ -35,6 +35,14 @@ def test_global_and_system_config_are_fake():
     assert git("config", "--get", "user.name").stdout.strip() == "moshpit tests"
 
 
+def test_git_in_a_test_repo_starts_no_background_maintenance(tmp_path):
+    # A commit runs `git maintenance run --auto` detached; it writes .git/objects/maintenance.lock while a fixture
+    # rmtree()s the repo, which then fails with FileNotFoundError. The fake global config turns both triggers off.
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    assert git("-C", str(tmp_path), "config", "--get", "maintenance.auto").stdout.strip() == "false"
+    assert git("-C", str(tmp_path), "config", "--get", "gc.auto").stdout.strip() == "0"
+
+
 def test_a_repo_given_by_dash_C_still_works_and_commits_with_the_fake_identity(tmp_path):
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     r = git("-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "m")
