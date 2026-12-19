@@ -8,7 +8,8 @@ import pytest
 from claude_agent_sdk import PermissionResultAllow
 
 from moshpit.workers import readonly as _ro
-from moshpit.workers.claude import NO_BUILD_DENY, ClaudeAdapter, bash_reads_denied
+from moshpit.workers import claude as _claude
+from moshpit.workers.claude import ClaudeAdapter, bash_reads_denied
 from tests.fakes import FakeSDK
 from tests.test_claude_adapter import _decide, collect, spec
 
@@ -152,9 +153,10 @@ def test_the_normal_form_strips_a_trailing_version_with_dashes_and_dots():
 
 
 def test_the_deny_message_tells_the_agent_that_unquoted_tilde_caret_and_hash_are_wildcards():
-    assert "~" in NO_BUILD_DENY and "^" in NO_BUILD_DENY and "#" in NO_BUILD_DENY and "'HEAD~1'" in NO_BUILD_DENY
-    assert "jq" not in NO_BUILD_DENY
+    hint = _claude.NO_BUILD_DENY
+    assert "~" in hint and "^" in hint and "#" in hint and "'HEAD~1'" in hint
+    assert "jq" not in hint
 
 
 def test_the_default_hint_matches_the_default_programs():
-    assert all(p in NO_BUILD_DENY for p in _ro.DEFAULT_PROGRAMS)
+    assert all(p in _claude.NO_BUILD_DENY for p in _ro.DEFAULT_PROGRAMS)
