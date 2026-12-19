@@ -296,7 +296,8 @@ def human_only(gate: str, payload: dict) -> bool:
     """Proposals, new dependencies (D-29) and blocking PO questions always go to the human (the PO), whatever the rules and the
     autonomy mode say. Only the human can decide them."""
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
-            or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed"))))
+            or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
+                                         or payload.get("reopened"))))
 
 
 def _check_open(conn, bus, a: dict) -> None:

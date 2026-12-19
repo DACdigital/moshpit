@@ -73,7 +73,8 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
         m = ATTRIBUTION.search(body) if attribution else None
         if m:
             blockers.append(f"commit {sha} has AI attribution: {m.group(0).strip()[:120]}")
-    files = [f for f in _git(repo, "diff", "--name-only", "--diff-filter=AMR", f"{base}...{branch}").splitlines() if f]
+    files = [f for f in _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM",
+                             f"{base}...{branch}").splitlines() if f]
     blockers += [f"build output committed: {f}" for f in files if BYTECODE.search(f)]
     if guard_acceptance:
         from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
@@ -81,7 +82,7 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
     blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
     path = None
     in_header = False  # between "diff --git" and the first "@@": only here do "---" and "+++" lines mean a file
-    for line in _git(repo, "diff", "-U0", "--no-color", f"{base}...{branch}").splitlines():
+    for line in _git(repo, "diff", "-U0", "--no-color", "--no-renames", f"{base}...{branch}").splitlines():
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
@@ -92,7 +93,14 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
             if HOME.search(line):
                 blockers.append(f"absolute home path in {path}: {line[1:].strip()[:120]}")
             blockers += [f"seat credential in {path}: {hit}" for hit in seat_credential_hits(line[1:])]
-    return {"blockers": blockers[:50], "dependency_files": [f for f in files if is_dep_file(f)]}
+    return {"blockers": blockers[:50], "dependency_files": dependency_files(repo, base, branch)}
+
+
+def dependency_files(repo: str, base: str, branch: str) -> list[str]:
+    """Dependency files the branch adds, changes, deletes or moves. --no-renames lists both names of a move, so
+    moving one away is not hidden."""
+    changed = [f for f in _git(repo, "diff", "--name-only", "--no-renames", f"{base}...{branch}").splitlines() if f]
+    return [f for f in changed if is_dep_file(f)]
 
 
 def message(found: dict) -> str:
@@ -109,7 +117,7 @@ def outside_owns(repo: str, base: str, branch: str, owns: list[str]) -> list[str
     owned = [o.strip().strip("/").removeprefix("./") for o in owns if o.strip()]
     if not owned:
         return []
-    files = [f for f in _git(repo, "diff", "--name-only", f"{base}...{branch}").splitlines() if f]
+    files = [f for f in _git(repo, "diff", "--name-only", "--no-renames", f"{base}...{branch}").splitlines() if f]
     return [f for f in files if not any(f == o or f.startswith(o + "/") for o in owned)]
 
 
@@ -146,7 +154,7 @@ def gates_changed(repo: str, base: str, branch: str) -> list[str]:
     """The keys of .moshpit/gates.yaml the branch changes against its merge-base with base, as dotted paths; [] when
     the branch does not touch the file. ["unparseable"] when either version cannot be read as a mapping. A change
     made on base after the branch started does not count."""
-    files = _git(repo, "diff", "--name-only", f"{base}...{branch}").splitlines()
+    files = _git(repo, "diff", "--name-only", "--no-renames", f"{base}...{branch}").splitlines()
     if GATES_FILE not in files:
         return []
     old = _gates_at(repo, _git(repo, "merge-base", base, branch).strip())
@@ -154,3 +162,22 @@ def gates_changed(repo: str, base: str, branch: str) -> list[str]:
     if not isinstance(old, dict) or not isinstance(new, dict):
         return ["unparseable"]
     return sorted(_key_diff(old, new)) or ["text only"]  # the file changed, no key did: still the human's call
+
+
+KEYS_SHOWN = 20
+KEY_LENGTH = 80
+_KEY_UNSAFE = re.compile(r"[^\w .:/~@+-]")
+
+
+def display_keys(keys: list[str]) -> list[str]:
+    """The changed keys for a card or a note. They come from a file an agent wrote, so each one is scrubbed of
+    the home path, stripped to plain characters (no markup, no markdown, no line breaks) and cut to KEY_LENGTH;
+    at most KEYS_SHOWN are listed, then "and N more"."""
+    from moshpit.privacy import scrub_paths  # late: privacy is not needed to load this module
+    out = []
+    for k in keys[:KEYS_SHOWN]:
+        s = _KEY_UNSAFE.sub("?", scrub_paths(str(k)))
+        out.append(s if len(s) <= KEY_LENGTH else s[:KEY_LENGTH - 3] + "...")
+    if len(keys) > KEYS_SHOWN:
+        out.append(f"and {len(keys) - KEYS_SHOWN} more")
+    return out

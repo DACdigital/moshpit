@@ -1210,7 +1210,10 @@ class FlowService:
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
-        gates_changed = hygiene.gates_changed(p["repo_path"], p["main_branch"], t["branch"])
+        # The gate pins what it was raised for: the branch head and the main head. The merge merges that commit only.
+        head_sha = git(p["repo_path"], "rev-parse", "--verify", f"refs/heads/{t['branch']}^{{commit}}").stdout.strip()
+        main_sha = git(p["repo_path"], "rev-parse", "--verify", f"refs/heads/{p['main_branch']}^{{commit}}").stdout.strip()
+        gates_changed = hygiene.gates_changed(p["repo_path"], p["main_branch"], head_sha)
         claimed, acc_spec = False, None
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
@@ -1239,7 +1242,11 @@ class FlowService:
                     c.commit()
                     raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
                                     + merged.get("log_tail", "")[-800:])
-            payload = {"branch": t["branch"], "reviewed": bool(rev), "merged_with_main": "tests pass",
+            if claimed and git(p["repo_path"], "rev-parse", "--verify", f"refs/heads/{t['branch']}^{{commit}}"
+                               ).stdout.strip() != head_sha:  # the checks may have run on another commit
+                raise GateError(409, "BRANCH_MOVED", f"task {tid}: the branch changed during the merge check; ask again")
+            payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": bool(rev),
+                       "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
             if claimed and merged.get("warnings"):  # not configured, or no browser: shown, not blocking
                 payload["warnings"] = merged["warnings"]
@@ -1251,8 +1258,9 @@ class FlowService:
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
                 payload["dependency_files"] = found["dependency_files"]
             if gates_changed:  # a change to the gate rules is always the human's call, whatever the mode
-                payload["gates_changed"] = gates_changed
-                payload["note"] = f"This change edits gate rules: {', '.join(gates_changed)}"
+                shown = hygiene.display_keys(gates_changed)  # the keys come from a file the agent wrote
+                payload["gates_changed"] = shown
+                payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
             res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
                                        + (" (changes dependencies)" if found["dependency_files"] else "")
                                        + (" (edits gate rules)" if gates_changed else "")
@@ -1488,9 +1496,40 @@ class FlowService:
                     "Change only what the note asks for, and rerun the tests.")
         return {"sent_back": tid}
 
+    def _reopen_merge(self, c, pid: str, tid: str, why: str) -> dict:
+        """A new merge gate for what the branch is now, after the approved one was refused. The checks and the review
+        did not run on this commit, so the gate says so and is always the human's call. Nothing is merged."""
+        p, t = self.project(c, pid), tasks.get(c, pid, tid)
+        open_gate = self._open_merge_gate(c, pid, tid)
+        if open_gate:
+            return open_gate
+        repo = p["repo_path"]
+        head_sha = git(repo, "rev-parse", "--verify", f"refs/heads/{t['branch']}^{{commit}}").stdout.strip()
+        main_sha = git(repo, "rev-parse", "--verify", f"refs/heads/{p['main_branch']}^{{commit}}").stdout.strip()
+        rules = hygiene.display_keys(hygiene.gates_changed(repo, p["main_branch"], head_sha))
+        deps = hygiene.dependency_files(repo, p["main_branch"], head_sha)
+        payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
+                                   "note": f"{why}. The checks and the review did not run on this commit."}
+        if rules:
+            payload["gates_changed"] = rules
+            payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
+        if deps:
+            payload["dependency_files"] = deps
+        res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']} (new commit after approval)",
+                                   task_id=tid, role=t["role_id"], payload=payload)
+        assert res.approval is not None  # human-only, so never denied
+        return res.approval
+
     def merge(self, c, pid: str, tid: str) -> dict:
-        r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                             actor_type="human", actor_id=self.actor)
+        try:
+            r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
+                                 actor_type="human", actor_id=self.actor)
+        except merge.BranchMoved as moved:  # nothing was merged: a new gate shows what the branch is now
+            audit.record(c, pid, "merge gate reopened", "task", tid, {"reason": moved.message}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+            gate = self._reopen_merge(c, pid, tid, moved.message)
+            raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
         return r

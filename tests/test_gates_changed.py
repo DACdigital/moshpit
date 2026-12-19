@@ -102,7 +102,8 @@ def _to_merge_request(f, builder_fn):
     async def reviewer(client, text, tools):
         # a file outside the task's owns needs its own verdict; naming one that is not outside is harmless
         await tools.review_report("approve", "ok",
-                                  [{"severity": "advisory", "file": GATES, "text": "rules file: the human decides"}])
+                                  [{"severity": "advisory", "file": name, "text": "rules file: the human decides"}
+                                   for name in (GATES, GATES + ".bak")])
 
     f.script.on["reviewer"] = reviewer
     f.script.on["backend-dev"] = builder_fn
@@ -415,8 +416,11 @@ def _raw_merge_gate(f, tid):
 def test_a_merge_gate_raised_without_gates_changed_cannot_be_approved_by_the_lead(build_flow):
     f = build_flow
     tid = _to_merge_request(f, _gates_builder(_edit_rules))
+    with db.connect(f.c.app.state.db_path) as c:
+        c.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+        c.commit()
     a = _raw_merge_gate(f, tid)
-    assert "gates_changed" not in a["payload"]
+    assert "gates_changed" not in a["payload"] and a["mode"] == "lead"
     main_before = f.git("rev-parse", "main").strip()
     with db.connect(f.c.app.state.db_path) as c:
         approvals.decide(c, f.c.app.state.bus, "demo", a["id"], "approve", decider_kind="lead", decider_id="A-01",

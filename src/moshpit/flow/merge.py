@@ -6,10 +6,10 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
-from moshpit.flow import po
+from moshpit.flow import hygiene, po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, git, head
-from moshpit.gates import tasks
+from moshpit.gates import approvals, tasks
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.integrations import push
@@ -75,13 +75,42 @@ def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, acto
     return _after_merge(conn, bus, project, task, merged, actor_type=actor_type, actor_id=actor_id)
 
 
+class BranchMoved(GateError):
+    """The branch is not what the merge gate was approved for. Nothing was merged."""
+
+    def __init__(self, tid: str, why: str):
+        super().__init__(409, "BRANCH_MOVED", f"task {tid}: {why}; a new merge gate is needed")
+
+
+def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
+    """The commit to merge: the branch head, checked against the approved gate. Under REPO_LOCK, so the commit
+    checked is the commit merged (the merge takes this id, not the branch name). The rules are recomputed here, not
+    taken from the payload: a gate raised some other way can lack them, and a lead or the auto rule must not decide
+    a merge that edits gate rules or dependencies. The gate also pins the head it was raised for."""
+    tid, payload = task["id"], approval["payload"]
+    sha = git(repo, "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}").stdout.strip()
+    rules = hygiene.display_keys(hygiene.gates_changed(repo, main, sha))
+    deps = hygiene.dependency_files(repo, main, sha)
+    if (rules or deps) and approval["decider_kind"] != "human":
+        raise GateError(403, "HUMAN_ONLY", f"task {tid}: this merge edits gate rules or dependencies; only the human "
+                        "can approve it")
+    if payload.get("head") not in (None, sha):
+        raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
+    if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
+        raise BranchMoved(tid, "the gate did not show what this branch changes")
+    return sha
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
     if task["status"] != "review":
         raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {task['status']}, not in review")
-    if not tasks._has_approved(conn, pid, tid, "merge"):
+    latest = conn.execute("SELECT id, status FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                          " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+    if not latest or latest["status"] != "approved":
         raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
+    approval = approvals.get(conn, pid, latest["id"])
     main = project["main_branch"]
     cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     if cur != main:
@@ -93,9 +122,10 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         keep = keep_branches(conn, project, actor_type, actor_id)
     except Exception:
         keep = False
+    sha = _approved_commit(repo, main, task, approval)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
-            task["branch"], check=False)
+            sha, check=False)
     if r.returncode != 0:
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)

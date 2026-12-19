@@ -6,7 +6,7 @@ from pathlib import Path
 from moshpit import audit
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, git
-from moshpit.loader import Definition, load_definition
+from moshpit.loader import Definition, LoadError, load_definition
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
 
@@ -19,16 +19,36 @@ GATES_FILE = ".moshpit/gates.yaml"
 UNCOMMITTED_NOTE = "gates.yaml has uncommitted changes; they are not used."
 
 
+def _text(raw: str) -> str:
+    return raw.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def committed_gates(repo: Path, main_branch: str) -> str | None:
-    """gates.yaml as committed at the head of main, or None if main has no commit of it. The lead and the phase
-    roles work in this checkout, so the working tree is not trusted. Read-only; REPO_LOCK keeps it clear of a
-    commit or merge in progress. No database lock is held here."""
+    """gates.yaml as committed at the head of main. None only when main has never had the file (the caller then
+    reads the working tree, as a repo without the file always did). Raises LoadError when main cannot be read: the
+    branch does not resolve, the file was deleted on main, or it is not text. The lead and the phase roles work in
+    this checkout, so the working tree is never the fallback for those. `main_branch` is the one stored in the
+    database. It is resolved with --end-of-options and read by commit id, so it cannot act as a git option. Read
+    only; REPO_LOCK keeps it clear of a commit or merge in progress. No database lock is held here."""
     try:
         with REPO_LOCK:
-            r = git(repo, "show", f"{main_branch}:{GATES_FILE}", check=False)
+            sha = None
+            if main_branch and not main_branch.startswith("-"):
+                r = git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                        f"refs/heads/{main_branch}^{{commit}}", check=False)
+                sha = r.stdout.strip() if r.returncode == 0 else None
+            if sha is None:
+                if git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode != 0:
+                    return None  # no commit at all: main has never had the file
+                raise LoadError([f"gates.yaml: the main branch '{main_branch[:60]}' is not a branch of this repository"])
+            r = git(repo, "show", f"{sha}:{GATES_FILE}", check=False)
+            if r.returncode == 0:
+                return _text(r.stdout)
+            if git(repo, "log", "-1", "--format=%H", sha, "--", GATES_FILE, check=False).stdout.strip():
+                raise LoadError(["gates.yaml: main had the file and no longer has it; restore it on main"])
+            return None
     except UnicodeDecodeError:
-        return None
-    return r.stdout if r.returncode == 0 else None
+        raise LoadError(["gates.yaml: the committed file is not valid UTF-8 text"]) from None
 
 
 def _working_gates(repo: Path) -> str | None:
@@ -46,13 +66,16 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     """
     repo = Path(repo_path).resolve()
     committed: list[str | None] = []  # the git read happens here, before this connection writes anything
+    known = conn.execute("SELECT main_branch FROM project WHERE repo_path = ?", (str(repo),)).fetchone()
+    pinned = known["main_branch"] if known else None  # the stored value; project.yaml in the checkout cannot move it
 
     def gates_source(main_branch: str) -> str | None:
-        committed.append(committed_gates(repo, main_branch))
+        committed.append(committed_gates(repo, pinned or main_branch))  # main_branch: a new project, no stored value
         return committed[-1]
 
     d = definition or load_definition(repo, gates_source)
     p = d.project
+    main_branch = pinned or p.main_branch
     ts = now()
     commit = head_commit(repo)
     uncommitted = bool(committed and committed[0] is not None and _working_gates(repo) != committed[0])
@@ -61,7 +84,7 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     if row and Path(row["repo_path"]) != repo:
         raise ProjectExists(f"project '{p.id}' already exists for {row['repo_path']}")
     cap = d.gates.gates["budget"].cap if "budget" in d.gates.gates else None
-    values = (p.name, str(repo), p.main_branch, p.worktree_dir, p.setup_command, p.test_command, d.gates.default,
+    values = (p.name, str(repo), main_branch, p.worktree_dir, p.setup_command, p.test_command, d.gates.default,
               p.limits.max_parallel_agents, p.limits.queue_at, p.limits.share, d.gates.autonomy, d.gates.lead_role,
               dumps(cap) if cap else None, None if p.sandbox_hosts is None else dumps(p.sandbox_hosts), commit)
     if created:

@@ -30,8 +30,14 @@ function summary(a: Approval): string {
     return parts.filter(Boolean).join(' ')
   }
   if (a.gate === 'phase' && Array.isArray(p.incomplete) && p.incomplete.length) return `Open sections: ${p.incomplete.join(', ')}`
-  if (a.gate === 'merge' && Array.isArray(p.gates_changed) && p.gates_changed.length) return `This change edits gate rules: ${p.gates_changed.join(', ')}`
-  if (a.gate === 'merge' && Array.isArray(p.outside_owns) && p.outside_owns.length) return `Changes files outside its owns: ${p.outside_owns.join(', ')}`
+  if (a.gate === 'merge') {
+    const parts = [
+      p.reopened ? 'The branch has a new commit since the last approval; checks and review did not run on it.' : '',
+      Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
+      Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
+    ].filter(Boolean)
+    if (parts.length) return parts.join(' ')
+  }
   return ''
 }
 
