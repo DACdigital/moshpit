@@ -8,7 +8,8 @@ from moshpit.flow import next_action
 from moshpit.gates import tasks
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from tests.test_flow import build_one  # noqa: F401  (used by the flow test)
+from tests.flow_env import GOOD_ADD, PLAN, builder
+from tests.test_flow import build_one
 
 OLD = "2020-01-01T00:00:00+00:00"
 
@@ -29,7 +30,10 @@ def _clear_test_command(f):
 def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead(build_flow):
     f = build_flow
     _clear_test_command(f)
-    tid = build_one(f)[0]
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
     f.wait_task(tid, "stuck")
     card = f.until(lambda: (a := f.get("/next").json()["action"])["kind"] == "stuck" and a, "stuck card")
     assert tid in card["title"] and "Implement add()" in card["title"]
@@ -51,7 +55,7 @@ def test_any_error_in_the_review_step_marks_the_task_stuck(build_flow, monkeypat
     tid = build_one(f)[0]
     f.wait_task(tid, "stuck")
     card = f.get("/next").json()["action"]
-    assert card["kind"] == "stuck" and "disk on fire" in card["detail"]
+    assert card["kind"] == "stuck" and "RuntimeError" in card["detail"] and "disk on fire" not in card["detail"]  # the type, never the text
 
 
 @pytest.fixture

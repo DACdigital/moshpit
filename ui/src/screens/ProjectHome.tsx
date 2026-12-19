@@ -31,7 +31,7 @@ function AdvisorReportView({ r }: { r: AdvisorReport }) {
   )
 }
 
-const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc' }
+const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc', stuck: 'alert' }
 
 function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.advisor(pid), [pid], tick)
@@ -125,7 +125,7 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.kind !== 'human_done' && act.screen && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>}
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
