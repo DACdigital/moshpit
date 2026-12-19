@@ -66,6 +66,7 @@ IDLE_PROMPT = ("You ended your turn without calling moshpit_done. If the task is
                "now. If you are blocked, call moshpit_ask with your question. Do not stop without one of them.")
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
+MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision, and call moshpit_done with a summary when the task is finished."
@@ -293,6 +294,7 @@ class _Live:
     carried: list[dict] = field(default_factory=list)  # queued messages copied into the successor's first prompt
     handed: list[dict] = field(default_factory=list)  # the carried ones once the fresh run is live: back to this run if it dies
     on_abandon: Callable[[str, str], Any] | None = None  # async (fresh run id, reason): the fresh run died, this one stays
+    guard_denials: int = 0  # denied shell commands seen in this run (see MAX_GUARD_DENY_ROWS)
     paused: bool = False
     turn_active: bool = False
     cut: bool = False  # a turn was cut by the rate-limit pause and needs a nudge
@@ -1080,10 +1082,17 @@ class RunManager:
 
     async def _on_event(self, live: _Live, ev: WorkerEvent) -> None:
         if ev.kind == "guard_deny":  # the shape of a denied shell command (no text, no path): an audit row only
+            live.guard_denials += 1
+            if live.guard_denials > MAX_GUARD_DENY_ROWS + 1:
+                return
             with self._db() as c:
-                audit.record(c, live.project_id, "denied shell command", "run", live.run_id,
-                             {k: ev.data.get(k) for k in ("first_word", "classes", "length")},
-                             actor_type="agent", actor_id=live.agent_id)
+                if live.guard_denials > MAX_GUARD_DENY_ROWS:
+                    audit.record(c, live.project_id, "more denied shell commands", "run", live.run_id, {},
+                                 actor_type="agent", actor_id=live.agent_id)
+                else:
+                    audit.record(c, live.project_id, "denied shell command", "run", live.run_id,
+                                 {k: ev.data.get(k) for k in ("first_word", "classes", "length")},
+                                 actor_type="agent", actor_id=live.agent_id)
                 c.commit()
             return
         kind = STORED_KIND.get(ev.kind, ev.kind)

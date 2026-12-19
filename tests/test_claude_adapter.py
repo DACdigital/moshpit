@@ -478,7 +478,9 @@ CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "
             "git diff && eval c''d a", "git diff && builtin cd a", "git diff && $(echo cd) a", "(cd a)",
             "git diff; \"cd\" a", "git diff && c\\d a", "git diff && { cd a; }", "git diff && command cd a",
             "${X:-cd} a", "c{d,} a", "$'\\x63d' a", "$'\\143d' a", "`echo c`d a", "$(echo c)d a", "c${X}d a",
-            "X=c; ${X}d a", "git diff && ${X:-cd} a", "git diff && c{d,} a"]
+            "X=c; ${X}d a", "git diff && ${X:-cd} a", "git diff && c{d,} a",
+            "c? ..", "[c]d ..", "eval c? ..", "builtin c?", "c(d|x) ..", ". <(printf 'c%s ..' d)",
+            "source <(echo rehto/.. dc | rev)", "printf 'c%s ..' d | . /dev/stdin", "git diff && c* ..", "ls *.py"]
 
 
 def _plan_hook(tmp_path, allowed):
@@ -611,6 +613,56 @@ def test_plan_mode_leaves_no_bash_pattern_in_allowed_tools_so_the_callback_adds_
     assert not any(t.split("(")[0] == "Bash" for t in o.allowed_tools)
     assert diff.updated_input["command"].endswith("\ngit diff")
     assert py.updated_input["command"].startswith("builtin cd -- ") and py.updated_input["command"].endswith("\npytest -q --lf")
+
+
+def test_a_command_a_human_approves_once_in_a_read_only_role_runs_with_the_prefix(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read"]))
+        await collect(a, h)
+        task = asyncio.create_task(sdk.clients[0].call_tool_gate("Bash", {"command": "git -C dir log"}))
+        ev = await asyncio.wait_for(a.events(h).__anext__(), 30)
+        await a.answer(h, ev.data["request_id"], Decision(True, updated_input={"command": "git -C dir show"}))
+        edited = await task
+        task = asyncio.create_task(sdk.clients[0].call_tool_gate("Bash", {"command": "git -C dir log"}))
+        ev = await asyncio.wait_for(a.events(h).__anext__(), 30)
+        await a.answer(h, ev.data["request_id"], Decision(True))
+        return edited, await task
+
+    edited, plain = asyncio.run(go())
+    assert edited.updated_input["command"].startswith("builtin cd -- ")
+    assert edited.updated_input["command"].endswith(" || exit 1\ngit -C dir show")
+    assert plain.updated_input["command"].startswith("builtin cd -- ") and plain.updated_input["command"].endswith("\ngit -C dir log")
+
+
+def test_a_build_role_approved_command_gets_no_prefix(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode="build"))
+        await collect(a, h)
+        task = asyncio.create_task(sdk.clients[0].call_tool_gate("Bash", {"command": "git push"}))
+        ev = await asyncio.wait_for(a.events(h).__anext__(), 30)
+        await a.answer(h, ev.data["request_id"], Decision(True))
+        return await task
+
+    assert asyncio.run(go()).updated_input is None
+
+
+@pytest.mark.parametrize("mode,main,expected", [("plan", False, "1"), ("build", True, "1"), ("build", False, "0")])
+def test_read_only_roles_pin_the_bash_working_dir_env_even_when_the_spec_sets_it(tmp_path, mode, main, expected):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await collect(a, await a.start(spec(tmp_path, mode=mode, main_checkout=main,
+                                            env={"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "0"})))
+        return sdk.clients[0].options.env
+
+    assert asyncio.run(go())["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == expected
 
 
 def test_build_roles_keep_their_bash_patterns_in_allowed_tools(tmp_path):

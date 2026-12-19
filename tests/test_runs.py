@@ -183,7 +183,12 @@ def test_lead_gets_lead_tools_and_plan_mode(env):
 
 BUILT = [("${X:-cd} a", "?", ["dollar", "brace", "cd"]), ("c{d,} a", "?", ["brace", "cd"]),
          ("$'\\x63d' a", "?", ["dollar", "backslash"]), ("c\\d a", "?", ["backslash", "cd"]),
-         ("'c'd a", "?", ["quote-join", "cd"]), ("echo `id`", "echo", ["backtick"])]
+         ("'c'd a", "?", ["quote-join", "cd"]), ("echo `id`", "echo", ["backtick"]),
+         ("c? ..", "?", ["glob"]), ("[c]d ..", "?", ["glob"]), ("eval c? ..", "eval", ["glob", "source"]),
+         ("builtin c?", "builtin", ["glob"]), ("c(d|x) ..", "?", ["glob"]),
+         (". <(printf 'c%s ..' d)", ".", ["source"]), ("source <(echo rehto/.. dc | rev)", "source", ["source"]),
+         ("printf 'c%s ..' d | . /dev/stdin", "printf", ["source"]), ("ls *.py", "ls", ["glob"]),
+         ("x" * 100 + " $a", "x" * 32, ["dollar"])]
 
 
 @pytest.mark.parametrize("cmd,first,classes", BUILT)
@@ -209,6 +214,30 @@ def test_a_read_only_role_denial_of_a_built_command_leaves_one_audit_row_with_it
     assert (rows[0]["actor_type"], rows[0]["actor_id"], rows[0]["object_id"]) == ("agent", "A-01", "A-01.1")
     assert json.loads(rows[0]["detail"]) == {"first_word": first, "classes": classes, "length": len(cmd)}
     assert " a" not in rows[0]["detail"] and "id" not in json.loads(rows[0]["detail"])["first_word"]
+
+
+def test_denied_shell_command_rows_per_run_are_capped_with_one_more_row(env):
+    from moshpit.runs.manager import MAX_GUARD_DENY_ROWS
+
+    async def behavior(client, text):
+        yield init_msg()
+        hook = client.options.hooks["PreToolUse"][0].hooks[0]
+        client.out = [await hook({"tool_name": "Bash", "tool_input": {"command": "echo `id`"}}, f"t{i}", None)
+                      for i in range(MAX_GUARD_DENY_ROWS + 10)]
+        await tools_of(client).done("all done", ["abc123"])
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-01", tid)
+        await env.until(lambda: env.run("A-01.1")["status"] != "running")
+
+    run(go())
+    assert all(o["hookSpecificOutput"]["permissionDecision"] == "deny" for o in env.client().out)
+    rows = env.q("SELECT action FROM audit_event WHERE action LIKE '%denied shell command%' ORDER BY id")
+    assert [r["action"] for r in rows] == ["denied shell command"] * MAX_GUARD_DENY_ROWS + ["more denied shell commands"]
 
 
 def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gate(env):

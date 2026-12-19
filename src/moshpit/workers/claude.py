@@ -69,7 +69,7 @@ def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, st
     """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user."""
     env = {k: v for k, v in base.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")) and k != "CDPATH"}
     # Defence in depth only: the CLI returns to the project directory after each Bash call. The boundary is the
-    # `builtin cd -- <workdir> && ...` prefix on every accepted read-only command (see `in_root`).
+    # `builtin cd -- <workdir> || exit 1` line that `in_root` puts before a read-only role's command.
     env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
     config_dir = (seat.config_dir if seat else None) or base.get("CLAUDE_CONFIG_DIR")
     if config_dir:
@@ -226,8 +226,8 @@ def bash_uses_remote(command: str) -> bool:
 
 
 NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
-NO_BUILD_DENY = ("Read-only role: do not build words with $, backticks, braces, backslashes or joined quotes. "
-                 "Write the command out in plain words.")
+NO_BUILD_DENY = ("Read-only role: do not build words with $, backticks, braces, backslashes, joined quotes or "
+                 "unquoted wildcards, and do not use eval, source or `.`. Write the command out in plain words.")
 
 
 def in_root(tool_input: dict, workdir: str) -> dict:
@@ -424,7 +424,10 @@ class ClaudeAdapter:
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
             env={**clean_env({}, spec.seat), **spec.env,
-                 **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})},
+                 **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
+                 # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
+                 **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"} if spec.mode == "plan" or spec.main_checkout
+                    else {})},
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
@@ -667,6 +670,8 @@ class ClaudeAdapter:
         updated = {**tool_input, **d.updated_input} if d.updated_input else None
         if tool == "AskUserQuestion" and updated is not None:
             updated = _with_answers(tool_input, updated)
+        if tool == "Bash" and sess.spec.mode == "plan":  # a command a human approves once also starts in the root
+            updated = in_root(updated or tool_input, sess.spec.workdir)
         return PermissionResultAllow(updated_input=updated)
 
 

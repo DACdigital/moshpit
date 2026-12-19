@@ -18,13 +18,18 @@ check does not try to model bash. It fails closed: anything bash could expand or
   points outside is gated. The walk is bounded: at most 512 candidate paths per command, and a gate above 40
   symlink expansions in one path or 4096 components in the whole command, so a tree of committed links cannot
   stall the caller. `cd` is always gated: an accepted command must never change the shell's directory. The
-  boundary that makes the root-relative check true is the prefix the adapter puts on every accepted command,
-  `builtin cd -- <realpath(workdir)> || exit 1`, then the command on the next line, so each part of the command
-  runs in the worktree root whatever the shell's directory was, and nothing runs when the root cannot be entered.
-  `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` (see `clean_env`) is defence in depth only. For read-only roles the
-  adapter's PreToolUse hook denies, for a command this guard does not accept, `cd`, `pushd`, `popd` and `chdir`
-  (`uses_cd`) and any command with `$`, a backtick, `{`, a backslash or a quote joined to a word (`build_classes`),
-  and logs the shape of the denied command (first word, classes, length) as an audit row.
+  boundary that makes the root-relative check true is the prefix the adapter puts on each Bash call that its
+  permission callback lets through in a read-only role (accepted by this guard, matched by the role's allow list,
+  or approved by a human once): `builtin cd -- <realpath(workdir)> || exit 1`, then the command on the next
+  line, so each part of the command runs in the worktree root whatever the shell's directory was, and nothing
+  runs when the root cannot be entered. A read the bundled CLI might allow by itself, without calling the
+  callback, would carry no prefix. That was not verified (the CLI is not run in the tests). The adapter sets
+  `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` for read-only roles, so such a call still starts in the
+  worktree, but this is defence in depth, not the boundary. For read-only roles the adapter's PreToolUse hook
+  denies, for a command this guard does not accept, `cd`, `pushd`, `popd` and `chdir` (`uses_cd`) and any
+  command with `$`, a backtick, `{`, a backslash, a quote joined to a word, an unquoted `*`, `?` or `[`, a `(`
+  glued to a word, or `.`, `source` or `eval` as a command word (`build_classes`), and logs the shape of the
+  denied command (first word up to 32 characters, classes, length) as an audit row.
   `diff` is gated when an operand is a directory: it
   compares same-named files inside and follows links there. Options that follow links (grep -R, rg -L,
   find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
@@ -52,6 +57,7 @@ MAX_COMPONENTS = 64
 MAX_PATHS = 512  # candidate paths per command
 MAX_LINKS = 40  # symlink expansions per path, like ELOOP
 MAX_STEPS = 4096  # path components walked per command
+MAX_FIRST_WORD = 32  # characters of the first word kept in an audit row
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}
 PLAIN = set("-_./=:,@+%")
 QUOTE_BAD = set("$`\\")
@@ -266,11 +272,70 @@ def _quote_joined(command: str) -> bool:
     return False
 
 
+def _chars(command: str):
+    """Each character of the command with a flag that is True inside single or double quotes (the quote characters
+    themselves are not yielded)."""
+    state = ""
+    for ch in command:
+        if state:
+            if ch == state:
+                state = ""
+            else:
+                yield ch, True
+        elif ch in "'\"":
+            state = ch
+        else:
+            yield ch, False
+
+
+def _has_glob(command: str) -> bool:
+    """An unquoted `*`, `?` or `[` (a pathname glob: `c?` can name `cd`), or a `(` glued to a word character or to
+    `@ + !` (zsh `c(d|x)`, bash extglob `@(cd)`)."""
+    prev = ""
+    for ch, quoted in _chars(command):
+        if not quoted and (ch in "*?[" or ch == "(" and (prev.isalnum() or prev in "_@+!")):
+            return True
+        prev = "x" if quoted else ch
+    return False
+
+
+SOURCE_WORDS = {".", "source", "eval"}
+BEFORE_COMMAND = {"builtin", "command", "exec", "time", "nohup", "env", "then", "do", "else", "elif", "if", "while",
+                  "until", "!"}
+
+
+def _runs_source(command: str) -> bool:
+    """`.`, `source` or `eval` as the command word of any part: after `; | & ( ) { } < >`, a backtick, `$`, a newline
+    or a word such as `builtin`. They run text built at run time (`. <(printf 'c%s ..' d)`)."""
+    parts: list[list[str]] = [[]]
+    cur: list[str] = []
+    for ch, quoted in _chars(command):
+        if not quoted and ch in " \t;|&(){}<>`$\n\r":
+            if cur:
+                parts[-1].append("".join(cur))
+                cur = []
+            if ch not in " \t":
+                parts.append([])
+        else:
+            cur.append(ch)
+    if cur:
+        parts[-1].append("".join(cur))
+    for words in parts:
+        i = 0
+        while i < len(words) and (words[i] in BEFORE_COMMAND or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[i])):
+            i += 1
+        if i < len(words) and words[i] in SOURCE_WORDS:
+            return True
+    return False
+
+
 def build_classes(command: str) -> list[str]:
-    """Which ways a command can build a word out of pieces: `$`, a backtick, `{`, `\\` and a quote joined to a
-    word. Such a command that `read_only_bash` does not accept is denied in a read-only role, never asked."""
+    """Which ways a command can build a word out of pieces: `$`, a backtick, `{`, `\\`, a quote joined to a word,
+    an unquoted glob (`c?`) and `.`, `source` or `eval` in command position. Such a command that `read_only_bash`
+    does not accept is denied in a read-only role, never asked."""
     found = [("dollar", "$" in command), ("backtick", "`" in command), ("brace", "{" in command),
-             ("backslash", "\\" in command), ("quote-join", _quote_joined(command))]
+             ("backslash", "\\" in command), ("quote-join", _quote_joined(command)), ("glob", _has_glob(command)),
+             ("source", _runs_source(command))]
     return [name for name, hit in found if hit]
 
 
@@ -278,7 +343,7 @@ def command_shape(command: str, classes: list[str]) -> dict:
     """What is safe to log of a denied command: its first word (only when it is a plain word), the classes and the
     length. Never the text or a path."""
     m = re.match(r"[A-Za-z0-9_.\-]+(?=\s|$)", command.lstrip())
-    return {"first_word": m.group(0) if m else "?", "classes": classes, "length": len(command)}
+    return {"first_word": m.group(0)[:MAX_FIRST_WORD] if m else "?", "classes": classes, "length": len(command)}
 
 
 def _resolve(root: str, p: str, budget: list[int]) -> str | None:

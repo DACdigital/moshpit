@@ -416,9 +416,26 @@ def test_the_bounded_walk_still_resolves_normal_links(tmp_path):
     ("${X:-cd} a", ["dollar", "brace"]), ("c{d,} a", ["brace"]), ("c\\d a", ["backslash"]), ("'c'd a", ["quote-join"]),
     ('c""d a', ["quote-join"]), ('"c"d a', ["quote-join"]), ("echo `id`", ["backtick"]),
     ("grep 'a b' f", []), ('git log -S "x y"', []), ("echo 'it''s'", ["quote-join"]),
-    ("echo \"it's\"", []), ("git -C dir log", [])])
+    ("echo \"it's\"", []), ("git -C dir log", []),
+    ("c? ..", ["glob"]), ("[c]d ..", ["glob"]), ("ls *.py", ["glob"]), ("c(d|x) ..", ["glob"]),
+    ("eval c? ..", ["glob", "source"]), ("builtin c?", ["glob"]), ("echo a | . x", ["source"]),
+    (". <(printf 'c%s ..' d)", ["source"]), ("source <(echo rehto/.. dc | rev)", ["source"]),
+    ("printf 'c%s ..' d | . /dev/stdin", ["source"]), ("git log && eval x", ["source"]),
+    ("builtin source x", ["source"]), ("command . x", ["source"]), ("ls; source x", ["source"]),
+    ("find . -name '*.py'", []), ('grep "a?" f', []), ("grep -rn source src", []), ("grep . f", []),
+    ("echo eval", []), ("cat x.sh | head", []), ("echo \"(a)\"", [])])
 def test_build_classes(cmd, classes):
     assert _ro.build_classes(cmd) == classes
+
+
+def test_a_quoted_glob_is_still_accepted_and_an_unquoted_one_is_not(tmp_path):
+    assert _ro.read_only_bash("find . -name '*.py'", str(tmp_path))
+    assert not _ro.read_only_bash("ls *.py", str(tmp_path))
+
+
+def test_command_shape_caps_the_first_word():
+    assert _ro.command_shape("a" * 100 + " x", [])["first_word"] == "a" * 32
+    assert _ro.command_shape("a" * 32 + " x", [])["first_word"] == "a" * 32
 
 
 def test_command_shape_keeps_no_text():
