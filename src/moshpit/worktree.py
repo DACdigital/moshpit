@@ -53,6 +53,8 @@ class WorktreeManager:
             raise WorktreeError(f"'{self.main_branch[:60]}' is not a branch name")
         # By commit id: a tag named like the main branch would win over the branch if the bare name were used.
         start = _git(self.repo, "show-ref", "--verify", "--hash", f"refs/heads/{self.main_branch}")
+        if _git(self.repo, "rev-parse", "--verify", f"{start}^{{commit}}") != start:
+            raise WorktreeError(f"'{self.main_branch[:60]}' does not point at a commit")
         _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
         self.run_setup(path)
         return Worktree(path, branch, _git(path, "rev-parse", "HEAD"))

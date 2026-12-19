@@ -5,8 +5,6 @@ import os
 import subprocess
 import threading
 
-import pytest
-
 from moshpit.gates import autonomy
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.sync import committed_gates, sync_project

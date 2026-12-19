@@ -41,6 +41,8 @@ def committed_gates(repo: Path, main_branch: str) -> str | None:
             if main_branch and not main_branch.startswith("-"):
                 r = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{main_branch}", check=False)
                 sha = r.stdout.strip() if r.returncode == 0 else None
+                if sha and git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}", check=False).stdout.strip() != sha:
+                    sha = None  # the ref holds a tag or a tree, not a commit
             if sha is None:
                 if git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode != 0:
                     return None  # no commit at all: main has never had the file

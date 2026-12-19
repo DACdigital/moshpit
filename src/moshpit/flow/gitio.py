@@ -31,7 +31,11 @@ def branch_sha(repo: Path | str, branch: str) -> str:
     refs/tags/refs/heads/<name> when the branch is gone."""
     if not branch or branch.startswith("-"):
         raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' is not a branch name")
-    return git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}").stdout.strip()
+    sha = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}").stdout.strip()
+    # A ref can hold a tag or a tree id: only a commit id is a branch head.
+    if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}", check=False).stdout.strip() != sha:
+        raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' does not point at a commit")
+    return sha
 
 
 def identity_args(repo: Path | str) -> list[str]:
