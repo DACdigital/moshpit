@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
-from moshpit import audit, db, models, seat
+from moshpit import audit, db, models, seat, seats
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -133,7 +133,8 @@ def _with_model(agent: dict, roles: list[dict]) -> dict:
     return agent
 
 
-def project_detail(conn: sqlite3.Connection, pid: str) -> dict:
+def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
+    """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
     q = lambda t, order: conn.execute(  # noqa: E731
         f"SELECT * FROM {t} WHERE project_id = ? ORDER BY {order}", (pid,)).fetchall()
@@ -142,6 +143,7 @@ def project_detail(conn: sqlite3.Connection, pid: str) -> dict:
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
     p["gates_uncommitted"] = UNCOMMITTED_NOTE if p.pop("gates_uncommitted", 0) else None
+    p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
@@ -187,7 +189,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
                                                    src.text if src.kind == "text" else None)["id"])
         except GateError as e:
             failed.append({"ref": src.ref[:200], "code": e.code, "message": e.message})
-    detail = project_detail(conn, pid)
+    detail = project_detail(conn, pid, app.state.runs.data_dir)
     if body.sources:
         detail["sources"] = {"added": added, "failed": failed}
     if body.first_message and body.first_message.strip():
@@ -295,7 +297,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.get("/v1/projects/{pid}")
     def get_project(pid: str, conn: sqlite3.Connection = Conn):
-        p = project_detail(conn, pid)
+        p = project_detail(conn, pid, app.state.runs.data_dir)
         p["config_error"] = app.state.runs.config_error(conn, pid)  # a standing problem with integrations.yaml, or None
         return p
 
@@ -306,7 +308,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             sync_project(conn, p["repo_path"], actor_id=app.state.actor)
         except LoadError as e:
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-        return project_detail(conn, pid)
+        return project_detail(conn, pid, app.state.runs.data_dir)
 
     @app.get("/v1/projects/{pid}/agents")
     def list_agents(pid: str, conn: sqlite3.Connection = Conn):
@@ -328,7 +330,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             raise ApiError(409, "STAGE_NAME_TAKEN", f"stage name '{stage}' is already used")
         if body.model:
             try:
-                eps = models.endpoints(path.parent, pid) if models.parse(body.model) else {}
+                eps = models.endpoints(app.state.runs.data_dir, pid) if models.parse(body.model) else {}
                 problem = models.check(body.model, body.role, eps)
             except ConfigError as e:
                 problem = str(e)

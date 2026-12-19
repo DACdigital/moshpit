@@ -19,7 +19,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
@@ -144,8 +144,14 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
 def write_accepted(conn, project: dict) -> None:
     """Make .moshpit/design/accepted match the table, and commit it."""
     v = accepted_version(conn, project["id"])
+    if not v:
+        return
     f = design_dir(project["repo_path"]) / "accepted"
-    if v and read_text_safe(f, default="").strip() != str(v):
+    try:
+        cur = read_text_safe(f, default="")
+    except ReadError as e:
+        raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None
+    if cur.strip() != str(v):
         f.write_text(f"{v}\n")
         commit_paths(project["repo_path"], [".moshpit/design/accepted"], f"Accept design v{v}")
 

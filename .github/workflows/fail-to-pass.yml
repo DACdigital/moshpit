@@ -1,0 +1,44 @@
+name: fail-to-pass
+
+# Review input, not a required check: tests a PR adds or changes must fail on the old source and pass on the new.
+# The report is in the job summary. See tools/fail_to_pass.py.
+
+on:
+  pull_request:
+
+concurrency:
+  group: fail-to-pass-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  fail-to-pass:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.11.17"
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Git identity for tests that commit
+        run: |
+          git config --global user.name "moshpit ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Fail-to-pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: scripts/fail-to-pass.sh --base "origin/$BASE_REF" --pr "$PR_NUMBER"
