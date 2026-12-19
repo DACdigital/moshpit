@@ -3,6 +3,7 @@ comes only from a path that moshpit's own code names."""
 
 import contextlib
 import http.server
+import json
 import os
 import socket
 import struct
@@ -903,3 +904,127 @@ def test_a_folder_or_fifo_at_a_picture_name_is_a_warning_or_replaced_not_a_500(r
     out = design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t")
     assert out["rendered"] is (shape == "fifo") and (out["warning"] is None) is (shape == "fifo")
     assert target.is_file() is (shape == "fifo")
+
+
+def failing_write(monkeypatch, name: str) -> None:
+    """The writer fails with an OSError for one name only (what a full disk or a permission does there). The folder
+    and FIFO rows above are caught earlier, so they never reach the write of screens.yaml or accepted."""
+    real = design.write_bytes_under
+
+    def write(root, parts, n, data):
+        if n == name:
+            raise OSError(28, "No space left on device", str(root))
+        real(root, parts, n, data)
+
+    monkeypatch.setattr(design, "write_bytes_under", write)
+
+
+@pytest.mark.parametrize("site", ["screens.yaml", "accepted", "a.html"])
+def test_an_oserror_from_a_design_write_is_a_422_with_no_path(raced, conn_of, tmp_path, monkeypatch, site):
+    repo, victims, project = raced
+    failing_write(monkeypatch, site)
+    with pytest.raises(GateError) as err:
+        if site == "accepted":
+            design.write_accepted(conn_of, project)
+        else:
+            design.write_mockup(conn_of, None, project, "a", "<p>b</p>", actor_type="agent", actor_id="t")
+    assert err.value.status == 422 and err.value.code == "UNSAFE_DESIGN_PATH"
+    assert str(tmp_path) not in str(err.value)
+
+
+def test_next_version_answers_422_for_an_oserror_and_leaves_no_half_version_in_git(raced, conn_of, tmp_path, monkeypatch):
+    repo, victims, project = raced
+    failing_write(monkeypatch, "a.html")
+    with pytest.raises(GateError) as err:
+        design.next_version(conn_of, None, project, actor_id="t")
+    assert err.value.status == 422 and err.value.code == "UNSAFE_DESIGN_PATH" and str(tmp_path) not in str(err.value)
+    assert "Design v2" not in subprocess.run(["git", "-C", str(repo), "log", "--format=%s"], capture_output=True,
+                                             text=True).stdout
+
+
+@pytest.mark.parametrize("swap", ["vanishes", "becomes a link", "becomes a FIFO"])
+def test_next_version_skips_a_file_that_changes_between_the_listing_and_the_read(raced, conn_of, monkeypatch, swap):
+    """The listing is a snapshot. A file an agent removes or swaps for a link or FIFO afterwards is left out of the
+    copy; the others are copied, and nothing behind the link is read."""
+    repo, victims, project = raced
+    folder = repo / ".moshpit" / "design" / "v1"
+    (folder / "a.png").write_bytes(b"PNGDATA")
+    (victims / "secret.txt").write_bytes(b"VICTIMSECRET")
+    real = design.read_bytes_under
+
+    def read(root, parts, name, **kw):
+        if name == "a.png":
+            (folder / name).unlink()
+            if swap == "becomes a link":
+                (folder / name).symlink_to(victims / "secret.txt")
+            elif swap == "becomes a FIFO":
+                os.mkfifo(folder / name)
+        return real(root, parts, name, **kw)
+
+    monkeypatch.setattr(design, "read_bytes_under", read)
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    new = repo / ".moshpit" / "design" / "v2"
+    assert sorted(p.name for p in new.iterdir()) == ["a.html", "screens.yaml"]
+    assert "VICTIMSECRET" not in committed_text(repo)
+
+
+def test_write_accepted_does_not_compare_against_the_bytes_behind_a_link(raced, conn_of, monkeypatch):
+    """The compare with HEAD reads through the no-follow walk. A link raced in at `accepted` after the text read is
+    refused, and is not taken for the committed file."""
+    repo, victims, project = raced
+    accepted = repo / ".moshpit" / "design" / "accepted"
+    accepted.write_text("1\n")
+    for args in (("add", "."), ("commit", "-q", "-m", "accept")):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                       capture_output=True)
+    accepted.unlink()
+    (victims / "accepted").write_bytes(b"1\n")  # the same bytes as HEAD holds
+    accepted.symlink_to(victims / "accepted")
+    monkeypatch.setattr(design, "read_text_safe", lambda *a, **k: "1\n")  # the race: the text read saw a plain file
+    with pytest.raises(GateError) as err:
+        design.write_accepted(conn_of, project)
+    assert err.value.status == 422 and err.value.code == "ACCEPTED_UNREADABLE"
+
+
+# untrusted YAML fields never reach an answer unbounded --------------------------------------------------------
+
+def bomb(levels: int = 5) -> str:
+    """An anchor chain that is a few lines of YAML and 9**levels values once something walks it."""
+    lines = ["a: &a [x, x, x, x, x, x, x, x, x]"]
+    for i in range(1, levels):
+        prev, cur = chr(ord("a") + i - 1), chr(ord("a") + i)
+        lines.append(f"{cur}: &{cur} [{', '.join('*' + prev for _ in range(9))}]")
+    return "\n".join(lines) + f"\n_last: *{chr(ord('a') + levels - 1)}\n"
+
+
+def entry(**extra) -> str:
+    base = {"id": "a", "file": "a.html", "png": "a.png", "phone_png": "a.phone.png", **extra}
+    return "- {" + ", ".join(f"{k}: {v}" for k, v in base.items()) + "}\n"
+
+
+LAST = f"*{chr(ord('a') + 4)}"
+UNTRUSTED = {
+    "bomb in the title": bomb() + "screens:\n" + entry(title=LAST),
+    "bomb in an extra key": bomb() + "screens:\n" + entry(title="T", extra=LAST),
+    "title is a list": "screens:\n" + entry(title="[1, 2]"),
+    "title is a mapping": "screens:\n" + entry(title="{k: v}"),
+    "title is a number": "screens:\n" + entry(title="7"),
+    "title is too long": "screens:\n" + entry(title="'" + "t" * 201 + "'"),
+    "extra key of any value": "screens:\n" + entry(title="T", note="'" + "n" * 5000 + "'"),
+}
+
+
+@pytest.mark.parametrize("name", list(UNTRUSTED))
+def test_a_screen_entry_carries_known_keys_and_a_short_text_title_only(raced, conn_of, name):
+    repo, _, project = raced
+    yaml_with(repo, UNTRUSTED[name])
+    shown = design.get_design(conn_of, project)["versions"][0]["screens"]
+    assert len(shown) == 1 and shown[0]["id"] == "a"
+    assert set(shown[0]) == {"id", "title", "file", "png", "phone_png", "png_url", "phone_png_url", "html_url"}
+    assert isinstance(shown[0]["title"], str) and len(shown[0]["title"]) <= 200
+    assert len(json.dumps(shown)) < 2_000  # small, whatever the file held
+    if name == "extra key of any value":
+        assert shown[0]["title"] == "T"
+    design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t")  # carries the title on
+    written = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_text()
+    assert len(written) < 2_000 and "note" not in written and "extra" not in written

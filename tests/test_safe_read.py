@@ -17,7 +17,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under  # noqa: E501
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -821,6 +821,47 @@ def test_unlink_under_removes_the_name_and_not_what_a_link_points_at(tmp_path):
     with pytest.raises(ReadError):
         unlink_under(root, ("d", "linkdir"), "secret.txt")
     assert outside_state(out) == before
+
+
+BAD_COMPONENTS = ["..", ".", "", "a/b", "/abs", "../x", "x/..", "a\0b"]
+
+
+@pytest.mark.parametrize("bad", BAD_COMPONENTS)
+@pytest.mark.parametrize("helper", ["read name", "read part", "write name", "write part", "unlink name",
+                                    "unlink part", "list part"])
+def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path, helper, bad):
+    """`..`, `.`, an empty name, a slash and a NUL in a folder part or in the file name are refused with a
+    ReadError, and nothing is read, written or removed outside the root."""
+    root = tmp_path / "root"
+    (root / "d").mkdir(parents=True)
+    (root / "d" / "f").write_bytes(b"IN")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_bytes(b"OUT")
+    (tmp_path / "abs").write_bytes(b"OUT")
+    calls = {
+        "read name": lambda: read_bytes_under(root, ["d"], bad),
+        "read part": lambda: read_bytes_under(root, ["d", bad], "f"),
+        "write name": lambda: write_bytes_under(root, ["d"], bad, b"NEW"),
+        "write part": lambda: write_bytes_under(root, ["d", bad], "f", b"NEW"),
+        "unlink name": lambda: unlink_under(root, ["d"], bad),
+        "unlink part": lambda: unlink_under(root, ["d", bad], "f"),
+        "list part": lambda: plain_files_under(root, ["d", bad]),
+    }
+    with pytest.raises(ReadError) as err:
+        calls[helper]()
+    assert str(tmp_path) not in str(err.value)
+    assert (root / "d" / "f").read_bytes() == b"IN" and (outside / "x").read_bytes() == b"OUT"
+    assert (tmp_path / "abs").read_bytes() == b"OUT" and sorted(p.name for p in root.iterdir()) == ["d"]
+    assert sorted(p.name for p in (root / "d").iterdir()) == ["f"]  # no temp file left behind
+
+
+def test_write_bytes_under_refuses_dotdot_before_it_makes_any_folder(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ReadError):
+        write_bytes_under(root, ["new", "..", ".."], "f", b"x")
+    assert list(root.iterdir()) == [] and list(tmp_path.iterdir()) == [root]
 
 
 def test_write_bytes_under_makes_folders_and_replaces_a_file(tmp_path):
