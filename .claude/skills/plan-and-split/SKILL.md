@@ -74,3 +74,5 @@ smaller design or a split. Ask the lead before you continue.
 - [ ] Allow list or removed capability, not a list of bad inputs.
 - [ ] The feature can merge switched off.
 - [ ] The stop conditions are known to everyone on the work.
+
+For how to write and run tests, see the write-tests skill.

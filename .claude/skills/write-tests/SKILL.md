@@ -9,6 +9,7 @@ Short rules. They exist because of real flakes, weak tests and one out-of-memory
 
 ## Run tests
 
+- Run only the tests for the code you changed. The full suite runs in CI and is the final gate.
 - Run tests only with `scripts/test.sh [pytest args]`. It sets a memory cap and a
   per-test timeout. Do not call `pytest` directly.
 - Give your own temp folder: `--basetemp=<your tmp dir>/pt`.
@@ -81,7 +82,7 @@ Short rules. They exist because of real flakes, weak tests and one out-of-memory
 
 ## Checklist before you push
 
-- [ ] Run through `scripts/test.sh`, green.
+- [ ] Touched tests run through `scripts/test.sh`, green.
 - [ ] New tests fail on the base (`scripts/fail-to-pass.sh`).
 - [ ] No sleep, no clock, no private names, no patched attributes.
 - [ ] Each guard line has a test that goes red without it.

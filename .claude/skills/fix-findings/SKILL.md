@@ -58,14 +58,14 @@ Prove that the test fails when the fix is removed.
 
 ## 6. Git rules
 
-- Merge the base branch into yours. **Never rebase, never force-push.**
+- Merge the base branch into yours. Merges only. **Never rebase, never force-push.**
 - Do not push to the default branch.
 
 ## 7. Before you push
 
 Run all of these and read the output:
 
-- `scripts/test.sh` (at least the touched tests; the full suite if the lead has given you a slot)
+- `scripts/test.sh` with the touched tests only. CI runs the full suite and is the final gate.
 - the linters: `uv run ruff check`, `uv run mypy src`
 - `scripts/check-tracker-ids.sh` and `scripts/check-safe-reads.sh`
 - `scripts/fail-to-pass.sh --base origin/main --pr-body-file <body file>`
