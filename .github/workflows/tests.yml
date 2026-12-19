@@ -160,6 +160,7 @@ jobs:
           ls -d "$HOME"/.cache/ms-playwright/*/
           uv run python -c "from moshpit.flow.render import find_chrome; print('find_chrome:', find_chrome())"
           uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
+          scripts/test.sh tests/test_mobilecheck.py tests/test_ui_mobile.py -q -rs -x -p no:cacheprovider -n 0 2>&1 | grep -E "SKIPPED|passed|failed|Error|error" | head -20 || true
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
