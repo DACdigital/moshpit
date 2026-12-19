@@ -865,7 +865,7 @@ class ClaudeAdapter:
         if tool in READ_TOOLS:
             path = read_target(tool, tool_input)
             if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message="Outside your workdir: read only files of this project.")
+                return PermissionResultDeny(message=OUTSIDE_DENY)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))

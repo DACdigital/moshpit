@@ -823,8 +823,14 @@ def _read_guard_rows(tmp_path):
     """Command -> the reason constant the agent must be told. Every reason constant needs a row."""
     from moshpit.workers import claude as c
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    deep = tmp_path / "deep"
+    for _ in range(60):  # a symlink to a 60-deep dir: each word walks about 60 components
+        deep = deep / "d"
+    deep.mkdir(parents=True)
+    (tmp_path / "dl").symlink_to(deep)
     return {
         "ls " + " ".join(f"f{i}" for i in range(600)): c.TOO_MANY_PATHS,  # 600 words in its own workdir
+        "ls " + " ".join(f"dl/f{i}" for i in range(120)): c.TOO_MANY_PATHS,  # 120 words, over the step budget
         "cat loop/x": c.PATH_UNCHECKABLE,  # symlink loop
         "cat " + "a/" * 70 + "x": c.PATH_UNCHECKABLE,  # too many components
         "cat ~nosuchuserFAKE/x": c.PATH_UNCHECKABLE,
@@ -844,7 +850,7 @@ def test_the_bash_hook_tells_the_agent_the_reason_the_read_guard_refused(tmp_pat
         out = _decide(hook, cmd)["hookSpecificOutput"]
         assert out["permissionDecision"] == "deny", cmd[:30]
         assert out["permissionDecisionReason"] == reason, cmd[:30]
-        assert ("Outside your workdir" in reason) == (reason == c.OUTSIDE_DENY)
+        assert ("Outside your workdir" in out["permissionDecisionReason"]) == (reason == c.OUTSIDE_DENY)
 
 
 def test_the_read_guard_never_returns_a_word_or_path_only_a_reason_constant(tmp_path):
