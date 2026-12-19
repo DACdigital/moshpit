@@ -1,5 +1,7 @@
 """Sync a loaded .moshpit/ definition into the database cache."""
 
+import hashlib
+import json
 import sqlite3
 from pathlib import Path
 
@@ -17,6 +19,8 @@ class ProjectExists(Exception):
 
 GATES_FILE = ".moshpit/gates.yaml"
 UNCOMMITTED_NOTE = "gates.yaml has uncommitted changes; they are not used."
+NOT_COMMITTED_NOTE = "gates.yaml is not committed on main; the default rules apply. Commit it to make it active."
+STATE_NOT_COMMITTED = 2  # project.gates_uncommitted: 0 clean, 1 edited after the commit, 2 main has no commit of it
 
 
 def _text(raw: str) -> str:
@@ -120,11 +124,21 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
              g["reviewer_role"], g["level"], ts),
         )
     _sync_agents(conn, d, ts)
-    if uncommitted != bool(row and row["gates_uncommitted"]):  # one audit row per change of state
-        conn.execute("UPDATE project SET gates_uncommitted = ? WHERE id = ?", (int(uncommitted), p.id))
-        if uncommitted:
+    never_committed = bool(committed and committed[0] is None)
+    state = STATE_NOT_COMMITTED if never_committed else int(uncommitted)
+    if state != int((row["gates_uncommitted"] if row else 0) or 0):  # one audit row per change of state
+        conn.execute("UPDATE project SET gates_uncommitted = ? WHERE id = ?", (state, p.id))
+        if state == 1:
             audit.record(conn, p.id, "gates uncommitted", "project", p.id,
                          {"file": GATES_FILE, "note": UNCOMMITTED_NOTE}, actor_id=actor_id)
+    if never_committed:  # one audit row each time the file on disk changes, none on a repeated sync
+        working = _working_gates(repo)
+        digest = hashlib.sha256(working.encode("utf-8", "replace")).hexdigest() if working is not None else "absent"
+        last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'gates not committed'"
+                            " ORDER BY rowid DESC LIMIT 1", (p.id,)).fetchone()
+        if not last or json.loads(last["detail"] or "{}").get("sha256") != digest:
+            audit.record(conn, p.id, "gates not committed", "project", p.id,
+                         {"file": GATES_FILE, "sha256": digest, "note": NOT_COMMITTED_NOTE}, actor_id=actor_id)
     audit.record(conn, p.id, "created project" if created else "synced project definition",
                  "project", p.id, {"commit": commit}, actor_id=actor_id)
     conn.commit()

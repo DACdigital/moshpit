@@ -271,9 +271,9 @@ def _gate_rules(g: GatesFile, problems: list[str]) -> list[dict]:
 
 
 def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] | None = None) -> Definition:
-    """`gates_source(main_branch)` gives the text of gates.yaml as committed on main, or None to read the working
-    tree (main has never had the file). It raises LoadError when main cannot be read: the working tree is not
-    a fallback for that."""
+    """`gates_source(main_branch)` gives the text of gates.yaml as committed on main, or None when main has never
+    had the file: then the default rules apply and the working-tree file is not read. It raises LoadError when
+    main cannot be read. Without a `gates_source` the working tree is read (tools that have no database)."""
     root = Path(repo) / ".moshpit"
     if not root.is_dir():
         raise LoadError([f".moshpit: folder not found in {repo}"])
@@ -302,6 +302,10 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
         unreadable = True
     if unreadable:
         pass
+    elif gates_source and committed is None and project:
+        # Main has never committed the file. The working-tree copy can be written by an agent, so it is not read:
+        # the default rules apply. (Taking the stricter of the two per gate is a follow-up.)
+        gates = GatesFile()
     elif committed is None and not (root / "gates.yaml").is_file():
         problems.append("gates.yaml: file not found")
     else:

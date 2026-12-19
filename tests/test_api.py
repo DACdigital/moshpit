@@ -57,8 +57,11 @@ def test_duplicate_project_conflicts(client, project, repo):
 
 def test_adopts_existing_moshpit_folder_and_reports_bad_files(client, repo):
     from moshpit.template import write_template
-    write_template(repo, "Demo", commit=False)  # a committed gates.yaml is what counts; this one is only on disk
-    (repo / ".moshpit" / "gates.yaml").write_text("autonomy: sideways\n")
+    from tests.conftest import run_git
+    write_template(repo, "Demo", commit=False)
+    (repo / ".moshpit" / "gates.yaml").write_text("autonomy: sideways\n")  # only a committed gates.yaml is read
+    run_git(repo, "add", "-A")
+    run_git(repo, "-c", "user.email=po@noreply.invalid", "-c", "user.name=po", "commit", "-q", "-m", "rules")
     r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)})
     assert r.status_code == 422
     err = r.json()["error"]
