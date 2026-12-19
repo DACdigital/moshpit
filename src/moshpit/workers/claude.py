@@ -322,19 +322,11 @@ ANSI_C_DENY = ("The command has a $'...' quote with a backslash escape inside (f
 
 
 def _ansi_c_escape(command: str) -> bool:
-    """Is there a `$'` whose quote holds a backslash (an ANSI-C escape)? One forward pass, linear: each scan
-    starts after the end of the last one. An unterminated quote with a backslash counts."""
-    i, n = 0, len(command)
-    while True:
-        i = command.find("$'", i)
-        if i < 0:
-            return False
-        j = i + 2
-        while j < n and command[j] != "'":
-            if command[j] == "\\":
-                return True
-            j += 1
-        i = j + 1
+    """A `$'` anywhere with a backslash anywhere after it. No shell context on purpose: pairing the quotes without
+    parsing the shell fails open (a `$'` inside another quote, a comment or a heredoc shifts the pairing). It
+    refuses some harmless commands (`IFS=$'\\n'`); MOSH-209 decodes the escapes and lifts that. Linear."""
+    i = command.find("$'")
+    return i >= 0 and "\\" in command[i:]
 
 
 def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
