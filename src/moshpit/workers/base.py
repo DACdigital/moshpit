@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Literal, Protocol
 
+from moshpit.workers.readonly import DEFAULT_PROGRAMS
+
 Mode = Literal["plan", "build"]
 
 
@@ -58,6 +60,9 @@ class RunSpec:
     # The run works in the project's main checkout (no task worktree): phase, planning and lead runs. They change
     # files only through moshpit tools; Bash that writes and the edit tools are refused.
     main_checkout: bool = False
+    # Read-only roles: the programs a rejected command may use and still reach the human gate (workers/readonly
+    # `listed_only`); the run manager loads them from its data dir.
+    read_programs: frozenset[str] = DEFAULT_PROGRAMS
 
 
 @dataclass

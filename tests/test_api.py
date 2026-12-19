@@ -188,3 +188,34 @@ def test_an_existing_repo_identity_is_kept(client, repo):
     name = subprocess.run(["git", "-C", str(repo), "config", "--local", "--get", "user.name"],
                           capture_output=True, text=True).stdout.strip()
     assert name == "team-bot"
+
+
+@pytest.fixture
+def data_dir(client, tmp_path):
+    d = tmp_path / "data"
+    d.mkdir()
+    client.app_state.runs.data_dir = d
+    return d
+
+
+def test_read_programs_lists_the_defaults_and_an_addition_needs_a_human_session(client, data_dir):
+    from moshpit.workers.readonly import DEFAULT_PROGRAMS, PROGRAMS_FILE
+    r = client.get("/v1/read-programs").json()
+    assert r == {"defaults": sorted(DEFAULT_PROGRAMS), "added": [], "programs": sorted(DEFAULT_PROGRAMS),
+                 "problem": None}
+    # an addition needs a human session: no route writes the file for a caller that is not one
+    r = client.post("/v1/read-programs", json={"name": "nl"})
+    assert r.status_code == 403 and "needs a human session" in r.json()["error"]["message"]
+    assert not (data_dir / PROGRAMS_FILE).exists()
+    assert client.get("/v1/read-programs").json()["added"] == []
+    with db.connect(client.app_state.db_path) as c:
+        assert c.execute("SELECT 1 FROM audit_event WHERE action = 'added read program'").fetchall() == []
+
+
+@pytest.mark.parametrize("body", [{"name": "nl"}, {"name": "cat"}, {"name": "eval"}, {"name": "a/b"}, {"name": ""},
+                                  {"name": "python3.12"}, {}, {"x": 1}])
+def test_posting_a_read_program_is_refused_with_403_whatever_the_body(client, data_dir, body):
+    from moshpit.workers.readonly import PROGRAMS_FILE
+    r = client.post("/v1/read-programs", json=body)
+    assert r.status_code == 403, body
+    assert not (data_dir / PROGRAMS_FILE).exists()
