@@ -12,13 +12,6 @@ import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAc
 
 type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
-const STAGES: Record<string, string> = {
-  not_started: 'Not started: tell the analyst what you want to build.',
-  working: 'Working: the analyst and the architect write in parallel.',
-  challenge: 'Challenge: each checks the other against your goal.',
-  verdict: 'Verdict: the lead asks "is this the best we can ship?".',
-  ready: 'Ready: sign the brief and the architecture.',
-}
 
 function Tick({ ok }: { ok: boolean }) { return <span className={`tick ${ok ? 'ok' : 'no'}`} title={ok ? 'complete' : 'open'}><Icon name={ok ? 'check' : 'clock'} /></span> }
 
@@ -162,7 +155,7 @@ export default function Discovery() {
       <PageHead title="Discovery" sub="Soundcheck: find out what to build">
         <span className="plain">Stage: {stage.replace('_', ' ')}</span>
       </PageHead>
-      <div className="note" style={{ marginBottom: 14 }}>{STAGES[stage] ?? stage}</div>
+      <div className="note" style={{ marginBottom: 14 }} aria-label="Who acts next">{disc?.next.text ?? ''}</div>
       <Guard loading={d.loading && !disc} error={d.error} what="Discovery">
         <div className="disc">
           <section className="card chat" aria-label="Discovery chat">
