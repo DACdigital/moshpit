@@ -1,0 +1,71 @@
+name: agent-review
+
+# Sets the commit status "agent-review" on a PR head. The repo is never cloned, no PR code runs, no third-party actions.
+# The verdict parser is fetched from the default branch (trusted code) and gets the comment text through env only.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  pending:
+    # A pull_request run from a fork gets a read-only token, so it cannot write a status: skip it there.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Set pending on the new head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
+            -f description="awaiting review"
+  verdict:
+    # Only a repository owner or organisation member can set a verdict. A review from a fork PR runs with a
+    # read-only token, so it is skipped; a comment on a fork PR still works (issue_comment runs in the base repo).
+    if: >-
+      (github.event_name == 'pull_request_review'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && contains(fromJSON('["OWNER","MEMBER"]'), github.event.review.author_association))
+      || (github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+        && contains(fromJSON('["OWNER","MEMBER"]'), github.event.comment.author_association))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      - name: Read the verdict and set the status on the current head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          BODY: ${{ github.event.review.body || github.event.comment.body }}
+        run: |
+          set -eu
+          script="$RUNNER_TEMP/agent_review_verdict.py"
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$REPO/contents/scripts/agent_review_verdict.py?ref=$DEFAULT_BRANCH" > "$script"
+          if ! result=$(python3 -I "$script"); then
+            echo "No verdict on the first line, nothing to do."
+            exit 0
+          fi
+          state=${result%%$'\t'*}
+          description=${result#*$'\t'}
+          sha=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)
+          gh api "repos/$REPO/statuses/$sha" -f state="$state" -f context=agent-review \
+            -f description="$description"
