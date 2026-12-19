@@ -303,13 +303,17 @@ def test_other_read_errors_never_reach_the_caller_and_are_audited(proj, tmp_path
 
 
 def test_open_raising_is_a_config_error_not_an_escape(tmp_path, monkeypatch):
-    from pathlib import Path
+    import os
 
     from moshpit.integrations import config
+    write_cfg(tmp_path, "p:\n  review_posting: true\n")  # the file exists: the failure comes from the open itself
+    real_open = os.open
 
-    def boom(self, *a, **k):
-        raise PermissionError(13, "Permission denied")
-    monkeypatch.setattr(Path, "open", boom)
+    def boom(path, *a, **k):
+        if str(path).endswith("integrations.yaml"):
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(os, "open", boom)
     with pytest.raises(config.ConfigError, match="integrations.yaml"):
         config.review_posting_enabled(tmp_path, "p")
 

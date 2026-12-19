@@ -21,7 +21,7 @@ def path() -> Path:
 
 def load() -> dict:
     try:
-        data = yaml.safe_load(read_text_safe(path()))
+        data = yaml.safe_load(read_text_safe(path(), follow_symlinks=True))  # the operator's own file, often a link
     except (OSError, ValueError, yaml.YAMLError):  # ValueError: not UTF-8
         return {}
     return data if isinstance(data, dict) else {}

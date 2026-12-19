@@ -43,7 +43,7 @@ def _copy(src, dest: Path, subst: dict[str, str]) -> None:
         for child in src.iterdir():
             _copy(child, dest / child.name, subst)
     else:
-        text = read_text_safe(src)
+        text = read_text_safe(src, follow_symlinks=True)  # the package's template files, may be linked
         for k, v in subst.items():
             text = text.replace(k, v)
         dest.write_text(text)

@@ -1,5 +1,6 @@
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,23 @@ def _no_user_config(tmp_path, monkeypatch):
     cfg.parent.mkdir()
     cfg.write_text(f"fs:\n  roots: ['{tmp_path.parent}']\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+
+
+@pytest.fixture(autouse=True)
+def _allow_local_path_remotes(monkeypatch):
+    """Production allows only ssh remotes; tests push to local bare repos, so they also allow `file`."""
+    from moshpit.integrations import push
+
+    monkeypatch.setattr(push, "EXTRA_PROTOCOLS", ("file",), raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _mirror_exists(monkeypatch):
+    """No moshpit mirror exists yet, so production refuses every push. Tests of the push checks and of the merge flow
+    stand in for a later mirror: the push source is the test repo. tests/test_push_gate.py overrides this fixture."""
+    from moshpit.integrations import push
+
+    monkeypatch.setattr(push, "mirror_source", lambda project: Path(project["repo_path"]), raising=False)
 
 
 @pytest.fixture(autouse=True)
