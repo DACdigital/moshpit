@@ -2857,7 +2857,19 @@ FRESH_LEAK = ("cannot open /tmp/zz/secret.txt Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0
 FRESH_SECRETS = ("/tmp/zz", "secret.txt", "AbCdEfGhIjKl", "sk-ant", "FAKEabc")
 
 
+def test_the_switch_scrubs_a_recorded_error_itself_even_when_the_adapter_event_is_raw(env, monkeypatch):
+    """Defence at the consumer: an adapter that wrote its crashed event raw must not reach the audit row (what
+    on_switch hears) or the agent row."""
+    from moshpit.workers import claude as claude_worker
+    monkeypatch.setattr(claude_worker, "short_reason", lambda text: text)
+    leaky_switch(env, monkeypatch, events_too=False)
+
+
 def test_a_fresh_lead_whose_first_prompt_raises_leaks_nothing_through_its_crashed_event_the_audit_or_on_switch(env, monkeypatch):
+    leaky_switch(env, monkeypatch, events_too=True)
+
+
+def leaky_switch(env, monkeypatch, events_too):
     from tests.fakes import FakeClient
     real = FakeClient.query
     handoff_run = env.mgr._handoff_run
@@ -2877,13 +2889,16 @@ def test_a_fresh_lead_whose_first_prompt_raises_leaks_nothing_through_its_crashe
     monkeypatch.setattr(FakeClient, "query", query)
     seen = failed_switch(env, monkeypatch, lambda env, monkeypatch: None)
     assert seen["errors"] and seen["audits"]
-    texts = {"event": [e["payload"] for e in seen["errors"]], "audit": [a["detail"] for a in seen["audits"]],
-             "agent": [str(v) for v in seen["agent"].values()]}
+    texts = {"audit": [a["detail"] for a in seen["audits"]], "agent": [str(v) for v in seen["agent"].values()]}
+    if events_too:
+        texts["event"] = [e["payload"] for e in seen["errors"]]
     for name, items in texts.items():
         for text in items:
             for secret in FRESH_SECRETS:
                 assert secret not in text, (name, secret, text)
-    assert any("RuntimeError" in t for t in texts["event"]) and any("RuntimeError" in t for t in texts["audit"])
+    assert any("RuntimeError" in t for t in texts["audit"])
+    if events_too:
+        assert any("RuntimeError" in t for t in texts["event"])
 
 
 # the crash right after the start returns, while the switch still runs -------------------------------------
