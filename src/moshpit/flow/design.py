@@ -59,11 +59,31 @@ def _ensure_row(conn, pid: str, version: int) -> None:
                  (pid, version, db.now()))
 
 
-def read_screens(repo: Path | str, version: int) -> list[dict]:
+def _read_screens_raw(repo: Path | str, version: int) -> list:
+    """The `screens` list of screens.yaml as an agent left it: any entry, of any type. Only rerender looks at it."""
     f = vdir(repo, version) / "screens.yaml"
     if not f.exists():
         return []
-    return (yaml.safe_load(read_text_safe(f)) or {}).get("screens", [])
+    data = yaml.safe_load(read_text_safe(f))
+    screens = data.get("screens") if isinstance(data, dict) else None
+    return screens if isinstance(screens, list) else []
+
+
+def _screen_names_ok(s: Any) -> bool:
+    """An entry is a dict whose id is a screen id and whose file, png and phone_png are that screen's own names:
+    `<id>.html`, `<id>.png`, `<id>.phone.png`."""
+    if not isinstance(s, dict):
+        return False
+    sid = s.get("id")
+    if not isinstance(sid, str) or not SCREEN_RE.fullmatch(sid):
+        return False
+    return (s.get("file"), s.get("png"), s.get("phone_png")) == (f"{sid}.html", f"{sid}.png", f"{sid}.phone.png")
+
+
+def read_screens(repo: Path | str, version: int) -> list[dict]:
+    """The well-formed screens. An entry that is not (agent-written screens.yaml) is left out, so no caller
+    meets a missing key or a name that points out of the folder."""
+    return [s for s in _read_screens_raw(repo, version) if _screen_names_ok(s)]
 
 
 def check_html(html: str) -> None:
@@ -79,30 +99,37 @@ def check_html(html: str) -> None:
 def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html: str, title: str | None = None, *,
                  actor_type: str, actor_id: str) -> dict:
     """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised."""
-    if not SCREEN_RE.match(screen or ""):
+    if not SCREEN_RE.fullmatch(screen or ""):
         raise GateError(422, "BAD_SCREEN", "screen id: lowercase letters, digits, - and _, at most 40 characters")
     check_html(html)
     pid, repo = project["id"], Path(project["repo_path"])
     version = current_version(conn, pid) or 1
     _ensure_row(conn, pid, version)
     conn.commit()  # never hold the write lock while rendering and committing to git
-    d = vdir(repo, version)
-    try:  # no link below the repo is followed, and a link in place of the file is refused, not written through
+    unsafe = GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link or not a plain file")
+    try:  # screens.yaml first: a link in its place is refused before anything is written
+        known = read_screens(repo, version)
+    except ReadError:
+        raise unsafe from None
+    try:  # no link below the repo is followed, and a link in place of the file is replaced, not written through
         write_bytes_under(repo, vparts(version), f"{screen}.html", scrub_paths(html).encode())
     except ReadError:
-        raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or the mockup file is a link or not a plain file") from None
+        raise unsafe from None
     warning = None
     try:
-        render.render_png(repo, vparts(version), f"{screen}.html", d / f"{screen}.png", render.DESKTOP)
-        render.render_png(repo, vparts(version), f"{screen}.html", d / f"{screen}.phone.png", render.PHONE)
+        render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.png", render.DESKTOP)
+        render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.phone.png", render.PHONE)
     except render.RenderError as e:
         warning = str(e)
-    screens = [s for s in read_screens(repo, version) if s["id"] != screen]
-    prev = next((s for s in read_screens(repo, version) if s["id"] == screen), {})
+    screens = [s for s in known if s["id"] != screen]
+    prev = next((s for s in known if s["id"] == screen), {})
     screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
                     "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
     screens.sort(key=lambda s: s["id"])
-    (d / "screens.yaml").write_text(yaml.safe_dump({"screens": screens}, sort_keys=False))
+    try:
+        write_bytes_under(repo, vparts(version), "screens.yaml", yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
+    except ReadError:
+        raise unsafe from None
     commit = commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: {screen}")
     audit.record(conn, pid, "wrote mockup", "design", f"v{version}/{screen}",
                  {"rendered": warning is None, "commit": commit}, actor_type=actor_type, actor_id=actor_id)
@@ -111,29 +138,23 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     return {"version": version, "screen": screen, "rendered": warning is None, "warning": warning}
 
 
-def _screen_names_ok(s: dict) -> bool:
-    """file, png and phone_png must be the screen's own names: `<id>.html`, `<id>.png`, `<id>.phone.png`."""
-    sid = s.get("id")
-    if not isinstance(sid, str) or not SCREEN_RE.match(sid):
-        return False
-    return (s.get("file"), s.get("png"), s.get("phone_png")) == (f"{sid}.html", f"{sid}.png", f"{sid}.phone.png")
-
-
 def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     """Render every screen of a version again (for example after Chrome was installed)."""
     repo = Path(project["repo_path"])
-    screens = read_screens(repo, version)
+    screens = _read_screens_raw(repo, version)
     if not screens:
         raise GateError(404, "VERSION_NOT_FOUND", f"design version v{version} has no screens")
     errors = []
-    for s in screens:
+    for n, s in enumerate(screens, 1):
+        ok = _screen_names_ok(s)  # screens.yaml is agent-written: any entry, any type
+        label = s["id"] if ok else f"screen {n}"  # an id that is not a screen id is never echoed
         try:
-            if not _screen_names_ok(s):  # screens.yaml is agent-written
-                raise render.RenderError("a file name in screens.yaml is not a plain name")
-            render.render_png(repo, vparts(version), s["file"], vdir(repo, version) / s["png"], render.DESKTOP)
-            render.render_png(repo, vparts(version), s["file"], vdir(repo, version) / s["phone_png"], render.PHONE)
+            if not ok:
+                raise render.RenderError("an entry in screens.yaml is not a screen with its own plain file names")
+            render.render_png(repo, vparts(version), s["file"], s["png"], render.DESKTOP)
+            render.render_png(repo, vparts(version), s["file"], s["phone_png"], render.PHONE)
         except render.RenderError as e:
-            errors.append(f"{s['id']}: {e}")
+            errors.append(f"{label}: {e}")
     commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: render")
     audit.record(conn, project["id"], "rendered design", "design", f"v{version}",
                  {"errors": errors}, actor_id=actor_id)
@@ -179,7 +200,7 @@ def write_accepted(conn, project: dict) -> None:
     old = snapshot(repo, rel)
     try:
         if cur.strip() != str(v):
-            f.write_text(f"{v}\n")
+            write_bytes_under(repo, (".moshpit", "design"), "accepted", f"{v}\n".encode())
         commit_paths(repo, [rel], f"Accept design v{v}")
     except Exception as e:
         if not restore_file(repo, rel, old):  # the old bytes back, nothing staged

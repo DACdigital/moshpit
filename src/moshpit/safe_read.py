@@ -24,9 +24,11 @@ from async code through `asyncio.to_thread` or `run_in_threadpool`. scripts/chec
 A missing file is the one case a caller may treat as normal: pass `default` to get it back instead of an error.
 Everything else always raises, so a broken file is never taken for an empty one."""
 
+import contextlib
 import errno
 import io
 import os
+import secrets
 import stat
 from collections.abc import Sequence
 from pathlib import Path
@@ -195,31 +197,46 @@ def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_b
 
 
 def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes) -> None:
-    """Write `data` to `root/parts.../name`, making missing folders. No link below `root` is followed, and an
-    existing target must be a regular file (a link, a FIFO or a device is refused before anything is written)."""
+    """Write `data` as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
+    to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
+    puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
+    name and never written through; a folder at `name` is an error. A failed write leaves no temp file."""
     dfd = _walk(root, parts, create=True)
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     try:
         try:
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
                          0o644, dir_fd=dfd)
         except OSError as e:
-            if e.errno in (errno.ENXIO, errno.ELOOP):
-                raise NotARegularFile(f"{name} cannot be written: NotARegularFile: not a regular file") from None
+            raise ReadError(f"{name} cannot be written: {_reason(e)}") from None
+        try:
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+            os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=dfd)
             raise ReadError(f"{name} cannot be written: {_reason(e)}") from None
     finally:
         os.close(dfd)
+
+
+def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
+    """Remove the name `root/parts.../name` (a link is removed, never followed). A missing name is fine."""
+    dfd = _walk(root, parts)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise NotARegularFile(f"{name} cannot be written: NotARegularFile: not a regular file")
-        os.set_blocking(fd, True)
-        os.ftruncate(fd, 0)
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-    except OSError as e:
-        raise ReadError(f"{name} cannot be written: {_reason(e)}") from None
+        try:
+            os.unlink(name, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise ReadError(f"{name} cannot be removed: {_reason(e)}") from None
     finally:
-        os.close(fd)
+        os.close(dfd)
 
 
 def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None,
