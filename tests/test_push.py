@@ -98,8 +98,44 @@ def test_a_pushurl_elsewhere_is_refused(env, tmp_path):
     run_git(env.repo, "config", "remote.origin.pushurl", str(other))
     sha = env.commit()
     out = env.run(sha)
-    assert out["outcome"] == "refused" and "elsewhere" in out["reason"]
+    assert out["outcome"] == "refused" and "remote.* key" in out["reason"] and "elsewhere" not in out["reason"]
+    assert "pushurl" not in out["reason"]
     assert subprocess.run(["git", "-C", str(other), "rev-parse", "main"], capture_output=True).returncode != 0
+
+
+@pytest.mark.parametrize("key,value", [
+    ("remote.origin.uploadpack", "touch FAKE-marker; git-upload-pack"),
+    ("remote.origin.receivepack", "touch FAKE-marker; git-receive-pack"),
+    ("protocol.allow", "always"), ("core.sshCommand", "touch FAKE-marker"), ("url.FAKE.insteadOf", "FAKE2"),
+])
+def test_main_push_and_delete_are_refused_on_a_config_key_outside_the_allow_list(env, key, value):
+    env.configure(branches=["main", "task/*"])
+    run_git(env.repo, "config", key, value)
+    sha = env.commit()
+    out = env.run(sha)
+    assert out["outcome"] == "refused" and f"{key.split('.')[0]}.* key" in out["reason"], out
+    assert key.lower() not in out["reason"].lower() and value not in out["reason"], out
+    assert run_git(env.bare, "rev-parse", "main") != sha
+    gone = push.delete_remote_branch(env.conn, env.project, "task/T-1", actor_type="human", actor_id="m")
+    assert gone["outcome"] == "refused" and f"{key.split('.')[0]}.* key" in gone["reason"]
+
+
+def test_main_push_and_delete_carry_the_protocol_options(env, monkeypatch):
+    env.configure(branches=["main", "task/*"])
+    seen = []
+    real = subprocess.run
+
+    def spy(cmd, **kw):
+        if "push" in cmd:
+            seen.append(cmd)
+        return real(cmd, **kw)
+    monkeypatch.setattr(push.subprocess, "run", spy)
+    env.run(env.commit())
+    push.delete_remote_branch(env.conn, env.project, "task/T-1", actor_type="human", actor_id="m")
+    assert len(seen) == 2
+    for cmd in seen:
+        assert "protocol.allow=never" in cmd and "protocol.ssh.allow=always" in cmd and "gc.auto=0" in cmd
+        assert cmd.index("protocol.allow=never") < cmd.index("push")
 
 
 def test_repo_hooks_do_not_run_on_push(env):
@@ -129,7 +165,7 @@ def test_argv_never_forces():
             argv = push.build_argv(b)
         except push.PushRefused:
             continue
-        assert argv == ["push", "origin", f"refs/heads/{b}:refs/heads/{b}"]
+        assert argv[-2:] == ["origin", f"refs/heads/{b}:refs/heads/{b}"] and "push" in argv
         assert not any(a.startswith(("+", "--force", "-f")) or ":+" in a for a in argv)
     assert "--force-with-lease" not in " ".join(push.build_argv("main"))
 
@@ -144,9 +180,10 @@ def test_real_command_has_no_force_and_sets_ssh_command(env, monkeypatch):
             seen.append((cmd, kw.get("env")))
         return real(cmd, **kw)
     monkeypatch.setattr(push.subprocess, "run", spy)
-    env.run(env.commit())
+    sha = env.commit()
+    env.run(sha)
     (cmd, e), = seen
-    assert cmd[-3:] == ["push", "origin", "refs/heads/main:refs/heads/main"]
+    assert cmd[-2:] == ["origin", f"{sha}:refs/heads/main"] and "push" in cmd
     assert not any(a in ("-f", "--force") or a.startswith(("--force", "+")) for a in cmd)
     assert e["GIT_SSH_COMMAND"].startswith("ssh -i ") and "fake_deploy" in e["GIT_SSH_COMMAND"]
     assert not e["GIT_SSH_COMMAND"].startswith("ssh -i ~") and e["GIT_SSH_COMMAND"].endswith("-o IdentitiesOnly=yes")
