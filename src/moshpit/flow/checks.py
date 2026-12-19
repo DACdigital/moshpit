@@ -122,6 +122,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                 files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
                 git("merge", "--abort", cwd=wt)
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+        merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
         text = ""
         if project.get("test_command"):
             t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout,
@@ -146,7 +147,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         if mobile_ran:
             extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
         if acceptance_spec and data_dir:
-            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=gitsafe.run(repo, "rev-parse", "HEAD", cwd=wt).stdout.strip(),
+            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                timeout=timeout)
             if not a["ok"]:
                 return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
@@ -173,11 +174,14 @@ def _repo_lock(repo) -> threading.Lock:
 
 
 def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
-    """Delete scratch worktrees of this task left by a crash. A running check is younger than the timeout, so it stays."""
-    cutoff = time.time() - max_age_s
-    for old in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]:
+    """Delete scratch worktrees of this task (merge checks and test runs) left by a crash. A running check is younger
+    than the timeout, so it stays. A test run holds up to two commands (tests, then eval): its age limit is double."""
+    now = time.time()
+    olds = [(p, max_age_s) for p in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]]
+    olds += [(p, 2 * max_age_s) for p in base.glob(f"_test-{tid}-*")]
+    for old, age in olds:
         try:
-            if old.is_dir() and old.stat().st_mtime < cutoff:
+            if old.is_dir() and old.stat().st_mtime < now - age:
                 git("worktree", "remove", "--force", str(old))
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:
