@@ -88,6 +88,19 @@ def test_a_dangerous_key_in_config_worktree_fails(tmp_path, fresh):
     assert r.returncode == 1 and "core.hookspath" in r.stdout.lower()
 
 
+def test_sparse_checkout_keys_in_config_worktree_pass(fresh):
+    git(fresh, "config", "extensions.worktreeConfig", "true")
+    for key, value in (("core.sparseCheckout", "true"), ("core.sparseCheckoutCone", "true"), ("index.sparse", "false")):
+        git(fresh, "config", "--worktree", key, value)
+    r = run(fresh)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_sparse_checkout_keys_in_the_shared_config_still_fail(fresh):
+    git(fresh, "config", "core.sparseCheckout", "true")
+    assert run(fresh).returncode == 1
+
+
 def test_a_worktree_identity_in_config_worktree_passes(tmp_path, fresh):
     git(fresh, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m")
     git(fresh, "config", "extensions.worktreeConfig", "true")
