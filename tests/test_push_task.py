@@ -177,7 +177,8 @@ def test_any_key_outside_the_allow_list_is_refused_and_moves_nothing(env, key, v
     task_commit(env)
     run_git(env.repo, "config", "--add", key, value)
     out = go(env)
-    assert out["outcome"] == "refused" and key.lower() in out["reason"].lower() and value not in out["reason"], out
+    assert out["outcome"] == "refused" and f"{key.split('.')[0]}.* key" in out["reason"], out
+    assert key.lower() not in out["reason"].lower() and value not in out["reason"], out
     assert run_git(env.bare, "for-each-ref", "--format=%(refname)").split() == ["refs/heads/main"]
     assert run_git(second, "for-each-ref") == ""
 
@@ -479,8 +480,8 @@ def test_an_ssh_form_remote_is_pushed_through_the_fake_ssh(sx):
 def test_the_keys_of_a_normal_repo_are_allowed(sx):
     sha = task_commit(sx)
     for k, v in (("user.name", "FAKE po"), ("user.email", "FAKE@example.invalid"), ("branch.main.remote", "origin"),
-                 ("branch.main.merge", "refs/heads/main"), ("branch.task/T-1.rebase", "true"), ("gc.auto", "0"),
-                 ("maintenance.auto", "false"), ("core.ignorecase", "false"), ("core.autocrlf", "false"),
+                 ("branch.main.merge", "refs/heads/main"), ("branch.task/T-1.rebase", "true"),
+                 ("core.ignorecase", "false"), ("core.autocrlf", "false"),
                  ("core.eol", "lf"), ("core.precomposeunicode", "true"), ("extensions.worktreeConfig", "true")):
         run_git(sx.repo, "config", k, v)
     run_git(sx.repo, "config", "--worktree", "core.worktree", str(sx.repo))
@@ -589,7 +590,7 @@ def test_every_network_call_carries_the_protocol_options(sx, monkeypatch):
     net = [a for a in seen if "ls-remote" in a or "push" in a]
     assert len(net) == 2
     for argv in net:
-        assert "protocol.allow=never" in argv and "protocol.ssh.allow=always" in argv
+        assert "protocol.allow=never" in argv and "protocol.ssh.allow=always" in argv and "gc.auto=0" in argv
         assert argv.index("protocol.allow=never") < argv.index("ls-remote" if "ls-remote" in argv else "push")
 
 
