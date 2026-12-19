@@ -91,6 +91,20 @@ DOC = {"docs/x.md": "# x\n"}
     dict(write={"Scripts/x.md": "a\n"}, expected=SEC),
     dict(write={"pkg/.CLAUDE/x.md": "a\n"}, expected=SEC),
     dict(base={"docs/a.md": "a\n"}, mv=[("docs/a.md", ".Claude/a.md")], expected=SEC),
+    # a path with any dot-led component is never allowlisted (agent and editor config dirs), old and new path
+    dict(write={".cursor/rules/x.md": "a\n"}, expected=SEC),
+    dict(write={".gemini/x.md": "a\n"}, expected=SEC),
+    dict(write={".codex/x.md": "a\n"}, expected=SEC),
+    dict(write={".windsurf/x.md": "a\n"}, expected=SEC),
+    dict(write={".vscode/settings.json": "{}\n"}, expected=SEC),
+    dict(write={"docs/.hidden/a.md": "a\n"}, expected=SEC),
+    dict(write={".Cursor/x.md": "a\n"}, expected=SEC),
+    dict(base={"docs/a.md": "a\n"}, mv=[("docs/a.md", ".cursor/a.md")], expected=SEC),
+    # agent instruction file names, at any depth and in any letter case
+    dict(write={"docs/copilot-instructions.md": "a\n"}, expected=SEC),
+    dict(write={".github/copilot-instructions.md": "a\n"}, expected=SEC),
+    dict(write={"pkg/.cursorrules": "a\n"}, expected=SEC),
+    dict(write={"Copilot-Instructions.md": "a\n"}, expected=SEC),
     # ui: style files only
     dict(base={"ui/a.css": "a{}\n"}, write={"ui/a.css": "b{}\n"}, expected=["UI"]),
     dict(write={"ui/src/a.scss": "b{}\n"}, expected=["UI"]),
