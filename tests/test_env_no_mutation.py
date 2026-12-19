@@ -261,6 +261,15 @@ def test_a_start_that_fails_before_it_connects_fails_fast(settings, monkeypatch)
         asyncio.run(asyncio.wait_for(go(), 10))
 
 
+@pytest.mark.parametrize("name", ["cli", "keep", "name", "value", "count"])
+def test_a_name_that_equals_one_of_the_wrappers_own_variables_arrives_whole(settings, fake_cli, name):
+    """The wrapper's own shell variables are prefixed (_mp_...), so a passed-on name can never collide with them."""
+    cli_path, env = claude.cli_launch({"PATH": "/usr/bin", name: f"FAKE-{name}-value"})
+    merged = {**{k: v for k, v in os.environ.items()}, **env}
+    subprocess.run([cli_path, "--print"], env=merged, capture_output=True, check=True)
+    assert fake_cli()[name] == f"FAKE-{name}-value"
+
+
 def test_the_real_cli_must_be_an_absolute_path(settings, tmp_path, monkeypatch):
     monkeypatch.setattr(claude, "resolve_cli", lambda: "claude", raising=False)
     with pytest.raises(RuntimeError, match="absolute"):
