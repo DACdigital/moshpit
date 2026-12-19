@@ -61,7 +61,7 @@ def test_a_missing_user_mode_network_tool_is_shown_but_does_not_stop_agents(monk
     monkeypatch.setattr(sandbox, "user_net_tool", lambda: None)
     s = claude.sandbox_status()
     assert s["ok"] is True  # agents and project tests still run
-    assert any("pasta" in n and "slirp4netns" in n for n in s["notes"])
+    assert any("pasta" in n and "slirp" not in n for n in s["notes"])
     monkeypatch.setattr(sandbox, "user_net_tool", lambda: ("pasta", "/usr/bin/pasta"))
     assert claude.sandbox_status()["notes"] == []
 

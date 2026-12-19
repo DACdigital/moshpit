@@ -5,7 +5,6 @@ command from moshpit's stored project config (or committed main), never from the
 A guard test (tests/test_project_command_guard.py) fails when another module runs `shell=True` or a project command.
 """
 
-import json
 import os
 import re
 import shutil
@@ -25,20 +24,18 @@ KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render
 NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
 NET_DNS = "10.0.2.3"
 # Host loopback and the gateway-to-host mapping are off; no port is forwarded into or out of the sandbox.
-PASTA_OPTS = ("--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
+# `-4`: IPv4 only. The user network has no IPv6 at all, so the host's IPv6 addresses and ::1 are not reachable.
+PASTA_OPTS = ("-4", "--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
               "--address", "10.0.2.15", "--netmask", "255.255.255.0", "--gateway", "10.0.2.2",
               "--dns-forward", NET_DNS)
-NO_USER_NET = ("neither pasta nor slirp4netns is installed: setup and package installs do not run without a "
-               "user-mode network, because they must never get the host network (install passt: apt install passt)")
+NO_USER_NET = ("pasta is not installed: setup and package installs do not run without a user-mode network, "
+               "because they must never get the host network (install passt: apt install passt)")
 
 
 def user_net_tool() -> tuple[str, str] | None:
-    """(name, path) of the user-mode network tool to use: pasta, else slirp4netns; None when neither is installed."""
-    for name in ("pasta", "slirp4netns"):
-        exe = shutil.which(name)
-        if exe:
-            return name, exe
-    return None
+    """(name, path) of the user-mode network tool: pasta (the only one); None when it is not installed."""
+    exe = shutil.which("pasta")
+    return ("pasta", exe) if exe else None
 
 
 @dataclass
@@ -60,6 +57,17 @@ class RunResult:
     @property
     def ok(self) -> bool:
         return self.returncode == 0 and self.limit is None
+
+
+def _kill_me_with_my_parent(parent: int) -> Callable[[], None]:
+    """A preexec function: PR_SET_PDEATHSIG SIGKILL, then a check that the parent is still there (it may have died
+    between the fork and the prctl, and the signal would never come)."""
+    def set_it() -> None:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(1, int(signal.SIGKILL), 0, 0, 0) != 0 or os.getppid() != parent:  # 1 = PR_SET_PDEATHSIG
+            os._exit(1)
+    return set_it
 
 
 def _kill_group(pid: int) -> None:
@@ -120,20 +128,13 @@ class _Capture(threading.Thread):
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
-               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = (),
-               on_start: Callable[[subprocess.Popen], None] | None = None) -> RunResult:
+               term_grace: float = 0, input_devnull: bool = True, die_with_parent: bool = False) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
-    `on_start(proc)` runs right after the start (it connects a network stack); if it raises, the group is killed."""
+    `die_with_parent`: the process gets SIGKILL when moshpit dies (the Linux parent-death signal, set before exec)."""
     proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
                             stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True, pass_fds=tuple(pass_fds))
-    if on_start:
-        try:
-            on_start(proc)
-        except Exception as e:
-            _kill_group(proc.pid)
-            proc.wait()
-            return RunResult(None, limit="unavailable", reason=f"the user-mode network did not start: {type(e).__name__}")
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            preexec_fn=_kill_me_with_my_parent(os.getpid()) if die_with_parent else None)
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:
@@ -431,51 +432,14 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         resolv = Path(tmp) / "resolv.conf"
         resolv.write_text(f"nameserver {NET_DNS}\n")
         dns_bind = ["--ro-bind", str(resolv), "/etc/resolv.conf"]
-        if tool[0] == "pasta":
-            # pasta makes the user and network namespaces and runs bwrap in them: no `--unshare-net` for bwrap.
-            # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
-            bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
-            argv = [tool[1], *PASTA_OPTS, "--", *bw]
-            return _run_group(argv, cwd=cwd, env=host_env, timeout=timeout, max_output=max_output,
-                              term_grace=term_grace)
-        return _run_slirp(tool[1], inner, common, dns_bind, cwd=cwd, env=host_env, timeout=timeout,
-                          max_output=max_output, term_grace=term_grace)
-
-
-def _run_slirp(slirp: str, inner, common: dict, dns_bind: list[str], **run) -> RunResult:
-    """bwrap with its own network namespace, which slirp4netns then connects: bwrap reports the sandbox pid on
-    `--info-fd` and holds the command on `--block-fd` until the stack is up. `--disable-host-loopback` makes the host's
-    127.0.0.1 (and the slirp gateway) unreachable from inside."""
-    info_r, info_w = os.pipe()
-    block_r, block_w = os.pipe()
-    ready_r, ready_w = os.pipe()
-    bw = build_bwrap(inner, unshare_net=True, extra=[*dns_bind, "--info-fd", str(info_w), "--block-fd", str(block_r)],
-                     **common)
-    slirp_proc: list[subprocess.Popen] = []
-
-    def start(proc: subprocess.Popen) -> None:
-        os.close(info_w)
-        os.close(block_r)
-        try:
-            with os.fdopen(info_r) as f:
-                pid = json.loads(f.read())["child-pid"]  # bwrap writes a small JSON object and closes the fd
-            sp = subprocess.Popen([slirp, "--configure", "--mtu=65520", "--disable-host-loopback",
-                                   "--ready-fd", str(ready_w), str(pid), "tap0"], pass_fds=(ready_w,),
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  start_new_session=True)
-            slirp_proc.append(sp)
-            os.close(ready_w)
-            with os.fdopen(ready_r) as f:
-                f.read(1)  # slirp4netns writes one byte when the stack is ready
-        finally:
-            os.close(block_w)  # releases the command (it then finds no network, if slirp failed: fail closed)
-
-    try:
-        return _run_group(bw, pass_fds=(info_w, block_r), on_start=start, **run)
-    finally:
-        for sp in slirp_proc:
-            _kill_group(sp.pid)
-            sp.wait()
+        # pasta makes the user and network namespaces and runs bwrap in them: no `--unshare-net` for bwrap.
+        # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
+        bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
+        argv = [tool[1], *PASTA_OPTS, "--", *bw]
+        # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. Pasta itself
+        # must die with moshpit (then bwrap, then everything in its pid namespace).
+        return _run_group(argv, cwd=cwd, env=host_env, timeout=timeout, max_output=max_output,
+                          term_grace=term_grace, die_with_parent=True)
 
 
 def spawn_group(cmd: str, *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:

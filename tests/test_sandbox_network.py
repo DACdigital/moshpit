@@ -1,5 +1,5 @@
-"""Network for deps and setup: a user-mode stack (pasta, else slirp4netns) with the host loopback disabled, and a
-fail-closed refusal when neither is installed. The real-network tests skip when no tool is installed, except in CI:
+"""Network for deps and setup: a user-mode stack (pasta only) with the host loopback disabled, and a
+fail-closed refusal when it is not installed. The real-network tests skip when pasta is not installed, except in CI:
 there a missing tool is a failure, so the isolation of installs is never silently untested."""
 
 import asyncio
@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is
 
 
 def have_tool() -> bool:
-    return bool(shutil.which("pasta") or shutil.which("slirp4netns"))
+    return bool(shutil.which("pasta"))
 
 
 def need_user_net():
@@ -26,14 +26,14 @@ def need_user_net():
         return
     if os.environ.get("CI") == "true":
         pytest.fail("CI must have pasta (apt install passt): without it the install isolation is untested")
-    pytest.skip("neither pasta nor slirp4netns is installed here (CI installs passt and runs these tests)")
+    pytest.skip("pasta is not installed here (CI installs passt and runs these tests)")
 
 
 @pytest.fixture
 def no_user_net(monkeypatch):
     real = shutil.which
     monkeypatch.setattr(sandbox.shutil, "which",
-                        lambda name, *a, **k: None if name in ("pasta", "slirp4netns") else real(name, *a, **k))
+                        lambda name, *a, **k: None if name == "pasta" else real(name, *a, **k))
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ def fake_pasta(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
     real = shutil.which
     monkeypatch.setattr(sandbox.shutil, "which", lambda name, *a, **k: str(shim) if name == "pasta" else
-                        (None if name == "slirp4netns" else real(name, *a, **k)))
+                        real(name, *a, **k))
     return log
 
 
@@ -58,7 +58,7 @@ def fake_pasta(tmp_path, monkeypatch):
 def test_without_a_user_mode_tool_a_networked_command_does_not_run(tmp_path, no_user_net):
     r = sandbox.run_project_command("echo ran > ran.txt", kind="deps", cwd=tmp_path, timeout=20, network="user")
     assert r.limit == "unavailable" and r.returncode is None
-    assert "pasta" in r.reason and "slirp4netns" in r.reason
+    assert "pasta" in r.reason and "slirp" not in r.reason
     assert not (tmp_path / "ran.txt").exists()
 
 
@@ -90,29 +90,10 @@ def test_pasta_is_started_without_any_host_loopback_mapping(tmp_path, fake_pasta
     for flag in ("-t", "-u", "-T", "-U"):  # no port is forwarded into or out of the sandbox
         assert args[args.index(flag) + 1] == "none"
     # the exact options: a change here is a change of what a project's install can reach
-    expected = ["--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
+    expected = ["-4", "--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
                 "--address", "10.0.2.15", "--netmask", "255.255.255.0", "--gateway", "10.0.2.2",
                 "--dns-forward", "10.0.2.3", "--"]
     assert args[:len(expected)] == expected
-
-
-def test_slirp4netns_is_started_with_the_host_loopback_disabled(tmp_path, monkeypatch):
-    """A shim named slirp4netns (no pasta): it records its options and says it is ready. bwrap is real."""
-    d = tmp_path / "shim"
-    d.mkdir()
-    log = tmp_path / "slirp.args"
-    shim = d / "slirp4netns"
-    shim.write_text(f'#!/bin/sh\necho "$@" > {log}\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "--ready-fd" ]; then echo r >&$2; fi\n'
-                    "  shift\ndone\nsleep 30\n")
-    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
-    real = shutil.which
-    monkeypatch.setattr(sandbox.shutil, "which", lambda name, *a, **k: str(shim) if name == "slirp4netns" else
-                        (None if name == "pasta" else real(name, *a, **k)))
-    r = sandbox.run_project_command("echo hi", kind="deps", cwd=tmp_path, timeout=60, network="user")
-    assert r.returncode == 0 and r.stdout.strip() == "hi", r.output
-    args = log.read_text().split()
-    assert "--disable-host-loopback" in args and "--configure" in args and args[-1] == "tap0"
-    assert "--enable-ipv6" not in args and "-p" not in args and "--api-socket" not in args  # nothing forwarded in
 
 
 def test_a_networked_sandbox_is_the_same_sandbox(tmp_path, fake_pasta, monkeypatch):
