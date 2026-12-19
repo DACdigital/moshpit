@@ -105,3 +105,52 @@ def test_the_note_goes_away_when_a_mirror_exists(env, monkeypatch):
     assert project_detail(env.conn, "p", env.dir)["push_note"] is None
 
 
+def test_the_remote_branch_delete_checks_the_gate_before_any_git_call(env, no_git):
+    env.configure(branches=["main", "task/*"])
+    out = push.delete_remote_branch(env.conn, env.project, "task/T-1", actor_type="human", actor_id="h")
+    assert out["outcome"] == "refused" and out["reason"] == REASON
+    rows = [e for e in audit.list_events(env.conn, "p")[0] if e["action"] == "remote branch delete refused"]
+    assert len(rows) == 1 and rows[0]["detail"]["reason"] == REASON
+
+
+# Every public function of push.py that reaches a push or ls-remote must check the gate. A new one fails
+# test_every_public_push_function_is_gated_and_tested until it is added here with its own gate test.
+GATE_TESTS = {
+    "push_after_merge": test_the_main_push_checks_the_gate_before_any_git_call,
+    "push_task_branch": test_the_task_push_checks_the_gate_before_any_git_call,
+    "delete_remote_branch": test_the_remote_branch_delete_checks_the_gate_before_any_git_call,
+}
+
+
+def _push_module_functions():
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(push))
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    calls = {name: {c.func.id for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+             for name, fn in funcs.items()}
+    return funcs, calls
+
+
+def _reach(calls, start, stop=()):
+    seen, todo = set(), [start]
+    while todo:
+        for callee in calls.get(todo.pop(), ()):
+            if callee in calls and callee not in seen and callee not in stop:
+                seen.add(callee)
+                todo.append(callee)
+    return seen
+
+
+def test_every_public_push_function_is_gated_and_tested():
+    funcs, calls = _push_module_functions()
+    network = {"_net_opts"}
+    public = [n for n in funcs if not n.startswith("_")]
+    reaching = {n for n in public if (calls[n] & network) or any(calls[m] & network for m in _reach(calls, n))}
+    assert reaching == set(GATE_TESTS), "a public push function needs a gate test in GATE_TESTS"
+    for name in reaching:
+        chain = {name} | _reach(calls, name)
+        assert any("mirror_source" in calls[m] for m in chain), f"{name} never checks mirror_source"
+
+
