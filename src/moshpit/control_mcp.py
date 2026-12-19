@@ -18,6 +18,7 @@ import functools
 import os
 import re
 import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -60,10 +61,20 @@ def load_token(data_dir: Path) -> str:
             return token
     f.parent.mkdir(parents=True, exist_ok=True)
     token = secrets.token_hex(32)
-    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        st = os.lstat(f)
+    except FileNotFoundError:
+        pass  # missing: the exclusive open below makes it
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            # a link, FIFO, socket, device or directory: a write through it would land somewhere else,
+            # and opening a FIFO would block forever. Refuse; lstat, not is_file, so a dangling link is caught.
+            raise RuntimeError(f"mcp.token at {f} is not a regular file; remove it or set {TOKEN_ENV}")
+        os.unlink(f)  # the empty regular file: replace it, the exclusive open below then cannot follow anything
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as out:
         out.write(token + "\n")
-    os.chmod(f, 0o600)
     return token
 
 
