@@ -1,7 +1,10 @@
 """Guarded git push after a successful merge. A push problem never undoes the merge.
 
 Guards: the `origin` URL must equal the configured remote, the branch must be on the allow list, and the
-argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh."""
+argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh.
+
+The boundary is the gate (`mirror_source`): no push runs unless its source is a moshpit-owned mirror that agents cannot
+write. Everything else here checks a repo an agent can write, so it is defence in depth, not the boundary."""
 
 import hashlib
 import logging
@@ -24,6 +27,18 @@ TIMEOUT_S = 120
 
 class PushRefused(Exception):
     pass
+
+
+NEEDS_MIRROR = "push needs the moshpit mirror"
+PUSH_NOTE = "pushing is off until the moshpit mirror lands"
+
+
+def mirror_source(project: dict) -> Path | None:
+    """The repo a push may run from: a moshpit-owned mirror of the project that agents cannot write, or None.
+    Today there is none, so every push is refused (NEEDS_MIRROR). A later item provides the mirror and returns its
+    path here. The repo in `project["repo_path"]` is never a source: an agent writes its `.git`, and pinning git to a
+    `.git` the agent can write cannot be made safe."""
+    return None
 
 
 def build_argv(branch: str, remote: str = "origin", src: str | None = None) -> list[str]:
@@ -64,15 +79,28 @@ GIT_DIR_MISMATCH = "git does not resolve the repo to its own git directory"
 # Variables that tell git where a repo, its objects or its work tree are. None may come from the caller's env.
 _GIT_LOCATION_VARS = ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
                       "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE")
+# Variables that move git's config, protocol rules, programs, history or output. GIT_CONFIG is the exact name (the
+# GIT_CONFIG_* ones are set on purpose and kept); every name that starts with GIT_TRACE goes too.
+_GIT_OTHER_VARS = ("GIT_CONFIG", "GIT_ALLOW_PROTOCOL", "GIT_EXEC_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+
+
+def _dropped_var(name: str) -> bool:
+    return name in _GIT_LOCATION_VARS or name in _GIT_OTHER_VARS or name.startswith("GIT_TRACE")
 
 
 def _pinned_git_dir(repo) -> str | None:
     """The one git dir moshpit trusts for `repo`: `<repo>/.git`, only if it is, by lstat, a real directory (not a
-    symlink, not a `gitdir:` file) with no `commondir` file. An agent writes all of those, so git never follows them.
-    A linked worktree is not a project repo, so it has none. None if the repo is not in that shape."""
+    symlink, not a `gitdir:` file) with no `commondir` file and no `objects/info/alternates` file. A linked worktree is
+    not a project repo, so it has none. None if the repo is not in that shape.
+
+    This is a check, not a boundary. Git 2.43's files ref backend reads `$GIT_DIR/commondir` even when GIT_COMMON_DIR
+    is set, so only this lstat check stops a commondir, and an agent can write one between the check and the git call
+    (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo with no file this
+    function can see. The boundary is `mirror_source`."""
     dot_git = os.path.join(repo, ".git")
     try:
-        if not stat.S_ISDIR(os.lstat(dot_git).st_mode) or os.path.lexists(os.path.join(dot_git, "commondir")):
+        if (not stat.S_ISDIR(os.lstat(dot_git).st_mode) or os.path.lexists(os.path.join(dot_git, "commondir"))
+                or os.path.lexists(os.path.join(dot_git, "objects", "info", "alternates"))):
             return None
     except OSError:
         return None
@@ -81,11 +109,13 @@ def _pinned_git_dir(repo) -> str | None:
 
 def _git(repo, *args, env=None):
     """One git call in `repo`, with GIT_DIR and GIT_COMMON_DIR pinned to the repo's own `.git` (see _pinned_git_dir),
-    so git never discovers a repo, follows a .git file or symlink or reads a commondir. No pin: PushRefused."""
+    so git does not discover a repo or follow a .git file or symlink. The pin does not stop git from reading a
+    commondir (git 2.43 does, whatever GIT_COMMON_DIR says): `_pinned_git_dir` refuses one on every call, and a
+    commondir written after that check is a race it cannot close. No pin: PushRefused."""
     git_dir = _pinned_git_dir(repo)
     if git_dir is None:
         raise PushRefused(GIT_DIR_MISMATCH)
-    base = {k: v for k, v in (os.environ if env is None else env).items() if k not in _GIT_LOCATION_VARS}
+    base = {k: v for k, v in (os.environ if env is None else env).items() if not _dropped_var(k)}
     base["GIT_DIR"] = base["GIT_COMMON_DIR"] = git_dir
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
                           timeout=TIMEOUT_S)
@@ -275,7 +305,8 @@ def _env(cfg) -> dict:
     """The non-interactive env: git never prompts, ssh uses only the configured key."""
     key = str(Path(str(cfg["key"])).expanduser())
     # No identity or GIT_CONFIG_* variables, and no forge or product tokens: git and ssh never need them.
-    base = {k: v for k, v in git_env().items() if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_"))}
+    base = {k: v for k, v in git_env().items()
+            if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_")) and not _dropped_var(k)}
     return {**base, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}  # only the repo config is read, and vetted
 
@@ -288,6 +319,10 @@ def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit:
         cfg = config.section(config.data_dir_of(conn), pid, "push")
         if not cfg:
             return {"outcome": "off"}
+        if mirror_source(project) is None:  # the gate: before any git call; the merge itself is done
+            return _report(conn, bus, pid, "push refused",
+                           {"remote": str(cfg.get("remote") or ""), "ref": f"refs/heads/{branch}", "reason": NEEDS_MIRROR},
+                           actor_type, actor_id)
         return _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     except Exception as e:  # the merge is done; report, do not raise
         return _report(conn, bus, pid, "push failed", {"error": _exc_text(e), "ref": branch},
@@ -402,8 +437,10 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
     remote = str(cfg.get("remote") or "") if cfg else ""
     if not cfg or not remote or not cfg.get("key"):
         return "refused", "push config needs remote and key"
+    if mirror_source(project) is None:  # the gate: before any git call
+        return "refused", NEEDS_MIRROR
     try:
-        allowed = branch_allowed(cfg.get("branches") or [], branch)
+        allowed =branch_allowed(cfg.get("branches") or [], branch)
     except config.ConfigError as e:
         return "refused", f"push.branches is invalid: {e}"
     if not allowed:

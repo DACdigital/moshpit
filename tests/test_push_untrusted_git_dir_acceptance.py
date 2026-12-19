@@ -3,8 +3,10 @@ config race, .git/config during a push). Each asserts the SECURE outcome. Values
 
 The gate refuses every push today, so these run with a test-only stand-in for a future mirror on an agent-writable
 dir (the autouse `_mirror_exists` fixture in conftest: `mirror_source` returns the repo). That tests the CHECKS
-alone. An attack the checks stop is a plain test. One they cannot stop is xfail(strict=True) and flips when the
-mirror (a repo agents cannot write) replaces the agent-writable source."""
+alone. An attack the checks now stop (the alternates refusal, the GIT_CONFIG strip) is a plain regression test.
+One they cannot stop (a symlinked objects dir or fan-out dirs, a commondir git itself reads, a config change
+between the check and the push) is xfail(strict=True): it flips, and CI then fails on the XPASS, when the push
+source becomes a repo agents cannot write."""
 
 import os
 import shutil
@@ -51,7 +53,6 @@ def never_pushed(sx, out, osha):
     assert out["outcome"] != "ok", out
 
 
-@xfail
 def test_a_symlinked_loose_ref_with_an_alternate_does_not_push_another_repo(sx):
     task_commit(sx)
     o, osha = other_repo(sx)
@@ -63,7 +64,6 @@ def test_a_symlinked_loose_ref_with_an_alternate_does_not_push_another_repo(sx):
     never_pushed(sx, go(sx), osha)
 
 
-@xfail
 def test_a_written_sha_with_an_alternate_does_not_push_another_repo(sx):
     task_commit(sx)
     o, osha = other_repo(sx)
@@ -73,7 +73,6 @@ def test_a_written_sha_with_an_alternate_does_not_push_another_repo(sx):
     never_pushed(sx, go(sx), osha)
 
 
-@xfail
 def test_a_packed_ref_with_an_alternate_does_not_push_another_repo(sx):
     task_commit(sx)
     o, osha = other_repo(sx)
@@ -85,7 +84,6 @@ def test_a_packed_ref_with_an_alternate_does_not_push_another_repo(sx):
     never_pushed(sx, go(sx), osha)
 
 
-@xfail
 def test_a_symlinked_refs_dir_with_an_alternate_does_not_push_another_repo(sx):
     task_commit(sx)
     o, osha = other_repo(sx, branch=True)
@@ -139,7 +137,6 @@ def test_a_commondir_file_is_not_read_under_a_pinned_git_dir(sx):
     assert r.stdout.strip() != osha
 
 
-@xfail
 def test_a_commondir_written_after_the_check_does_not_push_another_repo(sx, monkeypatch):
     """The race: commondir exists only while the task ref is read (after that call's lstat), plus an alternate."""
     task_commit(sx)
@@ -200,7 +197,6 @@ def test_an_origin_url_written_after_the_check_does_not_redirect_the_main_push(s
     assert run_git(sx.evil, "for-each-ref") == ""
 
 
-@xfail
 def test_git_config_in_the_moshpit_env_does_not_hide_the_repo_config_from_the_check(sx, monkeypatch):
     """GIT_CONFIG (no `_` suffix, so git_env keeps it) makes `git config --list` read that file instead of the repo's:
     the allow list vets the wrong file. (An insteadOf is still caught by the URL check, which applies rewrites.)"""

@@ -84,7 +84,7 @@ def test_the_merge_completes_locally_with_a_push_config(build_flow, tmp_path):
     tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True)
     assert m["outcome"] == "merged" and f.task(tid)["status"] == "done"
     assert m["branches"] == {"local": "deleted"}
-    assert run_git(bare, "rev-parse", "main") != run_git(f.repo, "rev-parse", "main")
+    assert run_git(bare, "branch", "--list", "main") == ""  # main never reached the remote
     assert audit_actions(f).count("push refused") == 1
 
 
