@@ -169,6 +169,44 @@ def test_the_reviewer_prompt_names_commit_ids_and_tags_do_not_change_what_it_quo
     assert "extra_outside.py" not in code_map  # the map is main's, not the branch's
 
 
+def _tags_swap_main_and_branch(f, branch):
+    main, head = _sha(f, "main"), _sha(f, branch)
+    f.git("tag", "main", head)
+    f.git("tag", branch, main)
+
+
+def test_a_review_report_must_name_the_outside_file_even_when_tags_hide_it(build_flow):
+    f = build_flow
+    prompts: list[str] = []
+    _reviewer(f, prompts)
+    tid = build_one(f, {"add.py": GOOD_ADD, "extra_outside.py": "x = 1\n"})[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "first review")
+    _tags_swap_main_and_branch(f, f.task(tid)["branch"])
+    refused: list[str] = []
+
+    async def careless(client, text, tools):
+        try:
+            await tools.review_report("approve", "ok", [])  # names no outside file
+        except ValueError as e:
+            refused.append(str(e))
+
+    f.script.on["reviewer"] = careless
+    f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
+    f.until(lambda: refused, "report refused")
+    assert "extra_outside.py" in refused[0]
+
+
+def test_the_merge_gate_lists_the_outside_file_even_when_tags_hide_it(build_flow):
+    f = build_flow
+    prompts: list[str] = []
+    _reviewer(f, prompts)
+    tid = build_one(f, {"add.py": GOOD_ADD, "extra_outside.py": "x = 1\n"})[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "first review")
+    _tags_swap_main_and_branch(f, f.task(tid)["branch"])
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    assert a["payload"]["outside_owns"] == ["extra_outside.py"]
+
+
 def test_the_attribution_log_command_in_the_reviewer_prompt_names_commit_ids(build_flow, tmp_path, monkeypatch):
     cfg = tmp_path / "user.yaml"
     cfg.write_text("hygiene:\n  no_ai_attribution: true\n")
