@@ -21,6 +21,7 @@ of a scenario is kept, plus every failing run.
 """
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -39,6 +40,8 @@ from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import FileMissing, ReadError, open_safe, read_bytes_safe, read_text_safe
+
+log = logging.getLogger(__name__)
 
 MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
@@ -423,7 +426,8 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     try:
         cases = _read_junit(results)
     except ReadError as e:
-        cases, problem = [], f"the acceptance results were refused: {e}"
+        log.warning("the acceptance results were refused: %s", e)
+        cases, problem = [], "the acceptance results were refused (see the server log)"
     if problem is None and out_dir.is_symlink():
         problem = "the acceptance evidence dir was replaced by a symlink: nothing is taken from it"
     found = []

@@ -16,6 +16,7 @@ the right edge (not inside a clipping or scrolling box or an off-canvas drawer),
 
 import argparse
 import json
+import logging
 import os
 import signal
 import socket
@@ -34,6 +35,8 @@ from moshpit import audit, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 from moshpit.safe_read import ReadError, read_text_safe
+
+log = logging.getLogger(__name__)
 
 VIEWPORTS = {"phone": PHONE, "tablet": (820, 1180), "desktop": DESKTOP}
 FRONTEND_ROLES = ("frontend-dev", "designer")
@@ -185,7 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             res = drive(json.loads(a.drive))
         except Exception as e:
-            res = {"status": "fail", "message": f"the mobile check broke: {type(e).__name__}: {e}", "findings": []}
+            log.warning("the mobile check broke: %s: %s", type(e).__name__, e)
+            res = {"status": "fail", "message": f"the mobile check broke: {type(e).__name__}", "findings": []}
         print(json.dumps(res))
         return 0
     if not a.urls:

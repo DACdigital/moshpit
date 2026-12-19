@@ -5,6 +5,7 @@ command from moshpit's stored project config (or committed main), never from the
 A guard test (tests/test_project_command_guard.py) fails when another module runs `shell=True` or a project command.
 """
 
+import logging
 import os
 import re
 import shutil
@@ -18,6 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
+
+log = logging.getLogger(__name__)
+BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
 
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
@@ -566,7 +570,8 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         try:
             plain = build_bwrap(inner, **common)
         except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
-            return RunResult(None, limit="unavailable", reason=f"a bind source was refused: {e}")
+            log.warning("a bind source was refused: %s", e)
+            return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
         return _run_group(plain, cwd=cwd, env=host_env, timeout=timeout,
                           max_output=max_output, term_grace=term_grace)
     with tempfile.TemporaryDirectory(prefix="moshpit-net-") as tmp:
@@ -578,7 +583,8 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         try:
             bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
         except BindRefused as e:
-            return RunResult(None, limit="unavailable", reason=f"a bind source was refused: {e}")
+            log.warning("a bind source was refused: %s", e)
+            return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
         argv = [tool[1], *PASTA_OPTS, "--", *bw]
         # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. The watcher
         # (pasta's parent and subreaper) ends pasta, bwrap and all below them when moshpit dies.

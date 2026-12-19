@@ -69,12 +69,12 @@ def _kept(data: Path) -> list[str]:
 def acceptance_results_symlink(tmp_path, monkeypatch, victim):
     out, _ = _acceptance(tmp_path, f"ln -s {victim} {{results}}")
     assert not out["ok"], "the victim's XML was read as the results"
-    assert "results" in out["scenarios"][0]["message"] and "not a regular file" in out["scenarios"][0]["message"]
+    assert "results were refused" in out["scenarios"][0]["message"]  # the detail is in the server log
 
 
 def acceptance_results_fifo(tmp_path, monkeypatch, victim):
     out, _ = _acceptance(tmp_path, "mkfifo {results}")  # a blocking read on the host would hang here
-    assert not out["ok"] and "not a regular file" in out["scenarios"][0]["message"]
+    assert not out["ok"] and "results were refused" in out["scenarios"][0]["message"]
 
 
 def acceptance_results_too_big(tmp_path, monkeypatch, victim):

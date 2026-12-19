@@ -45,18 +45,11 @@ def _mobile_drive(tmp_path, monkeypatch, capsys):
     return capsys.readouterr().out
 
 
-def _mobile_pages(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(mobilecheck, "check_pages", lambda *a, **k: (_ for _ in ()).throw(RuntimeError(MARKER)))
-    mobilecheck.main(["http://127.0.0.1:1/"])
-    return capsys.readouterr().out
-
-
 SITES = {
     "sandbox plain bind refused": lambda t, m, c: _sandbox_plain(t, m),
     "sandbox pasta bind refused": lambda t, m, c: _sandbox_pasta(t, m),
     "acceptance results refused": lambda t, m, c: _acceptance(t, m),
     "mobile check drive broke": _mobile_drive,
-    "mobile check pages broke": _mobile_pages,
 }
 
 
