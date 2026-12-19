@@ -596,7 +596,7 @@ def test_a_bad_dialog_timeout_is_refused_with_a_stable_code_and_no_dialog(tmp_pa
     assert slot_is_free()
 
 
-@pytest.mark.parametrize("value", ["2.5", "1", "120", "600", "600.0"])
+@pytest.mark.parametrize("value", ["30", "120", "600", "600.0"])  # a dialog opens here: never a short deadline
 def test_a_good_dialog_timeout_is_accepted(tmp_path, home, monkeypatch, value):
     cfg = tmp_path / "cfg" / "g.yaml"
     cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
@@ -604,6 +604,16 @@ def test_a_good_dialog_timeout_is_accepted(tmp_path, home, monkeypatch, value):
     use(monkeypatch, World(path=str(home / "work")))
     with TestClient(create_app(tmp_path / "db" / "g.db"), base_url=LOCAL) as c:
         assert choose(c).status_code == 200
+
+
+@pytest.mark.parametrize("value", ["0.4", "1", "2.5", "30", "600"])  # no dialog opens: small and fractional values are fine
+def test_the_configured_dialog_timeout_is_read_as_given(tmp_path, home, monkeypatch, value):
+    from moshpit import userconfig
+
+    cfg = tmp_path / "cfg" / "v.yaml"
+    cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+    assert userconfig.fs_dialog_timeout() == float(value)
 
 
 def test_no_dialog_timeout_key_means_120_seconds(tmp_path, home, monkeypatch):
