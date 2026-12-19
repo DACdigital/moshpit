@@ -122,6 +122,21 @@ def test_a_github_token_in_the_environment_is_refused_when_a_project_uses_forge_
     assert name in text and FAKE not in text and "unset" in text
 
 
+@pytest.mark.parametrize("state", ["not_approved", "invalid"])
+@pytest.mark.parametrize("name", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_a_github_token_is_refused_for_any_project_with_a_forge_section(tmp_path, name, state):
+    path = forge_project(tmp_path)
+    doc = yaml.safe_load((tmp_path / "integrations.yaml").read_text())
+    if state == "not_approved":
+        del doc["p"]["forge"]["approved"]
+    else:
+        doc["p"]["forge"]["host"] = "example.com"
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(doc))
+    r = child(APP, str(path), env={name: FAKE})
+    assert r.returncode != 0 and "started" not in r.stdout
+    assert name in output(r) and FAKE not in output(r)
+
+
 @pytest.mark.parametrize("name", ["GH_TOKEN", "GITHUB_TOKEN"])
 def test_a_github_token_alone_is_not_refused_when_no_project_uses_forge_mode(tmp_path, name):
     path = forge_project(tmp_path, on=False)

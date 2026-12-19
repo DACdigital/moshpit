@@ -200,3 +200,47 @@ def test_valid_and_absent_write_nothing(env):
     env.write(forge=None)
     forge_config.note_state(env.conn, env.project, env.mode())
     assert env.rows() == []
+
+
+# A GitHub token in the start environment ---------------------------------------------------------------------
+
+@pytest.fixture
+def start_env(monkeypatch):
+    """The names moshpit was started with; the test sets them without touching the real process."""
+    from moshpit import startup
+    names = set()
+    monkeypatch.setattr(startup, "start_env_names", lambda: set(names))
+    return names
+
+
+@pytest.mark.parametrize("name", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_forge_mode_is_not_on_when_the_start_environment_has_a_github_token(env, start_env, name):
+    env.write()
+    assert env.mode().on
+    start_env.add(name)
+    m = env.mode()
+    assert (m.on, m.code) == (False, "invalid")
+    assert m.reason == f"{name} is set in moshpit's environment; unset it and restart"
+
+
+def test_fixing_the_section_at_runtime_does_not_turn_forge_mode_on_under_a_github_token(env, start_env):
+    start_env.add("GH_TOKEN")
+    env.write(forge=good(host="example.com"))  # invalid
+    assert env.mode().on is False
+    env.write()  # fixed while moshpit runs
+    m = env.mode()
+    assert m.on is False and "GH_TOKEN" in m.reason and "FAKE" not in m.reason
+
+
+def test_a_github_token_does_not_hide_an_absent_section(env, start_env):
+    start_env.add("GH_TOKEN")
+    env.write(forge=None)
+    assert env.mode().code == "absent"
+
+
+def test_a_github_token_set_at_runtime_in_os_environ_is_not_read_by_forge_mode(env, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "FAKE-runtime-gh")
+    monkeypatch.setenv("GITHUB_TOKEN", "FAKE-runtime-github")
+    env.write()
+    m = env.mode()
+    assert m.on and m.config.token() == TOKEN
