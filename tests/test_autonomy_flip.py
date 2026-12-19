@@ -2,8 +2,13 @@
 under the repo lock, and only when main did not move meanwhile."""
 
 import os
+import shutil
+import signal
+import stat
 import subprocess
 import threading
+
+import pytest
 
 from moshpit.gates import autonomy
 from moshpit.gates.autonomy import set_autonomy
@@ -108,23 +113,113 @@ def test_the_working_tree_file_is_not_touched_when_head_is_another_branch(conn, 
     assert "autonomy: autonomous" in run_git(repo, "show", f"main:{GATES}")
 
 
-def test_a_failed_rename_leaves_the_file_old_and_the_next_sync_says_so(conn, repo, monkeypatch):
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_write_failure_leaves_the_file_old_and_the_next_sync_says_so(conn, repo):
     _ready(conn, repo)
-    before = (repo / GATES).read_text()
-
-    def boom(*a, **k):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(autonomy.os, "rename", boom, raising=False)
-    monkeypatch.setattr(autonomy.os, "replace", boom, raising=False)
-    out = set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    before = (repo / GATES).read_bytes()
+    d = repo / ".moshpit"
+    d.chmod(0o500)  # the temp file cannot be created: a real failure, nothing patched
+    try:
+        out = set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    finally:
+        d.chmod(0o700)
     assert out["committed"]  # the ref moved: the flip itself stands
     assert "autonomy: autonomous" in run_git(repo, "show", f"main:{GATES}")
-    assert (repo / GATES).read_text() == before  # old, never half-written
-    assert not [p for p in (repo / ".moshpit").iterdir() if p.name != "gates.yaml" and p.name.startswith(".")]
-    monkeypatch.undo()
+    assert (repo / GATES).read_bytes() == before  # old, never half-written
+    assert not [p for p in d.iterdir() if p.name.startswith(".")]  # no temp file left behind
     sync_project(conn, repo)
     assert _uncommitted(conn) == 1  # honest: the file on disk differs from main
+
+
+# real files in the places the flip must not write through ----------------------------------------------
+
+def _timeout(seconds=5):
+    def fire(*_):
+        raise TimeoutError("the flip blocked")
+    signal.signal(signal.SIGALRM, fire)
+    signal.alarm(seconds)
+
+
+def _flip_with_timeout(conn):
+    _timeout()
+    try:
+        return set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    finally:
+        signal.alarm(0)
+
+
+def _main_is_flipped(repo):
+    assert "autonomy: autonomous" in run_git(repo, "show", f"main:{GATES}")
+
+
+def _tree_listing(root):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+def test_a_symlinked_moshpit_dir_is_not_written_through(conn, repo, tmp_path):
+    _ready(conn, repo)
+    outside = tmp_path / "outside"
+    shutil.copytree(repo / ".moshpit", outside)  # holds a gates.yaml with exactly the committed bytes
+    shutil.rmtree(repo / ".moshpit")
+    os.symlink(outside, repo / ".moshpit")
+    before, listing = (outside / "gates.yaml").read_bytes(), _tree_listing(outside)
+    out = _flip_with_timeout(conn)
+    assert out["committed"]
+    _main_is_flipped(repo)
+    assert (repo / ".moshpit").is_symlink()
+    assert (outside / "gates.yaml").read_bytes() == before
+    assert _tree_listing(outside) == listing
+
+
+def test_a_fifo_at_the_path_is_left_alone_and_the_flip_does_not_hang(conn, repo):
+    _ready(conn, repo)
+    (repo / GATES).unlink()
+    os.mkfifo(repo / GATES)
+    out = _flip_with_timeout(conn)
+    assert out["committed"]
+    _main_is_flipped(repo)
+    assert stat.S_ISFIFO(os.lstat(repo / GATES).st_mode)
+    assert sorted(p.name for p in (repo / ".moshpit").iterdir() if p.name.startswith(".")) == []
+
+
+def test_a_fifo_at_the_path_stays_a_fifo_when_the_committed_file_is_empty(conn, repo):
+    # an empty FIFO read equals an empty committed blob: only the regular-file check stops the rename over it
+    _ready(conn, repo)
+    (repo / GATES).write_bytes(b"")
+    run_git(repo, "add", GATES)
+    run_git(repo, "commit", "-qm", "empty gates")
+    assert subprocess.run(["git", "-C", str(repo), "show", f"main:{GATES}"], capture_output=True,
+                          check=True).stdout == b""
+    (repo / GATES).unlink()
+    os.mkfifo(repo / GATES)
+    out = _flip_with_timeout(conn)
+    assert out["committed"]
+    _main_is_flipped(repo)
+    assert stat.S_ISFIFO(os.lstat(repo / GATES).st_mode)
+
+
+def test_a_hard_linked_file_is_replaced_not_written_through(conn, repo, tmp_path):
+    _ready(conn, repo)
+    outside = tmp_path / "linked.yaml"
+    os.link(repo / GATES, outside)  # same inode as the checkout file
+    before = outside.read_bytes()
+    out = _flip_with_timeout(conn)
+    assert out["committed"]
+    assert outside.read_bytes() == before
+    assert "autonomy: autonomous" in (repo / GATES).read_text()
+    assert _status(repo) == ""
+
+
+def test_an_oversized_file_at_the_path_is_left_alone(conn, repo):
+    _ready(conn, repo)
+    big = b"autonomy: supervised\n" + b"# pad\n" * ((autonomy.MAX_GATES_BYTES // 6) + 1)
+    assert len(big) > autonomy.MAX_GATES_BYTES
+    (repo / GATES).write_bytes(big)
+    out = _flip_with_timeout(conn)
+    assert out["committed"]
+    _main_is_flipped(repo)
+    assert (repo / GATES).read_bytes() == big
+    assert sorted(p.name for p in (repo / ".moshpit").iterdir() if p.name.startswith(".")) == []
 
 
 # a gates.yaml that someone else staged keeps its staged blob ---------------------------------------
