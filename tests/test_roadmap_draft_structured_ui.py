@@ -244,9 +244,12 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     store(repo, draft())
 
     def tamper(route):
-        body = route.fetch().json()
-        body["draft_structured"]["phases"][0]["items"][1]["epics"] = [value]
-        route.fulfill(content_type="application/json", body=json.dumps(body))
+        try:
+            body = route.fetch().json()
+            body["draft_structured"]["phases"][0]["items"][1]["epics"] = [value]
+            route.fulfill(content_type="application/json", body=json.dumps(body))
+        except Exception:  # noqa: BLE001  the page was closed while a refresh was in flight: nothing to answer
+            pass
 
     page = browser.new_page(viewport={"width": 1200, "height": 900})
     page.route("**/roadmap/view*", tamper)
