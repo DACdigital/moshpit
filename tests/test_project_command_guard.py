@@ -275,6 +275,16 @@ def test_the_listed_forge_call_is_allowed_in_its_function_only():
     assert violations(src, "integrations/gitlab.py")  # the listing names the file too
 
 
+CHROME_POPEN = ("import subprocess\ndef _run_chrome(chrome, url):\n"
+                "    return subprocess.Popen([chrome, '--headless=new', url], start_new_session=True)\n")
+
+
+@pytest.mark.parametrize("rel", ["flow/render.py", "flow/render_driver.py", "flow/mockup_server.py"])
+def test_a_direct_popen_of_chrome_in_the_render_is_refused(rel):
+    """Chrome starts only in the render sandbox, from the driver, through the runner's spawn_group."""
+    assert violations(CHROME_POPEN, rel)
+
+
 def test_the_guard_lets_the_allowed_ones_through():
     git = "import subprocess\ndef g():\n    return subprocess.run(['git', 'status'])\n"
     assert violations(git, "flow/gitio.py") == []
@@ -284,7 +294,9 @@ def test_the_guard_lets_the_allowed_ones_through():
     driver = "from moshpit import sandbox\ndef drive(job):\n    return sandbox.spawn_group(job, cwd='.', stdout=None)\n"
     assert violations(driver, "flow/mobilecheck.py") == []
     assert violations(driver.replace("drive", "other"), "flow/mobilecheck.py")  # only the driver
-    assert violations(driver, "flow/render.py")  # and only in mobilecheck.py
+    assert violations(driver, "flow/render.py")  # and only in the two drivers
+    assert violations(driver, "flow/render_driver.py") == []  # the render driver, inside the render sandbox
+    assert violations(driver.replace("drive", "other"), "flow/render_driver.py")
     hints = "import subprocess\ndef f(p: subprocess.Popen) -> subprocess.CompletedProcess: ...\n"
     assert violations(hints, "x.py") == []  # a type hint starts nothing
     own = "def _run_group(c): ...\n_run_group(1)\n"

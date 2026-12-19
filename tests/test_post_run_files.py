@@ -27,30 +27,36 @@ def _chrome(tmp_path, monkeypatch, body: str) -> Path:
     fake.write_text(f"#!/bin/sh\n{body}\n")
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
-    html = tmp_path / "a.html"
+    html = tmp_path / "site" / "a.html"
+    html.parent.mkdir()
     html.write_text("<html></html>")
     return html
+
+
+def _render(tmp_path):
+    render.render_png(tmp_path, ("site",), "a.html", "a.png")
 
 
 # render: the profile dir is the sandbox's read-write cwd ---------------------------------------------------------
 
 def render_log_symlink(tmp_path, monkeypatch, victim):
-    html = _chrome(tmp_path, monkeypatch, f'ln -s {victim} "$PWD/chrome.log"; echo FAKE-CHROME-SAID-THIS')
+    _chrome(tmp_path, monkeypatch, f'ln -s {victim} "$PWD/chrome.log"; ln -s {victim} "$PWD/page.html"; '
+                                   'echo FAKE-CHROME-SAID-THIS')
     with pytest.raises(render.RenderError, match="no screenshot.*FAKE-CHROME-SAID-THIS"):
-        render.render_png(html, tmp_path / "a.png")
+        _render(tmp_path)
 
 
 def render_shot_symlink(tmp_path, monkeypatch, victim):
-    html = _chrome(tmp_path, monkeypatch, f'for a in "$@"; do case "$a" in --screenshot=*) ln -s {victim} "${{a#--screenshot=}}";; esac; done')
+    _chrome(tmp_path, monkeypatch, f'for a in "$@"; do case "$a" in --screenshot=*) ln -s {victim} "${{a#--screenshot=}}";; esac; done')
     with pytest.raises(render.RenderError, match="no screenshot"):
-        render.render_png(html, tmp_path / "a.png")
-    assert not (tmp_path / "a.png").exists()
+        _render(tmp_path)
+    assert not (tmp_path / "site" / "a.png").exists()
 
 
 def render_shot_fifo(tmp_path, monkeypatch, victim):
-    html = _chrome(tmp_path, monkeypatch, 'for a in "$@"; do case "$a" in --screenshot=*) mkfifo "${a#--screenshot=}";; esac; done')
+    _chrome(tmp_path, monkeypatch, 'for a in "$@"; do case "$a" in --screenshot=*) mkfifo "${a#--screenshot=}";; esac; done')
     with pytest.raises(render.RenderError, match="no screenshot"):
-        render.render_png(html, tmp_path / "a.png")
+        _render(tmp_path)
 
 
 # acceptance: the results file and the evidence dir live in a dir the command writes ---------------------------------

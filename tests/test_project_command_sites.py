@@ -101,10 +101,9 @@ def test_deps_install_routes_through_the_runner(tmp_path, rec, monkeypatch):
 
 def test_render_routes_through_the_runner(tmp_path, rec, monkeypatch):
     monkeypatch.setattr(render, "find_chrome", lambda: "/usr/bin/chrome-fake")
-    html = tmp_path / "a.html"
-    html.write_text("<p>x</p>")
+    (tmp_path / "a.html").write_text("<p>x</p>")
     with pytest.raises(render.RenderError):  # the recorder makes no picture
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(tmp_path, (), "a.html", "a.png")
     assert rec.kinds() == ["render"]
 
 

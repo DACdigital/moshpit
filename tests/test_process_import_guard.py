@@ -272,6 +272,13 @@ def test_the_check_lets_the_allowed_ones_through():
     assert violations("import asyncio\nasyncio.SubprocessProtocol\n", "mod.py") == []  # a base class, not a transport
 
 
+@pytest.mark.parametrize("rel", ["flow/render.py", "flow/render_driver.py", "flow/mockup_server.py"])
+def test_the_render_files_may_not_import_a_process_starter(rel):
+    """The render starts Chrome only in its sandbox, through the runner: none of its files is a listed exception."""
+    assert violations("import subprocess\n", rel)
+    assert rel not in EXCEPTIONS
+
+
 def test_a_listed_call_is_allowed_in_its_file_only():
     src = "import asyncio\nasyncio.create_subprocess_exec('claude')\n"
     assert violations(src, "workers/claude.py") == []
