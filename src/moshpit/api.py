@@ -39,7 +39,7 @@ from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
-from moshpit.project_types import PROJECT_TYPES, as_list
+from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
@@ -174,8 +174,9 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     if body.project_type is not None:
         try:
             types = as_list(body.project_type)
-        except ValueError as e:
-            raise ApiError(422, "VALIDATION_ERROR", "invalid request", [f"project_type: {e}"])
+        except ValueError:
+            raise ApiError(422, "VALIDATION_ERROR", "invalid request",
+                           [f"project_type: choose at least one type, each one of {', '.join(PROJECT_TYPE_IDS)}"])
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
