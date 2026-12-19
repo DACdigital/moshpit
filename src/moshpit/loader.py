@@ -1,5 +1,6 @@
 """Load and validate a project's .moshpit/ folder. Pure file reading, no database."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -192,16 +193,22 @@ class Definition(BaseModel):
     gate_rules: list[dict] = []
 
 
+def _parse_yaml_text(name: str, text: str) -> dict:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise LoadError([f"{name}: invalid YAML: {e}"]) from e
+    if not isinstance(data, dict):
+        raise LoadError([f"{name}: expected a mapping at the top level"])
+    return data
+
+
 def _read_yaml(path: Path) -> dict:
     try:
-        data = yaml.safe_load(read_text_safe(path))
+        text = read_text_safe(path)
     except ReadError as e:
         raise LoadError([str(e)]) from None
-    except yaml.YAMLError as e:
-        raise LoadError([f"{path.name}: invalid YAML: {e}"]) from e
-    if not isinstance(data, dict):
-        raise LoadError([f"{path.name}: expected a mapping at the top level"])
-    return data
+    return _parse_yaml_text(path.name, text)
 
 
 def _read_front_matter(path: Path) -> tuple[dict, str]:
@@ -263,7 +270,10 @@ def _gate_rules(g: GatesFile, problems: list[str]) -> list[dict]:
     return rules
 
 
-def load_definition(repo: Path | str) -> Definition:
+def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] | None = None) -> Definition:
+    """`gates_source(main_branch)` gives the text of gates.yaml as committed on main, or None when main has never
+    had the file: then the default rules apply and the working-tree file is not read. It raises LoadError when
+    main cannot be read. Without a `gates_source` the working tree is read (tools that have no database)."""
     root = Path(repo) / ".moshpit"
     if not root.is_dir():
         raise LoadError([f".moshpit: folder not found in {repo}"])
@@ -283,10 +293,24 @@ def load_definition(repo: Path | str) -> Definition:
         data = guarded(_read_yaml, root / "project.yaml")
         if data is not None:
             project = _parse(ProjectDef, "project.yaml", data, problems)
-    if not (root / "gates.yaml").is_file():
+    committed = None
+    unreadable = False
+    try:
+        committed = gates_source(project.main_branch) if gates_source and project else None
+    except LoadError as e:  # main cannot be read: never fall back to the working tree
+        problems.extend(e.problems)
+        unreadable = True
+    if unreadable:
+        pass
+    elif gates_source and committed is None and project:
+        # Main has never committed the file. The working-tree copy can be written by an agent, so it is not read:
+        # the default rules apply. (Taking the stricter of the two per gate is a follow-up.)
+        gates = GatesFile()
+    elif committed is None and not (root / "gates.yaml").is_file():
         problems.append("gates.yaml: file not found")
     else:
-        data = guarded(_read_yaml, root / "gates.yaml")
+        data = guarded(_parse_yaml_text, "gates.yaml", committed) if committed is not None \
+            else guarded(_read_yaml, root / "gates.yaml")
         if data is not None:
             gates = _parse(GatesFile, "gates.yaml", data, problems)
 

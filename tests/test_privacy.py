@@ -182,7 +182,7 @@ def test_git_env_drops_identity_variables():
                            "GIT_COMMITTER_NAME": "Alex Smith", "GIT_COMMITTER_EMAIL": "alex@example.com",
                            "EMAIL": "alex@example.com", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email",
                            "GIT_CONFIG_VALUE_0": "alex@example.com", "GIT_CONFIG_PARAMETERS": "'user.name'='Alex Smith'"})
-    assert env == {"PATH": "/usr/bin"}
+    assert env == {"PATH": "/usr/bin", "GIT_NO_REPLACE_OBJECTS": "1"}  # no identity; replace objects off
 
 
 def test_identity_env_in_moshpit_process_does_not_reach_commits(me, tmp_path, monkeypatch):
@@ -224,7 +224,7 @@ def test_git_init_and_gates_commit_ignore_identity_env(me, tmp_path, monkeypatch
     template.git_init(repo, "demo")
     (repo / ".moshpit").mkdir()
     (repo / ".moshpit" / "gates.yaml").write_text("autonomy: manual\n")
-    assert autonomy._commit_gates_file(repo, "lead")
+    assert autonomy._commit_gates_file(repo, "main", "autonomous")
     log = _log(repo)
     assert log.strip() and "Alex" not in log and "alex@example.com" not in log
 

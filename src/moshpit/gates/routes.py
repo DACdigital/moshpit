@@ -11,7 +11,7 @@ from moshpit import db
 from moshpit.gates import approvals, tasks
 from moshpit.gates.autonomy import set_autonomy, set_mcp_can_decide
 from moshpit.gates.engine import load_policy, preview
-from moshpit.gates.errors import GateError
+from moshpit.gates.errors import GateError, StepFailed
 
 
 class RaiseGate(BaseModel):
@@ -118,8 +118,8 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
     if covers and flow:
         try:
             fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
-        except Exception as e:  # the gate is decided; say the cover was not saved instead of a 500
-            fx = {**(fx or {}), "decision_error": f"approved, but the decision was not saved: {e}"[:300]}
+        except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
+            fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
     return {**a, "effects": fx} if fx else a
 
 
