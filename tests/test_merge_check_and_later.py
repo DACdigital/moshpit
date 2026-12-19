@@ -86,7 +86,9 @@ def test_a_request_with_an_open_merge_gate_returns_that_gate(manual, monkeypatch
 
 
 def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_SANDBOX_RO", str(tmp_path))  # the sandbox's private /tmp hides the gate file otherwise
+    from moshpit import sandbox  # the sandbox's private /tmp hides the gate file: a test-only wrapper binds it
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command", lambda *a, **k: real(*a, **{**k, "ro": [tmp_path]}))
     run_git(repo, "checkout", "-q", "-b", "task-x")
     (repo / "x.txt").write_text("x\n")
     run_git(repo, "add", ".")

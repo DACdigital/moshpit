@@ -331,11 +331,11 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
 
 def toolchain_ro() -> list[Path]:
     """Read-only trees every project command may see besides the system dirs and PATH: the python builds that uv
-    manages (a project's .venv/bin/python links into them), the Playwright browsers, and the colon-separated
-    MOSHPIT_SANDBOX_RO of the operator. None holds a credential. Other caches and tools are the site's own `ro`."""
+    manages (a project's .venv/bin/python links into them) and the Playwright browsers. None holds a credential.
+    A fixed list: no env var or config adds a bind, so nothing hidden can be re-exposed from outside the code.
+    Other caches and tools are the call site's own `ro`."""
     home = Path.home()
-    named = [Path(p) for p in os.environ.get("MOSHPIT_SANDBOX_RO", "").split(":") if p]
-    return [home / ".local/share/uv/python", home / ".cache/ms-playwright", *named]
+    return [home / ".local/share/uv/python", home / ".cache/ms-playwright"]
 
 
 def python_runtime() -> list[Path]:
