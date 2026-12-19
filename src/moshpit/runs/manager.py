@@ -1710,13 +1710,14 @@ class RunManager:
             await self._take_back(old, live)
         if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
             self._keep_or_report(live, status == "failed")
+        ended_at = db.now()  # one end time for the run row and the agent row
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
-                self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
+                self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=ended_at)
                 # else the agent row belongs to another run; a fresh run's end before it takes over never becomes the
                 # agent's state, and an old lead that ends while the fresh one is live leaves the row to the fresh run
                 if not (live.successor or live.shadow or old or self._switch_pending(live) or self._fresh_owns_row(live)):
-                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
+                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=ended_at)
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
