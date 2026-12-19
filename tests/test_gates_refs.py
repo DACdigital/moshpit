@@ -103,7 +103,7 @@ def test_a_new_worktree_starts_from_the_main_branch_not_a_tag(build_flow, tmp_pa
     sha = f.git("rev-parse", "refs/heads/main").strip()
     f.git("tag", "main", f.git("rev-parse", "refs/heads/main~1").strip())  # a tag `main` at the older commit; the branch is one ahead
     from moshpit.worktree import WorktreeManager
-    wt = WorktreeManager(str(f.repo), str(tmp_path / "wt"), "main").create("T-99")
+    wt = WorktreeManager(str(f.repo), "wt", "main").create("T-99")
     assert wt.head == f.git("rev-parse", "refs/heads/main").strip()
 
 

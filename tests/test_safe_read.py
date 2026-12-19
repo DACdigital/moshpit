@@ -1033,7 +1033,7 @@ def test_the_worktree_exclude_file_that_cannot_be_read_raises_a_clean_error(repo
     from moshpit.worktree import WorktreeManager
     (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_bytes(BAD)
-    mgr = WorktreeManager(repo, repo / ".wt")
+    mgr = WorktreeManager(repo, ".wt")
     with pytest.raises(ReadError) as e:
         mgr._exclude_root()
     _clean([str(e.value)], repo)
