@@ -186,6 +186,28 @@ def test_main_refuses_an_empty_or_open_token_file_without_a_call(capsys, tmp_pat
     assert rc == 1 and not called and TOKEN not in out.out + out.err
 
 
+def test_main_refuses_a_symlink_token_file_without_a_call(capsys, tmp_path):
+    target = tmp_path / "real.token"
+    target.write_text(TOKEN + "\n")
+    target.chmod(0o600)
+    link = tmp_path / "link.token"
+    link.symlink_to(target)  # a link to a readable token must be refused, not followed
+    called = []
+    rc = chk.main([*ARGV, "--token-file", str(link)], runner=lambda *a, **k: called.append(a))
+    out = capsys.readouterr()
+    assert rc == 1 and not called and TOKEN not in out.out + out.err
+    assert target.read_text() == TOKEN + "\n"  # the target was left alone
+
+
+def test_main_refuses_a_fifo_token_file_without_hanging(capsys, tmp_path):
+    fifo = tmp_path / "fifo.token"
+    os.mkfifo(fifo)  # opening a FIFO for reading waits for a writer unless the open is non-blocking
+    called = []
+    rc = chk.main([*ARGV, "--token-file", str(fifo)], runner=lambda *a, **k: called.append(a))
+    out = capsys.readouterr()
+    assert rc == 1 and not called and TOKEN not in out.out + out.err
+
+
 def test_main_refuses_an_empty_prompt_answer_without_a_call(capsys):
     called = []
     assert chk.main(ARGV, runner=lambda *a, **k: called.append(a), prompt=lambda t: "  ") == 1
