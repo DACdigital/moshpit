@@ -49,7 +49,7 @@ def _read(data_dir: Path | str | None) -> tuple[bool, object]:
         return False, None
     path = Path(data_dir) / FILE
     try:
-        text = read_text_safe(path, default=None)
+        text = read_text_safe(path, default=None, follow_symlinks=True)  # the operator's own file, often a link
     except ReadError as e:  # unreadable or not UTF-8: do not guess what the file meant
         raise ConfigError(str(e)) from None
     if text is None:

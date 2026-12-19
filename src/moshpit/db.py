@@ -135,7 +135,7 @@ def init_db(path: Path | str) -> None:
         if current > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {current} is newer than this moshpit ({SCHEMA_VERSION})")
         if current < SCHEMA_VERSION:
-            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
+            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"), follow_symlinks=True)  # a package file, may be linked
             conn.executescript(schema)
             _add_columns(conn)
             _widen_checks(conn, schema)
