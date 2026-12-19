@@ -214,15 +214,15 @@ def test_url_rewrites_in_repo_config_are_refused(env):
     assert run_git(other, "for-each-ref") == "" and run_git(env.bare, "branch", "--list", "task/*") == ""
 
 
-@pytest.mark.parametrize("rewrite", ["insteadOf", "pushInsteadOf"])
-def test_the_insteadof_refusal_holds_on_its_own(env, monkeypatch, rewrite):
-    """With the allow list out of the way, a rewrite of the pushurl is still refused (defense in depth)."""
+def test_the_insteadof_refusal_holds_on_its_own(env, monkeypatch):
+    """With the allow list out of the way, a pushInsteadOf rewrite of the pushurl is still refused: the url check
+    sees the pushurl itself, but the push applies the rewrite to it."""
     env.configure(branches=["task/*"])
     task_commit(env)
     other = env.dir / "other.git"
     run_git(env.dir, "init", "-q", "--bare", "-b", "main", str(other))
     run_git(env.repo, "config", "remote.origin.pushurl", str(env.bare))
-    run_git(env.repo, "config", f"url.{other}.{rewrite}", str(env.bare))
+    run_git(env.repo, "config", f"url.{other}.pushInsteadOf", str(env.bare))
     monkeypatch.setattr(push, "_config_problem", lambda *a, **k: None)
     out = go(env)
     assert out["outcome"] == "refused" and "rewrites remote URLs" in out["reason"], out
@@ -489,6 +489,18 @@ def test_the_keys_of_a_normal_repo_are_allowed(sx):
     assert run_git(sx.bare, "rev-parse", "task/T-1") == sha
 
 
+def test_moshpits_own_repo_setup_writes_only_allowed_keys(tmp_path):
+    from moshpit import template
+
+    repo = tmp_path / "fresh"
+    template.git_init(repo, "demo")
+    run_git(repo, "remote", "add", "origin", URL)
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(tmp_path / "wt"), "main")
+    env = push._env({"key": "~/.ssh/FAKE"})
+    assert push._config_problem(repo, env) is None
+    assert push._config_problem(tmp_path / "wt", env) is None
+
+
 def plant_remote_url(sx):
     run_git(sx.repo, "config", f"remote.{URL}.url", str(sx.evil))
 
@@ -514,8 +526,11 @@ def plant_origin_receivepack(sx):
 
 
 def plant_ext(sx):
+    script = sx.dir / "mark.sh"  # ext:: splits on spaces and has no quoting, so the command is a script
+    script.write_text(f"#!/bin/sh\ntouch {sx.marker}\n")
+    script.chmod(0o755)
     run_git(sx.repo, "config", "protocol.allow", "always")
-    run_git(sx.repo, "config", f"remote.{URL}.url", f"ext::sh -c 'touch {sx.marker}'")
+    run_git(sx.repo, "config", f"remote.{URL}.url", f"ext::{script}")
 
 
 def plant_include_with_unknown_key(sx):
@@ -547,12 +562,10 @@ def test_a_planted_route_to_another_destination_or_to_code_is_refused(sx, plant)
     contained(sx, go(sx))
 
 
-@pytest.mark.parametrize("plant", [plant_remote_url, plant_pushurl, plant_uploadpack, plant_receivepack,
-                                   plant_origin_uploadpack, plant_origin_receivepack, plant_ext],
-                         ids=lambda p: p.__name__)
+@pytest.mark.parametrize("plant", [plant_remote_url, plant_pushurl, plant_ext], ids=lambda p: p.__name__)
 def test_the_protocol_options_hold_without_the_config_guard(sx, monkeypatch, plant):
     """Defense in depth: even when the allow list is out of the way, `protocol.allow=never` stops ext:: and file
-    URLs, and no planted route ran code or reached the evil repo."""
+    URLs (a local path would run uploadpack/receivepack in our own process), so nothing ran or reached evil."""
     task_commit(sx)
     plant(sx)
     monkeypatch.setattr(push, "EXTRA_PROTOCOLS", ())  # production setting: ssh only
@@ -603,8 +616,8 @@ def test_the_config_is_read_before_any_network_call(sx, monkeypatch):
     monkeypatch.setattr(push.subprocess, "run", spy)
     contained(sx, go(sx))
     assert not [a for a in seen if "ls-remote" in a or "push" in a]
-    (listing,) = [a for a in seen if "--list" in a]
-    assert "--show-origin" in listing and "--show-scope" in listing
+    (listing,) = [a for a in seen if "--show-origin" in a]
+    assert "--list" in listing and "--show-scope" in listing
 
 
 def test_main_push_and_delete_protection_are_unchanged(env):

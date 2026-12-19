@@ -58,6 +58,48 @@ def _git(repo, *args, env=None):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, timeout=TIMEOUT_S)
 
 
+# Protocols git may use besides ssh. Empty in production; tests that push to a local bare repo set ("file",).
+EXTRA_PROTOCOLS: tuple[str, ...] = ()
+
+
+def _net_opts(extra: tuple[str, ...] | None = None) -> list[str]:
+    """The `git -c` options of every network call: no hooks, and only ssh (so ext::, file and the rest are off,
+    whatever the repo config says: a -c option beats it)."""
+    extra = EXTRA_PROTOCOLS if extra is None else extra
+    opts = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always"]
+    for proto in extra:
+        opts += ["-c", f"protocol.{proto}.allow=always"]
+    return opts
+
+
+# What a normal moshpit repo has in its own config (git init, `remote add origin`, a clone, worktree setup, the
+# po identity). Anything else is refused: a repo config can route a push elsewhere or run code.
+_ALLOWED_KEYS = re.compile(
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|worktree)"
+    r"|extensions\.worktreeconfig"
+    r"|remote\.origin\.(url|fetch)"
+    r"|branch\..+\.(remote|merge|rebase)"
+    r"|user\.(name|email)"
+    r"|gc\..+"
+    r"|maintenance\..+")
+
+
+def _config_problem(repo, env) -> str | None:
+    """Refuse unless every key of the repo's effective local config (includes and worktree config too) is on the
+    allow list. The reason names the key, never its value. System and global config are off through `env`."""
+    r = _git(repo, "config", "--list", "--show-origin", "--show-scope", env=env)
+    if r.returncode != 0:
+        return "the repo config cannot be read"
+    for line in r.stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 3:
+            continue  # the continuation of a multi-line value
+        key = parts[2].partition("=")[0]
+        if not _ALLOWED_KEYS.fullmatch(key):
+            return f"the repo config has a key that is not allowed: {key[:80]}"
+    return None
+
+
 def _url_problem(repo, remote, env=None) -> str | None:
     url = _git(repo, "remote", "get-url", "--push", "--all", "origin", env=env)
     urls = [u.strip() for u in url.stdout.splitlines() if u.strip()] if url.returncode == 0 else []
@@ -66,12 +108,23 @@ def _url_problem(repo, remote, env=None) -> str | None:
     return None
 
 
+def _repo_problem(repo, remote, env) -> str | None:
+    """The check before any network call, the same for the main push, the branch delete and the task push."""
+    bad = _config_problem(repo, env) or _url_problem(repo, remote, env)
+    if bad:
+        return bad
+    if _git(repo, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$", env=env).returncode == 0:
+        return "the repo config rewrites remote URLs (url.*.insteadOf)"
+    return None
+
+
 def _env(cfg) -> dict:
     """The non-interactive env: git never prompts, ssh uses only the configured key."""
     key = str(Path(str(cfg["key"])).expanduser())
     # No identity or GIT_CONFIG_* variables, and no forge or product tokens: git and ssh never need them.
     base = {k: v for k, v in git_env().items() if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_"))}
-    return {**base, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0"}
+    return {**base, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}  # only the repo config is read, and vetted
 
 
 def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit: str, *, actor_type: str,
@@ -111,19 +164,19 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
         return refuse("push config needs remote and key")
     if not branch_allowed(allowed, branch):
         return refuse(f"branch '{branch}' is not in the allow list")
-    # The push URLs after pushurl and insteadOf rewrites: every one must be the configured remote.
-    bad = _url_problem(repo, remote)
+    env = _env(cfg)
+    # The repo config is not trusted: only known keys, and every push URL must be the configured remote.
+    bad = _repo_problem(repo, remote, env)
     if bad:
         return refuse(bad)
     try:
         argv = build_argv(branch)
     except PushRefused as e:
         return refuse(str(e))
-    old = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
+    old = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}", env=env)
     old_sha = old.stdout.strip() if old.returncode == 0 else "none"
-    env = _env(cfg)
     # Repo hooks never run here: this process is not sandboxed and its env names the deploy key.
-    r = _git(repo, "-c", "core.hooksPath=/dev/null", *argv, env=env)
+    r = _git(repo, *_net_opts(), *argv, env=env)
     detail = {**base, "old": old_sha, "new": merge_commit, "range": f"{old_sha[:8]}..{merge_commit[:8]}"}
     if r.returncode != 0:
         # No retry, no force: a rejected push (for example not a fast-forward) waits for a human.
@@ -151,11 +204,11 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
               or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]):
             problem = f"'{branch}' is a protected branch"
         else:
-            problem = _url_problem(repo, remote)
+            problem = _repo_problem(repo, remote, _env(cfg))
         if problem:
             outcome, action, detail = "refused", "remote branch delete refused", {**detail, "reason": problem}
         else:
-            r = _git(repo, "-c", "core.hooksPath=/dev/null", "push", "origin", "--delete", f"refs/heads/{branch}",
+            r = _git(repo, *_net_opts(), "push", "origin", "--delete", f"refs/heads/{branch}",
                      env={**_env(cfg), "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
             err = (r.stderr or r.stdout).strip()
             if r.returncode == 0:
@@ -182,7 +235,7 @@ def _valid_task_id(task_id: str) -> bool:
 
 def _task_env(cfg) -> dict:
     """The env of the task push: no repo-external git config, English output, no forge or product tokens."""
-    return {**_env(cfg), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"}
+    return {**_env(cfg), "LC_ALL": "C"}
 
 
 def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
@@ -202,18 +255,16 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
     if not allowed:
         return "skipped", "branch not allowed"
     env = _task_env(cfg)
-    bad = _url_problem(repo, remote, env)
+    bad = _repo_problem(repo, remote, env)
     if bad:
         return "refused", bad
-    if _git(repo, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$", env=env).returncode == 0:
-        return "refused", "the repo config rewrites remote URLs (url.*.insteadOf)"
     ref = f"refs/heads/{branch}"
     local = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
     if local.returncode != 0:
         return "failed", f"local branch '{branch}' not found"
     sha = local.stdout.strip()
     # Whether the forge has the commit is asked of the forge; a tracking ref may be stale.
-    ls = _git(repo, "ls-remote", remote, ref, env=env)
+    ls = _git(repo, *_net_opts(), "ls-remote", remote, ref, env=env)
     if ls.returncode != 0:
         return "failed", (ls.stderr or ls.stdout).strip()[-300:]
     for line in ls.stdout.splitlines():
@@ -221,7 +272,7 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
         if len(parts) == 2 and parts[1] == ref and parts[0] == sha:
             return "skipped", "no new commits"
     argv = build_argv(branch, remote, sha)
-    r = _git(repo, "-c", "core.hooksPath=/dev/null", *argv, env=env)
+    r = _git(repo, *_net_opts(), *argv, env=env)
     if r.returncode == 0:
         return "ok", ""
     err = (r.stderr or r.stdout).strip()
