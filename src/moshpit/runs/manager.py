@@ -77,6 +77,11 @@ RULES_FOOTER = (
 )
 
 
+def build_system_prompt(role_prompt: str, additions: str, rules: list[str]) -> str:
+    """The text a run appends to the system prompt: role text, agent additions, rule bodies, then the footer."""
+    return "\n\n".join([role_prompt, additions, *rules]).strip() + RULES_FOOTER
+
+
 def bash_hint(allow: list[str]) -> str:
     """One line on Bash use, from the role's allow list. Agents that probe with pwd or ls waste turns
     on refused gate requests (usage test, 2026-12-07)."""
@@ -1172,7 +1177,7 @@ class RunManager:
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
             workdir=task["worktree_path"] if task else project["repo_path"],
-            system_append="\n\n".join([role["prompt"], agent["prompt_additions"], *rules]).strip() + RULES_FOOTER
+            system_append=build_system_prompt(role["prompt"], agent["prompt_additions"], rules)
             + bash_hint(list(setup["tools"].get("allow", []))),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
