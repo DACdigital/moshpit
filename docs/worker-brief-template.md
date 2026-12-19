@@ -12,6 +12,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `uv run ruff check .`
   - `uv run mypy src`
   - `scripts/check-tracker-ids.sh`
+  - `scripts/fail-to-pass.sh --base origin/main --pr N` (review, build and fix workers)
   - `git fetch`
   - Build and fix workers only:
     - `git merge origin/main` (a normal merge commit, no rebase)
