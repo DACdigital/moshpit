@@ -30,6 +30,7 @@ class RunTools(Protocol):
     async def brief_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def architecture_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def estimate_write(self, estimate: dict) -> str: ...
+    async def roadmap_draft_write(self, draft: Any) -> str: ...
     async def discovery_ready(self, note: str) -> str: ...
     async def challenge_write(self, text: str, verdict: str) -> str: ...
     async def verdict_write(self, best: bool, summary: str, tradeoffs: list[str]) -> str: ...
@@ -58,14 +59,14 @@ BUILDERS = ("backend-dev", "frontend-dev", "agentic-engineer", "qa", "devops", "
 # Flow tools, only for the role that needs them (the project flow: Discovery, Design, Build).
 ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               "architect": ["architecture_update", "estimate_write", "discovery_ready", "challenge_write",
-                            "feasibility_write"],
+                            "feasibility_write", "roadmap_draft_write"],
               "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"], "po-agent": ["scenarios_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
-             "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
+             "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "ask_batch"]
 
 
@@ -234,6 +235,18 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.estimate_write, args["estimate"])
 
         all_tools.append(estimate_write)
+
+    if "roadmap_draft_write" in wanted:
+        @tool("moshpit_roadmap_draft_write",
+              "Write the structured roadmap draft shown on the Roadmap page until the planner makes the real one: "
+              "{phases: [{id, name, goal, exit_check, after: [ids], items: [{id, title, size (S, M or L), exit_check, "
+              "after: [ids], epics: [ids]}]}]}. It replaces the earlier draft. Returns {saved, problems}; each problem "
+              "has a path and a message. Nothing is saved while there is a problem: fix them and call again.",
+              {"type": "object", "properties": {"draft": {"type": "object"}}, "required": ["draft"]})
+        async def roadmap_draft_write(args):
+            return await guarded(tools.roadmap_draft_write, args.get("draft"))
+
+        all_tools.append(roadmap_draft_write)
 
     if "discovery_ready" in wanted:
         @tool("moshpit_discovery_ready",

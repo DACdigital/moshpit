@@ -13,7 +13,8 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow import roadmap_draft
+from moshpit.flow.gitio import REPO_LOCK, commit_paths
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.project_types import DEFAULT_TYPES, as_list, dump_stored, parse_stored
 from moshpit.gates.errors import GateError
@@ -337,6 +338,27 @@ def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_t
     conn.commit()
     publish(bus, project["id"], "discovery", stage=state(conn, project)["stage"], doc="estimate")
     return view
+
+
+def write_roadmap_draft(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_type: str, actor_id: str) -> list[dict]:
+    """Store the architect's structured roadmap draft. Returns the problems; with any, nothing was written and an
+    earlier draft stays. The text is checked first (caps before any walk), then scrubbed of local paths, then stored
+    through `roadmap_draft.write`, which checks it again. The Markdown "roadmap" section is not touched."""
+    draft, problems = roadmap_draft.validate(raw)
+    if draft is None:
+        return problems
+    repo = Path(project["repo_path"])
+    with REPO_LOCK:  # the file and its commit belong together: a second writer waits
+        problems = roadmap_draft.write(project, scrub_data(draft))
+        if problems:
+            return problems
+        commit = commit_paths(repo, [rel(roadmap_draft.NAME)], "Update roadmap draft")
+    audit.record(conn, project["id"], "wrote roadmap draft", "roadmap_draft", "roadmap_draft",
+                 {"phases": len(draft["phases"]), "items": sum(len(p["items"]) for p in draft["phases"]), "commit": commit},
+                 actor_type=actor_type, actor_id=actor_id)
+    conn.commit()
+    publish(bus, project["id"], "discovery", stage=state(conn, project)["stage"], doc="roadmap_draft")
+    return []
 
 
 # challenge and verdict ------------------------------------------------------------------------------

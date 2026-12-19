@@ -508,6 +508,12 @@ class FlowService:
             view = discovery.write_estimate(c, self.bus, self.project(c, pid), raw, actor_type="agent", actor_id=agent_id)
         return json.dumps({"saved": True, "totals": view["totals"], "problems": view["problems"]})
 
+    async def roadmap_draft_write(self, pid: str, agent_id: str, raw) -> str:
+        with self.conn() as c:
+            problems = discovery.write_roadmap_draft(c, self.bus, self.project(c, pid), raw,
+                                                     actor_type="agent", actor_id=agent_id)
+        return json.dumps({"saved": not problems, "problems": problems})
+
     async def discovery_ready(self, pid: str, agent_id: str, role: str, note: str) -> str:
         doc = discovery.DOC_OF_ROLE.get(role)
         if not doc:
