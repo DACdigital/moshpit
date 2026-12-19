@@ -90,8 +90,9 @@ def test_a_linked_worktree_is_not_a_project_repo(sx):
 def test_a_git_dir_variable_of_the_moshpit_env_naming_another_repo_does_not_redirect_the_push(sx, monkeypatch, var):
     sha = task_commit(sx)
     o, osha = other_repo(sx)
-    monkeypatch.setenv(var, str(o / ".git"))
-    out = go(sx)
+    with monkeypatch.context() as m:  # the variable is set for the push only, not for the test's own git calls
+        m.setenv(var, str(o / ".git"))
+        out = go(sx)
     assert out["outcome"] == "ok", out
     assert run_git(sx.bare, "rev-parse", "task/T-1") == sha != osha
 
@@ -114,11 +115,11 @@ def test_every_git_call_is_pinned_and_the_other_git_location_variables_are_clear
         seen.append(kw["env"])
         return real(argv, **kw)
 
+    task_commit(sx)
     monkeypatch.setattr(push.subprocess, "run", spy)
     for var in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
                 "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_DIR"):
         monkeypatch.setenv(var, str(sx.dir / "elsewhere"))
-    task_commit(sx)
     go(sx)
     git_dir = os.path.realpath(sx.repo / ".git")
     assert seen

@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import sqlite3
+import stat
 import subprocess
 from pathlib import Path
 from typing import NamedTuple
@@ -17,7 +18,6 @@ from moshpit import audit, db
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.integrations import config
 from moshpit.privacy import git_env, scrub_paths
-from moshpit.safe_read import ReadError, read_text_safe
 
 TIMEOUT_S = 120
 
@@ -59,44 +59,36 @@ def branch_allowed(entries, branch: str) -> bool:
     return allowed
 
 
-def _git(repo, *args, env=None):
-    """One git call in `repo`. Git may not look above the repo's parent for a repository: a repo that lost its own
-    .git is an error, never a different repo found further up (GIT_CEILING_DIRECTORIES)."""
-    base = dict(os.environ if env is None else env)
-    base["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(repo))
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
-                          timeout=TIMEOUT_S)
-
-
 GIT_DIR_MISMATCH = "git does not resolve the repo to its own git directory"
 
+# Variables that tell git where a repo, its objects or its work tree are. None may come from the caller's env.
+_GIT_LOCATION_VARS = ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                      "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE")
 
-def _expected_git_dir(repo) -> str | None:
-    """The git dir the repo should have, from the files and not from git: `.git` itself, or the target of a
-    `gitdir:` file (a linked worktree's own dir). None if there is neither."""
-    dot_git = Path(repo) / ".git"
-    if dot_git.is_dir():
-        return os.path.realpath(dot_git)
+
+def _pinned_git_dir(repo) -> str | None:
+    """The one git dir moshpit trusts for `repo`: `<repo>/.git`, only if it is, by lstat, a real directory (not a
+    symlink, not a `gitdir:` file) with no `commondir` file. An agent writes all of those, so git never follows them.
+    A linked worktree is not a project repo, so it has none. None if the repo is not in that shape."""
+    dot_git = os.path.join(repo, ".git")
     try:
-        text = read_text_safe(dot_git, max_bytes=4096, default="", errors="replace")
-    except ReadError:
+        if not stat.S_ISDIR(os.lstat(dot_git).st_mode) or os.path.lexists(os.path.join(dot_git, "commondir")):
+            return None
+    except OSError:
         return None
-    if text.startswith("gitdir:"):
-        return os.path.realpath(Path(repo) / text[len("gitdir:"):].strip())
-    return None
+    return os.path.realpath(dot_git)
 
 
-def _repo_identity_problem(repo, env, *, early: bool = False) -> str | None:
-    """Refuse unless git resolves `repo` to the git dir its own .git names. Category only, never a path.
-    `early` is the call before the config check: a git that cannot resolve the repo at all (a bad typed value in its
-    config makes `rev-parse` die) is left to the config check, which says why; it is refused by the later call."""
-    expected = _expected_git_dir(repo)
-    if expected is None:
-        return GIT_DIR_MISMATCH
-    r = _git(repo, "rev-parse", "--absolute-git-dir", env=env)
-    if r.returncode != 0:
-        return None if early else GIT_DIR_MISMATCH
-    return None if os.path.realpath(r.stdout.strip()) == expected else GIT_DIR_MISMATCH
+def _git(repo, *args, env=None):
+    """One git call in `repo`, with GIT_DIR and GIT_COMMON_DIR pinned to the repo's own `.git` (see _pinned_git_dir),
+    so git never discovers a repo, follows a .git file or symlink or reads a commondir. No pin: PushRefused."""
+    git_dir = _pinned_git_dir(repo)
+    if git_dir is None:
+        raise PushRefused(GIT_DIR_MISMATCH)
+    base = {k: v for k, v in (os.environ if env is None else env).items() if k not in _GIT_LOCATION_VARS}
+    base["GIT_DIR"] = base["GIT_COMMON_DIR"] = git_dir
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
+                          timeout=TIMEOUT_S)
 
 
 # Protocols git may use besides ssh. Empty in production; tests that push to a local bare repo set ("file",).
@@ -269,10 +261,9 @@ def _url_problem(repo, remote, env=None) -> str | None:
 
 def _repo_problem(repo, remote, env) -> str | None:
     """The check before any network call, the same for the main push, the branch delete and the task push."""
-    # The git dir first, so the config read below is the repo's own and not an enclosing repo's; then the config; then
-    # the git dir again for a repo whose bad config made git fail the first time.
-    bad = (_repo_identity_problem(repo, env, early=True) or _config_problem(repo, env)
-           or _repo_identity_problem(repo, env) or _url_problem(repo, remote, env))
+    if _pinned_git_dir(repo) is None:  # category only, never a path; every _git call below is then pinned
+        return GIT_DIR_MISMATCH
+    bad = _config_problem(repo, env) or _url_problem(repo, remote, env)
     if bad:
         return bad
     if _git(repo, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$", env=env).returncode == 0:

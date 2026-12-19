@@ -14,6 +14,18 @@ from tests.test_push import Bus, env  # noqa: F401  (fixture)
 from tests.test_push_task import contained, go, rows, sx, task_commit  # noqa: F401  (fixtures and helpers)
 
 KEY = {"key": "~/.ssh/FAKE"}
+
+
+def set_refstorage(repo, value):
+    """Set extensions.refstorage so that git reads the repo. Git 2.45+ ignores a version-0 repo that has the key (its
+    config then lists nothing), so there, and only there, the repo is made version 1. Plain `--file` writes, as `git
+    config` itself fails on an ignored repo."""
+    cfg = str(repo / ".git" / "config")
+    run_git(repo, "config", "--file", cfg, "extensions.refstorage", value)
+    probe = subprocess.run(["git", "-C", str(repo), "config", "--list"], capture_output=True, text=True,
+                           env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"})
+    if probe.returncode != 0 or not probe.stdout.strip():
+        run_git(repo, "config", "--file", cfg, "core.repositoryformatversion", "1")
 UNREADABLE = "the repo config cannot be read"
 MISMATCH = "git does not resolve the repo to its own git directory"
 
@@ -76,26 +88,9 @@ def push_url_of(sx):
     return run_git(sx.repo, "remote", "get-url", "--push", "origin")
 
 
-def test_a_git_dir_git_does_not_resolve_to_is_refused_with_a_constant_reason(sx, monkeypatch):
-    real = push._git
-
-    def moved(r, *a, env=None):
-        if "--absolute-git-dir" in a:
-            return subprocess.CompletedProcess(a, 0, stdout=str(sx.dir / "elsewhere" / ".git") + "\n", stderr="")
-        return real(r, *a, env=env)
-
-    monkeypatch.setattr(push, "_git", moved)
-    task_commit(sx)
-    out = go(sx)
-    contained(sx, out)
-    assert out["reason"] == MISMATCH
-    assert str(sx.dir) not in out["reason"]
-
-
-def test_the_git_dir_of_a_linked_worktree_is_its_own_per_worktree_dir(sx):
-    task_commit(sx)
-    run_git(sx.repo, "branch", "other")
-    wt = sx.dir / "wt"
-    run_git(sx.repo, "worktree", "add", "-q", str(wt), "other")
-    assert push._repo_problem(wt, push_url_of(sx), push._env(KEY)) is None
-    assert os.path.realpath(run_git(wt, "rev-parse", "--absolute-git-dir")) != os.path.realpath(sx.repo / ".git")
+def test_the_mismatch_reason_has_no_path(sx):
+    remote = push_url_of(sx)
+    (sx.repo / ".git" / "commondir").write_text("../elsewhere\n")
+    problem = push._repo_problem(sx.repo, remote, push._env(KEY))
+    assert problem == MISMATCH
+    assert str(sx.dir) not in problem
