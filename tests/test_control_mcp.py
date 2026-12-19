@@ -252,6 +252,73 @@ def _row_open_fails_with_a_raw_oserror(data, tmp, mp, request):
     return "refused", verify
 
 
+def _row_double_unlink_race(data, tmp, mp, request):
+    f = data / "mcp.token"
+    f.write_text("")
+    real_unlink = os.unlink
+
+    def other_server_unlinks_first(path, *a, **kw):
+        if os.fspath(path) == os.fspath(f):
+            real_unlink(path, *a, **kw)  # the rival's unlink won; ours now finds nothing
+        return real_unlink(path, *a, **kw)
+    mp.setattr(os, "unlink", other_server_unlinks_first)
+    return "made", lambda token, exc: None
+
+
+def _row_mkdir_denied(data, tmp, mp, request):
+    def deny(path, *a, **kw):
+        raise PermissionError(13, "Permission denied", os.fspath(path))
+    mp.setattr(os, "mkdir", deny)
+    return "refused", lambda token, exc: None
+
+
+def _row_data_dir_is_a_file(data, tmp, mp, request):
+    data.rmdir()
+    data.write_text("not a directory")
+    return "refused", lambda token, exc: None if data.read_text() == "not a directory" else pytest.fail("data file changed")
+
+
+def _row_lstat_denied(data, tmp, mp, request):
+    f = data / "mcp.token"
+    real_lstat = os.lstat
+
+    def deny(path, *a, **kw):
+        if os.fspath(path) == os.fspath(f):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *a, **kw)
+    mp.setattr(os, "lstat", deny)
+    return "refused", lambda token, exc: None
+
+
+def _plant_at_the_race(data, mp, plant):
+    """Run `plant(f)` right before our os.link, so the link meets an existing name (EEXIST)."""
+    f = data / "mcp.token"
+    real_link = os.link
+
+    def link_after_a_plant(src, dst, *a, **kw):
+        if os.fspath(dst) == os.fspath(f):
+            plant(f)
+        return real_link(src, dst, *a, **kw)
+    mp.setattr(os, "link", link_after_a_plant)
+
+
+def _row_fifo_planted_at_the_race(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, os.mkfifo)  # the read after EEXIST must not block on it
+    return "refused", lambda token, exc: None
+
+
+def _row_directory_planted_at_the_race(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, os.mkdir)
+    return "refused", lambda token, exc: None
+
+
+def _row_live_link_planted_at_the_race(data, tmp, mp, request):
+    target = tmp / "target"
+    target.write_text(TOKEN + "\n")  # a link to a non-empty file: a following read would return TOKEN
+    _plant_at_the_race(data, mp, lambda f: os.symlink(target, f))
+    return "refused", lambda token, exc: None if target.read_text() == TOKEN + "\n" else pytest.fail("target changed")
+
+
 TOKEN_ROWS = {
     "missing": _row_missing,
     "empty": _row_empty,
@@ -267,6 +334,13 @@ TOKEN_ROWS = {
     "other-server-wins-the-create": _row_other_server_wins_the_create,
     "strict-umask": _row_strict_umask,
     "open-fails-with-oserror": _row_open_fails_with_a_raw_oserror,
+    "double-unlink-race": _row_double_unlink_race,
+    "mkdir-denied": _row_mkdir_denied,
+    "data-dir-is-a-file": _row_data_dir_is_a_file,
+    "lstat-denied": _row_lstat_denied,
+    "eexist-fifo": _row_fifo_planted_at_the_race,
+    "eexist-directory": _row_directory_planted_at_the_race,
+    "eexist-live-link-to-token": _row_live_link_planted_at_the_race,
 }
 
 
@@ -283,6 +357,8 @@ def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatc
             control_mcp.load_token(data)
         if before is not None and not stat.S_ISREG(before):
             assert os.lstat(f).st_mode == before  # the refused thing is still what it was
+        text = str(exc.value)  # a fixed message: no host path, no errno text, in every refused row
+        assert str(tmp_path) not in text and "Errno" not in text and "Permission denied" not in text
         verify(None, exc)
     else:
         token = control_mcp.load_token(data)
@@ -292,10 +368,11 @@ def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatc
             assert len(token) == 64 and int(token, 16) >= 0
             assert f.read_text() == token + "\n"
         assert stat.S_ISREG(os.lstat(f).st_mode)
-        assert not any("tmp" in n for n in os.listdir(data))  # no temp file left behind
         if outcome == "made":
             assert stat.S_IMODE(os.lstat(f).st_mode) == 0o600
         verify(token, None)
+    if os.path.isdir(data):  # every row, success or refused: no temp file left behind
+        assert [n for n in os.listdir(data) if n.startswith(".mcp.token.")] == []
 
 
 def test_tool_list(mc):
