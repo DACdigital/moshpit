@@ -551,7 +551,9 @@ FAULTS = {
 }
 # calls with no OS access: allowed without a row
 PURE_CALLS = {"os.environ.get", "?.strip", "Path", "stat.S_ISREG", "contextlib.suppress", "secrets.token_hex",
-              "f.with_name", "out.fileno", "_create_token_file", "os.fspath", "log.warning", "RuntimeError", "str.encode"}
+              "f.with_name", "out.fileno", "_create_token_file", "log.warning", "RuntimeError"}
+# the only calls allowed in load_token outside its one try: they touch no file
+OUTSIDE_TRY_CALLS = {"os.environ.get", "?.strip", "Path"}
 
 FAULT_ROWS = [(call, row, setup, leftover) for call, rows in FAULTS.items() for row, setup, leftover in rows]
 
@@ -573,21 +575,28 @@ def test_load_token_maps_every_os_failure_to_the_fixed_message(call, row, setup,
         assert [n for n in os.listdir(data) if n.startswith(".mcp.token.")] == []
 
 
-def _call_names(fn):
+def _dotted(n):
+    if isinstance(n, ast.Name):
+        return n.id
+    if isinstance(n, ast.Attribute):
+        base = _dotted(n.value)
+        return f"{base or '?'}.{n.attr}"
+    return None
+
+
+def _call_names(fn, skip_try=False):
+    """Names of every call in `fn`; with skip_try, only those outside every ast.Try node."""
     names = set()
 
-    def dotted(n):
-        if isinstance(n, ast.Name):
-            return n.id
-        if isinstance(n, ast.Attribute):
-            base = dotted(n.value)
-            return f"{base or '?'}.{n.attr}"
-        return None
-
-    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
-    for node in ast.walk(tree):
+    def walk(node):
+        if skip_try and isinstance(node, ast.Try):
+            return
         if isinstance(node, ast.Call):
-            names.add(dotted(node.func) or "?")
+            names.add(_dotted(node.func) or "?")
+        for child in ast.iter_child_nodes(node):
+            walk(child)
+
+    walk(ast.parse(textwrap.dedent(inspect.getsource(fn))))
     return names
 
 
@@ -596,6 +605,9 @@ def test_every_call_in_load_token_has_a_fault_row_or_is_pure():
     unknown = sorted(calls - set(FAULTS) - PURE_CALLS)
     assert unknown == [], f"load_token calls something with no fault row: {unknown}"
     assert set(FAULTS) <= calls, "a fault row names a call that is no longer in the source"
+    assert PURE_CALLS <= calls, f"PURE_CALLS names a call that is no longer in the source: {sorted(PURE_CALLS - calls)}"
+    outside = _call_names(control_mcp.load_token, skip_try=True)
+    assert outside <= OUTSIDE_TRY_CALLS, f"load_token calls outside its try: {sorted(outside - OUTSIDE_TRY_CALLS)}"
 
 
 def test_tool_list(mc):
