@@ -26,7 +26,8 @@ def everything(env):
 def assert_names_only_a_category(text, key, section):
     assert "FAKE-SECRET" not in text and "https://" not in text and "@h" not in text, text
     assert f"{section}.* key" in text
-    assert hashlib.sha256(key.encode()).hexdigest()[:8] in text
+    head, _, variable = key.rpartition(".")  # git lists the variable name in lower case
+    assert hashlib.sha256(f"{head}.{variable.lower()}".encode()).hexdigest()[:8] in text
 
 
 @pytest.mark.parametrize("key,section", SECRET_KEYS)

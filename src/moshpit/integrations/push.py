@@ -3,6 +3,7 @@
 Guards: the `origin` URL must equal the configured remote, the branch must be on the allow list, and the
 argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh."""
 
+import hashlib
 import re
 import shlex
 import sqlite3
@@ -66,37 +67,57 @@ def _net_opts(extra: tuple[str, ...] | None = None) -> list[str]:
     """The `git -c` options of every network call: no hooks, and only ssh (so ext::, file and the rest are off,
     whatever the repo config says: a -c option beats it)."""
     extra = EXTRA_PROTOCOLS if extra is None else extra
-    opts = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always"]
+    opts = ["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "protocol.allow=never",
+            "-c", "protocol.ssh.allow=always"]
     for proto in extra:
         opts += ["-c", f"protocol.{proto}.allow=always"]
     return opts
 
 
-# What a normal moshpit repo has in its own config (git init, `remote add origin`, a clone, worktree setup, the
-# po identity). Anything else is refused: a repo config can route a push elsewhere or run code.
+# What a normal repo has in its own config. Anything else is refused: a repo config can route a push elsewhere or
+# run code. The keys below are only present, never used: the push goes to the configured URL with an explicit
+# refspec, so another remote's url or fetch, a submodule's url or path, and the sparse-checkout, lfs and pull keys
+# change nothing. A remote name other than origin must be a plain word, so a name like a URL (which the task push
+# would treat as that remote) or `origin.url=x` is refused. No gc.* or maintenance.* key (gc.recentObjectsHook
+# runs a command), no uploadpack, receivepack, pushurl, proxy or submodule.*.update.
 _ALLOWED_KEYS = re.compile(
-    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|worktree)"
-    r"|extensions\.worktreeconfig"
-    r"|remote\.origin\.(url|fetch)"
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|worktree"
+    r"|symlinks|sparsecheckout|sparsecheckoutcone|sharedrepository)"
+    r"|extensions\.(worktreeconfig|refstorage)"
+    r"|remote\.origin\.(url|fetch|promisor|partialclonefilter)"
+    r"|remote\.[A-Za-z0-9_-]+\.(url|fetch)"
+    r"|submodule\.active"
+    r"|submodule\.[A-Za-z0-9_./-]+\.(url|path|active)"
+    r"|lfs\.repositoryformatversion"
+    r"|pull\.rebase"
     r"|branch\..+\.(remote|merge|rebase)"
-    r"|user\.(name|email)"
-    r"|gc\..+"
-    r"|maintenance\..+")
+    r"|user\.(name|email)")
+
+
+def _key_label(key: str) -> str:
+    """What a refusal says about a key: its section and a short hash, never the key (a subsection can hold a
+    credential, for example url.https://user:token@host/.insteadOf). The hash tells two refusals apart."""
+    section = key.partition(".")[0][:20]
+    return f"{section}.* key, id {hashlib.sha256(key.encode()).hexdigest()[:8]}"
 
 
 def _config_problem(repo, env) -> str | None:
     """Refuse unless every key of the repo's effective local config (includes and worktree config too) is on the
-    allow list. The reason names the key, never its value. System and global config are off through `env`."""
-    r = _git(repo, "config", "--list", "--show-origin", "--show-scope", env=env)
+    allow list. The reason has a category and an id, never the key text or a value. System and global config are
+    off through `env`. The listing is NUL-separated (scope, origin, then `key\nvalue`), so a value or a subsection
+    cannot pass for another key."""
+    r = _git(repo, "config", "--list", "-z", "--show-origin", "--show-scope", env=env)
     if r.returncode != 0:
         return "the repo config cannot be read"
-    for line in r.stdout.splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) < 3:
-            continue  # the continuation of a multi-line value
-        key = parts[2].partition("=")[0]
+    fields = r.stdout.split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()
+    if len(fields) % 3:
+        return "the repo config cannot be read"
+    for key_value in fields[2::3]:
+        key = key_value.partition("\n")[0]
         if not _ALLOWED_KEYS.fullmatch(key):
-            return f"the repo config has a key that is not allowed: {key[:80]}"
+            return f"the repo config has a key that is not allowed ({_key_label(key)})"
     return None
 
 
@@ -104,7 +125,7 @@ def _url_problem(repo, remote, env=None) -> str | None:
     url = _git(repo, "remote", "get-url", "--push", "--all", "origin", env=env)
     urls = [u.strip() for u in url.stdout.splitlines() if u.strip()] if url.returncode == 0 else []
     if not urls or any(u != remote for u in urls):
-        return f"origin pushes to '{', '.join(urls) or 'not set'}', not the configured remote"
+        return "origin does not push to the configured remote"  # no URL: it may carry a token
     return None
 
 
@@ -170,7 +191,7 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     if bad:
         return refuse(bad)
     try:
-        argv = build_argv(branch)
+        argv = build_argv(branch, "origin", merge_commit)  # the merge commit, not whatever the branch is now
     except PushRefused as e:
         return refuse(str(e))
     old = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}", env=env)
