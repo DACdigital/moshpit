@@ -90,7 +90,7 @@ async def later_start_works(env, tid, agent):
     r = await env.mgr.start_run("demo", agent, tid)
     assert r["state"] in ("running", "queued")
     await env.until(lambda: env.run(r["id"])["status"] == "finished", what="finished")
-    assert task_row(env, tid)["status"] == "building"
+    assert task_row(env, tid)["status"] == "review"  # the worker called its done tool
 
 
 # one test per failure point of a queued start -------------------------------------------------
@@ -104,11 +104,11 @@ def test_failure_before_connect_frees_the_task(env, monkeypatch):
         def boom(*a, **k):
             raise RuntimeError("seat lookup exploded")
 
-        monkeypatch.setattr(env.mgr, "_cost_baseline", boom, raising=True)
+        real = env.mgr._seat
         monkeypatch.setattr(env.mgr, "_seat", boom)
         await free_the_slot(env)
         assert_failed_start(env, tid, "A-05.1", "A-05", "RuntimeError")
-        monkeypatch.undo()
+        monkeypatch.setattr(env.mgr, "_seat", real)
         await later_start_works(env, tid, "A-05")
 
     run(go())
@@ -123,10 +123,11 @@ def test_connect_raising_frees_the_task(env, monkeypatch):
         async def refuse(spec):
             raise ConnectionError("CLI wrapper refused the connection")
 
+        real = env.mgr.adapter.start
         monkeypatch.setattr(env.mgr.adapter, "start", refuse)
         await free_the_slot(env)
         assert_failed_start(env, tid, "A-05.1", "A-05", "ConnectionError")
-        monkeypatch.undo()
+        monkeypatch.setattr(env.mgr.adapter, "start", real)
         await later_start_works(env, tid, "A-05")
 
     run(go())
@@ -171,7 +172,8 @@ def test_slot_is_released_while_the_start_fails_and_the_next_queued_run_starts(e
         env.sdk.behavior = hang_behavior()
         await env.mgr.stop("demo", "A-06.1")
         await env.until(lambda: any(lv.agent_id == "A-04" for lv in env.mgr.live.values()), what="A-04 live")
-        assert calls == ["A-05", "A-04"] and env.mgr._launching == 0
+        await env.until(lambda: len(calls) == 2 and env.mgr._launching == 0, what="both starts tried")
+        assert calls == ["A-05", "A-04"]
         assert task_row(env, t1)["status"] == "stuck" and task_row(env, t2)["status"] == "building"
         await env.mgr.stop_all()
 
@@ -243,11 +245,14 @@ def test_a_start_failing_after_the_run_row_exists_still_ends_the_run(env, monkey
     async def go():
         await queue_behind_holder(env, tid)
 
-        def boom(*a, **k):
-            raise RuntimeError("agent row write failed")
+        real = env.mgr._set_agent
 
-        monkeypatch.setattr(env.mgr, "_poll_soon", boom)
-        env.mgr.poll_on_start = True
+        def boom(pid, agent_id, **fields):
+            if agent_id == "A-05" and fields.get("status") == "starting" and fields.get("step") is None:
+                raise RuntimeError("agent row write failed")  # after the run row was written
+            return real(pid, agent_id, **fields)
+
+        monkeypatch.setattr(env.mgr, "_set_agent", boom)
         await free_the_slot(env)
         r = env.run("A-05.1")
         assert r["status"] == "failed" and task_row(env, tid)["status"] == "stuck"
@@ -296,16 +301,17 @@ def test_restart_with_a_lost_queued_start_moves_the_task_out_of_building(env):
 
     async def go():
         await queue_behind_holder(env, tid)
+        # the process dies here: the queue is memory only; the next start runs recover on the same DB
+        env.mgr.live.clear()
+        env.mgr.queue.clear()
+        env.mgr.recover()
 
     run(go())
-    # the process dies here: the queue is memory only. A fresh manager on the same DB recovers.
-    env.mgr.live.clear()
-    env.mgr.queue.clear()
-    env.mgr.recover()
     t = task_row(env, tid)
     assert t["status"] == "stuck"
     assert "restart" in (status_notes(env, tid)[-1]["note"] or "")
     assert env.agent("A-05")["status"] != "starting"
+    assert task_row(env, "T-2")["status"] == "building"  # the holder's run did start: resumable, left alone
 
 
 def test_restart_keeps_a_building_task_whose_run_was_interrupted(env):
@@ -315,8 +321,8 @@ def test_restart_keeps_a_building_task_whose_run_was_interrupted(env):
     async def go():
         env.sdk.behavior = hang_behavior()
         await env.mgr.start_run("demo", "A-05", tid)
+        env.mgr.live.clear()
+        env.mgr.recover()
 
     run(go())
-    env.mgr.live.clear()
-    env.mgr.recover()
     assert task_row(env, tid)["status"] == "building"

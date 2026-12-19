@@ -266,6 +266,7 @@ class _Entry:
     lead: bool = False
     task_created: tuple = ("", 0)  # (created_at, rowid) of the task: oldest task first
     seq: int = 0
+    task_id: str | None = None  # the task the run was started for; a failed start moves it out of building
     seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
 
     def order(self) -> tuple:
@@ -309,6 +310,7 @@ class _Live:
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
+    began: bool = False  # the worker sent its first event: a crash after that is a run's crash, not a failed start
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
@@ -445,6 +447,9 @@ class RunManager:
                 if held:
                     raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
             self._check_free(project_id, agent_id)
+            if any(k[0] == project_id and v.task_id == task_id for k, v in self.live.items()) or \
+                    any(e.project_id == project_id and e.task_id == task_id for e in self.queue):
+                raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
             setup = resolve_setup(role, agent)
@@ -461,9 +466,26 @@ class RunManager:
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
             return await self._enqueue(entry, setup["mode"])
-        except RunError:
+        except Exception:  # RunError or not: nothing started, so the task goes back (a failed launch sticks it instead)
             self._give_back(project_id, agent_id, task_id, run_id, before)
             raise
+
+    def _stick_task(self, c, e_pid: str, task_id: str | None, agent_id: str, reason: str) -> dict | None:
+        """A start failed: a task still building for this agent goes to stuck, with the reason in its history. A task
+        that moved on, or that another agent took meanwhile, is left alone. No commit; returns the task or None.
+        Why stuck: the dispatcher starts every ready task again, so a start that keeps failing would loop there;
+        stuck waits for a person, who retries it (stuck -> ready) after fixing the cause."""
+        if not task_id:
+            return None
+        row = c.execute("SELECT status, agent_id FROM task WHERE project_id = ? AND id = ?", (e_pid, task_id)).fetchone()
+        if not row or row["status"] != "building" or row["agent_id"] != agent_id:
+            return None
+        return gate_tasks.apply_transition(c, e_pid, task_id, "stuck", actor_type="moshpit", actor_id="moshpit",
+                                           note=f"start failed: {reason}", via="moshpit")
+
+    def _publish_task(self, pid: str, task: dict | None) -> None:
+        if task:
+            gate_tasks.publish_task(self.bus, pid, task)
 
     def _give_back(self, pid: str, agent_id: str, task_id: str, run_id: str, before: tuple) -> None:
         """A start refused after the task was taken (a config that changed meanwhile): nothing runs, so the task
@@ -866,7 +888,7 @@ class RunManager:
             role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created,
-                      seq=self._seq,
+                      seq=self._seq, task_id=task["id"] if task else None,
                       seat_key=f"local:{loc[0]}" if loc else seat_key)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
@@ -1122,13 +1144,21 @@ class RunManager:
         await live.ready.wait()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
-        with self._db() as c:
-            c.execute(
-                "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
-                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(), db.now()))
-            c.commit()
         message = scrub_paths(message)[:300]
+        with self._db() as c:
+            db.begin_write(c)  # the write lock first; no await, subprocess or network call while it is held
+            if c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (e.project_id, e.run_id)).fetchone():
+                c.execute("UPDATE run SET status = 'failed', exit_reason = ?, ended_at = ? WHERE project_id = ? AND id = ?",
+                          (kind, db.now(), e.project_id, e.run_id))  # the start failed after its row was written
+            else:
+                c.execute(
+                    "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
+                    " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(),
+                     db.now()))
+            stuck = self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
+            c.commit()
+        self._publish_task(e.project_id, stuck)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
             self._start_error[(e.project_id, e.run_id)] = message
         else:
@@ -1187,6 +1217,7 @@ class RunManager:
                 self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id,
                                 ended_at=None)
             async for ev in self.adapter.events(live.handle):
+                live.began = True
                 await self._on_event_safe(live, ev)
         except Exception as ex:  # a broken driver must not leave the run hanging
             if not (live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
@@ -1604,6 +1635,8 @@ class RunManager:
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
+        if reason == "crashed" and not live.began and live.task_id and not live.shadow:
+            await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         try:
             self._fill_from_transcript(live)
             if live.local:
@@ -1622,6 +1655,27 @@ class RunManager:
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
+
+    async def _stick_failed_start(self, live: _Live) -> None:
+        """The run crashed before its first event: its task leaves building (see `_stick_task`)."""
+        row = None
+        with self._db() as c:
+            row = c.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
+                            " ORDER BY seq DESC LIMIT 1", (live.project_id, live.run_id)).fetchone()
+        try:
+            why = (json.loads(row["payload"]).get("message") if row else None) or "the worker crashed on start"
+        except ValueError:
+            why = "the worker crashed on start"
+        for attempt in range(10):
+            try:
+                with self._db() as c:
+                    db.begin_write(c)
+                    stuck = self._stick_task(c, live.project_id, live.task_id, live.agent_id, why)
+                    c.commit()
+                self._publish_task(live.project_id, stuck)
+                return
+            except sqlite3.OperationalError:
+                await asyncio.sleep(self.db_retry_s * (attempt + 1))
 
     def _fresh_owns_row(self, live: _Live) -> bool:
         """True when `live` ends while a switch from it has a fresh run that is already live: the row is the fresh
@@ -1990,6 +2044,15 @@ class RunManager:
                 step = "interrupted by restart" + (f" (task {building['id']} is still building)" if building else "")
                 c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
                           (step, r["project_id"], r["agent_id"]))
+            # A start that was queued when the process died is lost with the queue: its task would stay building with
+            # no run behind it. Only the queue sets step 'queued', and the loop above has already moved every agent
+            # that had a running row.
+            stuck = []
+            for a in c.execute("SELECT project_id, id, task_id FROM agent WHERE status = 'starting'"
+                               " AND step = 'queued' AND task_id IS NOT NULL").fetchall():
+                t = self._stick_task(c, a["project_id"], a["task_id"], a["id"], "the queued start was lost in a restart")
+                if t:
+                    stuck.append((a["project_id"], t))
             # No run is live now: no agent may stay starting, running or waiting (a queued start is lost too).
             # Its latest run says where it goes back to. Tasks are left as they are.
             back = {"interrupted": "paused", "failed": "failed"}
@@ -2000,6 +2063,8 @@ class RunManager:
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
+            for pid, t in stuck:
+                self._publish_task(pid, t)
             try:
                 self._restore_readings(c)  # only reads: no write lock is held
             except Exception:  # display-only: the recovered state is already committed
