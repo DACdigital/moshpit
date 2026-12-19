@@ -494,6 +494,23 @@ def test_short_reason_scrubs_tokens_and_paths(text, kept, gone):
     assert len(_short_reason("x " * 300)) <= 200
 
 
+@pytest.mark.parametrize("text, kept, gone", [
+    ("AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEf: denied", "denied", "AbCdEfGhIj"),  # 32 letters before ": ", not an exception name
+    ("ConnectionError: x", "ConnectionError: x", "<secret>"),
+    ("json.decoder.JSONDecodeError: x", "json.decoder.JSONDecodeError: x", "<secret>"),
+    ("OSError: x", "OSError: x", "<secret>"),
+    ("AbcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzError: x", "x", "Abcdefghijklmnopqrstuvwxyzabc"),  # over 40
+    ("SecretToken: denied", "denied", "SecretToken"),  # no exception suffix
+    ("boom SK-ABCDEFGH12345 tail", "tail", "SK-ABCDEFGH12345"),
+    ("boom GHP_abc tail", "tail", "GHP_abc"),
+    ("boom Github_Pat_abc tail", "tail", "Github_Pat_abc"),
+])
+def test_short_reason_spares_only_a_name_that_looks_like_an_exception_and_ignores_prefix_case(text, kept, gone):
+    from moshpit.runs.manager import _short_reason
+    out = _short_reason(text)
+    assert kept in out and gone not in out, out
+
+
 def test_short_reason_keeps_short_sk_words_and_scrubs_real_keys():
     from moshpit.runs.manager import _short_reason
     assert _short_reason("import sk-learn failed for sk-test and risk-free") == \

@@ -2835,16 +2835,55 @@ def inject_builder_with_home(env, monkeypatch):
     monkeypatch.setattr(handoff, "build_handoff", broken)
 
 
-@pytest.mark.parametrize("inject", [inject_fresh_error_event_with_home, inject_builder_with_home])
-def test_the_reason_a_failed_switch_reports_has_no_home_path_and_is_cut(env, monkeypatch, inject):
-    seen = failed_switch(env, monkeypatch, inject)
+def test_the_reason_a_failed_switch_reports_from_the_fresh_run_error_has_no_home_path(env, monkeypatch):
+    seen = failed_switch(env, monkeypatch, inject_fresh_error_event_with_home)
     home, _ = long_home_reason()
     (audit,) = seen["audits"]
-    assert home not in audit["detail"] and ("<path>" in audit["detail"] or "~/.claude/projects/demo" in audit["detail"])
-    if inject is inject_builder_with_home:  # the switch wrote this error event itself
-        (err,) = seen["errors"]
-        message = json.loads(err["payload"])["message"]
-        assert home not in message and "<path>" in message and len(message) <= 300
+    assert home not in audit["detail"] and "<path>" in audit["detail"]
+
+
+def test_the_reason_a_failed_switch_reports_from_the_note_builder_has_no_home_path_and_is_cut(env, monkeypatch):
+    seen = failed_switch(env, monkeypatch, inject_builder_with_home)
+    home, _ = long_home_reason()
+    (audit,) = seen["audits"]
+    assert home not in audit["detail"] and "<path>" in audit["detail"]
+    (err,) = seen["errors"]  # the switch wrote this error event itself
+    message = json.loads(err["payload"])["message"]
+    assert home not in message and "<path>" in message and len(message) <= 300
+
+
+FRESH_LEAK = ("cannot open /tmp/zz/secret.txt Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 "
+              "sk-ant-FAKEabcdefghijklmnop")
+FRESH_SECRETS = ("/tmp/zz", "secret.txt", "AbCdEfGhIjKl", "sk-ant", "FAKEabc")
+
+
+def test_a_fresh_lead_whose_first_prompt_raises_leaks_nothing_through_its_crashed_event_the_audit_or_on_switch(env, monkeypatch):
+    from tests.fakes import FakeClient
+    real = FakeClient.query
+    handoff_run = env.mgr._handoff_run
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)
+        await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+    async def query(self, text):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError(FRESH_LEAK)
+        await real(self, text)
+
+    monkeypatch.setattr(FakeClient, "query", query)
+    seen = failed_switch(env, monkeypatch, lambda env, monkeypatch: None)
+    assert seen["errors"] and seen["audits"]
+    texts = {"event": [e["payload"] for e in seen["errors"]], "audit": [a["detail"] for a in seen["audits"]],
+             "agent": [str(v) for v in seen["agent"].values()]}
+    for name, items in texts.items():
+        for text in items:
+            for secret in FRESH_SECRETS:
+                assert secret not in text, (name, secret, text)
+    assert any("RuntimeError" in t for t in texts["event"]) and any("RuntimeError" in t for t in texts["audit"])
 
 
 # the crash right after the start returns, while the switch still runs -------------------------------------

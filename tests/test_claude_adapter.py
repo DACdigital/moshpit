@@ -333,6 +333,25 @@ def test_crash_emits_error_and_finished(tmp_path):
     assert evs[-2].data["kind"] == "crashed" and evs[-1].data["exit_reason"] == "crashed"
 
 
+def test_the_crashed_event_carries_the_error_type_but_no_path_or_token(tmp_path):
+    async def behavior(client, text):
+        yield init_msg()
+        raise RuntimeError("cannot open /tmp/zz/secret.txt Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 "
+                           "sk-ant-FAKEabcdefghijklmnop")
+
+    a = ClaudeAdapter(FakeSDK(behavior))
+
+    async def go():
+        h = await a.start(spec(tmp_path))
+        return [e async for e in a.events(h)]
+
+    (crash,) = [e for e in asyncio.run(go()) if e.kind == "error"]
+    message = crash.data["message"]
+    assert crash.data["kind"] == "crashed" and "RuntimeError" in message
+    for secret in ("/tmp/zz", "secret.txt", "AbCdEfGhIjKl", "sk-ant", "FAKEabc"):
+        assert secret not in message, (secret, message)
+
+
 def test_one_process_per_session(tmp_path):
     a = ClaudeAdapter(FakeSDK())
 
