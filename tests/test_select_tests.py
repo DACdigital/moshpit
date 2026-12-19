@@ -40,7 +40,7 @@ def repo(tmp_path: Path) -> Path:
     write(tmp_path, "tests/test_uses_top.py", "from moshpit import gamma\n")
     write(tmp_path, "tests/test_uses_helper.py", "from tools import helper\n")
     write(tmp_path, "tests/test_uses_fakes.py", "from tests.fakes import F\n")
-    write(tmp_path, "tests/test_alphabet.py", "X = 1\n")  # name matches the stem alpha, imports nothing
+    write(tmp_path, "tests/test_alphabet.py", "X = 1\n")  # bare prefix of the stem alpha, imports nothing
     write(tmp_path, "tests/test_unrelated.py", "import moshpit.alphanumeric\n")
     write(tmp_path, "docs/readme.md", "x\n")
     write(tmp_path, "src/moshpit/schema.sql", "create table t (a int);\n")
@@ -77,9 +77,9 @@ def selected(repo: Path, base: str = "main") -> list[str]:
     return st.select(repo, st.changed_files(repo, base, "HEAD"))
 
 
-def test_a_changed_src_module_selects_its_importers_and_its_name_matches(repo: Path) -> None:
+def test_a_changed_src_module_selects_the_tests_that_import_it(repo: Path) -> None:
     commit_change(repo, "src/moshpit/alpha.py")
-    assert selected(repo) == ["tests/test_alphabet.py", "tests/test_uses_alpha.py"]
+    assert selected(repo) == ["tests/test_uses_alpha.py"]
 
 
 def test_from_package_import_module_dotted_string_and_multiline_import_all_count(repo: Path) -> None:
@@ -165,7 +165,7 @@ def _dirty(repo: Path) -> None:
 # (id, change, selected tests, unmapped files, dirty files)
 CASES = [
     ("rename: tests of the old name run, the new name has none",
-     _rename_alpha, ["tests/test_alphabet.py", "tests/test_uses_alpha.py"], ["src/moshpit/alpha2.py"], []),
+     _rename_alpha, ["tests/test_uses_alpha.py"], ["src/moshpit/alpha2.py"], []),
     ("deleted module: its importers run", _delete_gamma, ["tests/test_uses_top.py"], [], []),
     ("sql file: found by name in tests", lambda r: commit_change(r, "src/moshpit/schema.sql"),
      ["tests/test_uses_sql.py"], [], []),
@@ -179,7 +179,7 @@ CASES = [
      [], ["tests/conftest.py"], []),
     ("docs only is not code", lambda r: commit_change(r, "docs/readme.md", "y\n"), [], [], []),
     ("dirty and untracked files are included and named", _dirty,
-     ["tests/test_alphabet.py", "tests/test_brand_new.py", "tests/test_uses_alpha.py"], [],
+     ["tests/test_brand_new.py", "tests/test_uses_alpha.py"], [],
      ["src/moshpit/alpha.py", "tests/test_brand_new.py"]),
     ("lookbehind: a prefixed name is not an import", lambda r: commit_change(r, "src/moshpit/gamma.py"),
      ["tests/test_uses_top.py"], [], []),
@@ -247,6 +247,37 @@ def test_a_changed_module_also_selects_the_tests_of_its_importers_one_level_deep
 ) -> None:
     change(repo)
     assert selected(repo) == selected_tests
+
+
+# Name-boundary matching: a changed module's stem selects test_<stem>.py exactly, or test_<stem>_*.py on
+# the underscore boundary. A bare prefix is not a match: a changed alpha.py must not select test_alphabet.py.
+# Each row builds its own tiny repo (selection needs no git): (id, files, changed, expected selection)
+BOUNDARY = [
+    ("the exact name test_<stem>.py is selected",
+     [("src/moshpit/alpha.py", "A = 1\n"), ("tests/test_alpha.py", "A = 1\n")],
+     ["src/moshpit/alpha.py"], ["tests/test_alpha.py"]),
+    ("the underscore boundary test_<stem>_*.py is selected",
+     [("src/moshpit/alpha.py", "A = 1\n"), ("tests/test_alpha_x.py", "A = 1\n")],
+     ["src/moshpit/alpha.py"], ["tests/test_alpha_x.py"]),
+    ("a bare prefix test_alphabet.py is not selected",
+     [("src/moshpit/alpha.py", "A = 1\n"), ("tests/test_alphabet.py", "X = 1\n")],
+     ["src/moshpit/alpha.py"], []),
+    ("the same through the one-level importer step",
+     [("src/moshpit/alpha.py", "A = 1\n"),
+      ("src/moshpit/alpha_imp.py", "from moshpit import alpha\n"),
+      ("tests/test_of_alpha_imp.py", "from moshpit import alpha_imp\n"),
+      ("tests/test_alphabet.py", "X = 1\n")],
+     ["src/moshpit/alpha.py"], ["tests/test_of_alpha_imp.py"]),
+]
+
+
+@pytest.mark.parametrize("files,changed,expect", [c[1:] for c in BOUNDARY], ids=[c[0] for c in BOUNDARY])
+def test_names_match_on_a_name_boundary_not_a_bare_prefix(
+    tmp_path: Path, files: list[tuple[str, str]], changed: list[str], expect: list[str]
+) -> None:
+    for rel, text in files:
+        write(tmp_path, rel, text)
+    assert st.select(tmp_path, changed) == expect
 
 
 def test_an_untracked_directory_is_expanded_to_the_files_under_it(repo: Path) -> None:
