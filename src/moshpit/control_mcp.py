@@ -40,7 +40,7 @@ from moshpit.gates.routes import check_covers
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import list_runs_data
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
 
@@ -62,23 +62,30 @@ def load_token(data_dir: Path) -> str:
         token = read_text_safe(f, follow_symlinks=True).strip()  # the operator's own file, may be a link to a secret store
         if token:
             return token
-    f.parent.mkdir(parents=True, exist_ok=True)
     token = secrets.token_hex(32)
     try:
-        st = os.lstat(f)
-    except FileNotFoundError:
-        pass  # missing: the create below makes it
-    else:
-        if not stat.S_ISREG(st.st_mode):
-            # a link, FIFO, socket, device or directory: a write through it would land somewhere else,
-            # and opening a FIFO would block forever. Refuse; lstat, not is_file, so a dangling link is caught.
-            raise RuntimeError(f"mcp.token at {f} is not a regular file; remove it or set {TOKEN_ENV}")
-        os.unlink(f)  # the empty regular file: replace it; the create below never follows or truncates anything
-    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            st = os.lstat(f)
+        except FileNotFoundError:
+            pass  # missing: the create below makes it
+        else:
+            if not stat.S_ISREG(st.st_mode):
+                # a link, FIFO, socket, device or directory: a write through it would land somewhere else,
+                # and opening a FIFO would block forever. Refuse; lstat, not is_file, so a dangling link is caught.
+                raise _TokenRefused(f"mcp.token is not a regular file; remove it or set {TOKEN_ENV}")
+            with contextlib.suppress(FileNotFoundError):  # a second server may unlink it first: carry on
+                os.unlink(f)  # the empty regular file: replace it; the create below never follows or truncates anything
         return _create_token_file(f, token)
+    except _TokenRefused as e:
+        raise RuntimeError(str(e)) from None
     except OSError as e:
         log.warning("mcp.token could not be written: %s", e)  # the detail (errno, host path) stays in the log
         raise RuntimeError(f"mcp.token could not be written; check the data directory or set {TOKEN_ENV}") from None
+
+
+class _TokenRefused(Exception):
+    """A state of mcp.token we refuse to write over; the message is fixed text, safe to show."""
 
 
 def _create_token_file(f: Path, token: str) -> str:
@@ -88,18 +95,18 @@ def _create_token_file(f: Path, token: str) -> str:
     tmp = f.with_name(f".{f.name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.fchmod(fd, 0o600)  # the open mode is cut by the umask; the mode here is exact
-        with os.fdopen(fd, "w") as out:
+        with os.fdopen(fd, "w") as out:  # first, so the descriptor is closed even if fchmod fails
+            os.fchmod(out.fileno(), 0o600)  # the open mode is cut by the umask; the mode here is exact
             out.write(token + "\n")
         try:
             os.link(tmp, f)  # fails if the name exists, and never follows a link planted there
         except FileExistsError:
             try:
                 existing = read_text_safe(f, follow_symlinks=False).strip()  # no-follow, regular file, capped
-            except ValueError:
-                raise RuntimeError(f"mcp.token at {f} is not a regular file; remove it or set {TOKEN_ENV}") from None
+            except ReadError:
+                raise _TokenRefused(f"mcp.token exists but cannot be used as a token file; remove it or set {TOKEN_ENV}") from None
             if not existing:
-                raise RuntimeError(f"mcp.token at {f} is empty; remove it or set {TOKEN_ENV}") from None
+                raise _TokenRefused(f"mcp.token is empty; remove it or set {TOKEN_ENV}") from None
             return existing
     finally:
         with contextlib.suppress(FileNotFoundError):

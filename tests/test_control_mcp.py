@@ -266,6 +266,8 @@ def _row_double_unlink_race(data, tmp, mp, request):
 
 
 def _row_mkdir_denied(data, tmp, mp, request):
+    data.rmdir()  # mkdir(exist_ok=True) swallows an error on a dir that exists, so the dir must be missing
+
     def deny(path, *a, **kw):
         raise PermissionError(13, "Permission denied", os.fspath(path))
     mp.setattr(os, "mkdir", deny)
