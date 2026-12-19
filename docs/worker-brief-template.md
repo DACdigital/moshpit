@@ -6,6 +6,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 
 - Use the Edit tool for file changes.
 - Do not use Python heredocs, `sed -i`, or `echo` with redirects to change files.
+- A hook enforces these two rules: `.claude/hooks/no_heredoc_edits.py`, registered in `.claude/settings.json` for the Bash tool, refuses commands that write files through the shell — heredocs into python/perl/node/ruby or `-c`/`-e`/`--eval` one-liners carrying file-writing code, `sed -i`, `perl -i`, and redirects into `src/`, `tests/` or `docs/`. `git commit -m "$(cat <<'EOF' ... EOF)"` is a heredoc into cat and stays allowed. Reason: shell writes bypass the Edit and Write tools, so the change is never shown as a reviewed diff and files get clobbered; the hook refuses the command before it runs and the refusal message points back to this section.
 - Allowed shell commands:
   - `git status`, `git diff`, `git add`, `git commit`, `git log`
   - `scripts/test.sh`, with or without targeted args such as a path or `-k` (the only way to run tests; it sets the timeouts and the memory cap, so do not call `pytest` directly)
