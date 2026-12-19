@@ -113,7 +113,8 @@ def assert_refused(api, r, spawned, setup_marker):
     assert spawned == []  # no setup command, no git worktree, no CLI, no MCP server
     assert api.sdk.clients == []
     assert worktrees(api) == [f"worktree {api.repo}"]
-    assert api.get(f"{P}/tasks/{api.task}").json()["worktree_path"] is None
+    task = next(t for t in api.get(f"{P}/tasks").json()["items"] if t["id"] == api.task)
+    assert task["worktree_path"] is None and task["status"] != "building"
     assert not (api.tmp / setup_marker).exists()
 
 
