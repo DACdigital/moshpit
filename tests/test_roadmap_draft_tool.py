@@ -140,9 +140,10 @@ def test_the_caps_are_checked_before_the_draft_is_walked(flow):
     assert [(p["path"], p["message"]) for p in json.loads(result)["problems"]] == [("phases", "needs 1 to 8 phases")]
 
 
-def test_the_stored_text_has_paths_scrubbed(flow):
+def test_the_stored_text_has_paths_scrubbed(flow, monkeypatch):
     f = flow
-    home = str(f.repo.parent)
+    home = "/home/scrub-test-user"  # the scrub reads HOME at call time: set it, do not depend on the machine
+    monkeypatch.setenv("HOME", home)
     draft = good()
     draft["phases"][0]["exit_check"] = f"Works in {home}/secret/place"
     result, _ = as_role(f, "architect", lambda tools: tools.roadmap_draft_write(draft))
