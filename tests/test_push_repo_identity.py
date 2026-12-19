@@ -65,6 +65,7 @@ def test_a_repo_that_lost_its_git_dir_inside_a_repo_is_not_pushed_through_the_pa
     sx.project["repo_path"] = str(inner)
     out = go(sx)
     contained(sx, out)
+    assert out["reason"] == MISMATCH  # the git-dir category, not a config or URL one: the order is pinned
     assert run_git(parent, "rev-parse", "--verify", "task/T-1")  # the parent was a valid target
 
 

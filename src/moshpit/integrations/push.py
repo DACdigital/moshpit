@@ -5,6 +5,7 @@ argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; i
 
 import hashlib
 import logging
+import os
 import re
 import shlex
 import sqlite3
@@ -16,6 +17,7 @@ from moshpit import audit, db
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.integrations import config
 from moshpit.privacy import git_env, scrub_paths
+from moshpit.safe_read import ReadError, read_text_safe
 
 TIMEOUT_S = 120
 
@@ -58,7 +60,43 @@ def branch_allowed(entries, branch: str) -> bool:
 
 
 def _git(repo, *args, env=None):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, timeout=TIMEOUT_S)
+    """One git call in `repo`. Git may not look above the repo's parent for a repository: a repo that lost its own
+    .git is an error, never a different repo found further up (GIT_CEILING_DIRECTORIES)."""
+    base = dict(os.environ if env is None else env)
+    base["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(repo))
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
+                          timeout=TIMEOUT_S)
+
+
+GIT_DIR_MISMATCH = "git does not resolve the repo to its own git directory"
+
+
+def _expected_git_dir(repo) -> str | None:
+    """The git dir the repo should have, from the files and not from git: `.git` itself, or the target of a
+    `gitdir:` file (a linked worktree's own dir). None if there is neither."""
+    dot_git = Path(repo) / ".git"
+    if dot_git.is_dir():
+        return os.path.realpath(dot_git)
+    try:
+        text = read_text_safe(dot_git, max_bytes=4096, default="", errors="replace")
+    except ReadError:
+        return None
+    if text.startswith("gitdir:"):
+        return os.path.realpath(Path(repo) / text[len("gitdir:"):].strip())
+    return None
+
+
+def _repo_identity_problem(repo, env, *, early: bool = False) -> str | None:
+    """Refuse unless git resolves `repo` to the git dir its own .git names. Category only, never a path.
+    `early` is the call before the config check: a git that cannot resolve the repo at all (a bad typed value in its
+    config makes `rev-parse` die) is left to the config check, which says why; it is refused by the later call."""
+    expected = _expected_git_dir(repo)
+    if expected is None:
+        return GIT_DIR_MISMATCH
+    r = _git(repo, "rev-parse", "--absolute-git-dir", env=env)
+    if r.returncode != 0:
+        return None if early else GIT_DIR_MISMATCH
+    return None if os.path.realpath(r.stdout.strip()) == expected else GIT_DIR_MISMATCH
 
 
 # Protocols git may use besides ssh. Empty in production; tests that push to a local bare repo set ("file",).
@@ -212,8 +250,8 @@ def _config_problem(repo, env) -> str | None:
     fields = r.stdout.split("\0")
     if fields and fields[-1] == "":
         fields.pop()
-    if len(fields) % 3:
-        return "the repo config cannot be read"
+    if not fields or len(fields) % 3:  # a real repo always lists core.repositoryformatversion; git 2.45+ lists
+        return "the repo config cannot be read"  # nothing for a v0 repo with extensions.refstorage (it ignores it)
     for key_value in fields[2::3]:
         key, has_value, value = key_value.partition("\n")
         if not _ALLOWED_KEYS.fullmatch(key) or not _value_ok(repo, env, key, value if has_value else None):
@@ -231,7 +269,10 @@ def _url_problem(repo, remote, env=None) -> str | None:
 
 def _repo_problem(repo, remote, env) -> str | None:
     """The check before any network call, the same for the main push, the branch delete and the task push."""
-    bad = _config_problem(repo, env) or _url_problem(repo, remote, env)
+    # The git dir first, so the config read below is the repo's own and not an enclosing repo's; then the config; then
+    # the git dir again for a repo whose bad config made git fail the first time.
+    bad = (_repo_identity_problem(repo, env, early=True) or _config_problem(repo, env)
+           or _repo_identity_problem(repo, env) or _url_problem(repo, remote, env))
     if bad:
         return bad
     if _git(repo, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$", env=env).returncode == 0:
