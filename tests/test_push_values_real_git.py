@@ -46,7 +46,7 @@ ACCEPTED = [
 ] + [
     ("core.logallrefupdates", v) for v in ["always", "ALWAYS", "true", "false"]
 ] + [
-    ("core.sharedrepository", v) for v in ["umask", "group", "all", "world", "everybody", "0660", "07777", "true", "false"]
+    ("core.sharedrepository", v) for v in ["umask", "false", "0"]
 ] + [
     ("pull.rebase", v) for v in ["merges", "m", "interactive", "i", "true", "False", "1", "0"]
 ] + [

@@ -68,9 +68,7 @@ GOOD = [
     ("core.filemode", "2"), ("core.bare", "false"), ("core.ignorecase", "true"), ("core.symlinks", "false"),
     ("core.autocrlf", "TRUE"), ("core.autocrlf", "false"), ("core.autocrlf", "input"),
     ("core.eol", "lf"), ("core.eol", "CRLF"), ("core.eol", "native"),
-    ("core.sharedrepository", "false"), ("core.sharedrepository", "true"), ("core.sharedrepository", "umask"),
-    ("core.sharedrepository", "group"), ("core.sharedrepository", "all"), ("core.sharedrepository", "world"),
-    ("core.sharedrepository", "everybody"), ("core.sharedrepository", "0660"), ("core.sharedrepository", "0775"),
+    ("core.sharedrepository", "false"), ("core.sharedrepository", "umask"), ("core.sharedrepository", "0"),
     ("extensions.refstorage", "files"), ("extensions.refstorage", "reftable"),
     ("core.repositoryformatversion", "0"), ("core.repositoryformatversion", "1"),
     ("core.logallrefupdates", "true"), ("core.logallrefupdates", "false"), ("core.logallrefupdates", "always"),
@@ -87,7 +85,7 @@ def test_each_value_of_a_closed_set_is_allowed(sx, key, value):
 
 BAD = [
     ("core.filemode", "maybe"), ("core.autocrlf", "lf"), ("core.eol", "cr"),
-    ("core.sharedrepository", "0999"),  # git reads 07777 (an integer), so it is not here
+    ("core.sharedrepository", "0999"),
     ("core.sharedrepository", "UMASK"), ("core.sharedrepository", "Group"), ("pull.rebase", "MERGES"),
     ("branch.main.rebase", "I"), ("branch.main.rebase", "M"), ("remote.origin.partialclonefilter", "BLOB:NONE"),
     ("extensions.refstorage", "FILES"), ("extensions.refstorage", "Reftable"), ("core.filemode", "tru"),
@@ -104,7 +102,7 @@ def test_a_value_outside_a_closed_set_is_refused(sx, key, value):
     assert problem and "not allowed" in problem and value not in problem.rsplit(", id", 1)[0], problem
 
 
-def test_a_typed_key_with_an_equals_sign_cannot_be_probed_and_is_refused(sx):
+def test_a_bool_probed_key_with_an_equals_sign_is_refused_because_git_dash_c_cannot_carry_it(sx):
     run_git(sx.repo, "config", "branch.a=b.rebase", "true")  # a valid value, but `git -c` cannot carry this key
     problem = push._config_problem(sx.repo, push._env(KEY))
     assert problem and "not allowed" in problem, problem

@@ -87,7 +87,7 @@ HARMLESS = [
     ("remote.upstream.url", "git@elsewhere.invalid:o/r.git"), ("remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*"),
     ("submodule.lib.url", "git@elsewhere.invalid:o/lib.git"), ("submodule.lib.path", "lib"), ("submodule.lib.active", "true"),
     ("submodule.active", "."), ("core.symlinks", "true"), ("core.sparsecheckout", "true"),
-    ("core.sparsecheckoutcone", "true"), ("core.sharedrepository", "group"), ("extensions.refstorage", "files"),
+    ("core.sparsecheckoutcone", "true"), ("core.sharedrepository", "umask"), ("extensions.refstorage", "files"),
     ("lfs.repositoryformatversion", "0"), ("pull.rebase", "true"), ("remote.origin.promisor", "true"),
     ("remote.origin.partialclonefilter", "blob:none"),
 ]
@@ -137,7 +137,28 @@ REFUSED = [
     ("remote.upstream.url2", "x"), ("pull.ff", "only"), ("core.sshCommand", "touch FAKE-marker"),
     ("gc.recentObjectsHook", "touch FAKE-marker"), ("gc.auto", "0"), ("gc.pruneExpire", "now"),
     ("maintenance.auto", "false"), ("maintenance.strategy", "incremental"),
+    ("remote.upstream.promisor", "true"), ("extensions.partialclone", "origin"),
 ]
+
+
+def test_an_include_of_a_file_with_only_allowed_keys_is_refused(sx):
+    task_commit(sx)
+    inc = sx.dir / "FAKE-include.cfg"
+    inc.write_text("[user]\n\tname = fake\n")
+    run_git(sx.repo, "config", "include.path", str(inc))
+    out = go(sx)
+    assert out["outcome"] == "refused" and "not allowed" in out["reason"], out
+    assert "include.* key" in out["reason"] and "FAKE" not in out["reason"]
+
+
+def test_a_conditional_include_of_a_file_with_only_allowed_keys_is_refused(sx):
+    task_commit(sx)
+    inc = sx.dir / "FAKE-include.cfg"
+    inc.write_text("[user]\n\tname = fake\n")
+    run_git(sx.repo, "config", "includeIf.gitdir:**.path", str(inc))
+    out = go(sx)
+    assert out["outcome"] == "refused" and "not allowed" in out["reason"], out
+    assert "includeif.* key" in out["reason"] and "FAKE" not in out["reason"]
 
 
 @pytest.mark.parametrize("key,value", REFUSED, ids=[k for k, _ in REFUSED])
