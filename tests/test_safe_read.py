@@ -17,8 +17,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import (FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_bytes_under,
-                               read_text_safe, write_bytes_under)
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_bytes_under, read_text_safe, write_bytes_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
