@@ -141,6 +141,86 @@ def answer_sends_as_the_human(page, say_as_human):
     page.route("**/discovery/messages", handle)
 
 
+def answer_the_post(page, say_as_human, *, store=True, render_first=False, status=202):
+    """Answer the send POST like the server would, with the order of events under the test's control.
+    store: the server stores the human message (and announces it on the event stream) before it answers.
+    render_first: the answer is held back until the page has drawn that message (the stream was faster than the POST).
+    status: a refusal such as 500 makes the send fail."""
+    def handle(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        text = json.loads(route.request.post_data)["text"]
+        if store:
+            say_as_human(text)
+        if render_first:
+            page.locator(".msg.me", has_text=text).wait_for(state="attached")
+        body = {"started": [], "run_ids": {}} if status == 202 else {"detail": {"code": "SERVER_ERROR", "message": "failed"}}
+        route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+    page.route("**/discovery/messages", handle)
+
+
+def send_from_the_composer(page, text):
+    box = page.get_by_label("Message")
+    box.fill(text)
+    box.press("Control+Enter")
+
+
+def wait_until_the_send_is_over(page, failed=False):
+    if failed:
+        page.locator(".errbox").wait_for(state="attached")
+    else:
+        page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")
+
+
+def test_an_agent_message_after_your_send_does_not_move_the_view_when_the_stream_was_faster_than_the_post(browser, chat):
+    base_url, say, say_as_human = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        answer_the_post(page, say_as_human, render_first=True)  # your message is drawn before the POST returns
+        send_from_the_composer(page, "My own question")
+        wait_until_the_send_is_over(page)
+        scroll_to(page, "top")  # you read up again; the composer keeps focus
+        say("The answer of the analyst")
+        page.get_by_text("The answer of the analyst").wait_for(state="attached")
+        assert top(page) == 0
+    finally:
+        ctx.close()
+
+
+def test_a_reload_that_does_not_show_your_message_does_not_use_up_the_jump(browser, chat):
+    base_url, say, say_as_human = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        answer_the_post(page, say_as_human, store=False)  # the POST is answered, your message is not stored yet
+        send_from_the_composer(page, "My own question")
+        wait_until_the_send_is_over(page)
+        scroll_to(page, "top")
+        say("A reload without your message")  # something else is drawn first
+        page.get_by_text("A reload without your message").wait_for(state="attached")
+        assert top(page) == 0
+        say_as_human("My own question")  # now your message arrives
+        page.locator(".msg.me", has_text="My own question").wait_for(state="attached")
+        assert gap_to_bottom(page) <= 1, "your own message should still jump into view"
+    finally:
+        ctx.close()
+
+
+def test_a_failed_send_leaves_no_jump_armed(browser, chat):
+    base_url, say, say_as_human = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        answer_the_post(page, say_as_human, store=False, status=500)
+        send_from_the_composer(page, "My own question")
+        wait_until_the_send_is_over(page, failed=True)
+        scroll_to(page, "top")
+        say_as_human("A message of yours from another window")
+        page.locator(".msg.me", has_text="from another window").wait_for(state="attached")
+        assert top(page) == 0, "nothing was sent from this page, so nothing may jump"
+    finally:
+        ctx.close()
+
+
 def composer_has_focus(page):
     return page.evaluate("document.activeElement && document.activeElement.getAttribute('aria-label') === 'Message'")
 
