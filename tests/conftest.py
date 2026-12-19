@@ -6,6 +6,10 @@ import pytest
 
 from moshpit import db
 
+# Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
+# real repo's .git/config. See tests/git_isolation.py.
+pytest_plugins = ["tests.git_isolation"]
+
 
 def run_git(repo, *args):
     return subprocess.run(
