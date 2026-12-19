@@ -22,8 +22,8 @@ allowed=(
   "remote.*.url" "remote.*.fetch" "remote.*.pushurl"   # `git clone`, `git remote add`
   "branch.*.remote" "branch.*.merge" "branch.*.rebase" # upstream tracking
 )
-# config.worktree may also hold a per-worktree identity.
-allowed_worktree=("${allowed[@]}" user.name user.email)
+# config.worktree may also hold a per-worktree identity, and the sparse checkout keys actions/checkout writes.
+allowed_worktree=("${allowed[@]}" user.name user.email core.sparsecheckout core.sparsecheckoutcone index.sparse)
 
 bad=()
 # check_file <file> <allowed pattern>...: appends every key of <file> that matches no pattern to bad.
