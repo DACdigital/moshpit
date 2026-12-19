@@ -716,6 +716,30 @@ BYPASS_WRITES = [
     "import os\ndef f(p):\n    os.setxattr(p, 'user.x', b'1')\n",
     "import os\ndef f(p):\n    os.removexattr(p, 'user.x')\n",
     "import os\ndef f(p):\n    os.chflags(p, 0)\n",
+    "import os\ndef f(p):\n    os.lchflags(p, 0)\n",
+    # tempfile called with arguments the guard cannot read, and every other function the guard names
+    "import tempfile\ndef f(*a):\n    tempfile.mkstemp(*a)\n",
+    "import tempfile\ndef f(**k):\n    tempfile.mkdtemp(**k)\n",
+    "import tempfile\ndef f(**k):\n    tempfile.TemporaryDirectory(**k)\n",
+    "from tempfile import NamedTemporaryFile\ndef f(*a):\n    NamedTemporaryFile(*a)\n",
+    "import logging.handlers\ndef f(p):\n    logging.handlers.WatchedFileHandler(p)\n",
+    "import logging.handlers\ndef f(p):\n    logging.handlers.RotatingFileHandler(p)\n",
+    "import logging.handlers\ndef f(p):\n    logging.handlers.TimedRotatingFileHandler(p)\n",
+    "import shutil\ndef f(a, b):\n    shutil.copyfile(a, b)\n",
+    "import shutil\ndef f(a, b):\n    shutil.copymode(a, b)\n",
+    "import shutil\ndef f(a, b):\n    shutil.copystat(a, b)\n",
+    "import shutil\ndef f(p):\n    shutil.chown(p, 'u')\n",
+    "import shutil\ndef f(a):\n    shutil.make_archive('x', 'zip', a)\n",
+    "import os\ndef f(a, b):\n    os.renames(a, b)\n",
+    "import os\ndef f(a):\n    os.removedirs(a)\n",
+    "import os\ndef f(a):\n    os.truncate(a, 0)\n",
+    "import os\ndef f(a, b):\n    os.link(a, b)\n",
+    "import os\ndef f(a):\n    os.lchmod(a, 0)\n",
+    "import os\ndef f(a):\n    os.chown(a, 0, 0)\n",
+    "import os\ndef f(a):\n    os.lchown(a, 0, 0)\n",
+    "def f(p):\n    p.lchmod(0)\n",
+    "def f(p, t):\n    p.symlink_to(t)\n",
+    "def f(p, t):\n    p.hardlink_to(t)\n",
     "def f(p, d):\n    p.copy(d)\n",
     "def f(p, d):\n    p.move(d)\n",
     "def f(p, d):\n    p.copy_into(d)\n",
@@ -906,13 +930,38 @@ def test_a_serve_site_is_allowed_by_function_and_the_class_is_a_scope(tmp_path):
     assert _check(t2).returncode == 0
 
 
+# Forms the guard does not flag, and says so in its docstring. A row here documents the limit: if a later change makes
+# the guard see one of them, the row moves to BYPASS_WRITES and the docstring line goes.
+KNOWN_LIMITS = [
+    "import dbm.dumb\ndef f(p):\n    dbm.dumb.open(p, 'n')\n",
+    "import dbm.gnu\ndef f(p):\n    dbm.gnu.open(p, 'n')\n",
+    "import dbm.ndbm\ndef f(p):\n    dbm.ndbm.open(p, 'n')\n",
+    "import dbm.sqlite3\ndef f(p):\n    dbm.sqlite3.open(p, 'n')\n",
+    "import shelve\ndef f(d):\n    shelve.Shelf(d)\n",
+    "import shelve\ndef f(p):\n    shelve.DbfilenameShelf(p)\n",
+    "def f(p, d):\n    p.copy(d, follow_symlinks=False)\n",
+    "def f(p, d):\n    p.copy(target=d)\n",
+    "def f(p, d):\n    p.move(target=d)\n",
+    "def f(p, d):\n    p.copy(d, preserve_metadata=True)\n",
+    "from fastapi import Response\nBODY = open('x', 'rb').read()\n\n\ndef get():\n    return Response(BODY)\n",
+    "from fastapi import Response\nfrom pathlib import Path\nBODY = Path('x').read_bytes()\n\n\ndef get():\n    return Response(BODY)\n",
+]
+
+
+@pytest.mark.parametrize("code", KNOWN_LIMITS)
+def test_the_guard_does_not_flag_the_forms_its_docstring_names_as_limits(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 0 and r.stdout == "", code
+
+
 def test_the_guard_says_what_it_does_not_see_and_where_the_real_boundary_is():
     """The guard is a tripwire. Its text names the boundary (the allow list and the sandbox) and every form it does
     not flag, so a reader never takes a clean run for proof."""
     text = (ROOT / "scripts" / "check_safe_writes.py").read_text()
     doc = text.split('"""')[1].lower()
     for needed in ("tripwire", "allow list", "sandbox", "known limits", "subprocess", "os.system", "posix_spawn",
-                   "getattr", "bound method", "eval", "importlib", "ctypes"):
+                   "getattr", "bound method", "eval", "importlib", "ctypes", "dbm.dumb", "dbm.gnu", "dbm.ndbm",
+                   "dbm.sqlite3", "shelve.shelf", "dbfilenameshelf", "follow_symlinks", "target=", "module level"):
         assert needed in doc, needed
 
 

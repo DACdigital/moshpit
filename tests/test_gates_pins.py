@@ -182,7 +182,7 @@ def test_the_committed_gates_read_refuses_a_main_ref_that_is_not_a_commit(repo, 
 
 
 @pytest.mark.parametrize("kind", ["tree", "tag"])
-def test_a_new_worktree_is_refused_when_the_main_ref_is_not_a_commit(repo, tmp_path, kind):
+def test_a_new_worktree_is_refused_when_the_main_ref_is_not_a_commit(repo, kind):
     mgr = WorktreeManager(repo, "wts", main_branch=_bad_branch(repo, kind))
     with pytest.raises(WorktreeError):
         mgr.create("T-1")
@@ -298,7 +298,7 @@ def test_committed_gates_does_not_fall_back_to_a_tag_when_main_is_gone(repo):
         sync.committed_gates(repo, "main")
 
 
-def test_a_new_worktree_does_not_start_from_a_tag_when_main_is_gone(repo, tmp_path):
+def test_a_new_worktree_does_not_start_from_a_tag_when_main_is_gone(repo):
     _main_deleted_and_shadowed(repo)
     with pytest.raises(WorktreeError):
         WorktreeManager(str(repo), "wt", "main").create("T-9")

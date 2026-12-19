@@ -96,7 +96,7 @@ def test_every_check_gets_commit_ids_not_names(build_flow, monkeypatch):
         assert calls and all(SHA.match(x) for pair in calls for x in pair), (name, calls)
 
 
-def test_a_new_worktree_starts_from_the_main_branch_not_a_tag(build_flow, tmp_path):
+def test_a_new_worktree_starts_from_the_main_branch_not_a_tag(build_flow):
     f = build_flow
     sha = f.git("rev-parse", "refs/heads/main").strip()
     commit_in(f.repo, {"later.py": "x = 1\n"}, "later")
