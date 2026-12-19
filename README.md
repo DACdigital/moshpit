@@ -260,8 +260,8 @@ uv run pre-commit install
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
 
 ```
-uv run pytest                        # full suite, no model calls
-uv run pytest tests/test_flow_e2e.py # one project from Discovery to a merged task
+scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
+scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI
 MOSHPIT_LIVE=1 uv run pytest tests/test_live_smoke.py -s   # one tiny real session (uses the seat)
 ```
