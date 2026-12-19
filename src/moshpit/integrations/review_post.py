@@ -28,9 +28,22 @@ def _last_note(conn: sqlite3.Connection, pid: str) -> dict:
     return json.loads(row["detail"]) if row else {}
 
 
-def review_note(conn: sqlite3.Connection, pid: str) -> str | None:
-    """The one line for the project page: why review posting is off, or None. Read only: it reads the last audit row
-    and nothing else (no forge mode, no config file, no token file), so a GET has no side effect and no cost."""
+def _forge_section_absent(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> bool:
+    """True when the current config has no forge section for the project. A config that cannot be read is not
+    absent: the stored note stays."""
+    try:
+        proj = config.project_strict(data_dir if data_dir is not None else config.data_dir_of(conn), pid)
+    except config.ConfigError:
+        return False
+    return proj is None or proj.get("forge") is None
+
+
+def review_note(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None = None) -> str | None:
+    """The one line for the project page: why review posting is off, or None. Read only: the last audit row and
+    whether the config has a forge section (no forge mode, no token file), so a GET writes nothing. With no forge
+    section in the current config there is no note, whatever the last row says."""
+    if _forge_section_absent(conn, pid, data_dir):
+        return None
     last = _last_note(conn, pid)
     return (last.get("reason") or NOTE_OFF) if last.get("outcome") == "off" else None
 
@@ -68,7 +81,7 @@ def _off_reason(mode: forge_config.ForgeMode, token: str | None) -> str | None:
     if token is not None:
         return None
     if mode.code == "not_approved":
-        return f"review posting is off: {mode.reason}"
+        return mode.reason  # a whole sentence of its own: no prefix, so no capital in the middle of the line
     if mode.code == "invalid" and not mode.reason.startswith("forge.token"):
         return f"review posting is off: {forge.safe_reason(mode.reason)}"
     return NOTE_OFF

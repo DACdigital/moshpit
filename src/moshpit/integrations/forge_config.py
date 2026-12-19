@@ -24,7 +24,7 @@ KINDS = ("github", "gitlab")
 _TOKEN_NAME = re.compile(r"[a-z0-9_-]{1,64}")  # used with fullmatch
 # used with fullmatch. A part never starts with a dot: "." and ".." would climb out of repos/{owner}/{repo} in an API path.
 _OWNER_REPO = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
-NOT_APPROVED = "Forge mode is not approved, so nothing is posted or merged through the forge. The project owner needs to approve forge mode."
+NOT_APPROVED = "Forge mode is off: the forge section needs approved: {by, at} in integrations.yaml. Tasks are merged locally."
 ACTION = "forge config"
 
 _SCP = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:owner/repo.git
