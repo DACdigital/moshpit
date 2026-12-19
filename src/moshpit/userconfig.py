@@ -50,10 +50,12 @@ def fs_roots() -> list[str]:
         return [str(Path.home())]
     except (OSError, ValueError, yaml.YAMLError) as e:  # ValueError: not UTF-8, too large, not a regular file
         raise ConfigError(f"{bad}: the config file cannot be read or parsed ({type(e).__name__})") from None
+    if data is not None and not isinstance(data, dict):
+        raise ConfigError(f"{bad}: the config file is not a mapping")
     fs = data.get("fs") if isinstance(data, dict) else None
-    if not isinstance(fs, dict) or "roots" not in fs:
-        if data is not None and not isinstance(data, dict):
-            raise ConfigError(f"{bad}: the config file is not a mapping")
+    if fs is not None and not isinstance(fs, dict):
+        raise ConfigError(f"{bad}: `fs` must be a mapping (it has `roots`), not a {type(fs).__name__}")
+    if not fs or "roots" not in fs:  # no `fs`, `fs:` and `fs: {}` all mean the home folder
         return [str(Path.home())]
     roots = fs["roots"]
     if not isinstance(roots, list) or not roots:

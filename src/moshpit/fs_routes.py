@@ -8,6 +8,19 @@ from moshpit import folder_dialog, pathguard
 router = APIRouter(prefix="/v1/fs")
 
 
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")  # the same set as the session gate; any port
+
+
+def _host_name(host: str) -> str:
+    return host if host.endswith("]") else host.rsplit(":", 1)[0]
+
+
+def _foreign_host(request: Request) -> bool:
+    """True when the Host header is not a loopback name. A page on evil.example rebound to 127.0.0.1 sends a Host and
+    an Origin that agree, so the Origin check alone would pass it."""
+    return _host_name(request.headers.get("host", "")) not in LOOPBACK_HOSTS
+
+
 def _from_own_ui(request: Request) -> bool:
     """True only for a request from moshpit's own UI. The route has no body and opens a window on the desktop, so a
     no-cors POST from any other web page must not reach it.
@@ -15,8 +28,8 @@ def _from_own_ui(request: Request) -> bool:
     Allowed: an Origin equal to the origin this server was reached on (scheme://host:port), or no Origin and
     `Sec-Fetch-Site` same-origin/none (a browser always sends one or the other). A `Sec-Fetch-Site` of cross-site or
     same-site is refused whatever the Origin. Same rule and code (FOREIGN_ORIGIN) as the session gate; when that
-    gate lands it covers this route and this check can go. The Vite dev server rewrites Origin to the API's own
-    (ui/vite.config.ts), so it passes too.
+    gate lands it covers this route and this check can go. The Vite dev server rewrites its own Origin to the API's
+    (ui/vite.config.ts), so it passes too. The Host must be loopback (see `_foreign_host`).
     """
     h = request.headers
     site = h.get("sec-fetch-site")
@@ -33,9 +46,12 @@ def _from_own_ui(request: Request) -> bool:
 def choose_folder(request: Request):
     """Open the OS folder dialog on the server's desktop. The chosen path gets the same check as a typed one.
 
-    Returns `{cancelled, path}`. Errors: FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
+    Returns `{cancelled, path}`. Errors: FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
     FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
     """
+    if _foreign_host(request):
+        return JSONResponse({"error": {"code": "FOREIGN_HOST", "message": "moshpit answers on its loopback address only",
+                                       "details": []}}, status_code=403)
     if not _from_own_ui(request):
         return JSONResponse({"error": {"code": "FOREIGN_ORIGIN", "message": "this request must come from the moshpit UI",
                                        "details": []}}, status_code=403)

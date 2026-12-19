@@ -52,8 +52,10 @@ export default function Wizard() {
       const r = await api.chooseFolder()
       if (!r.cancelled && r.path) setRepo(r.path)
     } catch (e) {
+      // A bad fs.roots refuses a typed path the same way, so that error does not offer typing as the way out.
       setPickErr(e instanceof ApiError && e.code === 'NO_DESKTOP'
         ? 'The moshpit computer has no desktop to show a dialog on. Type the path instead.'
+        : e instanceof ApiError && e.code === 'FS_ROOTS_INVALID' ? e.message
         : e instanceof Error ? `${e.message} You can type the path instead.` : 'The folder dialog failed. Type the path instead.')
     } finally {
       setPicking(false)

@@ -119,7 +119,7 @@ def _uri_to_path(m: str) -> str:
     uri = _URI.search(m)
     if not uri:
         raise _bad_output("no file address")
-    return unquote(urlparse(uri.group(2)).path)
+    return unquote(urlparse(uri.group(2)).path, errors="surrogateescape")  # %FF stays a lone surrogate: PATH_INVALID
 
 
 def _portal(gdbus: str, deadline: float) -> str | None:
