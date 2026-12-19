@@ -87,7 +87,7 @@ def test_an_ansi_c_quote_without_a_backslash_is_not_refused(tmp_path, cmd):
 
 
 # The rule has no shell context: a `$'` anywhere and a backslash anywhere after it is refused, even when the
-# `$'` is inside another quote, a comment or a heredoc. Fail closed until MOSH-209 decodes the escapes.
+# `$'` is inside another quote, a comment or a heredoc. Fail closed until the escapes are decoded.
 REPROS = [
     "echo '$' ; cat $'\\x2fetc/shadow'",
     "echo \"$'\" ; cat $'\\x2fetc/shadow'",
@@ -101,7 +101,7 @@ def test_a_dollar_quote_hidden_in_another_context_does_not_hide_a_later_escape(t
     assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY
 
 
-# Harmless commands the context-free rule also refuses. Pinned so MOSH-209 can flip them when it decodes.
+# Harmless commands the context-free rule also refuses. Pinned so the change that decodes escapes can flip them.
 ACCEPTED_FALSE_REFUSALS = [
     "IFS=$'\\n'",
     "printf $'a\\tb'",

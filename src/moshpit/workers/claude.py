@@ -324,7 +324,7 @@ ANSI_C_DENY = ("The command has a $'...' quote with a backslash escape inside (f
 def _ansi_c_escape(command: str) -> bool:
     """A `$'` anywhere with a backslash anywhere after it. No shell context on purpose: pairing the quotes without
     parsing the shell fails open (a `$'` inside another quote, a comment or a heredoc shifts the pairing). It
-    refuses some harmless commands (`IFS=$'\\n'`); MOSH-209 decodes the escapes and lifts that. Linear."""
+    refuses some harmless commands (`IFS=$'\\n'`); a later change that decodes the escapes lifts that. Linear."""
     i = command.find("$'")
     return i >= 0 and "\\" in command[i:]
 
