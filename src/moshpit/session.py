@@ -69,8 +69,14 @@ class Session:
 
     def redeem(self, code: str) -> bool:
         """True once per valid, unexpired code."""
-        expires = self._codes.pop(code, None)
-        return expires is not None and expires > self.now()
+        probe, hit = code.encode(), None
+        for stored, expires in list(self._codes.items()):  # every stored code, no early exit: no timing leak
+            if hmac.compare_digest(stored.encode(), probe):
+                hit = (stored, expires)
+        if hit is None:
+            return False
+        del self._codes[hit[0]]
+        return hit[1] > self.now()
 
     def token_ok(self, value: str | None) -> bool:
         return value is not None and hmac.compare_digest(value.encode(), self.token.encode())

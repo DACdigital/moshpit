@@ -347,6 +347,8 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         if not p.is_dir():
             continue
         rp = p.resolve()  # a symlink is judged by where it leads
+        if _inside(rp, [home / ".claude", home / ".config"]):  # agent and tool config: never a tool dir for a command
+            continue
         if rp in (home, Path("/")) or _inside(rp, secrets) or any(s.is_relative_to(rp) for s in secrets if rp != s):
             continue
         if any(_inside(rp, [c]) for c in checkouts) and not _inside(rp, [cwd]):
