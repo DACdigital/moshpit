@@ -313,13 +313,14 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_plan_write",
               "Write the roadmap, specs and tasks. plan = {milestones: [{id, name, after?, items: [{id, title, after?, "
               "human_done?, spec (Markdown with a numbered list of testable acceptance criteria), tasks: [{title, description, "
-              "role, owns}]}]}], remove?: [item ids]}. The plan replaces the whole roadmap: send every existing item, "
+              "role, owns, covers, replaces?}]}]}], remove?: [item ids]}. The plan replaces the whole roadmap: send every existing item, "
               "changed or not; an item left out is refused unless its id is in remove. after is an optional list of item ids that must be done before tasks of that milestone "
               "or item start (for example a review gate item). human_done: true marks an item whose real work a person does "
               "(a measurement, a sign-off): it is done only when a human marks it, not when its tasks are. owns lists the files and folders the task creates or "
               "changes; tasks of different items that own the same path need an after link, and tasks of one item that "
               "share a path run in plan order. role is a builder role id; use agentic-engineer for AI-feature tasks (LLM calls, "
-              "prompts, agents, RAG, evals), otherwise backend-dev or frontend-dev. Each new task gets a spec gate.",
+              "prompts, agents, RAG, evals), otherwise backend-dev or frontend-dev. Each new task gets a spec gate. covers lists the spec criteria a task builds, like \"1-3, 5\": every numbered criterion "
+              "belongs to exactly one task (a gap or a double cover is refused). replaces lists ids of existing tasks the new task takes over from; they are cancelled.",
               {"type": "object", "properties": {"plan": {"type": "object"}}, "required": ["plan"]})
         async def plan_write(args):
             return await guarded(tools.plan_write, args["plan"])
