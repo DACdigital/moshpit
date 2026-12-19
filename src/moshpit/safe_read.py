@@ -232,6 +232,7 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
     permission, disk full) is the OSError, as with `write_text`. `name` and every part must be a single path
     component, else ReadError before anything is made."""
     _single(name)  # the parts are checked by _walk before it makes a folder
+    view = memoryview(data)  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
     dfd = _walk(root, parts, create=True)
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     try:
@@ -241,18 +242,62 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
                      0o644, dir_fd=dfd)
         try:
             try:
-                view = memoryview(data)
                 while view:
                     view = view[os.write(fd, view):]
             finally:
                 os.close(fd)
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        except OSError:
+        except BaseException:  # not only OSError: an interrupt must not leave the temp file either
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=dfd)
             raise
     finally:
         os.close(dfd)
+
+
+def write_new_under(root: Path | str, parts: Sequence[str], name: str, data: bytes) -> None:
+    """Create `root/parts.../name` with `data`, only if nothing stands at `name`, making missing folders. For a
+    file that must not replace another (an upload): the create is one step (O_CREAT|O_EXCL|O_NOFOLLOW) in the
+    folder descriptor of the walk, so two writers cannot both win and a link at `name` is never followed.
+    Raises FileExistsError when anything (a file, a link, a FIFO, a folder) is at `name`. A link or a non-folder in
+    the folder chain raises ReadError (`root` is the operator's and may be a link). Any other write failure is the
+    raw OSError, as with `write_bytes_under`; a failed write removes the file it made. `name` and every part must be
+    a single path component, else ReadError before anything is made. Unlike `write_bytes_under` the bytes are written
+    in place, so a reader can see a half-written file while the write runs."""
+    _single(name)  # the parts are checked by _walk before it makes a folder
+    view = memoryview(data)  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
+    dfd = _walk(root, parts, create=True)
+    try:
+        # O_NOFOLLOW is defence in depth: O_CREAT|O_EXCL never follows a link (a link at the name is EEXIST); it
+        # only matters if that ever stops being true.
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
+                     0o644, dir_fd=dfd)
+        try:
+            try:
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+        except BaseException:  # not only OSError: an interrupt must not leave a half-written file under the name
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=dfd)  # the file is ours: O_EXCL made it
+            raise
+    finally:
+        os.close(dfd)
+
+
+def copyfile_under(src_root: Path | str, src_parts: Sequence[str], src_name: str,
+                   dst_root: Path | str, dst_parts: Sequence[str], dst_name: str,
+                   max_bytes: int | None = None) -> None:
+    """Copy the regular file `src_root/src_parts.../src_name` to `dst_root/dst_parts.../dst_name`, following no link
+    below either root. The source is read with `read_bytes_under` (a ReadError for a link, a FIFO, a folder, a
+    missing file, or more than `max_bytes`, default DEFAULT_MAX_BYTES) and the copy is written with
+    `write_bytes_under` (replaces whatever name is at the destination; a failed write is the raw OSError). All
+    names are checked before the source is read. Both roots are the operator's and may be links."""
+    for part in (*src_parts, src_name, *dst_parts, dst_name):
+        _single(part)
+    data = read_bytes_under(src_root, src_parts, src_name, max_bytes=max_bytes)
+    write_bytes_under(dst_root, dst_parts, dst_name, data)
 
 
 def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
