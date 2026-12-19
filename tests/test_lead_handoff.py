@@ -2095,7 +2095,10 @@ def test_stop_during_switch_when_the_fresh_run_finishes_first(env, monkeypatch):
 
 def old_run_ends_then_fresh_run_dies(env, monkeypatch, reason, final):
     """The old lead ends by itself while the fresh run is still connecting; then the fresh run's connect fails."""
+    from datetime import UTC, datetime, timedelta
     from tests.fakes import FakeClient
+    ticks = iter(range(10**6))  # the clock moves one second at every read, so two reads never agree
+    monkeypatch.setattr(db, "now", lambda: (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=next(ticks))).isoformat())
     crew = Crew(env)
     real = FakeClient.connect
     gate = asyncio.Event()
