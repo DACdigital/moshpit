@@ -182,7 +182,7 @@ def test_git_env_drops_identity_variables():
                            "GIT_COMMITTER_NAME": "Alex Smith", "GIT_COMMITTER_EMAIL": "alex@example.com",
                            "EMAIL": "alex@example.com", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email",
                            "GIT_CONFIG_VALUE_0": "alex@example.com", "GIT_CONFIG_PARAMETERS": "'user.name'='Alex Smith'"})
-    assert env == {"PATH": "/usr/bin"}
+    assert env == {"PATH": "/usr/bin", "GIT_NO_REPLACE_OBJECTS": "1"}  # no identity; replace objects off
 
 
 def test_identity_env_in_moshpit_process_does_not_reach_commits(me, tmp_path, monkeypatch):
