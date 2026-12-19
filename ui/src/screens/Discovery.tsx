@@ -132,7 +132,8 @@ export default function Discovery() {
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const items = m.data?.items ?? []
-  const stick = useStickToBottom(log,[items.length, m.data?.pending_questions.length])
+  const own = items.filter((i) => i.from === 'human').length
+  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own], own)
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -140,7 +141,8 @@ export default function Discovery() {
   const reload = () => { d.reload(); m.reload(); c.reload() }
   const sendMsg = async () => {
     const t = text.trim(); if (!t) return
-    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); stick.jumpNext(); reload() }
+    stick.armJump(own)  // before the POST: the event stream can draw your message before the POST returns
+    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() } else stick.cancelJump()
   }
   const sections = [...(disc?.brief.sections ?? []), ...(disc?.architecture.sections ?? [])]
   const bothReady = sections.filter((s) => s.required).every((s) => s.complete)
