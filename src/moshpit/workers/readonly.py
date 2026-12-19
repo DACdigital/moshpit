@@ -77,6 +77,8 @@ MAX_COMPONENTS = 64
 MAX_PATHS = 512  # candidate paths per command
 MAX_LINKS = 40  # symlink expansions per path, like ELOOP
 MAX_STEPS = 4096  # path components walked per command
+# Every scan loop in this module must add to WORK, or the linear-work tests cannot see it.
+WORK = [0]  # characters and path components looked at so far; tests read it to prove a bound, nothing else does
 TOO_MANY_PATHS = "the command has too many paths to check"
 MAX_FIRST_WORD = 32  # characters of the first word kept in an audit row
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}
@@ -152,7 +154,9 @@ def _split(command: str) -> tuple[list[list[str]], list[str]] | None:
     cur: list[str] | None = None  # the characters of the word being read; None between words
     quote = ""
     i, n = 0, len(command)
+    work = WORK
     while i < n:
+        work[0] += 1
         c = command[i]
         i += 1
         if quote:
@@ -562,7 +566,9 @@ def _simple_commands(command: str) -> list[list[str]] | None:
         return not words and cur is None and not redirect
 
     i, n = 0, len(command)
+    work = WORK
     while i < n:
+        work[0] += 1
         c, nxt = command[i], command[i + 1:i + 2]
         if c in " \t":
             finish()
@@ -624,12 +630,14 @@ def _simple_commands(command: str) -> list[list[str]] | None:
             j = command.find("'", i + 1)
             if j < 0:
                 return None
+            work[0] += j - i
             add(command[i + 1:j])
             i = j + 1
             continue
         elif c == '"':
             j, text = i + 1, []
             while j < n and command[j] != '"':
+                work[0] += 1
                 if command[j] in "$`":
                     return None
                 if command[j] == "\\" and command[j + 1:j + 2] in ("$", "`", '"', "\\", "\n"):
@@ -816,6 +824,7 @@ def _resolve(root: str, p: str, budget: list[int]) -> str | None:
     todo = p.split("/")[::-1]
     cur, links = root, 0
     while todo:
+        WORK[0] += 1
         budget[0] -= 1
         if budget[0] < 0:
             return None

@@ -1,10 +1,9 @@
 """The review flow posts each round on the pull request and answers it in the fix round (fake host, no gh)."""
 
-import time
-
 import pytest
 
 from moshpit.integrations import review_post
+from tests.waiting import until
 from tests.test_flow import GOOD_ADD, build_flow  # noqa: F401  (fixtures and constants)
 from tests.test_flow import flow  # noqa: F401
 
@@ -32,8 +31,8 @@ class FakeForge:
         return len(ids)
 
 
-@pytest.mark.parametrize("first_post_delay_s", [0, 2], ids=["prompt", "first-post-late"])
-def test_rounds_are_posted_replied_and_resolved(build_flow, monkeypatch, first_post_delay_s):
+@pytest.mark.parametrize("delay_first_post", [False, True], ids=["prompt", "first-post-late"])
+def test_rounds_are_posted_replied_and_resolved(build_flow, monkeypatch, delay_first_post):
     """`first-post-late`: the fix round can end before round one is on the pull request (a loaded machine). The
     reply and the resolve must still happen, in the order the rounds were posted."""
     f = build_flow
@@ -42,9 +41,10 @@ def test_rounds_are_posted_replied_and_resolved(build_flow, monkeypatch, first_p
     real, delayed = review_post.post_round, []
 
     def post_round(*a, **kw):
-        if first_post_delay_s and not delayed:
+        if delay_first_post and not delayed:
             delayed.append(1)
-            time.sleep(first_post_delay_s)
+            # hold the first post until the fix round has been reviewed: it ends before round one is on the PR
+            until(lambda: len(rounds) >= 2, "the fix round was reviewed before round one was posted", wait_s=30)
         return real(*a, **kw)
 
     monkeypatch.setattr(review_post, "post_round", post_round)

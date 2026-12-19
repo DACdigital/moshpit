@@ -99,9 +99,8 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
                "test_command": f"while [ ! -e {gate} ]; do sleep 0.02; done"}
     stale = wts / "_merge-T-1-dead"
     stale.mkdir()
-    old = time.time() - 10_000
     import os
-    os.utime(stale, (old, old))
+    os.utime(stale, (1_000_000_000, 1_000_000_000))  # a fixed old mtime: the folder is stale, whatever today is
     res, seen = [], []
     ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
     for t in ts:
@@ -148,7 +147,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
             state["ops"] += 1
             state["most"] = max(state["most"], state["in_flight"])
         try:
-            time.sleep(0.2)  # the window in which the other check's command would run
+            time.sleep(0.2)  # noqa: TID251  the window in which the other check's command would run; no assert on it
             return real_run(cmd, *a, **kw)
         finally:
             with guard:
@@ -197,7 +196,7 @@ def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env
     def worker():
         c.execute("INSERT INTO scratch VALUES (1)")  # write transaction stays open
         flow._later(touch_db)
-        time.sleep(0.3)  # not a wait for a condition: the loop gets time to run the coroutine too early, if it would
+        time.sleep(0.3)  # noqa: TID251  not a wait for a condition: the loop gets time to run the coroutine too early, if it would
         log.append(("before commit", len(flow.background)))
         c.commit()
         log.append(("committed", None))
