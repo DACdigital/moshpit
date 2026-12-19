@@ -154,6 +154,12 @@ jobs:
           key: playwright-git-matrix-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
+      - name: The browser starts (the browser tests skip, not fail, when it does not)
+        run: |
+          echo "HOME=$HOME"
+          ls -d "$HOME"/.cache/ms-playwright/*/
+          uv run python -c "from moshpit.flow.render import find_chrome; print('find_chrome:', find_chrome())"
+          uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
