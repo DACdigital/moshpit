@@ -166,6 +166,14 @@ def test_a_bad_structured_file_falls_back_to_the_blocks(empty, body):
     assert str(empty.repo) not in r.text
 
 
+def test_a_deeply_nested_structured_file_gives_200_and_the_blocks(empty):
+    write_arch(empty, HEAD + ROADMAP + "- Login\n")
+    write_structured(empty, b"phases: " + b"[" * 6000 + b"]" * 6000 + b"\n")
+    r = empty.get("/roadmap/view")
+    assert r.status_code == 200 and r.json()["draft_structured"] is None
+    assert r.json()["draft"]["blocks"][0]["text"] == "Login"
+
+
 def test_the_structured_draft_is_gone_once_the_planner_roadmap_exists(build_api):
     client, f = build_api()
     with client:

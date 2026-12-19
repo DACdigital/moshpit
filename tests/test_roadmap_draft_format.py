@@ -119,6 +119,14 @@ BAD = {
     "epics not a list": ({"phases": [phase(items=[item(epics="E1")])]}, [("phases[0].items[0].epics", "must be a list")]),
     "epic not an id": ({"phases": [phase(items=[item(epics=["a b"])])]},
                        [("phases[0].items[0].epics[0]", "must be 1 to 20 letters, digits, '.', '_' or '-'")]),
+    "id ends with a newline": ({"phases": [phase(id="A\n")]}, [("phases[0].id", "must be 1 to 20 letters, digits, '.', '_' or '-'")]),
+    "after entry ends with a newline": ({"phases": [phase(id="A"), phase(id="B", after=["A\n"])]},
+                                        [("phases[1].after[0]", "must be 1 to 20 letters, digits, '.', '_' or '-'")]),
+    "epic ends with a newline": ({"phases": [phase(items=[item(epics=["E\n"])])]},
+                                 [("phases[0].items[0].epics[0]", "must be 1 to 20 letters, digits, '.', '_' or '-'")]),
+    "item waits for its own phase": ({"phases": [phase(id="A", items=[item(id="i", after=["A"])])]},
+                                     [("phases[0].items[0].after[0]", "an item cannot wait for its own phase")]),
+    "10 MB name": ({"phases": [phase(name="x" * 10_000_000)]}, [("phases[0].name", "is over 60 characters")]),
     "too many epics": ({"phases": [phase(items=[item(epics=[f"E{n}" for n in range(7)])])]},
                        [("phases[0].items[0].epics", "has more than 6 entries")]),
 }
@@ -136,6 +144,12 @@ def test_validate_reports_every_problem_not_only_the_first():
     obj = {"phases": [phase(name=""), phase(id="B", exit_check="x" * 301, items=[item(size="Q")])]}
     _, problems = rd.validate(obj)
     assert [p["path"] for p in problems] == ["phases[0].name", "phases[1].exit_check", "phases[1].items[0].size"]
+
+
+def test_1000_unknown_keys_give_a_short_list_that_ends_with_too_many():
+    _, problems = rd.validate({"phases": [phase(**{f"k{n}": 1 for n in range(1000)})]})
+    assert len(problems) == 51
+    assert problems[-1] == {"path": "draft", "message": "too many problems: fix these first"}
 
 
 def test_validate_names_no_agent_text_beyond_a_short_key():
@@ -287,6 +301,9 @@ BAD_FILES = {
     "a python tag": b"phases: !!python/object/apply:os.system ['true']\n",
     "a date as size": b"phases:\n- {id: A, name: n, exit_check: c, items: [{id: i, title: t, size: 2020-01-01}]}\n",
     "a number as id": b"phases:\n- {id: 1, name: n, exit_check: c}\n",
+    # With unsafe_load this tag builds the string 'ok' and the draft would be valid: only safe_load refuses it.
+    "a python tag in a valid draft": b"phases:\n- id: A\n  name: !!python/object/apply:str ['ok']\n  exit_check: c\n",
+    "nesting deeper than the parser allows": b"phases: " + b"[" * 6000 + b"]" * 6000 + b"\n",
 }
 
 
