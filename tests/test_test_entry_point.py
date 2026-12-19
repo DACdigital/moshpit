@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests import conftest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,20 +20,35 @@ def _fake_tool(directory: Path, name: str, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def test_a_test_that_sleeps_forever_is_ended_by_the_timeout_as_one_failed_test(tmp_path):
+@pytest.mark.parametrize("workers", ["0", "2"])  # the signal method must also work inside an xdist worker
+def test_a_test_that_sleeps_forever_is_ended_by_the_timeout_as_one_failed_test(tmp_path, workers):
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (tmp_path / "test_hang.py").write_text(
         "import time\n\n\ndef test_hangs():\n    time.sleep(3600)\n\n\ndef test_after():\n    assert True\n",
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--timeout=2", "--timeout-method=signal",
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", workers, "--timeout=2", "--timeout-method=signal",
          "--rootdir", str(tmp_path), str(tmp_path / "test_hang.py")],
         cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "Timeout" in proc.stdout
     assert "1 failed, 1 passed" in proc.stdout  # the run went on with the next test
+
+
+def test_workers_find_a_test_given_by_a_relative_path_with_the_git_isolation_plugin(tmp_path):
+    # The controller used to move into the scratch cwd before it started the workers, so they found no test.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_one.py").write_text("def test_one():\n    assert True\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "MOSHPIT_GUARDED_GIT_CONFIG": str(tmp_path / "no-such-config")}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "tests.git_isolation", "-n", "2",
+         "test_one.py"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False, env=env,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "1 passed" in proc.stdout
 
 
 def test_the_repo_sets_a_120_second_signal_timeout_for_a_bare_pytest(pytestconfig):
