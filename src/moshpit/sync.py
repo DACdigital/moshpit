@@ -1,6 +1,5 @@
 """Sync a loaded .moshpit/ definition into the database cache."""
 
-import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -24,13 +23,41 @@ NOT_COMMITTED_NOTE = "gates.yaml is not committed on main; the default rules app
 STATE_NOT_COMMITTED = 2  # project.gates_uncommitted: 0 clean, 1 edited after the commit, 2 main has no commit of it
 
 
+def not_committed_note(applied: list[str]) -> str:
+    """The note for the never-committed state: when the working-tree gates.yaml carried rules that make gates
+    stricter, the note names what was applied on top of the defaults, as gate names and counts; otherwise the plain note stands."""
+    if not applied:
+        return NOT_COMMITTED_NOTE
+    return (f"gates.yaml is not committed on main; the default rules apply and only the stricter uncommitted "
+            f"rules are taken: {'; '.join(applied)}. Commit the file to make the rest active.")
+
+
+def gates_note(conn: sqlite3.Connection, pid: str, state: int) -> str | None:
+    """The note shown for a project's gates_uncommitted state. State 2 reads the note back from the newest
+    `gates not committed` audit row, which lists the stricter uncommitted rules the last sync took; the plain
+    note is the fallback."""
+    if state == 1:
+        return UNCOMMITTED_NOTE
+    if state != 2:
+        return None
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'gates not committed'"
+                       " ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()
+    note = None
+    try:
+        note = json.loads(row["detail"] or "{}").get("note") if row else None
+    except ValueError:
+        pass
+    return note or NOT_COMMITTED_NOTE
+
+
 def _text(raw: str) -> str:
     return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def committed_gates(repo: Path, main_branch: str) -> str | None:
     """gates.yaml as committed at the head of main. None only when main has never had the file: the loader then
-    applies the default rules and notes that the file is not committed. The working tree is never read. Raises
+    applies the default rules plus the stricter rules of the uncommitted working-tree copy and notes that the
+    file is not committed. The working tree is never read here. Raises
     LoadError when main cannot be read: the branch does not resolve, the file was deleted on main, or it is not
     text. The lead and the phase roles work in this checkout, so the working tree is never the fallback for those.
     `main_branch` is the one stored in the database. `show-ref --verify` resolves exactly refs/heads/<name> (no tag,
@@ -134,14 +161,15 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
         if state == 1:
             audit.record(conn, p.id, "gates uncommitted", "project", p.id,
                          {"file": GATES_FILE, "note": UNCOMMITTED_NOTE}, actor_id=actor_id)
-    if never_committed:  # one audit row each time the file on disk changes, none on a repeated sync
-        working = _working_gates(repo)
-        digest = hashlib.sha256(working.encode("utf-8", "replace")).hexdigest() if working is not None else "absent"
+    if never_committed:  # one audit row each time the file text or the set of applied rules changes
+        # Both come from the loader's own read: the note can never describe text or rules it did not use.
+        digest, note = d.uncommitted_sha256 or "absent", not_committed_note(d.applied_uncommitted)
         last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'gates not committed'"
                             " ORDER BY rowid DESC LIMIT 1", (p.id,)).fetchone()
-        if not last or json.loads(last["detail"] or "{}").get("sha256") != digest:
+        seen = json.loads(last["detail"] or "{}") if last else {}
+        if not last or (seen.get("sha256"), seen.get("note")) != (digest, note):
             audit.record(conn, p.id, "gates not committed", "project", p.id,
-                         {"file": GATES_FILE, "sha256": digest, "note": NOT_COMMITTED_NOTE}, actor_id=actor_id)
+                         {"file": GATES_FILE, "sha256": digest, "note": note}, actor_id=actor_id)
     audit.record(conn, p.id, "created project" if created else "synced project definition",
                  "project", p.id, {"commit": commit}, actor_id=actor_id)
     conn.commit()
