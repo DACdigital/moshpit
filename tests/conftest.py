@@ -54,6 +54,15 @@ def _no_user_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
 
 
+def bind_rw(monkeypatch, path):
+    """Let a sandboxed project command write into `path`: the sandbox's /tmp is private, so a file a fake tool writes
+    there would be invisible to the test."""
+    from moshpit import sandbox
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda *a, **k: real(*a, **{**k, "rw": [*k.get("rw", []), path]}))
+
+
 @pytest.fixture
 def real_home(monkeypatch):
     """The git isolation points HOME at a scratch dir. A test that runs the real sandbox needs the real one: the runner

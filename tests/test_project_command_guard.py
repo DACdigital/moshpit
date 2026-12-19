@@ -247,6 +247,7 @@ PATTERNS = {
     "shutil.os": "import shutil\nshutil.os.system(c)\n",
     "pathlib.os": "import pathlib\npathlib.os.system(c)\n",
     "tempfile._os": "import tempfile\ntempfile._os.system(c)\n",
+    "unlisted function in the forge file": "import subprocess\ndef other(argv):\n    return subprocess.run(argv)\n",
     "non-git argv": "import subprocess\nsubprocess.run(['make', 'test'])\n",
     "unlisted function in the agent CLI file": "import asyncio\nasync def other():\n    await asyncio.create_subprocess_exec('x')\n",
 }
@@ -254,7 +255,15 @@ PATTERNS = {
 
 @pytest.mark.parametrize("name", sorted(PATTERNS))
 def test_the_guard_flags(name):
-    assert violations(PATTERNS[name], "workers/claude.py" if name.startswith("unlisted") else "mod.py"), name
+    rel = "integrations/forge.py" if name.endswith("forge file") else (
+        "workers/claude.py" if name.startswith("unlisted") else "mod.py")
+    assert violations(PATTERNS[name], rel), name
+
+
+def test_the_listed_forge_call_is_allowed_in_its_function_only():
+    src = "import subprocess\ndef default_runner(argv, *, env):\n    return subprocess.run(argv, env=env)\n"
+    assert violations(src, "integrations/forge.py") == []
+    assert violations(src, "integrations/gitlab.py")  # the listing names the file too
 
 
 def test_the_guard_lets_the_allowed_ones_through():

@@ -283,14 +283,16 @@ def protect(data_dir: Path | str) -> None:
 
 
 def project_env(extra: Mapping[str, str] | None, home: str, path: str,
-                base: Mapping[str, str] | None = None) -> dict[str, str]:
+                base: Mapping[str, str] | None = None, kind: str = "") -> dict[str, str]:
     """The env of a project command, built from scratch: the names of BASE_ENV and PROJECT_ENV that the process env
-    has, HOME and TMPDIR of the sandbox, and the site's own `extra` variables (a credential-looking name is refused)."""
+    has (BASE_ENV only for a render: Chrome needs no venv or tool dirs), HOME and TMPDIR of the sandbox, and the
+    site's own `extra` variables (a credential-looking name is refused)."""
     for name in extra or ():
         if _SECRET_NAME.search(name):
             raise ValueError(f"{name} cannot be passed to a project command")
     src = os.environ if base is None else base
-    env = {k: src[k] for k in (*BASE_ENV, *PROJECT_ENV) if k in src}
+    names = BASE_ENV if kind == "render" else (*BASE_ENV, *PROJECT_ENV)
+    env = {k: src[k] for k in names if k in src}
     env.update(HOME=home, TMPDIR="/tmp", PATH=path)
     env.update(extra or {})
     return env
@@ -466,7 +468,7 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
             a.extend(["--tmpfs", str(s)] if s.is_dir() else ["--ro-bind", "/dev/null", str(s)])
     a.extend(extra)
     a.extend(["--chdir", str(cwd)])
-    for k, v in project_env(env, str(home), ":".join(visible_path) or DEFAULT_PATH).items():
+    for k, v in project_env(env, str(home), ":".join(visible_path) or DEFAULT_PATH, kind=kind).items():
         a.extend(["--setenv", k, v])
     a.append("--")
     a.extend(inner)
