@@ -286,8 +286,9 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
     if "design_write" in wanted:
         @tool("moshpit_design_write",
-              "Save one screen of the mockup as a single self-contained HTML page (inline CSS, no external "
-              "resources). moshpit renders a desktop and a phone screenshot. Call again with the same screen to replace it.",
+              "Save one screen of the mockup as a single self-contained HTML page. Allowed: relative paths "
+              "only (no leading / and no ..), data: URLs for images and fonts, inline CSS. Not allowed: scripts, "
+              "on* handlers, external or mailto links, <meta http-equiv>. moshpit renders a desktop and a phone screenshot. Call again with the same screen to replace it.",
               {"type": "object", "properties": {
                   "screen": {"type": "string"}, "html": {"type": "string"}, "title": {"type": "string"}},
                "required": ["screen", "html"]})

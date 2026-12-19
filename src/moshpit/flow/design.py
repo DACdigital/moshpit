@@ -27,7 +27,8 @@ SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
 # check_html is a strict backstop, not the render boundary: the render runs from a loopback origin with a CSP, and
 # that is what keeps a page from fetching anything. This check refuses what a mockup has no need for, so a mistake or
-# a parser difference costs less. It is an allowlist: a reference is allowed only in the two forms below.
+# a parser difference costs less. Parser differences with Chrome are an accepted residual; the known ones are
+# refused below and the render boundary is the loopback origin. It is an allowlist: a reference is allowed only in the two forms below.
 _SCHEME_START = re.compile(r"^[^/?#]*:")  # a colon before the first / ? or #: a scheme, whatever its letters
 _URL_NAME_PARTS = ("src", "href", "url", "action", "poster", "background")
 _URL_NAMES = frozenset({"data", "codebase", "manifest", "cite", "longdesc", "usemap", "icon", "profile", "classid",
@@ -38,9 +39,12 @@ _CSS_IMPORT = re.compile(r"""@import\s*(?:"([^"]*)"|'([^']*)'|(url\())""", re.I)
 _CSS_URL_FUNC = re.compile(r"(?<![\w-])(?:-webkit-)?(?:image-set|image|src|cross-fade)\(", re.I)
 _CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(\r\n|[^\n\r\f0-9a-fA-F])|(\n|\r|\f))")
 _SRCSET_WS = " \t\n\f\r"
-_REFUSED_TAGS = frozenset({"base", "script"})
+_REFUSED_TAGS = frozenset({"base", "script", "noscript"})  # noscript is raw text in Chrome, markup in html.parser
+_META_EQUIV = frozenset({"content-type", "x-ua-compatible"})
+_FOREIGN_ROOTS = frozenset({"svg", "math"})
 _ANIMATED_TAGS = frozenset({"animate", "set"})
-_MARKUP_QUIRKS = ("\x00", "--!>", "<![")  # parsed differently by browsers and html.parser: refused, not guessed
+# Parsed differently by browsers and html.parser: refused, not guessed. "<!-->" and "<!--->" are abrupt comments.
+_MARKUP_QUIRKS = ("\x00", "--!>", "<![", "<!-->", "<!--->")
 
 
 def design_dir(repo: Path | str) -> Path:
@@ -192,14 +196,18 @@ class _Checker(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._style = False
         self._css: list[str] = []
+        self._foreign = 0  # open <svg> or <math> elements: <style> there is markup in Chrome, raw text in html.parser
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _REFUSED_TAGS:
             raise _refuse(f"<{tag}> is not allowed")
+        if tag == "style" and self._foreign:
+            raise _refuse("<style> inside <svg> or <math> is not allowed")
+        self._foreign += tag in _FOREIGN_ROOTS
         self._style = tag == "style"
         values = {name: value or "" for name, value in attrs}
-        if tag == "meta" and "http-equiv" in values:
-            raise _refuse("<meta http-equiv> is not allowed")
+        if tag == "meta" and "http-equiv" in values and values["http-equiv"].strip().lower() not in _META_EQUIV:
+            raise _refuse("<meta http-equiv> is allowed only as Content-Type or X-UA-Compatible")
         if tag in _ANIMATED_TAGS and re.search(r"(href|src)\s*$", values.get("attributename", ""), re.I):
             raise _refuse(f"<{tag}> may not set a reference")
         for name, value in attrs:
@@ -217,25 +225,39 @@ class _Checker(HTMLParser):
                 refs = value.split() if name in _LIST_ATTRS else [value]
             if not all(_allowed_ref(r) for r in refs):
                 raise _refuse(f"the {name} attribute holds a reference that is not allowed")
-        _check_css(value)
+        _check_css(value)  # every attribute value, not only style: a value is cheap to check and a name is easy to miss
+
+    def _end_style(self, tail: str = "") -> None:
+        css = "".join(self._css) + tail
+        self._css = []
+        if "<" in css:  # a "<" in style text is markup in some browser paths, so it is not read as CSS
+            raise _refuse('"<" inside <style> is not allowed')
+        _check_css(css)
 
     def handle_data(self, data: str) -> None:
         if self._style:
             self._css.append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in _FOREIGN_ROOTS and self._foreign:
+            self._foreign -= 1
         if tag == "style":
             self._style = False
-            _check_css("".join(self._css))
-            self._css = []
+            self._end_style()
 
     def finish(self) -> None:
         self.close()
         if self._style:  # an unclosed <style> runs to the end; some Python versions leave that tail unread
-            _check_css("".join(self._css) + self.rawdata)
+            self._end_style(self.rawdata)
+
+
+def _lf(text: str) -> str:
+    """Line breaks as the HTML input stream has them: CRLF and a lone CR read as LF."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def check_html(html: str) -> None:
+    html = _lf(html)  # a browser reads CRLF as LF, for example after a backslash in CSS
     if not html.strip():
         raise GateError(422, "EMPTY_MOCKUP", "the mockup is empty")
     if len(html) > MAX_HTML:
@@ -257,6 +279,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised."""
     if not SCREEN_RE.match(screen or ""):
         raise GateError(422, "BAD_SCREEN", "screen id: lowercase letters, digits, - and _, at most 40 characters")
+    html = scrub_paths(_lf(html))  # the text that is checked is the text that is written
     check_html(html)
     pid, repo = project["id"], Path(project["repo_path"])
     version = current_version(conn, pid) or 1
@@ -264,7 +287,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     conn.commit()  # never hold the write lock while rendering and committing to git
     d = vdir(repo, version)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{screen}.html").write_text(scrub_paths(html))
+    (d / f"{screen}.html").write_text(html)
     warning = None
     try:
         render.render_png(d / f"{screen}.html", d / f"{screen}.png", render.DESKTOP)

@@ -1,7 +1,10 @@
 """check_html is a strict backstop, not the render boundary (the render runs from a loopback origin with a CSP).
 It is an allowlist: every attribute that can hold a URL, and every CSS url(), @import and image function, must hold
 a relative path (no leading "/", no ".." segment, no scheme) or a data: URL, checked after entity, percent and CSS
-escape decoding. <base>, <meta http-equiv>, on* attributes, srcdoc, javascript: and every <script> are refused.
+escape decoding. <base>, <meta http-equiv> (but Content-Type and X-UA-Compatible), on* attributes, srcdoc,
+javascript:, <script> and <noscript> are refused. Also refused: the parser-differential forms known to differ from
+Chrome (abrupt comments, <style> in svg or math or with a "<" in it, CRLF read as LF). Other parser differences are an
+accepted residual of this backstop. Rows for the raw-text and RCDATA elements pin the stdlib parser's handling.
 """
 
 import pytest
@@ -29,6 +32,18 @@ ROWS = [
     ("css relative import", '<style>@import url("styles/a.css");</style>', True),
     ("css url text in a string", '<style>.a:after{content:"/* x */"}</style><img src="a.png">', True),
     ("data attribute", '<div data-id="12" data-label="Total">x</div>', True),
+    ("meta content-type", '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">', True),
+    ("meta x-ua-compatible", '<meta http-equiv="x-ua-compatible" content="IE=edge">', True),
+    ("empty comment", "<!----><p>x</p>", True),
+    ("style in html svg sibling", "<svg></svg><style>.a{color:red}</style>", True),
+    # raw text and RCDATA: the text up to the end tag is not markup, as in Chrome (a stdlib that reads it as
+    # markup would refuse these rows)
+    ("title text is not markup", '<title><a href="https://x/y"></title>', True),
+    ("textarea text is not markup", '<textarea><a href="https://x/y"></textarea>', True),
+    ("xmp text is not markup", '<xmp><a href="https://x/y"></xmp>', True),
+    ("iframe text is not markup", '<iframe><a href="https://x/y"></iframe>', True),
+    ("noembed text is not markup", '<noembed><a href="https://x/y"></noembed>', True),
+    ("noframes text is not markup", '<noframes><a href="https://x/y"></noframes>', True),
     # absolute and root-relative, and paths that leave the folder
     ("root path iframe", '<iframe src="/etc/hostname"></iframe>', False),
     ("root path image", '<img src="/images/a.png">', False),
@@ -64,6 +79,7 @@ ROWS = [
     ("svg animate href", '<svg><a><animate attributeName="href" to="https://x/y"></animate></a></svg>', False),
     ("background attribute", '<body background="https://x/y.png">x</body>', False),
     ("table background", '<table><tr><td background="//x/y.png">x</td></tr></table>', False),
+    ("meta without a known http-equiv", '<meta http-equiv="set-cookie" content="a=b">', False),
     ("meta refresh", '<meta http-equiv="refresh" content="0;url=https://x/y">', False),
     ("base", '<base href="https://x/">', False),
     ("object codebase", '<object codebase="https://x/" data="a.swf"></object>', False),
@@ -91,6 +107,27 @@ ROWS = [
     ("upper-case script", '<SCRIPT>go()</SCRIPT>', False),
     ("comment closed by bang", '<!-- a --!><a href="https://x/y">x</a>', False),
     ("cdata section", '<![CDATA[ > <a href="https://x/y">x</a> ]]>', False),
+    ("abrupt comment", '<!--><a href="https://x/y">x</a>', False),
+    ("abrupt comment with a dash", '<!---><a href="https://x/y">x</a>', False),
+    ("style in svg", '<svg><style>.a{background:url(https://x/y.png)}</style></svg>', False),
+    ("style in math", '<math><style><a href="https://x/y"></style></math>', False),
+    ("style in svg after another svg", '<svg></svg><svg><g><style>x</style></g></svg>', False),
+    ("less-than in style text", '<style>.a{content:"<"}</style>', False),
+    ("less-than in an unclosed style", '<style>.a{color:red} <a href="https://x/y">', False),
+    ("noscript", '<noscript><a href="a.html">x</a></noscript>', False),
+    ("noscript with a hidden tag", '<noscript><p title="</noscript><iframe src=/x>"></noscript>', False),
+    ("style attribute backslash CRLF", '<div style="background:url(\\\r\nhttps://x/y.png)"></div>', False),
+    ("style attribute backslash CR", '<div style="background:u\\\rrl(https://x/y.png)"></div>', False),
+    ("style text backslash CRLF", '<style>.a{background:\\\r\nurl(https://x/y.png)}</style>', False),
+    # raw text and RCDATA elements end at their own end tag; what follows is markup
+    ("title hides an iframe", '<title><p title="</title><iframe src=/x>">', False),
+    ("textarea hides an iframe", '<textarea><p title="</textarea><iframe src=/x>"></textarea>', False),
+    ("xmp hides an iframe", '<xmp><p title="</xmp><iframe src=/x>"></xmp>', False),
+    ("iframe hides an iframe", '<iframe><p title="</iframe><iframe src=/x>"></iframe>', False),
+    ("noembed hides an iframe", '<noembed><p title="</noembed><iframe src=/x>"></noembed>', False),
+    ("noframes hides an iframe", '<noframes><p title="</noframes><iframe src=/x>"></noframes>', False),
+    ("script text holds an end tag", '<script>"</scr" + "ipt>"</script><iframe src=/x>', False),
+    ("style text holds an end tag", '<style>/* </style><iframe src=/x> */</style>', False),
     ("nul in a tag", '<im\x00g src="https://x/y.png">', False),
 ]
 
@@ -104,6 +141,24 @@ def test_a_mockup_is_allowed_or_refused(what, html, allowed):
         design.check_html(html)
     assert e.value.code == "EXTERNAL_RESOURCE"
     assert "/home" not in e.value.message and "etc/hostname" not in e.value.message  # no value is echoed back
+
+
+def test_write_mockup_writes_the_text_it_checked(tmp_path, monkeypatch):
+    """CRLF and a lone CR become LF before the check, and the file holds that same text."""
+    monkeypatch.setattr(render, "render_png", lambda *a, **k: None)
+    monkeypatch.setattr(design, "commit_paths", lambda *a, **k: "c")
+    monkeypatch.setattr(design, "_ensure_row", lambda *a: None)
+    monkeypatch.setattr(design, "current_version", lambda *a: 1)
+    monkeypatch.setattr(design.audit, "record", lambda *a, **k: None)
+    monkeypatch.setattr(design, "publish", lambda *a, **k: None)
+
+    class Conn:
+        def commit(self):
+            pass
+
+    design.write_mockup(Conn(), None, {"id": "p", "repo_path": str(tmp_path)}, "one",
+                        "<p>a\r\nb\rc</p>", actor_type="t", actor_id="t")
+    assert (design.vdir(tmp_path, 1) / "one.html").read_bytes() == b"<p>a\nb\nc</p>"
 
 
 def test_rerender_refuses_a_stored_mockup_that_fails_the_check(tmp_path, monkeypatch):
