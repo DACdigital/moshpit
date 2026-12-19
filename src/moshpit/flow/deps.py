@@ -38,7 +38,9 @@ async def _run(*cmd: str, cwd: str) -> tuple[int, str]:
     venv = Path(cwd) / ".venv"
     venv.mkdir(exist_ok=True)
     r = await asyncio.to_thread(sandbox.run_project_command, list(cmd), kind="deps", cwd=cwd, timeout=TIMEOUT_S,
-                                cwd_rw=False, rw=[venv])
+                                cwd_rw=False, rw=[venv], network="user")  # a registry, never the host loopback
+    if r.limit == "unavailable":
+        return 1, f"did not run: {r.reason}"
     if r.limit:
         return 1, f"stopped: {r.reason}"
     return r.returncode or 0, r.output

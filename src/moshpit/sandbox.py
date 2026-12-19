@@ -5,14 +5,16 @@ command from moshpit's stored project config (or committed main), never from the
 A guard test (tests/test_project_command_guard.py) fails when another module runs `shell=True` or a project command.
 """
 
+import json
 import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +22,23 @@ from moshpit.safe_read import read_text_safe
 
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
+NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
+NET_DNS = "10.0.2.3"
+# Host loopback and the gateway-to-host mapping are off; no port is forwarded into or out of the sandbox.
+PASTA_OPTS = ("--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
+              "--address", "10.0.2.15", "--netmask", "255.255.255.0", "--gateway", "10.0.2.2",
+              "--dns-forward", NET_DNS)
+NO_USER_NET = ("neither pasta nor slirp4netns is installed: setup and package installs do not run without a "
+               "user-mode network, because they must never get the host network (install passt: apt install passt)")
+
+
+def user_net_tool() -> tuple[str, str] | None:
+    """(name, path) of the user-mode network tool to use: pasta, else slirp4netns; None when neither is installed."""
+    for name in ("pasta", "slirp4netns"):
+        exe = shutil.which(name)
+        if exe:
+            return name, exe
+    return None
 
 
 @dataclass
@@ -101,11 +120,20 @@ class _Capture(threading.Thread):
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
-               term_grace: float = 0, input_devnull: bool = True) -> RunResult:
-    """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed."""
+               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = (),
+               on_start: Callable[[subprocess.Popen], None] | None = None) -> RunResult:
+    """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
+    `on_start(proc)` runs right after the start (it connects a network stack); if it raises, the group is killed."""
     proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
                             stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True)
+                            stderr=subprocess.PIPE, start_new_session=True, pass_fds=tuple(pass_fds))
+    if on_start:
+        try:
+            on_start(proc)
+        except Exception as e:
+            _kill_group(proc.pid)
+            proc.wait()
+            return RunResult(None, limit="unavailable", reason=f"the user-mode network did not start: {type(e).__name__}")
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:
@@ -150,7 +178,7 @@ PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
 HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
-SYSTEM_RO = ("/usr", "/etc", "/opt")
+SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
@@ -264,7 +292,8 @@ def _push_keys(data_dir: Path) -> list[Path]:
 
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
                 data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
-                rw: Sequence[Path | str] = (), cwd_rw: bool = True, network: str = "none") -> list[str]:
+                rw: Sequence[Path | str] = (), cwd_rw: bool = True, unshare_net: bool = True,
+                extra: Sequence[str] = ()) -> list[str]:
     """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
     nothing else: the hidden paths are masked even when they sit inside a bound tree."""
     exe = shutil.which("bwrap") or "bwrap"
@@ -273,7 +302,7 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     secrets = secret_paths(data_dir, hide)
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv"]
-    if network != "user":
+    if unshare_net:
         a.append("--unshare-net")  # a new network namespace: its own loopback, no host network at all
     roots: list[Path] = []     # every tree bound so far
     ro_roots: list[Path] = []  # the read-only ones: a read-only bind inside one of them adds nothing
@@ -289,6 +318,14 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
 
     for d in SYSTEM_RO:
         bind("--ro-bind", Path(d))
+    # /etc entry by entry, so that resolv.conf (a symlink into /run on many hosts) can be replaced by the sandbox's own
+    # in a networked run, and is absent in the others: no network, no resolver.
+    a.extend(["--tmpfs", "/etc"])
+    for name in sorted(os.listdir("/etc")):
+        ep = Path("/etc") / name
+        if name == "resolv.conf" or _inside(ep, secrets):
+            continue
+        a.extend(["--symlink", os.readlink(ep), str(ep)] if ep.is_symlink() else ["--ro-bind", str(ep), str(ep)])
     for link in SYSTEM_LINKS:
         lp = Path(link)
         if lp.is_symlink():
@@ -314,8 +351,8 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         if not _inside(rp, roots) and not _inside(rp, [cwd]):
             bind("--ro-bind", rp)
         visible_path.append(d)
-    for extra in (*toolchain_ro(), *ro):
-        p = Path(extra).resolve()
+    for tree in (*toolchain_ro(), *ro):
+        p = Path(tree).resolve()
         if p not in (home, Path("/")) and not any(s.is_relative_to(p) for s in secrets):
             bind("--ro-bind", p)
     for p in git_ro:
@@ -323,11 +360,12 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     bind("--bind" if cwd_rw else "--ro-bind", cwd)
     for p in git_rw:
         bind("--bind", p)
-    for extra in rw:
-        bind("--bind", Path(extra).resolve())
+    for tree in rw:
+        bind("--bind", Path(tree).resolve())
     for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
         if s.exists() and _inside(s, roots) and not cwd.is_relative_to(s):
             a.extend(["--tmpfs", str(s)] if s.is_dir() else ["--ro-bind", "/dev/null", str(s)])
+    a.extend(extra)
     a.extend(["--chdir", str(cwd)])
     for k, v in project_env(env, str(home), ":".join(visible_path) or DEFAULT_PATH).items():
         a.extend(["--setenv", k, v])
@@ -365,14 +403,72 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
     which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
     if kind not in KINDS:
         raise ValueError(f"unknown project command kind: {kind}")
+    if network not in ("none", "user"):
+        raise ValueError(f"unknown network mode: {network}")
+    if network == "user" and kind not in NETWORK_KINDS:
+        raise ValueError(f"a {kind} command never gets a network: only {', '.join(NETWORK_KINDS)} do")
     ok, why = available()
     if not ok:
         return RunResult(None, limit="unavailable", reason=why)
+    tool = user_net_tool() if network == "user" else None
+    if network == "user" and not tool:
+        return RunResult(None, limit="unavailable", reason=NO_USER_NET)
     inner = ["/bin/sh", "-c", cmd] if isinstance(cmd, str) else list(cmd)
-    argv = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env, data_dir=Path(data_dir) if data_dir else None,
-                       hide=hide, ro=ro, rw=rw, cwd_rw=cwd_rw, network=network)
-    return _run_group(argv, cwd=cwd, env={"PATH": os.environ.get("PATH", DEFAULT_PATH)}, timeout=timeout,
-                      max_output=max_output, term_grace=term_grace)
+    host_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
+    common: dict = dict(cwd=Path(cwd), kind=kind, env=env, data_dir=Path(data_dir) if data_dir else None, hide=hide,
+                        ro=ro, rw=rw, cwd_rw=cwd_rw)
+    if not tool:
+        return _run_group(build_bwrap(inner, **common), cwd=cwd, env=host_env, timeout=timeout,
+                          max_output=max_output, term_grace=term_grace)
+    with tempfile.TemporaryDirectory(prefix="moshpit-net-") as tmp:
+        resolv = Path(tmp) / "resolv.conf"
+        resolv.write_text(f"nameserver {NET_DNS}\n")
+        dns_bind = ["--ro-bind", str(resolv), "/etc/resolv.conf"]
+        if tool[0] == "pasta":
+            # pasta makes the user and network namespaces and runs bwrap in them: no `--unshare-net` for bwrap.
+            # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
+            bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
+            argv = [tool[1], *PASTA_OPTS, "--", *bw]
+            return _run_group(argv, cwd=cwd, env=host_env, timeout=timeout, max_output=max_output,
+                              term_grace=term_grace)
+        return _run_slirp(tool[1], inner, common, dns_bind, cwd=cwd, env=host_env, timeout=timeout,
+                          max_output=max_output, term_grace=term_grace)
+
+
+def _run_slirp(slirp: str, inner, common: dict, dns_bind: list[str], **run) -> RunResult:
+    """bwrap with its own network namespace, which slirp4netns then connects: bwrap reports the sandbox pid on
+    `--info-fd` and holds the command on `--block-fd` until the stack is up. `--disable-host-loopback` makes the host's
+    127.0.0.1 (and the slirp gateway) unreachable from inside."""
+    info_r, info_w = os.pipe()
+    block_r, block_w = os.pipe()
+    ready_r, ready_w = os.pipe()
+    bw = build_bwrap(inner, unshare_net=True, extra=[*dns_bind, "--info-fd", str(info_w), "--block-fd", str(block_r)],
+                     **common)
+    slirp_proc: list[subprocess.Popen] = []
+
+    def start(proc: subprocess.Popen) -> None:
+        os.close(info_w)
+        os.close(block_r)
+        try:
+            with os.fdopen(info_r) as f:
+                pid = json.loads(f.readline())["child-pid"]
+            sp = subprocess.Popen([slirp, "--configure", "--mtu=65520", "--disable-host-loopback",
+                                   "--ready-fd", str(ready_w), str(pid), "tap0"], pass_fds=(ready_w,),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+            slirp_proc.append(sp)
+            os.close(ready_w)
+            with os.fdopen(ready_r) as f:
+                f.read(1)  # slirp4netns writes one byte when the stack is ready
+        finally:
+            os.close(block_w)  # releases the command (it then finds no network, if slirp failed: fail closed)
+
+    try:
+        return _run_group(bw, pass_fds=(info_w, block_r), on_start=start, **run)
+    finally:
+        for sp in slirp_proc:
+            _kill_group(sp.pid)
+            sp.wait()
 
 
 def spawn_group(cmd: str, *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:
