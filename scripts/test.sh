@@ -9,16 +9,21 @@ set -eu
 cd "$(dirname "$0")/.."
 
 limit="${TEST_SH_TIMEOUT:-1800}"
-
-# One process by default (-n 0): several agents on one machine must not each start 4 workers. CI sets
-# TEST_SH_WORKERS=4. An -n / --numprocesses argument from the caller wins over TEST_SH_WORKERS.
-workers=(-n "${TEST_SH_WORKERS:-0}")
-for arg in "$@"; do
-  case "$arg" in
-    -n|-n[0-9]*|-n=*|--numprocesses|--numprocesses=*) workers=() ;;
-  esac
-done
-cmd=(uv run pytest --timeout=120 --durations=25 "${workers[@]}" "$@")
+if [ "${1:-}" = "--wrap" ]; then
+  # scripts/test.sh --wrap CMD [ARGS...]: run CMD (not pytest) under the same scope and timeout.
+  shift
+  cmd=("$@")
+else
+  # One process by default (-n 0): several agents on one machine must not each start 4 workers. CI sets
+  # TEST_SH_WORKERS=4. An -n / --numprocesses argument from the caller wins over TEST_SH_WORKERS.
+  workers=(-n "${TEST_SH_WORKERS:-0}")
+  for arg in "$@"; do
+    case "$arg" in
+      -n|-n[0-9]*|-n=*|--numprocesses|--numprocesses=*) workers=() ;;
+    esac
+  done
+  cmd=(uv run pytest --timeout=120 --durations=25 "${workers[@]}" "$@")
+fi
 if command -v timeout >/dev/null 2>&1; then
   cmd=(timeout "$limit" "${cmd[@]}")
 fi
