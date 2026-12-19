@@ -8,7 +8,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
     types: [submitted]
-  issue_comment:
+  # issue_comment runs with a write token, which is why zizmor flags it. Here it is safe: nothing is checked out,
+  # no PR code runs, the comment text only goes through env, and only OWNER and MEMBER comments are read.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 permissions: {}
