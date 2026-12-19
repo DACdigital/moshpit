@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import urllib.parse
@@ -22,6 +23,7 @@ from typing import Protocol
 
 from moshpit import audit, privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
+from moshpit.integrations.config import data_dir_of
 from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
@@ -373,16 +375,46 @@ _ABS_PATH = re.compile(r"(?<![\w:/.~-])/(?:[\w.@+-]+/)+[\w.@+-]*")
 _REFUSED = {400, 401, 403, 404, 405, 409, 410, 422}  # the forge answered and said no; the rest is "unreachable"
 
 
-GH_ENV_KEEP = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
+GH_PATH = "/usr/local/bin:/usr/bin:/bin"  # fixed: a PATH of the machine's login could put another `gh` first
+CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
 
 
-def _gh_env(token: str, home: str) -> dict[str, str]:
-    """The env of one `gh` call: the names in GH_ENV_KEEP (a proxy must work), and the ones set here. `home` is an
-    empty directory: HOME and GH_CONFIG_DIR point to it, so `gh` has no login of the machine to fall back to when
-    the token is refused."""
-    keep = {k: v for k, v in os.environ.items() if k in GH_ENV_KEEP}
-    return {**keep, "HOME": home, "GH_CONFIG_DIR": home, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1",
-            "GH_NO_UPDATE_NOTIFIER": "1"}
+def _ca_bundle() -> str | None:
+    return next((b for b in CA_BUNDLES if Path(b).is_file()), None)
+
+
+def _gh_env(token: str, home: str, tmpdir: str) -> dict[str, str]:
+    """The env of one `gh` call, built from FIXED values; the process env is not read at all. So no proxy name (a
+    proxy URL can hold a password, and a proxy sees the token), no SSL_CERT_*, no machine PATH. `home` is an empty
+    directory: HOME and GH_CONFIG_DIR point to it, so `gh` has no login of the machine to fall back to when the
+    token is refused. `tmpdir` is a private dir of moshpit."""
+    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home, "GH_CONFIG_DIR": home,
+           "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+    bundle = _ca_bundle()
+    if bundle:
+        env["SSL_CERT_FILE"] = bundle  # the system bundle, by its fixed path
+    return env
+
+
+def _private_dir(data_dir: Path | None) -> Path:
+    """<data dir>/gh: moshpit's own scratch dir for `gh`, created 0700 and refused when it is not a real dir of this
+    user with mode 0700 (the messages name the condition, never the path)."""
+    if data_dir is None:
+        raise ForgeError("no data dir for the gh scratch dir")
+    d = Path(data_dir) / "gh"
+    d.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    st = d.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ForgeError("the gh scratch dir is a symlink or not a directory")
+    if st.st_uid != os.getuid():
+        raise ForgeError("the gh scratch dir is not owned by this user")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        raise ForgeError(f"the gh scratch dir has mode {stat.S_IMODE(st.st_mode):04o}, not 0700")
+    return d
 
 
 def safe_reason(text: str | None, token: str | None = None) -> str:
@@ -434,12 +466,13 @@ def _classify(e: Exception) -> str:
 class GitHubPulls:
     """Find, create and ready a pull request on one repository with one token."""
 
-    def __init__(self, owner_repo: str, token: str, runner: Runner = default_runner):
-        self.repo, self.token, self.run = owner_repo, token, runner
+    def __init__(self, owner_repo: str, token: str, runner: Runner = default_runner, data_dir: Path | None = None):
+        self.repo, self.token, self.run, self.data_dir = owner_repo, token, runner, data_dir
 
     def _gh(self, *argv: str, stdin: str | None = None):
-        with tempfile.TemporaryDirectory(prefix="moshpit-gh-") as home:
-            r = self.run(["gh", *argv], stdin=stdin, cwd=None, env=_gh_env(self.token, home))
+        root = _private_dir(self.data_dir)
+        with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
+            r = self.run(["gh", *argv], stdin=stdin, cwd=None, env=_gh_env(self.token, home, str(root)))
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
                              http_status(f"{r.stderr}\n{r.stdout}"))
@@ -515,7 +548,7 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
             reason = f"token file refused: {e}"
             _try_audit(conn, project, task, step, "refused", reason)
             return {"ok": False, "kind": "refused", "reason": reason}
-        got = call(GitHubPulls(cfg.owner_repo, token, runner))
+        got = call(GitHubPulls(cfg.owner_repo, token, runner, data_dir_of(conn)))
     except Exception as e:  # incl. a timeout or a missing gh: the caller gets a result, never an exception
         kind = _classify(e)
         reason = safe_reason(str(e) if isinstance(e, ForgeError) else f"{type(e).__name__}: {e}", token)

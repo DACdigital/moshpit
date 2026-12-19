@@ -98,7 +98,7 @@ def test_a_missing_copy_is_refused(pkg, data):
 def test_a_dir_of_another_owner_is_refused(pkg, data, monkeypatch):
     staged_path(data)
     monkeypatch.setattr(claude, "_uid", lambda: os.getuid() + 1, raising=False)  # a fake st_uid mismatch
-    with pytest.raises(RuntimeError, match="owner"):
+    with pytest.raises(RuntimeError, match="not owned"):
         claude.cli_wrapper()
 
 
@@ -121,7 +121,7 @@ def test_a_dir_that_is_a_symlink_is_refused(pkg, data, tmp_path):
 def test_a_dir_of_another_owner_is_refused_at_staging(pkg, data, monkeypatch):
     (data / "cli").mkdir(parents=True, mode=0o700)
     monkeypatch.setattr(claude, "_uid", lambda: os.getuid() + 1, raising=False)
-    with pytest.raises(RuntimeError, match="owner"):
+    with pytest.raises(RuntimeError, match="not owned"):
         claude.stage_wrapper(data)
 
 
