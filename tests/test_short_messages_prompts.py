@@ -4,10 +4,22 @@ import pytest
 
 from moshpit.flow import discovery
 from moshpit.loader import load_definition
-from moshpit.runs.manager import RULES_FOOTER
+from moshpit.runs.manager import RULES_FOOTER, build_system_prompt
 from moshpit.template import write_template
 
 DISCOVERY_ROLES = ["analyst", "architect"]
+# The short-message rule is stated once, in the footer every agent gets.
+SHORT_RULE = ["Keep every chat message to a few lines", "Never restate the brief, the task or the sources", "no reminders"]
+# The lines only a discovery role text carries: needle -> what it is.
+ROLE_LINES = {
+    "moshpit_ask_batch": "questions go in the batch tool",
+    "call per turn": "one batch call per turn",
+    "3 questions in Open questions": "the one-line chat note",
+    "in the Open questions list": "the other role's questions are read in the list",
+    "go on with your suggested answers": "do not wait for the answers",
+}
+ROADMAP_LINE = ("Whenever scope or phases come up, update the architecture section roadmap with "
+                "moshpit_architecture_update (phases, short).")
 
 
 @pytest.fixture
@@ -16,46 +28,56 @@ def definition(repo):
     return load_definition(repo)
 
 
-def received(definition, role: str) -> str:
-    """The system prompt text of a run: the role text, its rule sets and the footer."""
+def built(definition, role: str) -> str:
+    """The system prompt of a run, from the manager's own assembly."""
     r = definition.roles[role]
-    rules = [definition.rule_sets[x] for x in r.rule_sets if x in definition.rule_sets]
-    return "\n\n".join([r.prompt, *rules]) + RULES_FOOTER
+    return build_system_prompt(r.prompt, "", [definition.rule_sets[x] for x in r.rule_sets if x in definition.rule_sets])
 
 
-@pytest.mark.parametrize("role", DISCOVERY_ROLES)
-@pytest.mark.parametrize("needle", [
-    "moshpit_ask_batch",
-    "a few lines",
-    "Never restate the brief",
-    "no reminders",
-    "call per turn",
-    "Open questions",
-])
-def test_discovery_roles_get_the_batch_and_short_message_rules(definition, role, needle):
-    assert needle in received(definition, role)
+@pytest.mark.parametrize("needle", SHORT_RULE)
+def test_the_footer_carries_the_short_message_rule(needle):
+    assert needle in RULES_FOOTER
 
 
-@pytest.mark.parametrize("role", DISCOVERY_ROLES)
-@pytest.mark.parametrize("bad", ["plain text", "answers in the chat", "questions in the chat", "write them as plain"])
-def test_no_discovery_role_is_told_to_ask_in_the_chat(definition, role, bad):
-    assert bad not in received(definition, role)
-
-
-def test_every_role_gets_the_short_message_rule(definition):
+@pytest.mark.parametrize("needle", SHORT_RULE)
+def test_every_role_gets_the_short_message_rule(definition, needle):
     for role in definition.roles:
-        text = received(definition, role)
-        assert "a few lines" in text, role
-        assert "Never restate the brief" in text, role
+        assert needle in built(definition, role), role
+
+
+@pytest.mark.parametrize("needle", SHORT_RULE)
+def test_the_short_message_rule_is_stated_once(definition, needle):
+    copies = [definition.roles[r].prompt for r in definition.roles] + list(definition.rule_sets.values())
+    assert not [c for c in copies if needle in c]
+
+
+@pytest.mark.parametrize("role", DISCOVERY_ROLES)
+@pytest.mark.parametrize("needle", ROLE_LINES)
+def test_each_discovery_role_text_has_its_batch_lines(definition, role, needle):
+    assert needle in definition.roles[role].prompt, ROLE_LINES[needle]
+    assert needle in built(definition, role)
+
+
+@pytest.mark.parametrize("role", DISCOVERY_ROLES)
+@pytest.mark.parametrize("bad", ["plain text", "answers in the chat", "questions in the chat", "end your turn"])
+def test_no_discovery_role_is_told_to_ask_in_the_chat(definition, role, bad):
+    assert bad not in built(definition, role)
+
+
+def test_the_footer_names_no_batch_tool():
+    assert "moshpit_ask_batch" not in RULES_FOOTER
 
 
 def test_the_architect_keeps_the_roadmap_section(definition):
-    text = received(definition, "architect")
-    assert "moshpit_architecture_update" in text
-    assert "scope or phases" in text
-    assert "roadmap" in text
+    assert ROADMAP_LINE in built(definition, "architect")
 
 
-def test_the_question_bank_tells_the_agent_to_batch(repo):
-    text = discovery.bank_text(None, ["generic"], "analyst")
-    assert "moshpit_ask_batch" in text
+def test_the_prompt_is_role_text_additions_rules_and_footer_in_order():
+    assert build_system_prompt("ROLE", "ADD", ["R1", "R2"]) == "ROLE\n\nADD\n\nR1\n\nR2" + RULES_FOOTER
+    assert build_system_prompt("ROLE", "", []) == "ROLE" + RULES_FOOTER
+
+
+@pytest.mark.parametrize("ptype", [t["id"] for t in discovery.project_types(None)])
+@pytest.mark.parametrize("role", DISCOVERY_ROLES)
+def test_the_question_bank_tells_the_agent_to_batch(ptype, role):
+    assert "moshpit_ask_batch" in discovery.bank_text(None, [ptype], role)
