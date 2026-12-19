@@ -47,12 +47,18 @@ step() {
 }
 
 # Static: the same commands and arguments as .github/workflows/tests.yml, in the same order.
+# Every scripts/check-*.sh runs, in sorted order, so a check added for CI runs here too.
 # Not run here: the UI build, Playwright, the lint-imports check (not on main) and audit.yml.
 step "uv sync --locked" uv sync --locked
 step "deptry" uv run deptry src tools
-step "tracker ids" scripts/check-tracker-ids.sh
-step "git config" scripts/check-git-config.sh
-step "safe reads" scripts/check-safe-reads.sh
+checks=()
+while IFS= read -r check; do
+  [ -f "$check" ] && checks+=("$check")
+done < <(shopt -s nullglob; printf '%s\n' scripts/check-*.sh | LC_ALL=C sort)
+[ "${#checks[@]}" -gt 0 ] || fail "no scripts/check-*.sh found"
+for check in "${checks[@]}"; do
+  step "$check" "$check"
+done
 step "ruff" uv run ruff check .
 step "mypy" uv run mypy src
 step "schema versions" python3 tools/check_schema_versions.py --base "$base"

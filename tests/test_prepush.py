@@ -146,5 +146,5 @@ def test_prepush_fails_when_a_check_fails(fake, tmp_path):
     _exe(fake / "scripts" / "check-safe-reads.sh", "exit 1")
     proc, _ = _run(fake, tmp_path)
     assert proc.returncode == 1
-    assert "prepush: FAIL at safe reads" in proc.stderr
+    assert "prepush: FAIL at scripts/check-safe-reads.sh" in proc.stderr
     assert "PASS" not in proc.stdout
