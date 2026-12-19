@@ -168,6 +168,16 @@ def test_a_project_without_a_forge_section_has_no_host_and_no_note(conn, proj, t
     assert notes(conn) == []
 
 
+def test_removing_the_forge_section_removes_the_note(conn, proj, tmp_path):
+    configure(tmp_path, with_token=False)  # a forge section whose token file is missing
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.review_note(conn, "p") == review_post.NOTE_OFF
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))  # the section is removed
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.review_note(conn, "p") is None  # the note does not survive the section
+    assert [n["outcome"] for n in notes(conn)] == ["off", "absent"]
+
+
 def test_with_no_token_the_round_is_kept_and_no_gh_call_is_made(conn, proj, tmp_path):
     configure(tmp_path, with_token=False)
     rec = Recorder()

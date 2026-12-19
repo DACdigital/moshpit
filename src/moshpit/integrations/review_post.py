@@ -35,21 +35,29 @@ def review_note(conn: sqlite3.Connection, pid: str) -> str | None:
     return (last.get("reason") or NOTE_OFF) if last.get("outcome") == "off" else None
 
 
-def _note_review_posting(conn: sqlite3.Connection, pid: str, reason: str | None) -> None:
+def _note_review_posting(conn: sqlite3.Connection, pid: str, reason: str | None, *,
+                         absent: bool = False) -> None:
     """One audit row per change of state (the last row is the memory): "off" with its reason when posting stops (no
-    token, or a section that is not approved or invalid), "on" when it is back. A repeated check writes nothing.
-    Inside the caller's open transaction nothing is written (the row commits): the next call outside one writes it."""
+    token, or a section that is not approved or invalid), "on" when it is back, "absent" when the forge section is
+    gone while the last row still says off, so the off-note does not survive the section. A repeated check writes
+    nothing. Inside the caller's open transaction nothing is written (the row commits): the next call outside one
+    writes it."""
     if conn.in_transaction:
         log.info("review posting note not written: the call came inside an open transaction")
         return
     last = _last_note(conn, pid)
     was_off = last.get("outcome") == "off"
-    if reason is None and not was_off:
-        return
-    if reason is not None and was_off and last.get("reason") == reason:
-        return
-    detail = ({"outcome": "off", "reason": reason} if reason is not None
-              else {"outcome": "on", "reason": "review posting is on"})
+    if absent:
+        if not was_off:
+            return  # nothing to clear: a project that never said off stays without a row
+        detail = {"outcome": "absent"}
+    else:
+        if reason is None and not was_off:
+            return
+        if reason is not None and was_off and last.get("reason") == reason:
+            return
+        detail = ({"outcome": "off", "reason": reason} if reason is not None
+                  else {"outcome": "on", "reason": "review posting is on"})
     audit.record(conn, pid, NOTE_ACTION, "project", pid, detail, actor_type="moshpit", actor_id="moshpit")
     conn.commit()
 
@@ -81,10 +89,11 @@ def host_for(conn: sqlite3.Connection, project: dict, data_dir: Path | str,
              runner: forge.Runner = forge.default_runner) -> forge.Forge | None:
     """The host of the project's pull requests. Which repository and which host come from the project's forge
     section and push.remote, never from the clone (an agent writes there). None when the project has no forge
-    section, or when there is no usable token: then the round is kept in moshpit, nothing is posted and one note
-    says why."""
+    section, or when there is no usable token: then the round is kept in moshpit and nothing is posted. One note
+    says why, and a removed section removes the note again."""
     mode = forge_config.forge_mode(conn, project)
     if mode.code == "absent":
+        _note_review_posting(conn, project["id"], None, absent=True)
         return None
     token = _usable_token(mode)
     _note_review_posting(conn, project["id"], _off_reason(mode, token))
