@@ -398,9 +398,13 @@ TITLE_MAX = 256
 BODY_MAX = 65_000  # GitHub refuses 65536 and more
 _ZWJ = "\u200d"
 # "fixes #1", "Closes: org/repo#2", "resolved https://github.com/o/r/issues/3": each closes an issue when the PR merges.
-CLOSING_KEYWORD = re.compile(r"\b(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))\b(\s*:?\s*)"
-                             r"(?=(?:[\w.-]+/[\w.-]+)?#\d|https?://)", re.I)
-_MENTION = re.compile(r"(?<![\w`@])@(?=\w)")
+# ASCII classes only: a Unicode-aware `\b` or `\w` treats an accented letter as part of the word, and GitHub does not.
+# The keyword may be wrapped in markdown (`**Fixes**`), and anything up to 8 characters that are not a letter, a digit,
+# `#`, `[` or `<` may stand between it and the reference: `#1`, `GH-1`, `[#1](url)`, `<url>` or a URL.
+CLOSING_KEYWORD = re.compile(r"(?<![A-Za-z0-9])(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))(?![A-Za-z0-9])"
+                             r"([^A-Za-z0-9#\[<]{0,8})"
+                             r"(?=(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d|GH-\d|\[|<|https?://)", re.I | re.ASCII)
+_MENTION = re.compile(r"(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_])", re.ASCII)
 
 
 def neutralise(text: str) -> str:

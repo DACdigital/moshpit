@@ -22,7 +22,8 @@ from moshpit.integrations import config
 
 KINDS = ("github", "gitlab")
 _TOKEN_NAME = re.compile(r"[a-z0-9_-]{1,64}")  # used with fullmatch
-_OWNER_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")  # used with fullmatch
+# used with fullmatch. A part never starts with a dot: "." and ".." would climb out of repos/{owner}/{repo} in an API path.
+_OWNER_REPO = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 NOT_APPROVED = "Not merged through the forge: the project owner has not approved forge mode."
 ACTION = "forge config"
 
@@ -58,16 +59,19 @@ def read_token_file(data_dir: Path | str | None, name: str, *, read: bool = True
         raise TokenFileError("there is no data directory for the token file")
     if not _TOKEN_NAME.fullmatch(name):
         raise TokenFileError("the token name must be 1 to 64 characters of a-z, 0-9, _ and -")
-    path = token_dir(data_dir) / f"{name}.token"
+    dir_fd = _open_token_dir(data_dir)
     try:
-        # O_NONBLOCK: a FIFO in its place must not hang the open; it is refused below as not a regular file.
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
-    except FileNotFoundError:
-        raise TokenFileError("the token file is missing") from None
-    except OSError as e:
-        if e.errno == errno.ELOOP:
-            raise TokenFileError("the token file is a symlink") from None
-        raise TokenFileError("the token file cannot be opened") from None
+        try:
+            # O_NONBLOCK: a FIFO in its place must not hang the open; it is refused below as not a regular file.
+            fd = os.open(f"{name}.token", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dir_fd)
+        except FileNotFoundError:
+            raise TokenFileError("the token file is missing") from None
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise TokenFileError("the token file is a symlink") from None
+            raise TokenFileError("the token file cannot be opened") from None
+    finally:
+        os.close(dir_fd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -76,17 +80,58 @@ def read_token_file(data_dir: Path | str | None, name: str, *, read: bool = True
             raise TokenFileError("the token file is not owned by the moshpit user")
         if st.st_mode & 0o077:
             raise TokenFileError("the token file mode must be 0600: no group or other permission")
+        if st.st_nlink > 1:
+            raise TokenFileError("the token file has another hard link")
         if st.st_size == 0:
             raise TokenFileError("the token file is empty")
+        if st.st_size > TOKEN_MAX_BYTES:
+            raise TokenFileError("the token file is larger than 64 KiB")
         if not read:
             return ""
         with os.fdopen(os.dup(fd), "rb", closefd=True) as f:
-            value = f.read(65_536).decode("utf-8", "replace").strip()
+            raw = f.read(TOKEN_MAX_BYTES + 1)
     finally:
         os.close(fd)
+    if len(raw) > TOKEN_MAX_BYTES:  # grew between the fstat and the read
+        raise TokenFileError("the token file is larger than 64 KiB")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise TokenFileError("the token file is not UTF-8 text") from None
+    value = text.removesuffix("\n").removesuffix("\r").strip(" \t")
+    if "\n" in value or "\r" in value:
+        raise TokenFileError("the token file has more than one line")
     if not value:
         raise TokenFileError("the token file is empty")
     return value
+
+
+TOKEN_MAX_BYTES = 65_536
+
+
+def _open_token_dir(data_dir: Path | str) -> int:
+    """Open `<data dir>/forge` as a directory that is not a symlink, and check its owner and mode on the descriptor:
+    the moshpit user, 0700. The data dir itself is the operator's own path and may be reached through a link."""
+    try:
+        dir_fd = os.open(token_dir(data_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise TokenFileError("the token file is missing") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise TokenFileError("the token directory is a symlink") from None
+        if e.errno == errno.ENOTDIR:
+            raise TokenFileError("the token directory is not a directory") from None
+        raise TokenFileError("the token directory cannot be opened") from None
+    try:
+        st = os.fstat(dir_fd)
+        if st.st_uid != os.getuid():
+            raise TokenFileError("the token directory is not owned by the moshpit user")
+        if st.st_mode & 0o077:
+            raise TokenFileError("the token directory mode must be 0700: no group or other permission")
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd
 
 
 @dataclass(frozen=True)
@@ -137,6 +182,10 @@ def _check(section, push, data_dir: Path | None) -> tuple[ForgeConfig | None, bo
     parts = split_remote(str(remote)) if remote else None
     if not parts:
         return None, False, f"{where} needs a push.remote whose host can be read"
+    key = push.get("key") if isinstance(push, dict) else None
+    if key and not Path(str(key)).expanduser().is_absolute():
+        # ssh resolves a relative path against the directory of git, moshpit against its own: they differ.
+        return None, False, "push.key must be an absolute path (or start with ~/)"
     host = str(section.get("host") or "").strip().lower()
     if host != parts[0]:
         return None, False, f"{where}.host must equal the host in push.remote"

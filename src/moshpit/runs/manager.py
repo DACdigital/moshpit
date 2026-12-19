@@ -173,7 +173,9 @@ def _deploy_keys(c, data_dir) -> list[Path]:
             push = config.section(data_dir, r["id"], "push") or {}
             key = push.get("key") if isinstance(push, dict) else None
             if key and str(key).strip():
-                out.append(Path(str(key)).expanduser().resolve())
+                path = Path(str(key)).expanduser()
+                if path.is_absolute():  # a relative key means a different file to ssh than to moshpit: it is refused
+                    out.append(path.resolve())  # at the forge config, and no guess is added here
         except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
             continue
     return out

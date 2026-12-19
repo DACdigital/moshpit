@@ -159,7 +159,7 @@ def test_a_symlink_swapped_in_after_validation_is_refused_at_the_call(env):
 
 
 def test_the_value_is_stripped(env):
-    env.path.write_text(f"  {TOKEN}\n\n")
+    env.path.write_text(f"  {TOKEN}\n")
     assert env.mode().config.token() == TOKEN
 
 

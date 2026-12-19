@@ -380,7 +380,7 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     for k in ("read_in", "read_rel", "grep_in", "glob_in"):
         assert isinstance(out[k], PermissionResultAllow), k
     assert not {"Read", "Grep", "Glob"} & set(o.allowed_tools)
-    assert json.loads(o.settings)["permissions"]["deny"] == [f"Read(/{other}/**)"]
+    assert json.loads(o.settings)["permissions"]["deny"] == [f"Read(/{other})", f"Read(/{other}/**)"]  # the path does not exist: both forms
     hook = o.hooks["PreToolUse"][0].hooks[0]
 
     def bash(cmd):
