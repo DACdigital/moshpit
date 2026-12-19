@@ -628,13 +628,26 @@ class RunManager:
         died before the switch saw it): then its session or end time is in the row. A change by someone else, with
         the old session still there, stays."""
         now = self._agent_fields(live.project_id, live.agent_id)
-        if before and now and (now["session_id"] != before["session_id"] or (now["ended_at"] and not before["ended_at"])):
-            self._set_agent(live.project_id, live.agent_id, **before)
+        if not (before and now and (now["session_id"] != before["session_id"]
+                                    or (now["ended_at"] and not before["ended_at"]))):
+            return
+        # kept messages sent as a turn of this run: it is running, whatever it was before the switch
+        status, step = ("running", None) if live.turn_active else (before["status"], before["step"])
+        with self._db() as c:  # one UPDATE on the values just read: a change made since then is not overwritten
+            c.execute("UPDATE agent SET status = ?, step = ?, session_id = ?, ended_at = ?, last_event_at = ?"
+                      " WHERE project_id = ? AND id = ? AND status IS ? AND step IS ? AND session_id IS ?"
+                      " AND ended_at IS ?",
+                      (status, step, before["session_id"], before["ended_at"], db.now(), live.project_id, live.agent_id,
+                       now["status"], now["step"], now["session_id"], now["ended_at"]))
+            c.commit()
 
     def _switch_pending(self, live: _Live) -> bool:
         """True while a switch to `live` still runs: it reports a failure of `live` itself, once."""
         pred = live.entry.predecessor
-        return bool(pred and self.switching.get(live.project_id) == pred)
+        if not (pred and self.switching.get(live.project_id) == pred):
+            return False
+        old = self.live.get((live.project_id, pred))
+        return not (old and old.successor == live.run_id)  # the switch took the fresh run: it reads no more reasons
 
     async def _stop_new_run(self, pid: str, run_id: str) -> None:
         nl = self.live.get((pid, run_id))
@@ -1051,8 +1064,9 @@ class RunManager:
                 " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(), db.now()))
             c.commit()
+        message = scrub_paths(message)[:300]
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
-            self._start_error[(e.project_id, e.run_id)] = scrub_paths(message)[:300]
+            self._start_error[(e.project_id, e.run_id)] = message
         else:
             self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
@@ -1734,7 +1748,7 @@ class RunManager:
             await self._send(live, "\n\n".join(m["text"] for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
-            self._event(live, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
+            self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
             return
         except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
             live.outbox = items + live.outbox
