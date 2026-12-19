@@ -89,6 +89,9 @@ jobs:
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash  # the container's default shell is sh, which has no pipefail
     timeout-minutes: 30
     strategy:
       fail-fast: false
