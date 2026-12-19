@@ -81,9 +81,78 @@ def test_an_ansi_c_quote_with_a_backslash_is_refused(tmp_path, cmd):
     assert got and "$'" in got and "backslash" in got
 
 
-@pytest.mark.parametrize("cmd", ["ls $'a b'", "echo $'x' $'y z'", "echo '$' 'a\\b'", "echo $x\\y"])
+@pytest.mark.parametrize("cmd", ["ls $'a b'", "echo $'x' $'y z'", "echo $x\\y"])
 def test_an_ansi_c_quote_without_a_backslash_is_not_refused(tmp_path, cmd):
     assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) is None
+
+
+# The rule has no shell context: a `$'` anywhere and a backslash anywhere after it is refused, even when the
+# `$'` is inside another quote, a comment or a heredoc. Fail closed until MOSH-209 decodes the escapes.
+REPROS = [
+    "echo '$' ; cat $'\\x2fetc/shadow'",
+    "echo \"$'\" ; cat $'\\x2fetc/shadow'",
+    "echo # $'\ncat $'\\x2fetc/shadow'",
+    "cat <<E\n$'\nE\ncat $'\\x2fetc/shadow'",
+]
+
+
+@pytest.mark.parametrize("cmd", REPROS)
+def test_a_dollar_quote_hidden_in_another_context_does_not_hide_a_later_escape(tmp_path, cmd):
+    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY
+
+
+# Harmless commands the context-free rule also refuses. Pinned so MOSH-209 can flip them when it decodes.
+ACCEPTED_FALSE_REFUSALS = [
+    "IFS=$'\\n'",
+    "printf $'a\\tb'",
+    "git log --format=$'%h\\t%s'",
+    "echo $'x'; grep 'a\\.b' f",
+]
+
+
+@pytest.mark.parametrize("cmd", ACCEPTED_FALSE_REFUSALS)
+def test_known_false_refusals_of_the_dollar_quote_rule_stay_refused_until_209(tmp_path, cmd):
+    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY
+
+
+_FILLER = "abc /.-_=*~#\"'\\$(){}|;&<>\t\n"
+_WRAPS = [
+    "echo '{}'", 'echo "{}"', "echo x # {}", "cat <<E\n{}\nE", "echo $({})", "echo `{}`", "{}", "echo ${x:-{}}",
+]
+
+
+def _filler(rng, n):
+    return "".join(rng.choice(_FILLER) for _ in range(rng.randint(0, n)))
+
+
+def _drop(text, bad):
+    while bad in text:
+        text = text.replace(bad, bad[0] + " " + bad[1:])
+    return text
+
+
+def test_any_dollar_quote_followed_by_any_backslash_is_refused(tmp_path):
+    import random
+    rng = random.Random(189)
+    for _ in range(3000):
+        inner = _filler(rng, 12) + "$'" + _filler(rng, 12) + "\\" + _filler(rng, 12)
+        cmd = rng.choice(_WRAPS).replace("{}", inner)
+        cmd = _filler(rng, 8) + "\n" + cmd + "\n" + _filler(rng, 8)
+        if any(c < " " and c not in "\t\n" for c in cmd):
+            continue
+        assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY, repr(cmd)
+
+
+def test_without_a_dollar_quote_and_a_later_backslash_the_rule_does_not_refuse(tmp_path):
+    import random
+    rng = random.Random(1890)
+    for i in range(3000):
+        if i % 2:
+            cmd = _drop(_filler(rng, 40), "$'")  # no `$'` at all, backslashes anywhere
+        else:
+            cmd = _drop(_filler(rng, 20).replace("\\", "/"), "$'") + "$'" + _filler(rng, 20).replace("\\", "/")
+        got = claude.bash_reads_denied(cmd, DENY, str(tmp_path))
+        assert got != claude.ANSI_C_DENY, repr(cmd)
 
 
 def test_tab_and_newline_are_not_control_characters_for_the_guard(tmp_path):
