@@ -115,7 +115,7 @@ def _git(repo, *args, env=None):
     git_dir = _pinned_git_dir(repo)
     if git_dir is None:
         raise PushRefused(GIT_DIR_MISMATCH)
-    base = {k: v for k, v in (os.environ if env is None else env).items() if not _dropped_var(k)}
+    base = {k: v for k, v in (git_env() if env is None else env).items() if not _dropped_var(k)}
     base["GIT_DIR"] = base["GIT_COMMON_DIR"] = git_dir
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
                           timeout=TIMEOUT_S)

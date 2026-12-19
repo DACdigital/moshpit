@@ -34,12 +34,17 @@ dev = [
     "playwright>=1.66.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
     "ruff>=0.17.7",
     "types-pyyaml>=6.0.12",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A hung test ends as one failed test after 120 s. "signal" (SIGALRM) raises inside the hung test in the main thread, so
+# the run goes on with the next test; "thread" would dump the stacks and kill the whole pytest process.
+timeout = 120
+timeout_method = "signal"
 
 [tool.ruff]
 target-version = "py312"

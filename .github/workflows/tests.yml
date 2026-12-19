@@ -16,7 +16,7 @@ jobs:
   schema-versions:
     # A migration must be labelled above the base branch's SCHEMA_VERSION, or existing databases never run it.
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -28,7 +28,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: python3 tools/check_schema_versions.py --base "origin/$BASE_REF"
   pytest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -80,6 +80,6 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Run tests
-        run: uv run pytest -q -rs -p no:cacheprovider
+        run: scripts/test.sh -rs -p no:cacheprovider
       - name: Only the sandbox runner imports what starts a process (import-linter)
         run: uv run lint-imports
