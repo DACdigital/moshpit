@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import tempfile
@@ -41,7 +42,8 @@ from moshpit.privacy import minimal_env
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import read_only_bash
+from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
+                                      rule_allows, rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -73,10 +75,21 @@ def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, st
     the CLI login: the CLI authenticates from that dir, so no ANTHROPIC_* or other CLAUDE_* name is passed) and the
     ENABLE_CLAUDEAI_MCP_SERVERS switch set here. Nothing else, so no SSH_AUTH_SOCK, GIT_*, GH_*, cloud or forge name."""
     env = minimal_env(base)
+    # Defence in depth only: the CLI returns to the project directory after each Bash call. The boundary is the
+    # `builtin cd -- <workdir> || exit 1` line that `in_root` puts before a read-only role's command.
+    env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
     config_dir = (seat.config_dir if seat else None) or base.get("CLAUDE_CONFIG_DIR")
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
     env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
+    # git without implicit bare repositories and without system config: a bare repo committed into the checkout
+    # cannot run a program (core.fsmonitor) when an agent, or the read-only guard, runs `git status` there.
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        n = 0
+    env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "safe.bareRepository",
+                f"GIT_CONFIG_VALUE_{n}": "explicit", "GIT_CONFIG_NOSYSTEM": "1"})
     extra = extra_path()
     if extra:  # tools the CLI needs that are not on the system PATH, such as socat for the sandbox
         env["PATH"] = os.pathsep.join([extra, base.get("PATH") or os.environ.get("PATH", "")])
@@ -243,7 +256,8 @@ def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
         if "(" in p and p.endswith(")"):
             name, _, arg = p[:-1].partition("(")
             subject = tool_input.get("command") or tool_input.get("file_path") or ""
-            if name == tool and fnmatch.fnmatch(str(subject), arg):
+            if name == tool and (rule_pattern_match(arg, str(subject)) if tool == "Bash"  # up to a word boundary
+                                 else fnmatch.fnmatch(str(subject), arg)):
                 return True
         elif p == tool or fnmatch.fnmatch(tool, p):
             return True
@@ -299,16 +313,19 @@ def sandbox_status() -> dict:
     return {"ok": True, "enabled": True, "missing": [], "message": None}
 
 
-def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
-    """A denied path named in a Bash command, after expanding ~ and $HOME. Only a first check: the sandbox is
-    what really holds Bash to the workdir, since a command can build a path the text does not show."""
+def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
+    """A denied path named in a Bash command, after expanding ~ and $HOME and collapsing `/./` and `//`, and a
+    denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
+    `resolved_denied`). Only a first check: the sandbox is what really holds Bash to the workdir, since a command
+    can build a path the text does not show."""
     home = str(Path.home())
     text = command.replace("${HOME}", home).replace("$HOME", home)
     text = text.replace("~/", home + "/").replace("~ ", home + " ")
+    text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
             return p
-    return None
+    return resolved_denied(text, deny_read, workdir)
 
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
@@ -348,6 +365,24 @@ def bash_uses_remote(command: str) -> bool:
                     return True
                 break  # the rest are git's own args
     return False
+
+
+NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
+NO_BUILD_DENY = ("Read-only role: use only the listed read programs (cat, ls, head, tail, wc, grep, rg, find, git, "
+                 "diff, sort, uniq, cut, tr, file, stat, tree, and any a human added), by name or as /usr/bin/<name>, "
+                 "in every part of the command, with only their read options (no output file: sort -o, tree -o). "
+                 "Shell builtins such as eval, source, trap, mapfile, fc, history, print "
+                 "and echo are not programs. No git -c or aliases, no find -exec or -delete, no rg --pre. Do not build "
+                 "words with $, backticks, backslashes, joined quotes, or unquoted braces or wildcards. An unquoted "
+                 "~, ^ or # inside a word counts as a wildcard: quote a revision such as 'HEAD~1'.")
+
+
+def in_root(tool_input: dict, workdir: str) -> dict:
+    """The command with a prefix that returns to the real worktree root first: the boundary of the read-only check.
+    The prefix is its own line, so it covers every part of a compound command (`a & b`, `a || b`, `a; b`), and the
+    shell exits at once when the root cannot be entered."""
+    return {**tool_input, "command": f"builtin cd -- {shlex.quote(os.path.realpath(workdir))} || exit 1\n"
+                                     f"{tool_input.get('command') or ''}"}
 
 
 MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only reviewed changes may touch. Bash here "
@@ -510,7 +545,18 @@ class ClaudeAdapter:
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}
-                hit = bash_reads_denied(command, spec.deny_read)
+                if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
+                    # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
+                    # when it names cd, can build a word out of pieces, or has a command word that is not a listed
+                    # program (fail closed: an allow list, see `listed_only`); other commands go to the human gate.
+                    cd, classes = uses_cd(command), build_classes(command)
+                    if not listed_only(command, spec.read_programs, spec.allowed_tools, spec.workdir):
+                        classes.append("program")
+                    if cd or classes:
+                        self._emit(sess, "guard_deny", **command_shape(command, classes + (["cd"] if cd else [])))
+                        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                       "permissionDecisionReason": NO_CD_DENY if cd else NO_BUILD_DENY}}
+                hit = bash_reads_denied(command, spec.deny_read, spec.workdir)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": "Outside your workdir: read only files "
@@ -518,7 +564,10 @@ class ClaudeAdapter:
             return {"continue_": True}
 
         cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
-                                        **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})})
+                                        **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
+                                        # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
+                                        **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}
+                                           if spec.mode == "plan" or spec.main_checkout else {})})
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
             cli_path=cli_path,
@@ -534,8 +583,11 @@ class ClaudeAdapter:
             permission_mode="default",
             # Edit tools stay out: the SDK would approve them before can_use_tool checks the path.
             # The callback applies the role's allow list for them instead.
+            # Bash patterns stay out for main_checkout and read-only roles: the CLI would approve them without
+            # calling the callback, so the command would run without the root prefix.
             allowed_tools=[*(t for t in spec.allowed_tools if t.split("(")[0] not in GATED_TOOLS
-                             and not (spec.main_checkout and t.split("(")[0] == "Bash")), *moshpit_tools],
+                             and not ((spec.main_checkout or spec.mode == "plan") and t.split("(")[0] == "Bash")),
+                           *moshpit_tools],
             disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
@@ -743,7 +795,7 @@ class ClaudeAdapter:
         if sess.spec.connectors is not None and tool.startswith("mcp__") and not tool.startswith("mcp__moshpit__"):
             return PermissionResultDeny(message="The source fetcher may use only moshpit and the connector read tools.")
         if sess.spec.main_checkout and (tool in EDIT_TOOLS or (
-                tool == "Bash" and not read_only_bash(str(tool_input.get("command") or "")))):
+                tool == "Bash" and not read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir))):
             return PermissionResultDeny(message=MAIN_CHECKOUT_DENY)
         if tool in EDIT_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
@@ -753,11 +805,17 @@ class ClaudeAdapter:
             path = read_target(tool, tool_input)
             if path and not inside(sess.spec.workdir, path):
                 return PermissionResultDeny(message="Outside your workdir: read only files of this project.")
-        if tool.startswith("mcp__moshpit__") or tool in sess.always_allow \
-                or tool_allowed(sess.spec.allowed_tools, tool, tool_input):
+        if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
+            # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
+            return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
+        if tool == "Bash" and sess.spec.mode == "plan":  # a rule covers one simple command inside the root, no more
+            rule_ok = rule_allows(sess.spec.allowed_tools, str(tool_input.get("command") or ""), sess.spec.workdir)
+        else:
+            rule_ok = tool_allowed(sess.spec.allowed_tools, tool, tool_input)
+        if tool.startswith("mcp__moshpit__") or tool in sess.always_allow or rule_ok:
+            if tool == "Bash" and sess.spec.mode == "plan":  # a read-only role never depends on the shell's directory
+                return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
             return PermissionResultAllow()
-        if tool == "Bash" and read_only_bash(str(tool_input.get("command") or "")):
-            return PermissionResultAllow()  # plain reads; the deny-read hook and the sandbox hold the paths
         data: dict[str, Any]
         if tool == "AskUserQuestion":
             kind, data = "question", {"questions": _questions(tool_input)}
@@ -778,6 +836,8 @@ class ClaudeAdapter:
         updated = {**tool_input, **d.updated_input} if d.updated_input else None
         if tool == "AskUserQuestion" and updated is not None:
             updated = _with_answers(tool_input, updated)
+        if tool == "Bash" and sess.spec.mode == "plan":  # a command a human approves once also starts in the root
+            updated = in_root(updated or tool_input, sess.spec.workdir)
         return PermissionResultAllow(updated_input=updated)
 
 
