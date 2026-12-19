@@ -60,6 +60,15 @@ def clean_error(e: Exception, repo: Path | str) -> str:
     return scrub_paths(msg.replace(str(repo), "<repo>"))
 
 
+class FileKept(Exception):
+    """A write failed and `restore_file` kept the new bytes on disk (git cannot say whether it committed them). `cause`
+    is the first error. The file is not committed: the next write of it must commit it."""
+
+    def __init__(self, cause: Exception):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 def snapshot(repo: Path | str, rel: str) -> bytes | None:
     """The bytes of a repo file now, or None when it does not exist. Take it before a write that may have to be undone."""
     f = Path(repo) / rel
@@ -68,6 +77,21 @@ def snapshot(repo: Path | str, rel: str) -> bytes | None:
 
 class GitReadError(Exception):
     """git could not say what HEAD holds (a broken object, no repo, git not found). That is not "the file is not in HEAD"."""
+
+
+def _unborn(repo: Path | str, run) -> bool:
+    """True only for a branch with no commit yet: HEAD names refs/heads/<name> and that ref does not exist at all
+    (no file, no entry, nothing broken). A garbage ref, a ref to a missing object, a detached or garbage HEAD, or
+    a symbolic HEAD outside refs/heads is a failure, not an empty history."""
+    s = run("symbolic-ref", "-q", "HEAD")
+    ref = s.stdout.decode(errors="replace").strip()
+    if s.returncode != 0 or s.stderr or not ref.startswith("refs/heads/"):
+        return False
+    r = run("rev-parse", "--verify", "-q", ref)  # a broken ref makes git warn on stderr; a missing one is silent
+    if r.returncode != 1 or r.stderr:
+        return False
+    p = run("rev-parse", "--git-path", ref)
+    return p.returncode == 0 and not (Path(repo) / p.stdout.decode(errors="replace").strip()).exists()
 
 
 def head_blob(repo: Path | str, rel: str) -> bytes | None:
@@ -80,9 +104,9 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
             raise GitReadError(type(e).__name__) from None
 
     h = run("rev-parse", "--verify", "-q", "HEAD")
-    if h.returncode == 1 and not h.stderr:  # no commit yet: nothing is committed
-        return None
     if h.returncode != 0:
+        if _unborn(repo, run):  # no commit yet: nothing is committed
+            return None
         raise GitReadError("git rev-parse failed")
     t = run("ls-tree", "-z", "HEAD", "--", rel)
     if t.returncode != 0:
@@ -105,7 +129,11 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     f = Path(repo) / rel
     try:
         with REPO_LOCK:
-            now = snapshot(repo, rel)
+            try:
+                now = snapshot(repo, rel)
+            except Exception:  # cannot say what the file holds: keep it, never guess
+                log.exception("could not read %s; the file is kept", rel)
+                return False
             if now != old:
                 try:
                     in_head = head_blob(repo, rel)

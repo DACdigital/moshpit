@@ -21,7 +21,7 @@ from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import clean_error, git, restore_file, snapshot
+from moshpit.flow.gitio import FileKept, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 # The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
 KEPT = "the decision is in the decisions file but not in the database"
+ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
@@ -832,7 +833,10 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
-            design.write_accepted(c, p)
+            try:
+                design.write_accepted(c, p)
+            except FileKept as e:  # the file stays on disk, uncommitted; the caller sees the first error
+                raise e.cause from None
             v = design.accepted_version(c, pid)
             roles = [f"{r['id']}: {r['purpose']}" for r in c.execute(
                 "SELECT id, purpose FROM role WHERE project_id = ? AND status = 'active'", (pid,))]
@@ -1651,6 +1655,8 @@ class FlowService:
             log.exception("%s for %s not saved", step, a.get("id"))
             c.rollback()
             file_kept = bool(taken and repo and rel and not restore_file(repo, rel, old))
+            if isinstance(e, FileKept):  # the step restored its own file and it stayed on disk
+                file_kept, e = True, e.cause
             reason = clean_error(e, repo or "<none>")
             message = f"approved, but {kept if file_kept and kept else failed}: {reason}"
             try:
@@ -2080,7 +2086,7 @@ class FlowService:
             if phase == "design":
                 try:  # the gate is decided; say the file was not updated instead of failing the decide
                     with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",
-                                          repo=p["repo_path"]):
+                                          repo=p["repo_path"], kept=ACCEPTED_KEPT):
                         design.write_accepted(c, p)  # puts the file back itself when its commit fails
                 except StepFailed as e:
                     fx["accepted_error"] = e.message

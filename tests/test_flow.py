@@ -579,7 +579,7 @@ def test_step3_a_git_error_keeps_the_new_accepted_file_says_so_and_the_next_acce
     rows = failure_rows(f)
     assert len(rows) == 1 and json.loads(rows[0]["detail"])["file_kept"] is True
     assert str(f.repo) not in err
-    f.git("update-ref", f"refs/heads/{branch}", good)  # the repo is repaired
+    (f.repo / ".git" / "refs" / "heads" / branch).write_text(good + "\n")  # the repo is repaired
     (f.repo / ".git" / "hooks" / "pre-commit").unlink()
     assert committed(f, ACCEPTED) is None
     conn = sqlite3.connect(f.c.app.state.db_path)
