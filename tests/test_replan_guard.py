@@ -9,6 +9,7 @@ import yaml
 
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
+from tests import waiting
 from tests.test_advisor import CUT, PLAN2, build, plan, proposing  # noqa: F401  (build is a fixture)
 
 NOTE = "Remove R-2 and cancel its task."
@@ -81,25 +82,33 @@ def _planner_agent(f):
         return c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'").fetchone()["id"]
 
 
-def _release_and_wait_for_the_run_end(f, r):
-    """Release the planner and wait for the event that says its run ended: the run manager commits the run row
-    `finished` and then publishes the planner agent's terminal event, so one probe after the wait reads the end.
-    The wait blocks on the bus instead of polling the database every 10 ms: no timeout and no retry — a run that
-    never ends trips the test timeout, which is the failure this test should show."""
+def _end_of_run_watch(f):
+    """Subscribe to the bus now; the returned `wait()` blocks until the planner agent's terminal event. The run
+    manager commits the run row `finished` and then publishes that event, so one probe after the wait reads the
+    end. Waiting on the bus, bounded by tests/waiting, replaces polling the database every 10 ms."""
     agent_id = _planner_agent(f)
+    bus = f.c.app.state.bus
 
-    async def wait():
-        q = f.c.app.state.bus.subscribe()
+    async def subscribe():
+        return bus.subscribe()
+    q = f.c.portal.call(subscribe)
+
+    def is_end(ev):
+        return (ev["kind"] == "agent" and ev.get("agent_id") == agent_id
+                and ev["fields"].get("status") in ("done", "failed", "stopped"))
+
+    def wait():
         try:
-            r.release()
-            while True:
-                ev = await q.get()
-                if (ev["kind"] == "agent" and ev.get("agent_id") == agent_id
-                        and ev["fields"].get("status") in ("done", "failed", "stopped")):
-                    return
+            f.c.portal.call(lambda: waiting.until_event(q, is_end, "the planner run end event"))
         finally:
-            f.c.app.state.bus.unsubscribe(q)
-    f.c.portal.call(wait)
+            bus.unsubscribe(q)
+    return wait
+
+
+def _release_and_wait_for_the_run_end(f, r):
+    wait = _end_of_run_watch(f)
+    r.release()
+    wait()
 
 
 def test_a_planner_that_has_finished_ends_the_block(build):
@@ -136,8 +145,10 @@ def test_a_stopped_planner_run_ends_the_block(build):
     f = build
     r = begin(f)
     assert_blocked(probe(f), r.aid)
+    wait = _end_of_run_watch(f)
     f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'planner')}/stop"), 202)
-    f.until(lambda: probe(f).status_code == 200, "block ended after stop")
+    wait()
+    assert probe(f).status_code == 200, "block ended after stop"
 
 
 def test_a_replan_whose_planner_cannot_start_blocks_nothing(build):
