@@ -6,7 +6,7 @@ Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
 ## Install and run
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/), git, Node.js (for the UI) and a signed-in Claude Code.
+You need Python 3.12, [uv](https://docs.astral.sh/uv/), git 2.43 or newer (the range CI tests), Node.js (for the UI) and a signed-in Claude Code.
 
 ```
 uv sync
@@ -257,7 +257,7 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
+GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs every test file that invokes a git command on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range — 2.43 and newer, including the latest stable — is the supported one; older gits are not tested and may break.
 
 ```
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)

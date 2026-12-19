@@ -72,3 +72,60 @@ jobs:
           git config --global init.defaultBranch main
       - name: Run tests
         run: scripts/test.sh -rs -p no:cacheprovider
+
+  git-matrix:
+    # The supported git range (README): every tests/test_*.py that runs a git command, on the oldest git we
+    # support — the apt git 2.43 of Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest
+    # job above runs the full suite on the runner's own git; this job pins the range. Update GIT_TESTS when a
+    # test file starts or stops invoking git: grep -l 'f\.git(\|\["git",\|subprocess.*"git"' tests/test_*.py.
+    name: git matrix (${{ matrix.git }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        git: ["2.43", "latest"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the latest stable git from the git-core PPA
+        if: matrix.git == 'latest'
+        run: |
+          sudo add-apt-repository -y ppa:git-core/ppa
+          sudo apt-get update
+          sudo apt-get install -y git
+      - name: The git under test
+        env:
+          LEG: ${{ matrix.git }}
+        run: |
+          git --version
+          if [ "$LEG" = "2.43" ]; then
+            git --version | grep -q 'version 2\.43\.'  # Ubuntu 24.04's apt git; fail loudly if the image drifts
+          fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.11.17"
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Git identity for tests that commit
+        run: |
+          git config --global user.name "moshpit ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Run the git-touching tests
+        env:
+          GIT_TESTS: >-
+            tests/test_acceptance.py tests/test_agents_create.py tests/test_api.py tests/test_autonomy_flip.py
+            tests/test_branch_delete.py tests/test_check_git_config.py tests/test_check_schema_versions.py
+            tests/test_codemap.py tests/test_cover.py tests/test_decide_failures.py tests/test_discovery.py
+            tests/test_exception_decisions.py tests/test_flow_e2e.py tests/test_flow.py tests/test_forge_fixed_env.py
+            tests/test_forge_pr.py tests/test_forge_target.py tests/test_gates_changed.py tests/test_gates_pins.py
+            tests/test_gates_refs.py tests/test_gitio_restore.py tests/test_git_isolation.py tests/test_hygiene.py
+            tests/test_multi.py tests/test_po.py tests/test_privacy.py tests/test_push_config_keys.py
+            tests/test_push_env_hardening.py tests/test_push.py tests/test_push_redaction.py
+            tests/test_push_repo_identity.py tests/test_push_task.py tests/test_push_untrusted_git_dir_acceptance.py
+            tests/test_push_values_real_git.py tests/test_roadmap_view.py tests/test_sync.py
+        run: scripts/test.sh -rs -p no:cacheprovider $GIT_TESTS
