@@ -1,9 +1,15 @@
-"""POST /v1/fs/choose-folder: the OS folder dialog opened on the moshpit computer. Every process is faked."""
+"""POST /v1/fs/choose-folder: the OS folder dialog opened on the moshpit computer. Every process is faked.
 
+No test here may open a real dialog: an autouse guard makes the real Popen and killpg raise unless a fake world is in.
+"""
+
+import itertools
 import queue
+import signal
 import subprocess
 import threading
 import time
+from urllib.parse import quote
 
 import pytest
 import yaml
@@ -13,6 +19,8 @@ from moshpit import folder_dialog
 from moshpit.api import create_app
 
 HANDLE = "/org/freedesktop/portal/desktop/request/1_42/tok"
+OWN = {"Origin": "http://testserver"}  # the UI's own request: same origin as the server
+_pids = itertools.count(40000)
 
 
 class Out:
@@ -21,33 +29,38 @@ class Out:
     def __init__(self):
         self.q = queue.Queue()
 
-    def readline(self):
+    def readline(self, limit=-1):
         return self.q.get()
 
     def close(self):
         self.q.put("")
 
 
+class Pipe:
+    """A process stdout read with read(n): a hanging process blocks until it is killed (bounded, never forever)."""
+
+    def __init__(self, text="", hang=False):
+        self.text, self.hang, self.ev = text, hang, threading.Event()
+
+    def read(self, n=-1):
+        if self.hang:
+            self.ev.wait(10)
+        return self.text if n is None or n < 0 else self.text[:n]
+
+    def close(self):
+        self.ev.set()
+
+
 class Proc:
     def __init__(self, argv, out="", rc=0, hang=False, stdout=None):
-        self.argv, self.out, self.returncode, self.hang = argv, out, rc, hang
+        self.argv, self.returncode = argv, rc
         self.killed = False
-        self.stdout = stdout
-        self.pid = 999999
-
-    def communicate(self, timeout=None):
-        if self.hang:
-            end = time.monotonic() + (timeout or 0)
-            while not self.killed and time.monotonic() < end:
-                time.sleep(0.01)
-            if not self.killed:
-                raise subprocess.TimeoutExpired(self.argv, timeout)
-        return self.out, ""
+        self.stdout = stdout if stdout is not None else Pipe(out, hang)
+        self.pid = next(_pids)
 
     def kill(self):
         self.killed = True
-        if self.stdout:
-            self.stdout.close()
+        self.stdout.close()
 
     terminate = kill
 
@@ -59,13 +72,16 @@ class Proc:
 
 
 class World:
-    """What is on the machine: `tools` on PATH, `portal` = ok | cancel | hang | broken."""
+    """What is on the machine: `tools` on PATH, `portal` = ok | cancel | code2 | hang | broken | dead | apostrophe."""
 
-    def __init__(self, tools=("gdbus", "zenity", "kdialog"), portal="ok", zenity="ok", kdialog="ok", path=None):
+    def __init__(self, tools=("gdbus", "zenity", "kdialog"), portal="ok", zenity="ok", kdialog="ok", path=None,
+                 zenity_out=None, exec_fail=()):
         self.tools, self.portal, self.zenity, self.kdialog, self.path = set(tools), portal, zenity, kdialog, path
+        self.zenity_out, self.exec_fail = zenity_out, set(exec_fail)
         self.procs: list[Proc] = []
         self.envs: list[dict] = []
         self.kwargs: list[dict] = []
+        self.killpgs: list[tuple[int, int]] = []
         self.monitor: Out | None = None
 
     def which(self, name):
@@ -73,28 +89,40 @@ class World:
 
     def reply(self, how):
         if how == "ok":
-            return self.path + "\n", 0
+            return (self.zenity_out if self.zenity_out is not None else self.path + "\n"), 0
         if how == "cancel":
             return "", 1
         return "boom", 2
 
+    def uri(self):
+        if self.portal == "apostrophe":
+            return f'"file://{quote(self.path, safe="/\'")}"'
+        return f"'file://{quote(self.path)}'"
+
     def popen(self, argv, **kw):
+        name = argv[0].rsplit("/", 1)[-1]
+        if name in self.exec_fail:
+            raise FileNotFoundError(name)
         self.envs.append(kw.get("env"))
         self.kwargs.append(kw)
-        name = argv[0].rsplit("/", 1)[-1]
         if name == "gdbus" and "monitor" in argv:
             self.monitor = Out()
-            self.monitor.q.put("Monitoring signals from all objects owned by org.freedesktop.portal.Desktop\n")
+            if self.portal == "dead":  # no such service: the monitor exits at once
+                self.monitor.close()
+            else:
+                self.monitor.q.put("Monitoring signals from all objects owned by org.freedesktop.portal.Desktop\n")
             p = Proc(argv, stdout=self.monitor)
         elif name == "gdbus" and any("OpenFile" in a for a in argv):
             if self.portal == "broken":
                 p = Proc(argv, out="", rc=1)
             else:
-                if self.portal == "ok":
+                if self.portal in ("ok", "apostrophe"):
                     self.monitor.q.put(f"{HANDLE}: org.freedesktop.portal.Request.Response "
-                                       f"(uint32 0, {{'uris': <['file://{self.path}']>}})\n")
+                                       f"(uint32 0, {{'uris': <[{self.uri()}]>}})\n")
                 elif self.portal == "cancel":
                     self.monitor.q.put(f"{HANDLE}: org.freedesktop.portal.Request.Response (uint32 1, {{}})\n")
+                elif self.portal == "code2":
+                    self.monitor.q.put(f"{HANDLE}: org.freedesktop.portal.Request.Response (uint32 2, {{}})\n")
                 p = Proc(argv, out=f"(objectpath '{HANDLE}',)\n")
         elif name == "gdbus":  # Request.Close
             p = Proc(argv)
@@ -109,8 +137,28 @@ class World:
         self.procs.append(p)
         return p
 
+    def killpg(self, pid, sig):
+        self.killpgs.append((pid, sig))
+        for p in self.procs:
+            if p.pid == pid:
+                p.kill()
+                return
+        raise ProcessLookupError
+
     def names(self):
         return [p.argv[0].rsplit("/", 1)[-1] for p in self.procs]
+
+
+def _no_real_processes(*a, **kw):
+    raise AssertionError("a test tried to start or kill a real process")
+
+
+@pytest.fixture(autouse=True)
+def guard(monkeypatch):
+    monkeypatch.setattr(folder_dialog.subprocess, "Popen", _no_real_processes)
+    monkeypatch.setattr(folder_dialog.os, "killpg", _no_real_processes)
+    for k in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+        monkeypatch.delenv(k, raising=False)
 
 
 @pytest.fixture
@@ -137,12 +185,20 @@ def api(tmp_path, home):
 
 def use(monkeypatch, world):
     monkeypatch.setattr(folder_dialog.subprocess, "Popen", world.popen)  # the real _popen still builds argv and env
+    monkeypatch.setattr(folder_dialog.os, "killpg", world.killpg)
     monkeypatch.setattr(folder_dialog, "_which", world.which)
     return world
 
 
-def choose(api):
-    return api.post("/v1/fs/choose-folder")
+def choose(api, headers=OWN):
+    return api.post("/v1/fs/choose-folder", headers=headers)
+
+
+def slot_is_free():
+    ok = folder_dialog._slot.acquire(blocking=False)
+    if ok:
+        folder_dialog._slot.release()
+    return ok
 
 
 def test_portal_returns_a_checked_path(api, home, monkeypatch):
@@ -158,12 +214,57 @@ def test_portal_cancel(api, home, monkeypatch):
     assert choose(api).json() == {"cancelled": True, "path": None}
 
 
+def test_portal_uri_with_an_apostrophe_is_double_quoted_and_decoded(api, home, monkeypatch):
+    d = home / "work" / "Marek's proj ł"
+    d.mkdir()
+    w = use(monkeypatch, World(portal="apostrophe", path=str(d)))
+    r = choose(api)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"cancelled": False, "path": str(d)}
+    assert w.names().count("zenity") == 0  # one dialog only
+
+
+def test_portal_uri_percent_escapes_are_decoded(api, home, monkeypatch):
+    d = home / "work" / "a b%c"
+    d.mkdir()
+    use(monkeypatch, World(path=str(d)))
+    assert choose(api).json() == {"cancelled": False, "path": str(d)}
+
+
+def test_portal_response_code_2_is_an_error_and_never_opens_a_second_dialog(api, home, monkeypatch):
+    w = use(monkeypatch, World(portal="code2", path=str(home)))
+    r = choose(api)
+    assert r.json() == {"cancelled": True, "path": None}  # the field stays as it was
+    assert "zenity" not in w.names() and "kdialog" not in w.names()
+    assert slot_is_free()
+
+
+def test_portal_cancel_never_opens_a_second_dialog(api, home, monkeypatch):
+    w = use(monkeypatch, World(portal="cancel", path=str(home)))
+    choose(api)
+    assert "zenity" not in w.names() and "kdialog" not in w.names()
+
+
+def test_portal_unreachable_falls_back_to_zenity(api, home, monkeypatch):
+    w = use(monkeypatch, World(portal="dead", path=str(home / "work")))
+    assert choose(api).json() == {"cancelled": False, "path": str(home / "work")}
+    assert w.names()[-1] == "zenity"
+
+
+def test_gdbus_that_cannot_start_falls_back_to_zenity(api, home, monkeypatch):
+    w = use(monkeypatch, World(exec_fail=("gdbus",), path=str(home / "work")))
+    assert choose(api).json() == {"cancelled": False, "path": str(home / "work")}
+    assert w.names() == ["zenity"]
+    assert slot_is_free()
+
+
 def test_portal_timeout_closes_the_dialog(api, home, monkeypatch):
     w = use(monkeypatch, World(portal="hang", path=str(home)))
     r = choose(api)
-    assert r.status_code == 408 and r.json()["error"]["code"] == "FOLDER_DIALOG_TIMEOUT"
+    assert r.status_code == 504 and r.json()["error"]["code"] == "FOLDER_DIALOG_TIMEOUT"
     assert w.procs[0].killed  # the monitor
     assert any(a.endswith("Request.Close") or "Close" in a for a in w.procs[-1].argv)  # the dialog itself
+    assert slot_is_free()
 
 
 def test_no_portal_falls_back_to_zenity(api, home, monkeypatch):
@@ -186,17 +287,25 @@ def test_zenity_cancel_does_not_try_kdialog(api, home, monkeypatch):
     assert "kdialog" not in w.names()
 
 
-def test_zenity_timeout_kills_the_process(api, home, monkeypatch):
+def test_zenity_timeout_kills_the_process_group(api, home, monkeypatch):
     w = use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
     r = choose(api)
-    assert r.status_code == 408 and r.json()["error"]["code"] == "FOLDER_DIALOG_TIMEOUT"
+    assert r.status_code == 504 and r.json()["error"]["code"] == "FOLDER_DIALOG_TIMEOUT"
     assert w.procs[0].killed
+    assert (w.procs[0].pid, signal.SIGKILL) in w.killpgs  # the whole group, not only the pid
+    assert slot_is_free()  # the slot is free again after a timeout
+
+
+def test_timeout_is_never_a_408(api, home, monkeypatch):
+    use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
+    assert choose(api).status_code != 408
 
 
 def test_nothing_on_the_machine_is_no_desktop(api, home, monkeypatch):
     use(monkeypatch, World(tools=(), path=str(home)))
     r = choose(api)
     assert r.status_code == 409 and r.json()["error"]["code"] == "NO_DESKTOP"
+    assert slot_is_free()
 
 
 def test_no_display_is_no_desktop_and_starts_nothing(api, home, monkeypatch):
@@ -213,16 +322,29 @@ def test_second_request_is_busy(api, home, monkeypatch):
     first = {}
     t = threading.Thread(target=lambda: first.update(r=choose(api)))
     t.start()
-    while not w.procs:
-        pass
+    deadline = time.monotonic() + 5
+    while not w.procs and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert w.procs, "the first dialog never started"
     r = choose(api)
     assert r.status_code == 409 and r.json()["error"]["code"] == "FOLDER_DIALOG_BUSY"
+    assert not slot_is_free()  # busy until the first one ends
     w.procs[0].kill()  # the first dialog goes away
     t.join(5)
+    assert not t.is_alive()
     assert len(w.procs) == 1
+    assert slot_is_free()
     # and the slot is free again
     use(monkeypatch, World(tools=("zenity",), path=str(home)))
     assert choose(api).status_code == 200
+
+
+def test_slot_is_free_after_a_timeout_and_the_next_request_works(api, home, monkeypatch):
+    use(monkeypatch, World(tools=("zenity",), zenity="hang", path=str(home)))
+    assert choose(api).status_code == 504
+    assert slot_is_free()
+    use(monkeypatch, World(tools=("zenity",), path=str(home / "work")))
+    assert choose(api).json() == {"cancelled": False, "path": str(home / "work")}
 
 
 def test_dialog_processes_get_a_fixed_argv_no_shell_and_a_small_env(api, home, monkeypatch):
@@ -230,14 +352,117 @@ def test_dialog_processes_get_a_fixed_argv_no_shell_and_a_small_env(api, home, m
     choose(api)
     kw = w.kwargs[0]
     assert not kw.get("shell")
+    assert kw.get("start_new_session") is True
     assert isinstance(w.procs[0].argv, list)
     assert "SECRET_TOKEN" not in w.envs[0] and w.envs[0]["DISPLAY"] == ":99"
     assert set(w.envs[0]) <= {"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG"}
 
 
+def test_zenity_output_is_read_as_bytes_with_surrogateescape(api, home, monkeypatch):
+    w = use(monkeypatch, World(tools=("zenity",), path=str(home / "work")))
+    choose(api)
+    assert w.kwargs[0].get("errors") == "surrogateescape"
+
+
+def test_non_utf8_zenity_output_is_a_plain_refusal(api, home, monkeypatch):
+    use(monkeypatch, World(tools=("zenity",), zenity_out=str(home / "work") + "/\udcff\n", path=str(home)))
+    r = choose(api)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "FOLDER_DIALOG_BAD_OUTPUT"
+    assert slot_is_free()
+
+
+def test_zenity_output_with_more_than_one_line_is_refused(api, home, monkeypatch):
+    out = f"{home / 'work'}\n{home / 'work' / 'proj'}\n"
+    use(monkeypatch, World(tools=("zenity",), zenity_out=out, path=str(home)))
+    r = choose(api)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "FOLDER_DIALOG_BAD_OUTPUT"
+
+
+def test_zenity_output_is_capped_and_the_process_group_killed(api, home, monkeypatch):
+    w = use(monkeypatch, World(tools=("zenity",), zenity_out="/" + "a" * (folder_dialog.MAX_OUTPUT + 10), path=str(home)))
+    r = choose(api)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "FOLDER_DIALOG_BAD_OUTPUT"
+    assert w.killpgs
+
+
+def test_a_path_with_a_newline_from_the_dialog_is_refused(api, home, monkeypatch):
+    use(monkeypatch, World(portal="apostrophe", path=str(home / "work") + "/a\nb"))
+    r = choose(api)
+    assert r.status_code in (400, 502), r.text
+    assert r.json()["error"]["code"] in ("PATH_INVALID", "FOLDER_DIALOG_BAD_OUTPUT")
+
+
+# the request must come from moshpit's own UI: another web page can send a no-cors POST with no body
+
+
+def test_a_foreign_origin_is_refused_and_no_dialog_opens(api, home, monkeypatch):
+    w = use(monkeypatch, World(path=str(home / "work")))
+    r = choose(api, {"Origin": "http://evil.example"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN"
+    assert w.procs == []
+    assert slot_is_free()
+
+
+@pytest.mark.parametrize("origin", ["null", "http://testserver:8765", "https://testserver", "http://127.0.0.1:5173", ""])
+def test_other_origins_are_refused(api, home, monkeypatch, origin):
+    w = use(monkeypatch, World(path=str(home / "work")))
+    r = choose(api, {"Origin": origin})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN"
+    assert w.procs == []
+
+
+def test_sec_fetch_site_cross_site_is_refused(api, home, monkeypatch):
+    w = use(monkeypatch, World(path=str(home / "work")))
+    for h in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+              {**OWN, "Sec-Fetch-Site": "cross-site"}):
+        r = choose(api, h)
+        assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN", h
+    assert w.procs == []
+
+
+def test_no_origin_and_no_fetch_metadata_is_refused(api, home, monkeypatch):
+    w = use(monkeypatch, World(path=str(home / "work")))
+    r = choose(api, {})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN"
+    assert w.procs == []
+
+
+@pytest.mark.parametrize("headers", [
+    OWN,
+    {**OWN, "Sec-Fetch-Site": "same-origin"},
+    {"Sec-Fetch-Site": "same-origin"},
+    {"Sec-Fetch-Site": "none"},
+])
+def test_the_uis_own_request_is_allowed(api, home, monkeypatch, headers):
+    use(monkeypatch, World(path=str(home / "work")))
+    r = choose(api, headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"cancelled": False, "path": str(home / "work")}
+
+
+def test_the_check_uses_the_host_the_server_was_reached_on(tmp_path, home, monkeypatch):
+    use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "o.db"), base_url="http://127.0.0.1:8765") as c:
+        assert choose(c, {"Origin": "http://127.0.0.1:8765"}).status_code == 200
+        assert choose(c, {"Origin": "http://localhost:8765"}).status_code == 403
+
+
+def test_invalid_fs_roots_refuse_the_dialog_without_opening_it(tmp_path, home, monkeypatch):
+    cfg = tmp_path / "bad.yaml"
+    cfg.write_text("fs:\n  roots: []\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+    w = use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "b.db")) as c:
+        r = choose(c)
+    assert r.status_code >= 400 and r.json()["error"]["code"] == "FS_ROOTS_INVALID"
+    assert "fs.roots" in r.json()["error"]["message"]
+    assert w.procs == []
+
+
 @pytest.mark.parametrize("make,want", [
     (lambda h, t: t / "outside", "PATH_OUTSIDE_ROOTS"),
     (lambda h, t: h / ".ssh", "PATH_DENIED"),
+    (lambda h, t: h, "PATH_DENIED"),  # contains ~/.ssh
     (lambda h, t: h / "linkout", "PATH_OUTSIDE_ROOTS"),
     (lambda h, t: h / "work" / "file.txt", "PATH_NOT_A_DIRECTORY"),
 ])

@@ -7,7 +7,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
-from moshpit.pathguard import FsError, check_dir
+from moshpit.pathguard import FsError, allowed_roots, check_dir
 
 
 @pytest.fixture
@@ -32,10 +32,112 @@ def code(raw, data, **kw):
     return e.value.code
 
 
-def test_inside_root_ok_and_root_itself(env):
+def test_inside_root_ok_and_ordinary_subfolders(env):
     home, _, data = env
     assert check_dir(str(home / "work/proj"), data) == home / "work/proj"
-    assert check_dir(str(home), data) == home
+    assert check_dir(str(home / "work"), data) == home / "work"
+
+
+def test_a_folder_that_contains_a_denied_dir_is_refused(env):
+    """Home holds ~/.ssh and ~/.config: an agent working over home would work over them."""
+    home, _, data = env
+    assert code(str(home), data) == "PATH_DENIED"
+    assert code(str(home), data, must_exist=False) == "PATH_DENIED"
+    (home / "ws").mkdir()
+    data2 = home / "ws" / "mydata"
+    data2.mkdir()
+    assert code(str(home / "ws"), data2) == "PATH_DENIED"  # contains the data dir
+    assert code(str(home / "ws" / "mydata"), data2) == "PATH_DENIED"
+
+
+def test_a_symlink_to_a_folder_that_contains_a_denied_dir_is_refused(env):
+    home, _, data = env
+    (home / "up").symlink_to(home)
+    assert code(str(home / "up"), data) == "PATH_DENIED"
+
+
+def _cfg(env_tmp, monkeypatch, text):
+    cfg = env_tmp / "bad.yaml"
+    cfg.write_text(text)
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+
+
+@pytest.mark.parametrize("text", [
+    "fs:\n  roots: 5\n",
+    "fs:\n  roots: []\n",
+    "fs:\n  roots: ['rel/dir']\n",
+    "fs:\n  roots: ['/definitely/not/here/xyz']\n",
+    "fs:\n  roots: '/some/string'\n",
+    "fs:\n  roots: [1, 2]\n",
+    "fs: [unclosed\n  roots: {\n",
+    "fs:\n  roots: ~\n",
+])
+def test_invalid_fs_roots_fail_closed_and_name_the_key(env, tmp_path, monkeypatch, text):
+    home, _, data = env
+    (home / "work").mkdir(exist_ok=True)
+    _cfg(tmp_path, monkeypatch, text)
+    with pytest.raises(FsError) as e:
+        check_dir(str(home / "work"), data)
+    assert e.value.code == "FS_ROOTS_INVALID" and "fs.roots" in e.value.message
+    with pytest.raises(FsError):
+        allowed_roots()
+
+
+def test_one_bad_entry_among_good_ones_fails_closed(env, tmp_path, monkeypatch):
+    home, _, data = env
+    _cfg(tmp_path, monkeypatch, yaml.safe_dump({"fs": {"roots": [str(home), "rel"]}}))
+    assert code(str(home / "work"), data) == "FS_ROOTS_INVALID"
+
+
+def test_missing_key_or_missing_file_still_means_home(env, tmp_path, monkeypatch):
+    home, _, data = env
+    _cfg(tmp_path, monkeypatch, "hygiene:\n  no_ai_attribution: true\n")
+    assert check_dir(str(home / "work"), data) == home / "work"
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "nope.yaml"))
+    assert check_dir(str(home / "work"), data) == home / "work"
+
+
+def test_registration_refuses_on_invalid_roots_and_writes_nothing(env, tmp_path, monkeypatch):
+    home, _, _ = env
+    _cfg(tmp_path, monkeypatch, "fs:\n  roots: []\n")
+    app = create_app(tmp_path / "api.db")
+    with TestClient(app) as c:
+        r = c.post("/v1/projects", json={"name": "Demo", "repo_path": str(home / "work" / "n"), "create_repo": True})
+        assert r.status_code >= 400 and r.json()["error"]["code"] == "FS_ROOTS_INVALID", r.text
+        assert "fs.roots" in r.json()["error"]["message"]
+    assert not (home / "work" / "n").exists()
+
+
+@pytest.mark.parametrize("raw", ["/a\nb", "/a\rb", "/a\tb", "/a\x1bb", "/a\x7fb", "/a\x85b"])
+def test_control_characters_are_invalid(env, raw):
+    assert code(raw, env[2], must_exist=False) == "PATH_INVALID"
+
+
+def test_a_lone_surrogate_is_a_plain_refusal(env):
+    home, _, data = env
+    assert code(str(home / "work") + "/\udcff", data, must_exist=False) == "PATH_INVALID"
+
+
+def test_a_symlink_loop_is_a_plain_refusal(env):
+    home, _, data = env
+    (home / "work" / "a").symlink_to(home / "work" / "b")
+    (home / "work" / "b").symlink_to(home / "work" / "a")
+    assert code(str(home / "work" / "a"), data, must_exist=False) == "PATH_INVALID"
+    assert code(str(home / "work" / "a"), data) == "PATH_INVALID"
+
+
+def test_a_folder_that_cannot_be_read_is_a_plain_refusal(env):
+    home, _, data = env
+    locked = home / "work" / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        for must_exist in (True, False):
+            with pytest.raises(FsError) as e:
+                check_dir(str(locked / "inner"), data, must_exist=must_exist)
+            assert e.value.status in (400, 403) and e.value.code.startswith("PATH_")
+    finally:
+        locked.chmod(0o700)
 
 
 def test_test_config_roots_are_the_temp_area_only(tmp_path):
