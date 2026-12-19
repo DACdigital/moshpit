@@ -7,12 +7,13 @@ import itertools
 import queue
 import signal
 import threading
-import time
 from urllib.parse import quote
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+
+from tests.waiting import until
 
 from moshpit import folder_dialog
 from moshpit.api import create_app
@@ -322,10 +323,7 @@ def test_second_request_is_busy(api, home, monkeypatch):
     first = {}
     t = threading.Thread(target=lambda: first.update(r=choose(api)))
     t.start()
-    deadline = time.monotonic() + 5
-    while not w.procs and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert w.procs, "the first dialog never started"
+    until(lambda: w.procs, "the first dialog never started", wait_s=5)
     r = choose(api)
     assert r.status_code == 409 and r.json()["error"]["code"] == "FOLDER_DIALOG_BUSY"
     assert not slot_is_free()  # busy until the first one ends
