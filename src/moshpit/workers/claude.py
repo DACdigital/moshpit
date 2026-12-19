@@ -219,8 +219,8 @@ def _remote_git_args(args: list[str]) -> bool:
     return False
 
 
-COMMAND_TOO_LONG_DENY = (f"The Bash command is too long (over {MAX_COMMAND} characters). Put a long script in a "
-                         "file with the edit tools and run the file, or split the command.")
+COMMAND_TOO_LONG_DENY = (f"Command is longer than {MAX_COMMAND} characters (the limit). "
+                         "Write the script to a file and run the file.")
 
 
 def bash_uses_remote(command: str) -> bool:
