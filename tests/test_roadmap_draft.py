@@ -2,6 +2,8 @@
 
 import os
 
+import yaml
+
 import pytest
 
 from tests.flow_env import make_api
@@ -69,7 +71,7 @@ def test_a_missing_empty_oversized_or_bad_file_gives_no_draft(empty, name):
     if NOT_A_DRAFT[name] is not None:
         write_arch(empty, NOT_A_DRAFT[name])
     r = empty.get("/roadmap/view")
-    assert r.status_code == 200 and r.json() == {"phases": [], "draft": None}
+    assert r.status_code == 200 and r.json() == {"phases": [], "draft": None, "draft_structured": None}
     assert str(empty.repo) not in r.text and "Traceback" not in r.text
 
 
@@ -124,3 +126,50 @@ def test_a_draft_with_very_many_lines_is_cut(empty):
     write_arch(empty, HEAD + ROADMAP + "\n".join(f"- item {i}" for i in range(5000)) + "\n")
     blocks = view(empty)["draft"]["blocks"]
     assert 0 < len(blocks) <= 200 and blocks[0] == {"kind": "bullet", "text": "item 0"}
+
+
+# The structured draft: preferred over the blocks, and gone once the planner has a roadmap -------------
+
+STRUCTURED = {"phases": [{"id": "P1", "name": "First", "exit_check": "It works.",
+                          "items": [{"id": "a", "title": "Do a", "size": "S"}]}]}
+
+
+def write_structured(f, body: bytes | None = None) -> None:
+    d = f.repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "roadmap-draft.yaml").write_bytes(body if body is not None else yaml.safe_dump(STRUCTURED).encode())
+
+
+def test_the_structured_draft_is_served_next_to_the_blocks(empty):
+    write_arch(empty, HEAD + ROADMAP + "- Login\n")
+    write_structured(empty)
+    v = view(empty)
+    assert v["draft_structured"]["phases"][0] == {
+        "id": "P1", "name": "First", "goal": "", "exit_check": "It works.", "after": [],
+        "items": [{"id": "a", "title": "Do a", "size": "S", "exit_check": "", "after": [], "epics": []}]}
+    assert v["draft"] == {"blocks": [{"kind": "bullet", "text": "Login"}]}  # the page picks draft_structured first
+
+
+def test_without_a_structured_draft_the_blocks_stay_and_with_neither_both_are_none(empty):
+    assert (view(empty)["draft"], view(empty)["draft_structured"]) == (None, None)
+    write_arch(empty, HEAD + ROADMAP + "- Login\n")
+    v = view(empty)
+    assert v["draft_structured"] is None and v["draft"]["blocks"][0]["text"] == "Login"
+
+
+@pytest.mark.parametrize("body", [b"phases: [unclosed", yaml.safe_dump({"phases": [{"id": "x"}]}).encode(), b"\xff"])
+def test_a_bad_structured_file_falls_back_to_the_blocks(empty, body):
+    write_arch(empty, HEAD + ROADMAP + "- Login\n")
+    write_structured(empty, body)
+    r = empty.get("/roadmap/view")
+    assert r.status_code == 200 and r.json()["draft_structured"] is None and r.json()["draft"] is not None
+    assert str(empty.repo) not in r.text
+
+
+def test_the_structured_draft_is_gone_once_the_planner_roadmap_exists(build_api):
+    client, f = build_api()
+    with client:
+        write_structured(f)
+        f.plan_and_approve_specs(PLAN)
+        v = view(f)
+        assert v["draft_structured"] is None and v["draft"] is None
