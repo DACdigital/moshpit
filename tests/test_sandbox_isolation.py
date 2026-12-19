@@ -169,12 +169,14 @@ def test_no_sandboxed_process_outlives_moshpit(world):
 
 def test_a_mobile_style_run_shares_one_private_loopback(world):
     """The app and the checker run in ONE sandbox: they reach each other on 127.0.0.1, the host does not."""
-    server = "import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',8765),http.server.SimpleHTTPRequestHandler).serve_forever()"
-    client = "import urllib.request,time\nfor _ in range(50):\n try:\n  print(urllib.request.urlopen('http://127.0.0.1:8765/',timeout=1).status);break\n except Exception:\n  time.sleep(0.1)"
+    from moshpit.flow import mobilecheck
+    port = mobilecheck._free_port()  # a free port at run time: a moshpit on the machine may hold the default one
+    server = f"import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',{port}),http.server.SimpleHTTPRequestHandler).serve_forever()"
+    client = f"import urllib.request,time\nfor _ in range(50):\n try:\n  print(urllib.request.urlopen('http://127.0.0.1:{port}/',timeout=1).status);break\n except Exception:\n  time.sleep(0.1)"
     r = world.run(f"python3 -c \"{server}\" & python3 -c \"{client}\"; kill %1", kind="mobile")
     assert r.stdout.strip().endswith("200"), r.output
     with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", 8765), timeout=1)
+        socket.create_connection(("127.0.0.1", port), timeout=1)
 
 
 def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):

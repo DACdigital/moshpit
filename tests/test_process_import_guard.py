@@ -206,6 +206,7 @@ PATTERNS = {
     "ProcessPoolExecutor": "import concurrent.futures\nconcurrent.futures.ProcessPoolExecutor()\n",
     "from concurrent.futures import ProcessPoolExecutor": "from concurrent.futures import ProcessPoolExecutor\n",
     "from importlib import import_module": "from importlib import import_module\nimport_module(n)\n",
+    "import_module under another name": "from importlib import import_module as im\nim(n)\n",
     "os alias by assignment": "import os\no = os\no.system(c)\n",
     "anyio.run_process": "import anyio\nanyio.run_process(c)\n",
     "anyio.open_process": "import anyio\nanyio.open_process(c)\n",

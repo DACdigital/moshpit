@@ -260,6 +260,14 @@ def test_the_guard_flags(name):
     assert violations(PATTERNS[name], rel), name
 
 
+def test_shell_true_is_flagged_even_in_a_fixed_tool_file_with_a_literal_git_argv():
+    """The literal git argv is allowed there; shell=True on the same call is not."""
+    fine = "import subprocess\ndef g():\n    return subprocess.run(['git', 'status'])\n"
+    shell = "import subprocess\ndef g():\n    return subprocess.run(['git', 'status'], shell=True)\n"
+    assert violations(fine, "flow/gitio.py") == []
+    assert any("shell=True" in b for b in violations(shell, "flow/gitio.py"))
+
+
 def test_the_listed_forge_call_is_allowed_in_its_function_only():
     src = "import subprocess\ndef default_runner(argv, *, env):\n    return subprocess.run(argv, env=env)\n"
     assert violations(src, "integrations/forge.py") == []
