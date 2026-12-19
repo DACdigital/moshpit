@@ -49,6 +49,8 @@ jobs:
         run: scripts/check-git-config.sh
       - name: Safe file reads
         run: scripts/check-safe-reads.sh
+      - name: No raw exception text in route responses
+        run: scripts/check-raw-exceptions.sh
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy

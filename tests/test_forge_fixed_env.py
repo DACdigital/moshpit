@@ -4,6 +4,7 @@ The runner here is a fake that records the argv, cwd and env it is given. FAKE v
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -166,6 +167,55 @@ def test_a_project_without_a_forge_section_has_no_host_and_no_note(conn, proj, t
     (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))
     assert review_post.host_for(conn, proj, tmp_path) is None
     assert notes(conn) == []
+
+
+def test_removing_the_forge_section_removes_the_note(conn, proj, tmp_path):
+    configure(tmp_path, with_token=False)  # a forge section whose token file is missing
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.review_note(conn, "p") == review_post.NOTE_OFF
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))  # the section is removed
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.review_note(conn, "p") is None  # the note does not survive the section
+    assert [n["outcome"] for n in notes(conn)] == ["off", "absent"]
+
+
+def _readers(conn, tmp_path):
+    """Every reader of the stored review note: the function and the project page field (the UI only shows that field)."""
+    from moshpit.api import project_detail
+    return {"review_note": lambda: review_post.review_note(conn, "p"),
+            "project_detail": lambda: project_detail(conn, "p", tmp_path)["review_note"],
+            "project_detail_no_data_dir": lambda: project_detail(conn, "p", None)["review_note"]}
+
+
+@pytest.mark.parametrize("removed", [{"p": {}}, {}, {"p": {"push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"}}},
+                                     {"p": {"forge": None}}])
+def test_every_reader_shows_no_note_once_the_section_is_gone_with_no_host_for_call_between(conn, proj, tmp_path, removed):
+    configure(tmp_path, with_token=False)
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    readers = _readers(conn, tmp_path)
+    assert {n: r() for n, r in readers.items()} == dict.fromkeys(readers, review_post.NOTE_OFF)
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(removed))  # no host_for call after this line
+    assert {n: r() for n, r in readers.items()} == dict.fromkeys(readers, None)
+    assert [n["outcome"] for n in notes(conn)] == ["off"]  # a read wrote nothing
+
+
+def test_a_config_that_cannot_be_read_keeps_the_stored_note(conn, proj, tmp_path):
+    configure(tmp_path, with_token=False)
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    (tmp_path / "integrations.yaml").write_text("- not\n- a mapping\n")
+    assert review_post.review_note(conn, "p") == review_post.NOTE_OFF  # unreadable is not absent
+
+
+def test_the_not_approved_note_says_where_to_approve_and_has_no_capital_in_the_middle_of_a_line(conn, proj, tmp_path):
+    write_token(tmp_path, "acme", TOKEN)
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
+        "forge": {"kind": "github", "host": "github.com", "token": "acme"}}}))  # no approval
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    want = ("Forge mode is off: the forge section needs approved: {by, at} in integrations.yaml. "
+            "Tasks are merged locally.")
+    assert notes(conn)[-1]["reason"] == want == review_post.review_note(conn, "p")
+    assert not re.search(r"[^.!?]\s[A-Z]", want[1:].replace("{by, at}", ""))  # a capital only starts a sentence
 
 
 def test_with_no_token_the_round_is_kept_and_no_gh_call_is_made(conn, proj, tmp_path):
