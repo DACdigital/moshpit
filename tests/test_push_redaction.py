@@ -65,7 +65,7 @@ def test_every_typed_key_refuses_a_value_outside_its_closed_set(sx, key):
 GOOD = [
     ("core.filemode", "true"), ("core.filemode", "FALSE"), ("core.filemode", "Yes"), ("core.filemode", "no"),
     ("core.filemode", "on"), ("core.filemode", "OFF"), ("core.filemode", "1"), ("core.filemode", "0"),
-    ("core.bare", "false"), ("core.ignorecase", "true"), ("core.symlinks", "false"),
+    ("core.filemode", "2"), ("core.bare", "false"), ("core.ignorecase", "true"), ("core.symlinks", "false"),
     ("core.autocrlf", "TRUE"), ("core.autocrlf", "false"), ("core.autocrlf", "input"),
     ("core.eol", "lf"), ("core.eol", "CRLF"), ("core.eol", "native"),
     ("core.sharedrepository", "false"), ("core.sharedrepository", "true"), ("core.sharedrepository", "umask"),
@@ -86,8 +86,11 @@ def test_each_value_of_a_closed_set_is_allowed(sx, key, value):
 
 
 BAD = [
-    ("core.filemode", "maybe"), ("core.filemode", "2"), ("core.autocrlf", "lf"), ("core.eol", "cr"),
+    ("core.filemode", "maybe"), ("core.autocrlf", "lf"), ("core.eol", "cr"),
     ("core.sharedrepository", "0999"), ("core.sharedrepository", "07777"),
+    ("core.sharedrepository", "UMASK"), ("core.sharedrepository", "Group"), ("pull.rebase", "MERGES"),
+    ("branch.main.rebase", "I"), ("branch.main.rebase", "M"), ("remote.origin.partialclonefilter", "BLOB:NONE"),
+    ("extensions.refstorage", "FILES"), ("extensions.refstorage", "Reftable"), ("core.filemode", "tru"),
     ("extensions.refstorage", "sql"), ("core.logallrefupdates", "never"),
     ("remote.origin.partialclonefilter", "blob:none;x"), ("remote.origin.partialclonefilter", "tree:x"),
     ("remote.origin.partialclonefilter", "combine:blob:none+tree:0"),
@@ -179,6 +182,28 @@ def test_an_exception_text_with_the_remote_is_not_reported(env, monkeypatch):
     env.bus.events.clear()
     main = env.run(env.commit())
     assert main["outcome"] == "failed" and "TimeoutExpired" in main["error"] and SECRET not in everything(env, main)
+
+
+def test_a_delete_exception_text_with_the_remote_is_not_reported(sx, monkeypatch):
+    def boom(*a, **k):
+        raise push.subprocess.TimeoutExpired(["git", "push", f"https://x:{SECRET}@h/r.git"], 1)
+    monkeypatch.setattr(push, "_git", boom)
+    gone = push.delete_remote_branch(sx.conn, sx.project, "task/T-1", actor_type="human", actor_id="m")
+    assert gone["outcome"] == "failed" and "TimeoutExpired" in gone["error"], gone
+    assert SECRET not in everything(sx, gone)
+    assert [r for r in audit.list_events(sx.conn, "p")[0] if r["action"] == "remote branch delete failed"]
+
+
+def test_an_audit_write_failure_with_secret_text_reports_only_its_type(env, monkeypatch):
+    env.configure(branches=["main", "task/*"])
+    task_commit(env)
+
+    def boom(*a, **k):
+        raise RuntimeError(f"https://x:{SECRET}@h/r.git")
+    monkeypatch.setattr(push.audit, "record", boom)
+    out = go(env)
+    assert "RuntimeError" in out["reason"], out
+    assert SECRET not in everything(env, out)
 
 
 def test_the_raw_output_goes_only_to_the_debug_log(env, caplog):
