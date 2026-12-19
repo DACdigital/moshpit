@@ -250,6 +250,19 @@ def test_a_deny_rule_still_matches_a_command_past_the_cap_by_its_whole_text():
     assert engine.match_action("Bash(git push*)", f"Bash(git push {'a' * CAP})", whole_text=True)
 
 
+def test_the_cap_counts_what_the_agent_sent_not_the_text_after_home_expansion(tmp_path):
+    cmd = "ls " + "~/x " * 700  # 2803 characters sent; each ~/ grows to the home path
+    assert len(cmd) < CAP
+    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) is None
+
+
+def test_a_raw_command_over_the_cap_is_refused_with_the_cap_message(tmp_path):
+    cmd = "echo " + "a" * CAP
+    assert len(cmd) > CAP
+    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == (
+        "Command is longer than 8192 characters (the limit). Write the script to a file and run the file.")
+
+
 def test_the_read_only_guards_refuse_a_command_past_the_cap(tmp_path):
     big = "cat " + "a" * CAP
     assert readonly.read_only_bash(big, str(tmp_path)) is False
