@@ -49,7 +49,7 @@ class FakeSession:
 
 @pytest.fixture
 def env(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('mock', 'u', 'Mock', '/r', 't')")
@@ -61,7 +61,7 @@ def env(tmp_path):
         c.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, status, branch, created_by, created_at)"
                   " VALUES ('mock', ?, ?, ?, 'build', ?, ?, ?, 'x', 't')", (tid, "u" + tid, item, "Task " + tid, status, "task/" + tid))
     c.commit()
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"mock": {"plane": {
+    (tmp_path / "db" / "integrations.yaml").write_text(yaml.safe_dump({"mock": {"plane": {
         "mcp_config": str(tmp_path / "fake-claude.json"), "server": "plane", "project_id": MOCK, "stuck_label_id": "lab-1"}}}))
     sess = FakeSession()
 
@@ -189,7 +189,7 @@ def test_gives_up_after_the_backoff_and_audits(env):
 
 
 def test_an_unreadable_config_is_audited_and_never_raises(env):
-    (env.dir / "integrations.yaml").write_bytes(b"mock:\n  plane: \xff\xfe\x00bad\n")
+    (env.dir / "db" / "integrations.yaml").write_bytes(b"mock:\n  plane: \xff\xfe\x00bad\n")
     out = run(env.sync.sync_project("mock"))
     assert out["status"] == "failed" and "integrations.yaml" in out["error"]
     assert env.sync.status["mock"] == "failed" and "plane sync failed" in env.actions() and env.sess.calls == []
@@ -204,21 +204,21 @@ def test_an_unreadable_config_is_audited_and_never_raises(env):
         await env.sync.stop()
     run(event())
     assert env.actions().count("plane sync failed") == 1  # the same error is audited once
-    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")
+    (env.dir / "db" / "integrations.yaml").write_text("mock: [unclosed\n")
     run(env.sync.sync_project("mock"))
     assert env.actions().count("plane sync failed") == 2  # a different error is audited again
-    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")  # the same text again: still no new row
+    (env.dir / "db" / "integrations.yaml").write_text("mock: [unclosed\n")  # the same text again: still no new row
     run(env.sync.sync_project("mock"))
     assert env.actions().count("plane sync failed") == 2
-    (env.dir / "integrations.yaml").unlink()  # the config is read again (off), then breaks the same way
+    (env.dir / "db" / "integrations.yaml").unlink()  # the config is read again (off), then breaks the same way
     assert run(env.sync.sync_project("mock"))["status"] == "off"
-    (env.dir / "integrations.yaml").write_text("mock: [unclosed\n")
+    (env.dir / "db" / "integrations.yaml").write_text("mock: [unclosed\n")
     run(env.sync.sync_project("mock"))
     assert env.actions().count("plane sync failed") == 3  # a second outage with the same error is audited
 
 
 def test_off_without_config(env):
-    (env.dir / "integrations.yaml").unlink()
+    (env.dir / "db" / "integrations.yaml").unlink()
     assert run(env.sync.sync_project("mock"))["status"] == "off" and env.sess.calls == []
 
 
@@ -238,7 +238,7 @@ def test_task_events_are_debounced_per_task_and_do_not_block(env):
 
 
 def test_schema_6_adds_plane_link(tmp_path):
-    path = tmp_path / "old.db"
+    path = tmp_path / "db" / "old.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("DROP TABLE plane_link")

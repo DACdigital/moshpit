@@ -177,7 +177,7 @@ def test_priority_gives_about_the_shares_ratio_as_slots_free_up(env, tmp_path):
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path / "api.db")) as c:
+    with TestClient(create_app(tmp_path / "db" / "api.db")) as c:
         yield c
 
 

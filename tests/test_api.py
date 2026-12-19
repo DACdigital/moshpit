@@ -10,7 +10,7 @@ from moshpit.events import append_run_event, event_stream
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     with TestClient(app) as c:
         c.app_state = app.state
         yield c
@@ -107,7 +107,7 @@ def test_resync_is_audited(client, project):
 
 def test_approvals_list(client, project, tmp_path):
     assert client.get("/v1/projects/demo/approvals").json()["items"] == []
-    conn = db.connect(tmp_path / "api.db")
+    conn = db.connect(tmp_path / "db" / "api.db")
     conn.execute(
         "INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, created_at)"
         " VALUES ('demo','AP-1',?, 'spec','Approve spec','human','human',?)", (db.new_uid(), db.now()))
@@ -139,7 +139,7 @@ def test_worktree_endpoint_and_audit(client, project, repo):
 
 def test_run_event_bus_and_stream(client, project, tmp_path):
     bus = client.app_state.bus
-    conn = db.connect(tmp_path / "api.db")
+    conn = db.connect(tmp_path / "db" / "api.db")
 
     async def scenario():
         gen = event_stream(bus, "demo", keepalive=0.05)
@@ -169,9 +169,9 @@ def test_run_events_endpoint_requires_project(client):
 
 
 def test_unknown_event_kind_rejected(tmp_path):
-    db.init_db(tmp_path / "x.db")
+    db.init_db(tmp_path / "db" / "x.db")
     with pytest.raises(ValueError):
-        append_run_event(db.connect(tmp_path / "x.db"), None, "p", "r", "bogus")
+        append_run_event(db.connect(tmp_path / "db" / "x.db"), None, "p", "r", "bogus")
 
 
 def test_new_project_gets_a_neutral_git_identity_and_actor(client, tmp_path, monkeypatch):
