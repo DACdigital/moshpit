@@ -16,7 +16,8 @@
 set -eu
 
 # An absolute path to this script, taken before the cd: $0 may be relative to the directory we were started in.
-self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+# pwd -P resolves a symlinked start path to the real directory, so the repo root below is the real one.
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 cd "$(dirname "$self")/.."
 
 # The first call opens the 6 GB scope and runs this script again inside it. The marker is an argument, not an
@@ -94,7 +95,9 @@ if [ "${#files[@]}" -eq 0 ]; then
   echo "prepush: no related tests selected (CI runs the full suite)"
   skipped+=("no related tests")
 else
-  echo "prepush: ${#files[@]} related test file(s):"
+  word=files
+  [ "${#files[@]}" -eq 1 ] && word=file
+  echo "prepush: ${#files[@]} related test $word:"
   printf '  %s\n' "${files[@]}"
   if [ "${#files[@]}" -gt 40 ]; then
     echo "prepush: more than 40 files; running them anyway"
