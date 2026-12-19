@@ -2,17 +2,15 @@
 
 import secrets
 import shutil
-import subprocess
 import threading
 import time
 from pathlib import Path
 
-from moshpit import audit, db, sandbox
+from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import head
 from moshpit.gates.errors import GateError
-from moshpit.privacy import git_env
 
 TIMEOUT_S = 900
 LOG_TAIL = 4000
@@ -78,7 +76,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
     wt = base / f"_merge-{task['id']}-{secrets.token_hex(4)}"  # one path per call: two checks never share a worktree
 
     def git(*args, cwd=None):
-        return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, env=git_env())
+        return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
         _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge

@@ -1,11 +1,9 @@
 """Git worktree manager: one worktree per task, branch task/<T-id>."""
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import sandbox
-from moshpit.privacy import git_env
+from moshpit import gitsafe, sandbox
 from moshpit.safe_read import read_text_safe
 
 SETUP_TIMEOUT_S = 900
@@ -22,8 +20,9 @@ class Worktree:
     head: str
 
 
-def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=git_env())
+def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
+    """git in the repo, or in its worktree `cwd`: pinned to the repo's own git dirs, with fsmonitor and hooks off."""
+    r = gitsafe.run(repo, *args, cwd=cwd)
     if r.returncode != 0:
         raise WorktreeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -54,7 +53,7 @@ class WorktreeManager:
         branch = self.branch_for(task_id)
         _git(self.repo, "worktree", "add", "-b", branch, str(path), self.main_branch)
         self.run_setup(path)
-        return Worktree(path, branch, _git(path, "rev-parse", "HEAD"))
+        return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
 
     def run_setup(self, path: Path) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""

@@ -5,7 +5,6 @@ in that worktree would run an fsmonitor or hook program outside the sandbox. Rea
 import shutil
 import stat
 import subprocess
-from pathlib import Path
 
 import pytest
 

@@ -9,7 +9,7 @@ import time
 import anyio
 import pytest
 
-from moshpit import db
+from moshpit import db, gitsafe
 from moshpit.flow import checks
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
@@ -157,7 +157,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
             with guard:
                 state["in_flight"] -= 1
 
-    monkeypatch.setattr(checks.subprocess, "run", slow_run)
+    monkeypatch.setattr(gitsafe.subprocess, "run", slow_run)
     res = []
     ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
     for t in ts:
