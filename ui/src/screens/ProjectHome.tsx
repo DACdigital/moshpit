@@ -9,6 +9,7 @@ import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, ago, screenPath, useAction } from '../ui'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { PassCard } from './Pass'
+import { isOpenQuestion } from './Questions'
 
 const CHECK: [string, string][] = [['value', 'Value vs cost'], ['users', 'What users will do'], ['accountability', 'Accountability risks'], ['simpler', 'Simpler alternatives'], ['cut', 'What to cut'], ['missing', 'What is missing'], ['pivot', 'Pivot option']]
 
@@ -96,7 +97,8 @@ export default function ProjectHome() {
 
   if (detailError) return <ErrorBox error={detailError} what="Could not load the project." />
   if (!detail) return <Loading />
-  const passes = (appr.data?.items ?? []).filter((a) => a.mode === 'human')
+  const asks = (appr.data?.items ?? []).filter(isOpenQuestion)  // answered in Open questions, one list
+  const passes = (appr.data?.items ?? []).filter((a) => a.mode === 'human' && !isOpenQuestion(a))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
@@ -155,6 +157,7 @@ export default function ProjectHome() {
 
       <h2 className="sec">Backstage passes waiting <small>{passes.length}</small></h2>
       <Guard loading={appr.loading} error={appr.error} what="passes">
+        {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
         {passes.length === 0
           ? <div className="note">No passes waiting for you. When an agent needs a decision it shows up here and in Approvals.</div>
           : <div className="stack">{passes.slice(0, 4).map((a) => <PassCard key={a.id} a={a} d={detail} pid={pid} onDone={appr.reload} />)}

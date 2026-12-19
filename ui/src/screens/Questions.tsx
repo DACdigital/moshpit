@@ -70,7 +70,7 @@ export default function Questions() {
   const [failed, setFailed] = useState<string | null>(null)
   if (!pid) return <Navigate to="/" replace />
   // Always reload: a question decided in another tab leaves the list, and the refusal stays on the screen.
-  const done = (err?: string) => { setFailed(err ? `${err}. The list is refreshed.` : null); q.reload() }
+  const done = (err?: string) => { setFailed(err ? `${err.replace(/[.\s]+$/, '')}. The list is refreshed.` : null); q.reload() }
   const items = (q.data?.items ?? []).filter(isOpenQuestion).sort((x, y) => (Number(x.payload?.number) || 1e9) - (Number(y.payload?.number) || 1e9))
   return (
     <>
