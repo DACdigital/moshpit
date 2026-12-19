@@ -14,14 +14,14 @@ from tests.forge_helpers import write_token
 
 
 @pytest.fixture
-def project(tmp_path, conn, monkeypatch):
+def project(data_dir, conn, monkeypatch):
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     conn.commit()
-    write_token(tmp_path, "acme", "FAKE-forge-token")
+    write_token(data_dir, "acme", "FAKE-forge-token")
     doc = {"push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
            "forge": {"kind": "github", "host": "github.com", "token": "acme",
                      "approved": {"by": "Owner", "at": datetime.date(2026, 12, 18)}}}
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": doc}))
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": doc}))
     monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     return {"id": "p", "repo_path": "/r"}
 
