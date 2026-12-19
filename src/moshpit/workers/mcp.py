@@ -42,6 +42,7 @@ class RunTools(Protocol):
     async def source_failed(self, source_id: str, reason: str) -> str: ...
     async def html_text(self, path: str) -> str: ...
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str: ...
+    async def ask_batch(self, questions: Any) -> str: ...
 
 
 def _text(text: str, is_error: bool = False) -> dict[str, Any]:
@@ -65,12 +66,12 @@ LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "
 NO_PO = ("fetcher",)  # roles that never ask the PO
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
-             "source_save", "source_failed", "propose", "advisor_report", "task_cancel"]
+             "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "ask_batch"]
 
 
 def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
     names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
-    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])]
+    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", []) + ([] if role_id in NO_PO else ["ask_batch"])]
 
 
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None):
@@ -402,5 +403,20 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def task_cancel(args):
             return await guarded(tools.task_cancel, args["task_id"], args["reason"])
         all_tools.append(task_cancel)
+
+    if role_id not in NO_PO:
+        @tool("moshpit_ask_batch",
+              "Ask the human 1 to 10 short questions at once. They show as one numbered list (Q-1, Q-2, ...) with "
+              "one answer box each. Do not write the questions in the chat: say only how many you asked. Each item: "
+              "question (up to 500 characters), why (up to 300), suggested_answer (up to 300), options (optional, "
+              "short strings). Returns at once; go on with your suggested answers, each answer comes as a message.",
+              {"type": "object", "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 10, "items": {
+                  "type": "object", "properties": {
+                      "question": {"type": "string"}, "why": {"type": "string"}, "suggested_answer": {"type": "string"},
+                      "options": {"type": "array", "items": {"type": "string"}}},
+                  "required": ["question", "why", "suggested_answer"]}}}, "required": ["questions"]})
+        async def ask_batch(args):
+            return await guarded(tools.ask_batch, args.get("questions"))
+        all_tools.append(ask_batch)
 
     return all_tools
