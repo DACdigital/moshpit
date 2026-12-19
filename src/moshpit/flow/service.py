@@ -498,19 +498,10 @@ class FlowService:
     def discovery_next(self, c, pid: str, assume_live: tuple[str, ...] = ()) -> dict:
         """Who acts next in Discovery: {actor, text, can_act}, from the stored state and the live runs.
         `assume_live` names roles (and "lead") that the caller is about to start or message."""
-        p = self.project(c, pid)
-        gate = c.execute("SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
-                         " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
-        live = [r for r in discovery.DOC_OF_ROLE if r in assume_live or self.live_run(pid, r)]
-        lead = "lead" in assume_live or bool(self.get_mgr().lead_runs(pid))
-        return discovery_next.next_actor(discovery.state(c, p), live, lead, bool(gate), p["current_phase"])
+        return discovery_next.for_project(c, self.project(c, pid), self.get_mgr(), assume_live)
 
     def discovery_signed(self, c, pid: str) -> dict | None:
-        """Who signed Discovery and when: the decided phase gate, or None while it is not signed."""
-        r = c.execute("SELECT decided_by, decider_kind, decided_at FROM approval WHERE project_id = ? AND gate = 'phase'"
-                      " AND status = 'approved' AND json_extract(payload, '$.phase_id') = 'discovery'"
-                      " ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()
-        return {"by": r["decided_by"], "kind": r["decider_kind"], "at": r["decided_at"]} if r else None
+        return discovery_next.signed_gate(c, pid)
 
     def next_line(self, c, pid: str, assume_live: tuple[str, ...] = ()) -> str:
         """The next-actor line that closes every Discovery text moshpit sends to an agent."""
@@ -663,11 +654,11 @@ class FlowService:
             discovery.write_verdict(c, self.bus, p, best, summary, tradeoffs, actor_id=agent_id)
             discovery.set_state(c, p, self.bus, stage="ready")
             auto = p["autonomy"] == "autonomous"
-            line = self.next_line(c, pid)
-        if auto:  # the lead decides the gate in autonomous mode: raise it now
-            with self.conn() as c:
+        with self.conn() as c:
+            if auto:  # the lead decides the gate in autonomous mode: raise it now
                 with contextlib.suppress(GateError):
                     self.sign_discovery(c, pid)
+            line = self.next_line(c, pid, ("lead",))  # after the gate: the line names who decides it
         return f"ok. The verdict is saved. Discovery is ready to sign. {line}"
 
     def sign_discovery(self, c, pid: str) -> dict:

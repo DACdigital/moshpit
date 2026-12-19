@@ -110,3 +110,20 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
             assert page.get_by_role("button", name=name, exact=True).count() == 0, name
     finally:
         page.close()
+
+
+def test_a_project_past_discovery_without_a_signature_is_closed_and_never_says_signed_by(browser, app_url, tmp_path):
+    base_url, _ = app_url
+    conn = db.connect(tmp_path / "m.db")
+    conn.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (DEMO_ID,))
+    conn.commit()
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.locator(LINE).get_by_text("without a signature").wait_for()
+        assert page.get_by_text("Signed by").count() == 0
+        for name in ("Sign it", "Sign anyway", "Send back to fix", "Send"):
+            assert page.get_by_role("button", name=name, exact=True).count() == 0, name
+    finally:
+        page.close()
