@@ -122,12 +122,53 @@ def _cgroup_file(tmp_path, line):
     return {"TEST_SH_CGROUP_FILE": str(path)}
 
 
-def test_test_sh_does_not_open_a_second_scope_inside_an_existing_transient_scope(tmp_path, monkeypatch):
-    line = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1234.scope"
-    proc, log = _run_script(tmp_path, monkeypatch, extra_env=_cgroup_file(tmp_path, line))
+_SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice"
+_GIB = 1024**3
+
+
+def _mode_in_cgroup(tmp_path, monkeypatch, leaf, memory_max, extra_env=None):
+    """Run test.sh with a fake cgroup file and a fake cgroup root holding `memory_max` (None: no file)."""
+    root = tmp_path / "cgroot"
+    cgdir = root / f"{_SLICE}/{leaf}".lstrip("/")
+    cgdir.mkdir(parents=True)
+    if memory_max is not None:
+        (cgdir / "memory.max").write_text(f"{memory_max}\n", encoding="utf-8")
+    env = {**_cgroup_file(tmp_path, f"0::{_SLICE}/{leaf}"), "TEST_SH_CGROUP_ROOT": str(root), **(extra_env or {})}
+    proc, log = _run_script(tmp_path, monkeypatch, extra_env=env)
     assert proc.returncode == 0, proc.stderr
+    return proc.stderr, log
+
+
+def test_a_tmux_scope_with_no_memory_cap_still_gets_the_6g_scope(tmp_path, monkeypatch):
+    stderr, log = _mode_in_cgroup(tmp_path, monkeypatch, "tmux-spawn-x.scope", "max")
+    assert "test.sh: scope" in stderr
+    assert "MemoryMax=6G" in log
+
+
+def test_a_vscode_scope_with_no_memory_cap_still_gets_the_6g_scope(tmp_path, monkeypatch):
+    stderr, _ = _mode_in_cgroup(tmp_path, monkeypatch, "app-code-x.scope", "max")
+    assert "test.sh: scope" in stderr
+
+
+def test_a_run_scope_capped_at_6g_is_already_capped(tmp_path, monkeypatch):
+    stderr, log = _mode_in_cgroup(tmp_path, monkeypatch, "run-r1.scope", 6 * _GIB)
+    assert "test.sh: direct" in stderr
     assert "MemoryMax" not in log
-    assert "test.sh: direct" in proc.stderr
+
+
+def test_a_run_scope_with_a_larger_cap_still_gets_the_6g_scope(tmp_path, monkeypatch):
+    stderr, _ = _mode_in_cgroup(tmp_path, monkeypatch, "run-r1.scope", 20 * _GIB)
+    assert "test.sh: scope" in stderr
+
+
+def test_test_sh_in_scope_variable_means_already_capped_whatever_the_cgroup_says(tmp_path, monkeypatch):
+    stderr, _ = _mode_in_cgroup(tmp_path, monkeypatch, "tmux-spawn-x.scope", "max", {"TEST_SH_IN_SCOPE": "1"})
+    assert "test.sh: direct" in stderr
+
+
+def test_a_missing_memory_max_file_means_not_capped(tmp_path, monkeypatch):
+    stderr, _ = _mode_in_cgroup(tmp_path, monkeypatch, "run-r1.scope", None)
+    assert "test.sh: scope" in stderr
 
 
 def test_test_sh_still_opens_a_scope_from_a_plain_session_cgroup(tmp_path, monkeypatch):
