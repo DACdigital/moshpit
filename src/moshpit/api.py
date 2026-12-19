@@ -41,7 +41,7 @@ from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
-from moshpit.workers.claude import sandbox_status
+from moshpit.workers.claude import forge_mode_refusal, sandbox_status
 
 log = logging.getLogger(__name__)
 
@@ -148,7 +148,14 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
+    p["blocking_warnings"] = blocking_warnings()
     return p
+
+
+def blocking_warnings() -> list[str]:
+    """Warnings every project shows and that stop forge mode: the Bash sandbox switch is off."""
+    why = forge_mode_refusal()
+    return [why] if why else []
 
 
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
@@ -215,7 +222,8 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
                     "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
-                    "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on")})
+                    "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
+                    "blocking_warnings": blocking_warnings()})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"])},
