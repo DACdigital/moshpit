@@ -531,7 +531,7 @@ def test_a_failed_switch_writes_one_error_event_with_the_scrubbed_reason(env, mo
     assert err["run_id"] == "A-01.1"  # on the old lead that keeps running
     message = json.loads(err["payload"])["message"]
     assert "connect failed" in message  # the real reason is not swallowed
-    assert home not in message and "~/.claude/projects/demo" in message  # scrubbed
+    assert home not in message and "<path>" in message  # a start failure is scrubbed once: every path is `<path>`
     assert len(message) <= 300  # a short reason
 
 
@@ -634,6 +634,87 @@ def test_a_switch_that_fails_in_the_adapter_resets_the_agent_and_writes_one_erro
     run = "A-01.2" if inject is inject_after else "A-01.1"  # a fresh run that died holds the one error itself
     assert seen["errors"][0]["run_id"] == run and reason in json.loads(seen["errors"][0]["payload"])["message"]
     assert env.agent("A-01")["model"] is None  # the model that build() wrote is back to what it was
+
+
+LEAKY = "cannot open /tmp/x/y with sk-ant-FAKEabcdefghijklmnopqrstu and ghp_FAKEabcdefghijklmnopqrstuvwx"
+
+
+def assert_no_raw_text(name, text):
+    assert "ConnectionError" in text, (name, text)
+    for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+        assert secret not in text, (name, secret, text)
+
+
+def test_a_switch_whose_launch_raises_leaks_no_path_or_token_anywhere(env, monkeypatch):
+    """The launch itself raises in the lead switch: the handoff event, the audit row (what on_switch hears) and the
+    agent row carry the type and a scrubbed reason, never the path or a token."""
+    def inject(env, monkeypatch):
+        async def broken(e):
+            raise ConnectionError(LEAKY)
+
+        monkeypatch.setattr(env.mgr, "_launch", broken)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+    assert_no_raw_text("event", seen["errors"][0]["payload"])
+    assert_no_raw_text("audit", seen["audits"][0]["detail"])
+    for k, v in seen["agent"].items():
+        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+            assert secret not in str(v), ("agent", k, secret)
+
+
+def test_a_failed_switch_that_ended_the_old_lead_writes_the_agent_row_without_raw_text(env, monkeypatch):
+    """The old run is over when the switch fails: the agent row says `failed` with the reason. It is scrubbed."""
+    def inject(env, monkeypatch):
+        async def broken(e):
+            lv = env.mgr.live.get(("demo", "A-01.1"))
+            if lv:
+                lv.exit_reason = "crashed"
+            raise ConnectionError(LEAKY)
+
+        monkeypatch.setattr(env.mgr, "_launch", broken)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    for k, v in seen["agent"].items():
+        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+            assert secret not in str(v), ("agent", k, secret)
+    assert_no_raw_text("audit", seen["audits"][0]["detail"])
+
+
+def test_a_context_handoff_whose_launch_raises_leaks_nothing_and_records_the_failure(env, monkeypatch):
+    """The `_finish` route (a task run's own handoff, no overlap): the launch raises. The failure is recorded once
+    as a handoff error event with the type and a scrubbed reason, not left to propagate as raw text."""
+    from tests.test_runs import handoff_behavior
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0}]
+    tid = env.task()
+    real = env.mgr._launch
+    calls = []
+
+    async def broken(e):
+        calls.append(e.run_id)
+        if len(calls) == 2:
+            raise ConnectionError(LEAKY)
+        await real(e)
+
+    monkeypatch.setattr(env.mgr, "_launch", broken)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.settle()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(go())
+    errs = [e for e in env.events("A-05.1", "error") if e.get("kind") == "handoff"]
+    assert len(errs) == 1, env.events("A-05.1", "error")
+    assert_no_raw_text("event", errs[0]["message"])
+    everything = json.dumps([dict(r) for r in env.q("SELECT payload FROM run_event")]) + \
+        json.dumps([dict(r) for r in env.q("SELECT detail FROM audit_event")]) + json.dumps(env.agent("A-05"), default=str)
+    for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+        assert secret not in everything, secret
 
 
 def test_a_switch_whose_note_cannot_be_read_writes_one_error_and_does_not_stick_the_agent(env, monkeypatch):
@@ -1930,9 +2011,9 @@ def test_a_start_that_fails_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    assert home not in message and "<path>" in message and len(message) <= 300
     step = env.agent("A-05")["step"]
-    assert home not in step and "~/.claude/projects/demo" in step and len(step) <= 300
+    assert home not in step and "<path>" in step and len(step) <= 300
 
 
 def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypatch):
@@ -1979,7 +2060,7 @@ def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     payload = json.loads(err["payload"])
     assert payload["kind"] == "crashed"
-    assert home not in payload["message"] and "~/.claude/projects/demo" in payload["message"]
+    assert home not in payload["message"] and "<path>" in payload["message"]
     assert len(payload["message"]) <= 300
 
 
@@ -2090,7 +2171,7 @@ def test_the_reason_in_the_failed_row_of_an_ended_old_lead_has_no_home_path(env,
 
     asyncio.run(go())
     assert seen["agent"]["status"] == "failed"
-    assert home not in seen["agent"]["step"] and "~/.claude/projects/demo" in seen["agent"]["step"]
+    assert home not in seen["agent"]["step"] and "<path>" in seen["agent"]["step"]
     assert len(seen["agent"]["step"]) <= 300
 
 
@@ -2754,16 +2835,70 @@ def inject_builder_with_home(env, monkeypatch):
     monkeypatch.setattr(handoff, "build_handoff", broken)
 
 
-@pytest.mark.parametrize("inject", [inject_fresh_error_event_with_home, inject_builder_with_home])
-def test_the_reason_a_failed_switch_reports_has_no_home_path_and_is_cut(env, monkeypatch, inject):
-    seen = failed_switch(env, monkeypatch, inject)
+def test_the_reason_a_failed_switch_reports_from_the_fresh_run_error_has_no_home_path(env, monkeypatch):
+    seen = failed_switch(env, monkeypatch, inject_fresh_error_event_with_home)
     home, _ = long_home_reason()
     (audit,) = seen["audits"]
-    assert home not in audit["detail"] and "~/.claude/projects/demo" in audit["detail"]
-    if inject is inject_builder_with_home:  # the switch wrote this error event itself
-        (err,) = seen["errors"]
-        message = json.loads(err["payload"])["message"]
-        assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    assert home not in audit["detail"] and "<path>" in audit["detail"]
+
+
+def test_the_reason_a_failed_switch_reports_from_the_note_builder_has_no_home_path_and_is_cut(env, monkeypatch):
+    seen = failed_switch(env, monkeypatch, inject_builder_with_home)
+    home, _ = long_home_reason()
+    (audit,) = seen["audits"]
+    assert home not in audit["detail"] and "<path>" in audit["detail"]
+    (err,) = seen["errors"]  # the switch wrote this error event itself
+    message = json.loads(err["payload"])["message"]
+    assert home not in message and "<path>" in message and len(message) <= 300
+
+
+FRESH_LEAK = ("cannot open /tmp/zz/secret.txt Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 "
+              "sk-ant-FAKEabcdefghijklmnop")
+FRESH_SECRETS = ("/tmp/zz", "secret.txt", "AbCdEfGhIjKl", "sk-ant", "FAKEabc")
+
+
+def test_the_switch_scrubs_a_recorded_error_itself_even_when_the_adapter_event_is_raw(env, monkeypatch):
+    """Defence at the consumer: an adapter that wrote its crashed event raw must not reach the audit row (what
+    on_switch hears) or the agent row."""
+    from moshpit.workers import claude as claude_worker
+    monkeypatch.setattr(claude_worker, "short_reason", lambda text: text)
+    leaky_switch(env, monkeypatch, events_too=False)
+
+
+def test_a_fresh_lead_whose_first_prompt_raises_leaks_nothing_through_its_crashed_event_the_audit_or_on_switch(env, monkeypatch):
+    leaky_switch(env, monkeypatch, events_too=True)
+
+
+def leaky_switch(env, monkeypatch, events_too):
+    from tests.fakes import FakeClient
+    real = FakeClient.query
+    handoff_run = env.mgr._handoff_run
+
+    async def slow(live, overlap=False):
+        new_id = await handoff_run(live, overlap)
+        await env.until(lambda: ("demo", new_id) not in env.mgr.live)
+        return new_id
+
+    monkeypatch.setattr(env.mgr, "_handoff_run", slow)
+
+    async def query(self, text):
+        if len(env.sdk.clients) >= 2 and self is env.sdk.clients[-1]:
+            raise RuntimeError(FRESH_LEAK)
+        await real(self, text)
+
+    monkeypatch.setattr(FakeClient, "query", query)
+    seen = failed_switch(env, monkeypatch, lambda env, monkeypatch: None)
+    assert seen["errors"] and seen["audits"]
+    texts = {"audit": [a["detail"] for a in seen["audits"]], "agent": [str(v) for v in seen["agent"].values()]}
+    if events_too:
+        texts["event"] = [e["payload"] for e in seen["errors"]]
+    for name, items in texts.items():
+        for text in items:
+            for secret in FRESH_SECRETS:
+                assert secret not in text, (name, secret, text)
+    assert any("RuntimeError" in t for t in texts["audit"])
+    if events_too:
+        assert any("RuntimeError" in t for t in texts["event"])
 
 
 # the crash right after the start returns, while the switch still runs -------------------------------------
