@@ -7,7 +7,7 @@ import threading
 
 from moshpit.gates import autonomy
 from moshpit.gates.autonomy import set_autonomy
-from moshpit.sync import committed_gates, sync_project
+from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import run_git
 
@@ -194,6 +194,7 @@ def test_the_flip_holds_the_repo_lock_during_its_git_steps(conn, repo, monkeypat
 # the working-tree edit is the only thing a flip may write to the checkout --------------------------
 
 def test_committed_text_after_the_flip_has_only_the_autonomy_line_changed(conn, repo):
+    from moshpit.sync import committed_gates
     _ready(conn, repo)
     old = committed_gates(repo, "main")
     set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
