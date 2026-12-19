@@ -353,7 +353,7 @@ def test_package_files_may_be_links(tmp_path, monkeypatch):
         Path(str(pkg.joinpath("template", "default", "discovery", "sources.yaml"))))
     monkeypatch.setattr(db.resources, "files", lambda name: fake)
     monkeypatch.setattr(sources.resources, "files", lambda name: fake)
-    db.init_db(tmp_path / "x.db")
+    db.init_db(tmp_path / "db" / "x.db")
     assert "kinds" in sources._kinds_file(None) or sources._kinds_file(None)
     linked = tmp_path / "t.txt"
     linked.symlink_to(Path(str(pkg.joinpath("schema.sql"))))
