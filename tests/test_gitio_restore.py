@@ -184,7 +184,11 @@ def test_a_detached_head_at_a_valid_commit_is_read(repo):
     assert (repo / REL).read_bytes() == b"1\n"
 
 
-def test_a_detached_head_with_a_garbage_value_keeps_the_file(repo):
+def test_a_detached_head_with_a_garbage_value_keeps_the_file(repo, monkeypatch):
+    # git skips a .git whose HEAD is garbage and keeps walking up: with a basetemp inside a worktree that
+    # walk would find the worktree's own .git and answer for the wrong repository. The ceiling stops the
+    # walk at this test's own directory, so git can only ever answer for `repo` — and cannot.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo.parent))
     _commit(repo, b"1\n")
     (repo / ".git" / "HEAD").write_text("garbage\n")
     # git no longer sees a repository here: the answer is unknown

@@ -192,7 +192,7 @@ jobs:
             tests/test_cover.py:219: root reads any file
             tests/test_flow.py:487: root can write to a read-only directory
             tests/test_flow_templates.py:80: root can write to read-only files and directories
-            tests/test_gitio_restore.py:217: root reads any file
+            tests/test_gitio_restore.py:221: root reads any file
             tests/test_live_smoke.py:42: set MOSHPIT_LIVE=1 to run
             tests/test_pathguard.py:156: root ignores directory permissions
             tests/test_readonly.py:672: root reads any file
