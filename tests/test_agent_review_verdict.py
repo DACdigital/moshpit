@@ -1,13 +1,17 @@
-"""The first-line verdict parser behind the agent-review workflow, and the workflow's security shape."""
+"""The first-line verdict parser behind the agent-review workflow, and the workflow's security properties."""
 
 import importlib.util
+import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "agent_review_verdict.py"
@@ -98,57 +102,188 @@ def test_cli_without_body_is_no_verdict():
     assert (r.returncode, r.stdout) == (1, "")
 
 
-# --- the workflow's security shape -------------------------------------------------------------------------------
+# --- the workflow's security properties --------------------------------------------------------------------------
+# The workflow is parsed with yaml.safe_load. ONE table pins every property per job; a change to any of them
+# (a dropped check, a wider permission, a new trigger, text interpolated into a script) fails a row.
 
-def _workflow_lines() -> list[str]:
-    return WORKFLOW.read_text().splitlines()
-
-
-def test_workflow_denies_all_permissions_at_top_level():
-    assert re.search(r"^permissions: \{\}\s*$", WORKFLOW.read_text(), re.M)
-
-
-def test_workflow_job_permissions_are_minimal():
-    granted = set()
-    for i, line in enumerate(_workflow_lines()):
-        if re.match(r"^    permissions:\s*$", line):
-            for nxt in _workflow_lines()[i + 1:]:
-                m = re.match(r"^      ([a-z-]+): (\w+)\s*$", nxt)
-                if not m:
-                    break
-                granted.add(m.groups())
-    assert granted == {("statuses", "write"), ("pull-requests", "read")}
+def _workflow() -> dict[str, Any]:
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    doc["triggers"] = doc.pop(True) if True in doc else doc.pop("on")  # YAML 1.1 reads the key `on` as True
+    return doc
 
 
-def test_workflow_has_no_checkout_no_target_trigger_no_third_party_action():
-    text = WORKFLOW.read_text()
-    assert "pull_request_target" not in text
-    assert "checkout" not in text
-    assert not re.search(r"^\s*-?\s*uses:", text, re.M)
-    assert "workflow_run" not in text
+def _clauses(expr: str) -> set[str]:
+    return {" ".join(c.split()) for c in expr.split("&&")}
 
 
-def test_workflow_only_triggers_on_the_three_events():
-    text = WORKFLOW.read_text()
-    on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert re.findall(r"^  ([a-z_]+):", on, re.M) == ["pull_request", "pull_request_review", "issue_comment"]
+def _association_list(expr: str) -> list[str] | None:
+    m = re.search(r"contains\(fromJSON\('(\[[^']*\])'\), github\.event\.review\.author_association\)", expr)
+    return json.loads(m.group(1)) if m else None
 
 
-UNTRUSTED = re.compile(r"github\.(event\.(comment|review|issue|pull_request)\.(body|title|user|head\.ref|head\.label)"
-                       r"|head_ref)")
+def _expressions_outside_trusted_places(node: Any) -> list[str]:
+    """Every `${{` in a job outside env, if and concurrency: that is, in run scripts, names, with-blocks."""
+    found: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key not in ("env", "if", "concurrency"):
+                found += _expressions_outside_trusted_places(value)
+    elif isinstance(node, list):
+        for item in node:
+            found += _expressions_outside_trusted_places(item)
+    elif isinstance(node, str) and "${{" in node:
+        found.append(node)
+    return found
 
 
-def test_untrusted_text_never_reaches_a_run_block():
-    in_run = False
-    for line in _workflow_lines():
-        if re.match(r"^\s+run: ", line) or re.match(r"^\s+run:\s*\|", line):
-            in_run = True
-        elif in_run and re.match(r"^\s{0,8}\S", line) and not line.startswith(" " * 10):
-            in_run = False
-        if in_run:
-            assert "${{" not in line, line
-    # the body is only ever read into env
-    for line in _workflow_lines():
-        if UNTRUSTED.search(line):
-            assert re.match(r"^\s+BODY: \$\{\{ [^}]*\}\}\s*$", line) or line.lstrip().startswith(("if:", "&&", "||", "#")) \
-                or "author_association" in line or "head.repo.full_name" in line, line
+def _observed() -> dict[tuple[str, str], Any]:
+    wf = _workflow()
+    jobs = wf["jobs"]
+    out: dict[tuple[str, str], Any] = {
+        ("workflow", "permissions"): wf.get("permissions", "MISSING"),
+        ("workflow", "triggers"): set(wf["triggers"]),
+        ("workflow", "pull_request.types"): wf["triggers"]["pull_request"]["types"],
+        ("workflow", "pull_request_review.types"): wf["triggers"]["pull_request_review"]["types"],
+        ("workflow", "env"): wf.get("env"),
+        ("workflow", "jobs"): set(jobs),
+        ("workflow", "checkout"): "checkout" in WORKFLOW.read_text(),
+    }
+    for name, job in jobs.items():
+        steps = job["steps"]
+        envs = [s.get("env", {}) for s in steps]
+        run = "\n".join(s.get("run", "") for s in steps)
+        expr = job.get("if", "")
+        out |= {
+            (name, "permissions"): job.get("permissions", "MISSING"),
+            (name, "if_clauses"): _clauses(expr),
+            (name, "association_list"): _association_list(expr),
+            (name, "job_env"): job.get("env"),
+            (name, "step_count"): len(steps),
+            (name, "uses"): [s["uses"] for s in steps if "uses" in s],
+            (name, "env_names"): {k for e in envs for k in e},
+            (name, "env.SHA"): {k: v for e in envs for k, v in e.items()}.get("SHA"),
+            (name, "env.REPO"): {k: v for e in envs for k, v in e.items()}.get("REPO"),
+            (name, "env.GH_TOKEN"): {k: v for e in envs for k, v in e.items()}.get("GH_TOKEN"),
+            (name, "env.DEFAULT_BRANCH"): {k: v for e in envs for k, v in e.items()}.get("DEFAULT_BRANCH"),
+            (name, "env.BODY"): {k: v for e in envs for k, v in e.items()}.get("BODY"),
+            (name, "untrusted_text_outside_env"): _expressions_outside_trusted_places(job),
+            (name, "head_lookup_in_run"): bool(re.search(r"pulls|head\.sha|head_sha", run)),
+            (name, "concurrency"): job.get("concurrency"),
+        }
+    return out
+
+
+_PR_CLAUSES = {
+    "github.event_name == 'pull_request'",
+    "github.event.pull_request.head.repo.full_name == github.repository",
+}
+_REVIEW_CLAUSES = {
+    "github.event_name == 'pull_request_review'",
+    "github.event.pull_request.head.repo.full_name == github.repository",
+    "contains(fromJSON('[\"OWNER\",\"MEMBER\"]'), github.event.review.author_association)",
+}
+
+EXPECTED: dict[tuple[str, str], Any] = {
+    ("workflow", "permissions"): {},
+    ("workflow", "triggers"): {"pull_request", "pull_request_review"},
+    ("workflow", "pull_request.types"): ["opened", "synchronize", "reopened", "ready_for_review"],
+    ("workflow", "pull_request_review.types"): ["submitted"],
+    ("workflow", "env"): None,
+    ("workflow", "jobs"): {"pending", "verdict"},
+    ("workflow", "checkout"): False,
+    # pending: set the pending status on the new PR head, same-repo PRs only
+    ("pending", "permissions"): {"statuses": "write"},
+    ("pending", "if_clauses"): _PR_CLAUSES,
+    ("pending", "association_list"): None,
+    ("pending", "job_env"): None,
+    ("pending", "step_count"): 1,
+    ("pending", "uses"): [],
+    ("pending", "env_names"): {"GH_TOKEN", "REPO", "SHA"},
+    ("pending", "env.SHA"): "${{ github.event.pull_request.head.sha }}",
+    ("pending", "env.REPO"): "${{ github.repository }}",
+    ("pending", "env.GH_TOKEN"): "${{ github.token }}",
+    ("pending", "env.DEFAULT_BRANCH"): None,
+    ("pending", "env.BODY"): None,
+    ("pending", "untrusted_text_outside_env"): [],
+    ("pending", "head_lookup_in_run"): False,
+    ("pending", "concurrency"): None,
+    # verdict: a review by an owner or member sets the status on the commit the review was made on
+    ("verdict", "permissions"): {"statuses": "write", "contents": "read"},
+    ("verdict", "if_clauses"): _REVIEW_CLAUSES,
+    ("verdict", "association_list"): ["OWNER", "MEMBER"],
+    ("verdict", "job_env"): None,
+    ("verdict", "step_count"): 1,
+    ("verdict", "uses"): [],
+    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "BODY"},
+    ("verdict", "env.SHA"): "${{ github.event.review.commit_id }}",
+    ("verdict", "env.REPO"): "${{ github.repository }}",
+    ("verdict", "env.GH_TOKEN"): "${{ github.token }}",
+    ("verdict", "env.DEFAULT_BRANCH"): "${{ github.event.repository.default_branch }}",
+    ("verdict", "env.BODY"): "${{ github.event.review.body }}",
+    ("verdict", "untrusted_text_outside_env"): [],
+    ("verdict", "head_lookup_in_run"): False,
+    ("verdict", "concurrency"): {
+        "group": "agent-review-${{ github.event.pull_request.number }}",
+        "cancel-in-progress": False,
+    },
+}
+
+
+def test_the_table_covers_every_observed_property():
+    assert set(_observed()) == set(EXPECTED)
+
+
+@pytest.mark.parametrize("key", sorted(EXPECTED), ids=lambda k: f"{k[0]}:{k[1]}")
+def test_workflow_property(key):
+    assert _observed()[key] == EXPECTED[key]
+
+
+# --- the verdict step, run for real with a fake gh ---------------------------------------------------------------
+
+def _verdict_run_text() -> str:
+    return _workflow()["jobs"]["verdict"]["steps"][0]["run"]
+
+
+def _run_verdict_step(tmp_path: Path, parser_source: str, body: str = "Round 4 (Opus): approve"):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "gh.log"
+    parser = tmp_path / "fake_parser.py"
+    parser.write_text(parser_source)
+    gh = bin_dir / "gh"
+    gh.write_text('#!/bin/bash\necho "$*" >> "$GH_LOG"\ncase "$*" in *contents*) cat "$FAKE_PARSER" ;; esac\n')
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "FAKE_PARSER": str(parser),
+        "RUNNER_TEMP": str(tmp_path), "GH_TOKEN": "fake", "REPO": "o/r", "DEFAULT_BRANCH": "main",
+        "SHA": "a" * 40, "BODY": body,
+    }
+    r = subprocess.run(["bash", "-c", _verdict_run_text()], env=env, capture_output=True, text=True, timeout=60)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return r, [c for c in calls if "statuses" in c], calls
+
+
+REAL_PARSER = SCRIPT.read_text()
+
+
+@pytest.mark.parametrize(("body", "state"), [("Round 4 (Opus): approve", "success"),
+                                             ("Round 4 (Opus): changes requested", "failure")])
+def test_verdict_step_sets_the_status_on_the_reviewed_commit(tmp_path, body, state):
+    r, statuses, calls = _run_verdict_step(tmp_path, REAL_PARSER, body)
+    assert r.returncode == 0, r.stderr
+    assert len(statuses) == 1
+    assert statuses[0].startswith(f"api repos/o/r/statuses/{'a' * 40} ")
+    assert f"state={state}" in statuses[0]
+    assert not [c for c in calls if "pulls" in c]
+
+
+def test_verdict_step_without_a_verdict_is_a_quiet_success(tmp_path):
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, "looks fine to me")
+    assert (r.returncode, statuses) == (0, [])
+
+
+@pytest.mark.parametrize("code", [2, 3, 127, 137])
+def test_verdict_step_fails_when_the_parser_fails_for_any_other_reason(tmp_path, code):
+    r, statuses, _ = _run_verdict_step(tmp_path, f"import sys\nsys.exit({code})\n")
+    assert r.returncode != 0
+    assert statuses == []
