@@ -23,6 +23,7 @@ FIXED_TOOL_FILES = {
 FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a project command
     ("integrations/forge.py", "default_runner"): "argv built by forge.py for gh or glab",
     ("workers/claude.py", "check"): "the agent CLI's own `auth status`",
+    ("folder_dialog.py", "_popen"): "the desktop folder dialog (gdbus, zenity, kdialog) with a fixed argv",
 }
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check driver (which runs inside the sandbox) may use one.

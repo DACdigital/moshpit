@@ -42,6 +42,8 @@ EXCEPTIONS = {
     "integrations/forge.py": ({"subprocess"}, "gh and glab argv built in the file"),
     "api.py": ({"subprocess"}, "only the CalledProcessError name, no call"),
     "flow/mobilecheck.py": ({"subprocess"}, "only the Popen type hint; the driver runs via the sandbox"),
+    "folder_dialog.py": ({"subprocess"}, "the desktop folder dialog (gdbus, zenity, kdialog): fixed argv, no shell, "
+                                         "no project or user text"),
 }
 
 

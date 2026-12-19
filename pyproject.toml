@@ -121,6 +121,7 @@ ignored_imports = [
     "moshpit.integrations.forge -> subprocess",       # gh and glab argv built in the file
     "moshpit.api -> subprocess",                      # only the CalledProcessError name, no call
     "moshpit.flow.mobilecheck -> subprocess",         # only the Popen type hint; the driver runs via the sandbox
+    "moshpit.folder_dialog -> subprocess",            # the desktop folder dialog: fixed argv, no shell, no user text
 ]
 
 [tool.mypy]
