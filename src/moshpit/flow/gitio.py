@@ -50,18 +50,16 @@ def identity_args(repo: Path | str) -> list[str]:
 
 def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed.
-    Every path carries the `:(literal)` magic: a name with a glob character in it (`a*`) is that one file and never
-    a pattern that also matches `ab`."""
+    git_env() makes every path literal: a name with a glob character in it (`a*`) is that one file."""
     with REPO_LOCK:
-        spec = [f":(literal){p}" for p in paths]
         try:
-            git(repo, "add", "--", *spec)
-            if git(repo, "diff", "--cached", "--quiet", "--", *spec, check=False).returncode == 0:
+            git(repo, "add", "--", *paths)
+            if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
                 return None
-            git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *spec)
+            git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
             return head(repo)
         except Exception:
-            git(repo, "reset", "-q", "--", *spec, check=False)  # a failed commit leaves nothing staged
+            git(repo, "reset", "-q", "--", *paths, check=False)  # a failed commit leaves nothing staged
             raise
 
 
@@ -125,8 +123,7 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
         if _unborn(repo, run):  # no commit yet on this branch
             # The index may still hold a file committed on another branch: then it is not "nothing committed".
             # Exit 1 means the index does not hold it; any other result means git cannot say.
-            # `:(literal)` makes the name a plain path, not a glob: `a*` must not match a tracked `ab`.
-            if run("ls-files", "--error-unmatch", "--", f":(literal){rel}").returncode != 1:
+            if run("ls-files", "--error-unmatch", "--", rel).returncode != 1:
                 raise GitReadError("the index holds the file on an unborn branch")
             return None
         raise GitReadError("git rev-parse failed")
