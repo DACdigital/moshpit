@@ -141,7 +141,8 @@ function DecisionRow({ x, pid, onDone }: { x: Decision; pid: string; onDone: () 
         {replaced && <span className="plain">Replaced by {x.replaced_by}</span>}
         {x.replaces && <span className="plain">Replaces {x.replaces}</span>}
         <span className="grow" />
-        {!replaced && !edit && <button className="btn btn-line btn-sm" onClick={() => setEdit(true)}><Icon name="shuffle" />Override</button>}
+        {x.replan && <span className="plain">Replan running for {x.replan}</span>}
+        {!replaced && !edit && !x.replan && <button className="btn btn-line btn-sm" onClick={() => setEdit(true)}><Icon name="shuffle" />Override</button>}
       </div>
       <div style={{ fontWeight: 700, margin: '8px 0 4px' }}>{x.question}</div>
       <div><span className="plain">Answer</span> {x.answer}</div>

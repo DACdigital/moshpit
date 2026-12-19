@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
@@ -449,6 +450,7 @@ class RunManager:
             setup = resolve_setup(role, agent)
             self._named_servers(Path(project["repo_path"]), setup["mcp_servers"])
             lead = project["lead_role"] == role["id"]
+            before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (task_id, project_id, agent_id))
@@ -456,8 +458,33 @@ class RunManager:
             c.commit()
         decisions = decisions_block(project["repo_path"])
         text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
-        entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
-        return await self._enqueue(entry, setup["mode"])
+        try:
+            entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
+            return await self._enqueue(entry, setup["mode"])
+        except RunError:
+            self._give_back(project_id, agent_id, task_id, run_id, before)
+            raise
+
+    def _give_back(self, pid: str, agent_id: str, task_id: str, run_id: str, before: tuple) -> None:
+        """A start refused after the task was taken (a config that changed meanwhile): nothing runs, so the task
+        and the agent go back to what they were. A run that did start, or a queued one, keeps them."""
+        if (pid, run_id) in self.live or any(e.run_id == run_id for e in self.queue):
+            return
+        status, task_agent, agent_task = before
+        with self._db() as c:
+            if c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone():
+                return
+            now = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
+            if now and now["status"] != status:
+                c.execute("UPDATE task SET status = ? WHERE project_id = ? AND id = ?", (status, pid, task_id))
+                audit.record(c, pid, "changed task status", "task", task_id,
+                             {"from": now["status"], "to": status, "note": "start refused", "via": "moshpit"},
+                             actor_type="moshpit", actor_id="moshpit")
+            c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (task_agent, pid, task_id))
+            c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (agent_task, pid, agent_id))
+            c.commit()
+        if self.bus:
+            self.bus.publish({"project_id": pid, "run_id": None, "kind": "task", "task_id": task_id, "status": status})
 
     async def start_lead(self, project_id: str, prompt: str | None = None) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
@@ -1084,7 +1111,10 @@ class RunManager:
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
-        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"])["id"]
+        try:
+            uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"], strict=True)["id"]
+        except seat_rule.SeatConfigError as e:
+            raise RunError(409, "SEAT_CONFIG", str(e)) from None
         row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
         return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 
@@ -1391,6 +1421,7 @@ class RunManager:
         await self._sleep(wait)
         seat["paused_until"] = None
         seat["windows"] = {}  # the old readings are stale after the reset
+        seat.pop("last_seen", None)
         seat["read_at"] = None
         if self.metering:
             self._poll_soon(seat_key, force=True)  # do not stay stale until the next loop tick
@@ -1900,12 +1931,72 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
+            db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 c.execute("UPDATE run SET status = 'interrupted', exit_reason = 'interrupted', ended_at = ?"
                           " WHERE project_id = ? AND id = ?", (db.now(), r["project_id"], r["id"]))
-                c.execute("UPDATE agent SET status = 'paused' WHERE project_id = ? AND id = ?",
-                          (r["project_id"], r["agent_id"]))
+                building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
+                                     " ORDER BY id LIMIT 1", (r["project_id"], r["agent_id"])).fetchone()
+                step = "interrupted by restart" + (f" (task {building['id']} is still building)" if building else "")
+                c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
+                          (step, r["project_id"], r["agent_id"]))
+            # No run is live now: no agent may stay starting, running or waiting (a queued start is lost too).
+            # Its latest run says where it goes back to. Tasks are left as they are.
+            back = {"interrupted": "paused", "failed": "failed"}
+            for a in c.execute("SELECT project_id, id FROM agent WHERE status IN ('starting','running','waiting')").fetchall():
+                last = c.execute("SELECT status FROM run WHERE project_id = ? AND agent_id = ?"
+                                 " ORDER BY started_at DESC, rowid DESC LIMIT 1", (a["project_id"], a["id"])).fetchone()
+                status = back.get(last["status"] if last else "", "done")
+                c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
+                          (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
+            try:
+                self._restore_readings(c)  # only reads: no write lock is held
+            except Exception:  # display-only: the recovered state is already committed
+                log.exception("could not restore the last seat readings")
+
+    RESTORE_RUNS = 200  # newest runs looked at for the last seat reading; each looks up its events by primary key
+
+    def _restore_readings(self, c: sqlite3.Connection) -> None:
+        """Keep the last seat windows seen in run events as `last_seen` (shown with their age, never used as live:
+        the pause thresholds, the dispatcher and the stale rule read only `windows` and `read_at`).
+        A run whose events cannot be read or parsed is skipped; the walk covers at most RESTORE_RUNS runs."""
+        rows = c.execute("SELECT r.project_id, r.id, a.seat_user_id FROM run r"
+                         " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                         " ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?", (self.RESTORE_RUNS,)).fetchall()
+        keys: dict[tuple[str, str | None], str | None] = {}  # one project.yaml read per project and agent seat
+        keyed = []
+        for r in rows:
+            ident = (r["project_id"], r["seat_user_id"])
+            if ident not in keys:
+                try:
+                    keys[ident] = seat_rule.key(c, *ident)
+                except Exception:  # no owner yet: nothing to show
+                    keys[ident] = None
+            if keys[ident] is not None:
+                keyed.append((cast(str, keys[ident]), r))
+        known = {k for k, _ in keyed}
+        for key, r in keyed:
+            if known <= self.seats.keys():  # every seat that has runs has a reading: stop early
+                break
+            if key in self.seats:
+                continue
+            try:
+                ev = c.execute("SELECT ts, payload FROM run_event WHERE project_id = ? AND run_id = ?"
+                               " AND kind = 'rate_limit' AND json_extract(payload, '$.windows') IS NOT NULL"
+                               " AND json_extract(payload, '$.windows') != '{}' ORDER BY seq DESC LIMIT 1",
+                               (r["project_id"], r["id"])).fetchone()
+                if ev is None:
+                    continue
+                windows = json.loads(ev["payload"])["windows"]
+                at = datetime.fromisoformat(ev["ts"]).timestamp()
+            except (sqlite3.Error, ValueError, TypeError, KeyError) as e:  # a broken event of this run: try the next run
+                log.warning("skipped the rate_limit events of run %s/%s: unreadable (%s)",
+                            r["project_id"], r["id"], type(e).__name__)
+                continue
+            if not isinstance(windows, dict) or not all(isinstance(w, dict) for w in windows.values()):
+                continue
+            self.seats[key] = {"windows": {}, "last_seen": {"windows": windows, "at": at, "ts": ev["ts"]}}
 
     # reads -----------------------------------------------------------------------------------
 
@@ -1944,11 +2035,17 @@ class RunManager:
         out = []
         for key, s in sorted(self.seats.items()):
             w = s.get("windows", {})
+            seen = s.get("last_seen") if not w else None  # from before the restart: shown with its age, not live
+            if seen and not self.stale_rule:
+                continue  # nothing marks it as old when the stale rule is off: it is kept, not listed
+            reading = self._meter_reading(key)
+            if seen:
+                w, reading = seen["windows"], {"age_s": max(0.0, self._clock() - seen["at"]), "stale": self.stale_rule}
             out.append({"seat": key, "five_hour": w.get("five_hour"), "seven_day": w.get("seven_day"),
-                        "paused_until": s.get("paused_until"), "updated_at": s.get("updated_at"),
-                        "source": s.get("source"), "notice": s.get("notice"),
+                        "paused_until": s.get("paused_until"), "updated_at": seen["ts"] if seen else s.get("updated_at"),
+                        "source": "restart" if seen else s.get("source"), "restored": bool(seen), "notice": s.get("notice"),
                         "warn_at": self.warn_at, "pause_at": self.pause_at,
-                        **self._meter_reading(key), "metering": self.metering, "polled_at": s.get("polled_at"),
+                        **reading, "metering": self.metering, "polled_at": s.get("polled_at"),
                         "poll_error": s.get("poll_error"), "stale_after_s": self.stale_s})
         return out
 
