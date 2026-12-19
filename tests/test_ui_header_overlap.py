@@ -113,3 +113,16 @@ def test_the_time_never_overlaps_the_role_in_a_header(browser, base_url, page_na
         assert not bad, f"role and time overlap or stick out: {bad[:2]}"
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_the_run_view_with_long_names_does_not_push_the_page_sideways(browser, base_url, width):
+    path = "runs/R-90"
+    ctx = browser.new_context(viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/{path}")
+        page.get_by_text(LONG_LABEL.title(), exact=False).first.wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+    finally:
+        ctx.close()
