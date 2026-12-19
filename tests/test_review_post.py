@@ -5,6 +5,7 @@ import json
 import pytest
 
 from moshpit.integrations import forge, review_post
+from tests.forge_helpers import scoped_github
 
 
 class FakeForge:
@@ -339,7 +340,7 @@ class StatefulGh:
     def __init__(self):
         self.reviews: list[dict] = []
 
-    def __call__(self, argv, stdin=None, cwd=None):
+    def __call__(self, argv, stdin=None, cwd=None, env=None):
         import subprocess
         path = argv[2]
         if argv[1] == "pr":  # gh pr list --head <branch>
@@ -378,11 +379,11 @@ def fail_row_write(monkeypatch, times=None):
 def test_a_database_failure_after_the_review_does_not_post_it_again(proj, tmp_path, monkeypatch):
     gh = StatefulGh()
     real = fail_row_write(monkeypatch)
-    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", forge.GitHub(gh, cwd="/repo"))
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", scoped_github(gh, cwd="/repo"))
     assert out["outcome"] == "failed" and out["posted"] is True and len(gh.reviews) == 1
     assert gh.reviews[0]["body"].endswith("<!-- review-uid:u1 -->")
     monkeypatch.setattr(review_post, "_save", real)
-    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", forge.GitHub(gh, cwd="/repo"))
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", scoped_github(gh, cwd="/repo"))
     assert out == {"outcome": "posted", "pr": 5} and len(gh.reviews) == 1  # adopted, not posted again
     row = proj.execute("SELECT * FROM review_post WHERE review_uid = 'u1'").fetchone()
     assert row["github_review_id"] == 71 and sorted(json.loads(row["comments"])) == ["0", "1", "2"]
@@ -391,7 +392,7 @@ def test_a_database_failure_after_the_review_does_not_post_it_again(proj, tmp_pa
 def test_the_row_write_after_the_review_is_tried_twice(proj, tmp_path, monkeypatch):
     gh = StatefulGh()
     fail_row_write(monkeypatch, times=1)
-    host = forge.GitHub(gh, cwd="/repo")
+    host = scoped_github(gh, cwd="/repo")
     host.find_pr = lambda branch: 5  # type: ignore[method-assign]
     out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", host)
     assert out == {"outcome": "posted", "pr": 5} and len(gh.reviews) == 1
@@ -458,7 +459,7 @@ def test_a_review_that_quotes_the_marker_is_not_the_round(proj, tmp_path):
     gh = StatefulGh()
     gh.reviews.append({"id": 50, "body": "> <!-- review-uid:u1 -->\n\nplease explain", "comments": []})
     gh.reviews.append({"id": 51, "body": "see <!-- review-uid:u1 --> thanks", "comments": []})
-    host = forge.GitHub(gh, cwd="/repo")
+    host = scoped_github(gh, cwd="/repo")
     assert host.find_posted(5, THREE, "u1", {}) is None
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", THREE, "feat", host)
     assert len(gh.reviews) == 3 and proj.execute("SELECT github_review_id FROM review_post").fetchone()[0] == 73

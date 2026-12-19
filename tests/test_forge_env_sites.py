@@ -12,7 +12,7 @@ import pytest
 from moshpit import privacy
 from moshpit.flow import acceptance, checks, deps, mobilecheck
 from moshpit.gates import autonomy
-from moshpit.integrations import forge, gitlab, push
+from moshpit.integrations import push
 from tests.conftest import run_git
 
 VAR = "MOSHPIT_FORGE_FAKE_SITE"
@@ -150,28 +150,3 @@ def test_the_dependency_install_gets_a_clean_env(tmp_path, monkeypatch):
         assert env is not None and VAR not in env
 
 
-def test_the_review_post_runner_default_drops_the_token():
-    r = forge.default_runner(["env"])
-    assert r.returncode == 0 and "PATH=" in r.stdout
-    assert VAR not in r.stdout and SECRET not in r.stdout
-
-
-def test_an_env_given_to_the_default_runner_is_used_as_it_is():
-    r = forge.default_runner(["env"], env={"ONLY": "FAKE-1"})
-    assert r.stdout.strip() == "ONLY=FAKE-1"
-
-
-@pytest.mark.parametrize("tool", ["gh", "glab"])
-def test_the_github_and_gitlab_review_calls_get_a_clean_env(tool, tmp_path, monkeypatch):
-    bin_dir, dump = tmp_path / "bin", tmp_path / "env.txt"
-    bin_dir.mkdir()
-    fake = bin_dir / tool
-    fake.write_text(f"#!/bin/sh\nenv > {dump}\necho '{{}}'\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
-    if tool == "gh":
-        forge.GitHub()._gh("api", "x")
-    else:
-        gitlab.GitLab()._glab("projects")
-    text = dump.read_text()
-    assert "PATH=" in text and VAR not in text and SECRET not in text

@@ -114,8 +114,7 @@ class FlowService:
         self.review_poll_s = 5.0
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
-        self.forge_for: Callable[[dict], forge.Forge | None] = lambda p: forge.for_remote(
-            review_post.origin_url(p["repo_path"]), cwd=p["repo_path"])
+        self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
@@ -125,6 +124,12 @@ class FlowService:
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
     # helpers ---------------------------------------------------------------------------------
+
+    def _default_forge_for(self, p: dict) -> forge.Forge | None:
+        """The host of a project's pull requests with its own token; None (and one project note) without a token."""
+        with self.conn() as c:
+            data_dir = integrations_config.data_dir_of(c)
+            return review_post.host_for(c, p, data_dir) if data_dir else None
 
     @contextlib.contextmanager
     def conn(self):

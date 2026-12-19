@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from moshpit.integrations.forge import (ForgeError, Runner, clean, context_old_lines, default_runner, diff_lines, http_status,
-                                        ends_with_marker, marker, review_body, split_findings)
+                                        ends_with_marker, marker, review_body, run_tool, split_findings)
 
 _MR = "projects/:id/merge_requests"
 _REJECTED = (400, 422)
@@ -28,8 +28,9 @@ def _listed_in(summary: str, finding: dict, root: str | Path | None) -> bool:
 
 
 class GitLab:
-    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None):
-        self.run, self.cwd = runner, cwd
+    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None, *, token: str | None = None,
+                 data_dir: Path | str | None = None):
+        self.run, self.cwd, self.token, self.data_dir = runner, cwd, token, data_dir
 
     def _glab(self, endpoint: str, method: str | None = None, body: dict | None = None, paginate: bool = False):
         argv = ["glab", "api", endpoint]
@@ -39,7 +40,8 @@ class GitLab:
             argv.append("--paginate")
         if body is not None:
             argv += [*_JSON, "--input", "-"]
-        r = self.run(argv, stdin=json.dumps(body) if body is not None else None, cwd=self.cwd)
+        r = run_tool(self.run, "glab", argv[1:], stdin=json.dumps(body) if body is not None else None, cwd=self.cwd,
+                     token=self.token, data_dir=self.data_dir)
         if r.returncode != 0:
             raise ForgeError(f"glab api failed: {clean(r.stderr or r.stdout)[:300]}", http_status(f"{r.stderr}\n{r.stdout}"))
         text = r.stdout.strip()

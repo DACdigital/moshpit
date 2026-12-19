@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from moshpit import audit, db
-from moshpit.integrations import config, forge
+from moshpit.integrations import config, forge, forge_config
 from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
@@ -22,6 +22,38 @@ def origin_url(repo: str | Path) -> str:
     r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True,
                        env=git_env())
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+NOTE_ACTION = "review posting"
+NOTE_OFF = "review posting is off: no forge token configured"
+
+
+def _note_review_posting(conn: sqlite3.Connection, pid: str, off: bool) -> None:
+    """One audit row per change of state (the last row is the memory): "off" when posting stops for lack of a token,
+    "on" when a token is back. A repeated check writes nothing."""
+    if conn.in_transaction:
+        return
+    last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+                        (pid, NOTE_ACTION)).fetchone()
+    was_off = bool(last) and json.loads(last["detail"]).get("outcome") == "off"
+    if off == was_off:
+        return
+    detail = {"outcome": "off", "reason": NOTE_OFF} if off else {"outcome": "on", "reason": "review posting is on"}
+    audit.record(conn, pid, NOTE_ACTION, "project", pid, detail, actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+
+
+def host_for(conn: sqlite3.Connection, project: dict, data_dir: Path | str, url: str | None = None,
+             runner: forge.Runner = forge.default_runner) -> forge.Forge | None:
+    """The host of the project's pull requests, with the project's token; None when the host is not supported, or
+    when there is no token (then the round is kept in moshpit and nothing is posted, and one note says why)."""
+    token = forge_config.project_token(conn, project)
+    host = forge.for_remote(origin_url(project["repo_path"]) if url is None else url, runner,
+                            project["repo_path"], token=token, data_dir=data_dir)
+    if host is None:
+        return None
+    _note_review_posting(conn, project["id"], off=token is None)
+    return host if token is not None else None
 
 
 def _err(e: Exception) -> str:

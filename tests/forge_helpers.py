@@ -3,6 +3,19 @@
 import os
 from pathlib import Path
 
+from moshpit.integrations import forge, gitlab
+
+SCOPE: dict = {}  # set per test by the autouse fixture in conftest: {"data_dir": <tmp>}
+
+
+def scoped_github(runner=forge.default_runner, cwd=None):
+    """A GitHub host with a FAKE token and a data dir inside the test's tmp dir."""
+    return forge.GitHub(runner, cwd, token="FAKE-forge-token", data_dir=SCOPE["data_dir"])
+
+
+def scoped_gitlab(runner=forge.default_runner, cwd=None):
+    return gitlab.GitLab(runner, cwd, token="FAKE-forge-token", data_dir=SCOPE["data_dir"])
+
 
 def write_token(data_dir: Path | str, name: str = "acme", value: str = "FAKE-forge-token", mode: int = 0o600) -> Path:
     d = Path(data_dir) / "forge"

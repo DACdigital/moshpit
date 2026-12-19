@@ -226,11 +226,27 @@ def load_review(path: Path | str) -> dict:
 
 # GitHub ----------------------------------------------------------------------------------------------------------
 
-def default_runner(argv, stdin=None, cwd=None, env=None):
-    """Run gh or glab. Without an `env` the child gets the process env minus the MOSHPIT_FORGE_* variables:
-    a gh or glab extension is code that must not see a project's token."""
-    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60,
-                          env=privacy.forge_free_env() if env is None else env)
+def default_runner(argv, stdin=None, cwd=None, *, env):
+    """Run gh or glab with exactly `env`. There is no default: the process env is never copied to the child."""
+    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60, env=env)
+
+
+def require_token(token: str | None) -> str:
+    """The one place that decides what happens without a forge token: the call fails closed, with no fallback to the
+    login of the machine."""
+    if not token or not token.strip():
+        raise ForgeError("no forge token configured for this project")
+    return token
+
+
+def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, cwd: str | Path | None,
+             token: str | None, data_dir: Path | str | None) -> subprocess.CompletedProcess:
+    """Every gh and glab call goes through here: the token is required, the child gets the fixed env of `tool_env`
+    and an empty home dir that is removed after the call."""
+    token = require_token(token)
+    root = _private_dir(Path(data_dir) if data_dir is not None else None)
+    with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
+        return runner([tool, *argv], stdin=stdin, cwd=cwd, env=tool_env(tool, token, home, str(root)))
 
 
 _THREADS = ("query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name)"
@@ -240,11 +256,12 @@ _RESOLVE = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{i
 
 
 class GitHub:
-    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None):
-        self.run, self.cwd = runner, cwd
+    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None, *, token: str | None = None,
+                 data_dir: Path | str | None = None):
+        self.run, self.cwd, self.token, self.data_dir = runner, cwd, token, data_dir
 
     def _gh(self, *argv: str, stdin: str | None = None):
-        r = self.run(["gh", *argv], stdin=stdin, cwd=self.cwd)
+        r = run_tool(self.run, "gh", list(argv), stdin=stdin, cwd=self.cwd, token=self.token, data_dir=self.data_dir)
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {clean(r.stderr or r.stdout)[:300]}",
                              http_status(f"{r.stderr}\n{r.stdout}"))
@@ -354,15 +371,17 @@ def _gitlab_url(url: str) -> bool:
 
 def for_remote(url: str, runner: Runner = default_runner, cwd: str | Path | None = None,
                is_github: Callable[[str], bool] = _github_url,
-               is_gitlab: Callable[[str], bool] = _gitlab_url) -> Forge | None:
-    """The forge for an origin URL, or None when the host is not supported (then nothing is posted)."""
+               is_gitlab: Callable[[str], bool] = _gitlab_url, *, token: str | None = None,
+               data_dir: Path | str | None = None) -> Forge | None:
+    """The forge for an origin URL, or None when the host is not supported (then nothing is posted). Its calls run
+    with the project's `token` and the fixed env, or fail when there is no token."""
     if not url:
         return None
     if is_github(url):
-        return GitHub(runner, cwd)
+        return GitHub(runner, cwd, token=token, data_dir=data_dir)
     if is_gitlab(url):
         from moshpit.integrations.gitlab import GitLab  # gitlab.py imports this module
-        return GitLab(runner, cwd)
+        return GitLab(runner, cwd, token=token, data_dir=data_dir)
     return None
 
 
@@ -383,13 +402,18 @@ def _ca_bundle() -> str | None:
     return next((b for b in CA_BUNDLES if Path(b).is_file()), None)
 
 
-def _gh_env(token: str, home: str, tmpdir: str) -> dict[str, str]:
-    """The env of one `gh` call, built from FIXED values; the process env is not read at all. So no proxy name (a
-    proxy URL can hold a password, and a proxy sees the token), no SSL_CERT_*, no machine PATH. `home` is an empty
-    directory: HOME and GH_CONFIG_DIR point to it, so `gh` has no login of the machine to fall back to when the
-    token is refused. `tmpdir` is a private dir of moshpit."""
-    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home, "GH_CONFIG_DIR": home,
-           "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+def tool_env(tool: str, token: str, home: str, tmpdir: str) -> dict[str, str]:
+    """The env of one `gh` or `glab` call, built from FIXED values; the process env is not read at all. So no proxy
+    name (a proxy URL can hold a password, and a proxy sees the token), no SSL_CERT_*, no machine PATH. `home` is an
+    empty directory: HOME and the tool's config dir point to it, so the tool has no login of the machine to fall
+    back to when the token is refused. `tmpdir` is a private dir of moshpit."""
+    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home}
+    if tool == "gh":
+        env |= {"GH_CONFIG_DIR": home, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+    elif tool == "glab":
+        env |= {"GLAB_CONFIG_DIR": home, "GITLAB_TOKEN": token, "NO_PROMPT": "1", "GLAB_CHECK_UPDATE": "false"}
+    else:
+        raise ForgeError("unknown forge tool")
     bundle = _ca_bundle()
     if bundle:
         env["SSL_CERT_FILE"] = bundle  # the system bundle, by its fixed path
@@ -470,9 +494,7 @@ class GitHubPulls:
         self.repo, self.token, self.run, self.data_dir = owner_repo, token, runner, data_dir
 
     def _gh(self, *argv: str, stdin: str | None = None):
-        root = _private_dir(self.data_dir)
-        with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
-            r = self.run(["gh", *argv], stdin=stdin, cwd=None, env=_gh_env(self.token, home, str(root)))
+        r = run_tool(self.run, "gh", list(argv), stdin=stdin, cwd=None, token=self.token, data_dir=self.data_dir)
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
                              http_status(f"{r.stderr}\n{r.stdout}"))

@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from moshpit import audit
-from moshpit.integrations import forge, forge_config, gitlab, review_post
+from moshpit.integrations import forge, gitlab, review_post
 from tests.forge_helpers import write_token
 
 TOKEN = "FAKE-forge-token"
@@ -41,7 +41,7 @@ class Recorder:
 def attempt(fn, *a):
     try:
         fn(*a)
-    except forge.ForgeError:
+    except (forge.ForgeError, TypeError, KeyError):  # the fake answers "[]": only the env it saw matters
         pass
 
 

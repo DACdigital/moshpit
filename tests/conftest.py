@@ -30,6 +30,14 @@ def _own_data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _forge_scope(tmp_path):
+    """Hosts built by tests.forge_helpers use a data dir inside tmp."""
+    from tests import forge_helpers
+
+    forge_helpers.SCOPE["data_dir"] = tmp_path / "forge-scope"
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cli(monkeypatch):
     """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
     sets its own)."""
