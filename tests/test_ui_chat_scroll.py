@@ -2,6 +2,7 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import json
 import shutil
 import socket
 import threading
@@ -21,7 +22,8 @@ LOG = "section[aria-label='Discovery chat'] .log"
 
 @pytest.fixture
 def chat(tmp_path):
-    """chat() -> (base_url, say). say(text) adds one analyst message and tells the open page, like a live agent."""
+    """(base_url, say, say_as_human). say(text) adds one analyst message and tells the open page, like a live agent.
+    say_as_human(text) stores what the human sent. A real send would start agents, so the tests answer the POST themselves."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     import uvicorn
@@ -48,9 +50,12 @@ def chat(tmp_path):
     def say(text):
         append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
 
+    def say_as_human(text):
+        append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "system", {"event": "human_message", "text": text, "to": "both"})
+
     for i in range(30):  # enough to scroll
         say(f"Earlier message {i}")
-    yield f"http://127.0.0.1:{port}", say
+    yield f"http://127.0.0.1:{port}", say, say_as_human
     server.should_exit = True
     t.join(timeout=5)
     conn.close()
@@ -106,7 +111,7 @@ def gap_to_bottom(page):
     ("bottom", False, True),  # nothing in the way: follow the new message
 ], ids=["scrolled-up-typing", "scrolled-up", "at-bottom-typing", "at-bottom"])
 def test_new_message_moves_the_chat_only_when_the_reader_is_at_the_bottom_and_not_typing(browser, chat, where, focused, follows):
-    base_url, say = chat
+    base_url, say, _ = chat
     ctx, page = open_chat(browser, base_url)
     try:
         scroll_to(page, "top")
@@ -121,5 +126,57 @@ def test_new_message_moves_the_chat_only_when_the_reader_is_at_the_bottom_and_no
             assert gap_to_bottom(page) <= 1, "the chat should follow to the new bottom"
         else:
             assert top(page) == before
+    finally:
+        ctx.close()
+
+
+def answer_sends_as_the_human(page, say_as_human):
+    """The send button posts a message that would start agents; store the human message instead and say it was accepted."""
+    def handle(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        say_as_human(json.loads(route.request.post_data)["text"])
+        route.fulfill(status=202, content_type="application/json", body=json.dumps({"started": [], "run_ids": {}}))
+    page.route("**/discovery/messages", handle)
+
+
+def composer_has_focus(page):
+    return page.evaluate("document.activeElement && document.activeElement.getAttribute('aria-label') === 'Message'")
+
+
+@pytest.mark.parametrize("where", ["bottom", "top"], ids=["send-at-bottom", "send-scrolled-up"])
+def test_your_own_send_shows_your_message_although_the_composer_keeps_focus(browser, chat, where):
+    base_url, _, say_as_human = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        answer_sends_as_the_human(page, say_as_human)
+        scroll_to(page, "top")
+        assert gap_to_bottom(page) > 48, "the test needs a chat that scrolls"
+        scroll_to(page, where)
+        box = page.get_by_label("Message")
+        box.fill("My own question")
+        box.press("Control+Enter")  # the keyboard send keeps the focus in the composer, like a phone keyboard
+        page.locator(".msg.me", has_text="My own question").wait_for(state="attached")
+        assert gap_to_bottom(page) <= 1, "the sent message should be in view"
+        assert composer_has_focus(page)
+    finally:
+        ctx.close()
+
+
+def test_the_jump_after_your_own_send_happens_once(browser, chat):
+    base_url, say, say_as_human = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        answer_sends_as_the_human(page, say_as_human)
+        box = page.get_by_label("Message")
+        box.fill("My own question")
+        box.press("Control+Enter")
+        page.locator(".msg.me", has_text="My own question").wait_for(state="attached")
+        scroll_to(page, "top")  # the human reads up again; the composer still has focus
+        assert composer_has_focus(page)
+        say("The answer of the analyst")
+        page.get_by_text("The answer of the analyst").wait_for(state="attached")
+        assert top(page) == 0
     finally:
         ctx.close()

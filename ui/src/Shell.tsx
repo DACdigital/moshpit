@@ -30,7 +30,6 @@ const holderText = (h: SeatHolder): string => {
   return h.source === 'default' ? `${who} (default)` : who
 }
 
-
 function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const pick = (k: 'five_hour' | 'seven_day') => {
     const all = (seats || []).filter((s) => !(s.restored && s.stale !== true)).map((s) => win(s[k])).filter((w) => w.u !== null)

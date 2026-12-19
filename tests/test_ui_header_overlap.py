@@ -26,6 +26,8 @@ HEADERS = [
     ("approvals", ".pass .top2", ".rlb", ".age"),
     ("inbox", ".pass .top2", ".rlb", ".age"),
     ("questions", ".pass .top2", ".rlb", ".age"),
+    ("runs", "tbody tr", ".rlb", "time"),                  # the Runs list: agent and role in one cell, "Started" in the last
+    ("runs/R-90", "main.content", ".rlb", "dd time"),       # the run view: role under the name, "Started" in the list below
 ]
 
 
