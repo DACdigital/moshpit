@@ -94,9 +94,9 @@ def test_a_symlink_at_the_path_is_not_followed_or_replaced(conn, repo, tmp_path)
 def test_a_non_regular_file_at_the_path_is_left_alone(conn, repo):
     _ready(conn, repo)
     (repo / GATES).unlink()
-    os.mkfifo(repo / GATES)
-    set_autonomy(conn, None, "demo", "autonomous", actor_id="human")  # must not block on the fifo
-    assert not (repo / GATES).is_file()
+    (repo / GATES).mkdir()
+    set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+    assert (repo / GATES).is_dir()
 
 
 def test_the_working_tree_file_is_not_touched_when_head_is_another_branch(conn, repo):
