@@ -125,7 +125,7 @@ my-project:
 - **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
   - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
-  - When the builder reports a fix, every comment of the earlier rounds, blocking or advisory, gets a "Fixed in <sha>" reply (or "Fixed in the next push" when the commit is not on the remote yet). Each comment is answered once, also after a retry. An approving review resolves the threads of the earlier rounds.
+  - When the builder reports a fix, every comment of the earlier rounds, blocking, should-fix or nit, gets a "Fixed in <sha>" reply (or "Fixed in the next push" when the commit is not on the remote yet). Each comment is answered once, also after a retry. An approving review resolves the threads of the earlier rounds.
   - Text is posted without AI attribution and without home paths.
   - GitHub is supported through `gh`, and GitLab merge requests through `glab`. The same `review_posting` switch covers both. Another host, no pull or merge request, or `enabled: false` means nothing is posted. Each round then gets one audit entry.
   - A remote is GitLab when its host name starts with `gitlab` (`gitlab.com`, `gitlab.<company>`). A self-hosted GitLab with another name (for example `git.<company>`) is not recognised, so nothing is posted there. `glab` must be logged in to that host.
