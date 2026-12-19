@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import minimal_env, scrub_paths
 from moshpit.safe_read import read_text_safe
 
 DESKTOP = (1440, 900)
@@ -50,7 +50,8 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
         # Own process group, so the helpers are stopped with Chrome.
         log = Path(profile) / "chrome.log"
         with log.open("wb") as out:
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
+                                    env=minimal_env())
             try:
                 proc.wait(timeout=TIMEOUT_S)
             except subprocess.TimeoutExpired:

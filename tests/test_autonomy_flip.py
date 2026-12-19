@@ -3,7 +3,6 @@ under the repo lock, and only when main did not move meanwhile."""
 
 import os
 import shutil
-import signal
 import stat
 import subprocess
 import threading
@@ -138,15 +137,23 @@ class _Hung(BaseException):
 
 
 def _flip_with_timeout(conn, seconds=5):
-    def fire(*_):
+    """Run the flip in a daemon thread and wait a bounded time. No signals: SIGALRM would cancel pytest-timeout."""
+    box: dict[str, object] = {}
+
+    def run():
+        try:
+            box["out"] = set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
+        except BaseException as exc:  # noqa: BLE001 - handed to the test thread below
+            box["exc"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
         raise _Hung("the flip blocked")
-    previous = signal.signal(signal.SIGALRM, fire)
-    signal.alarm(seconds)
-    try:
-        return set_autonomy(conn, None, "demo", "autonomous", actor_id="human")
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
+    if "exc" in box:
+        raise box["exc"]  # type: ignore[misc]
+    return box["out"]
 
 
 def _main_is_flipped(repo):

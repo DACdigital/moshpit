@@ -1,9 +1,44 @@
 import os
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from moshpit import db
+
+# Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
+# real repo's .git/config. See tests/git_isolation.py.
+pytest_plugins = ["tests.git_isolation"]
+
+VERSION_TIMEOUT = 5  # seconds for one `--version` call
+VERSION_TOOLS = (
+    ("git", ("git",)),
+    ("bwrap", ("bwrap",)),
+    ("chrome", ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")),
+)
+
+
+def _version_of(names):
+    """First line of `<tool> --version` for the first tool found, or "not found". Never raises."""
+    for name in names:
+        exe = shutil.which(name)
+        if exe is None:
+            continue
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=VERSION_TIMEOUT,
+                                 check=False, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = out.stdout.strip().splitlines()
+        if out.returncode == 0 and lines:
+            return lines[0].strip()
+    return "not found"
+
+
+def pytest_report_header(config):
+    """Name the tool versions in the first lines of every run, so a version difference shows in the first red run."""
+    return [f"{label}: {_version_of(names)}" for label, names in VERSION_TOOLS]
 
 
 def run_git(repo, *args):
@@ -17,6 +52,61 @@ def run_git(repo, *args):
 def _no_user_config(tmp_path, monkeypatch):
     """Tests never read the real ~/.moshpit/config.yaml."""
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
+
+
+@pytest.fixture(autouse=True)
+def _own_data_dir(tmp_path, monkeypatch):
+    """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
+    wrapper copy of an earlier test is carried over."""
+    from moshpit.workers import claude
+
+    monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
+    monkeypatch.setattr(claude, "_staged", None, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_forge_token(monkeypatch):
+    """CI sets GH_TOKEN for the pytest step and a developer may have GITHUB_TOKEN. The start environment is read from
+    /proc/self/environ, which delenv does not change, so the names of the forge tokens are dropped from what
+    `startup.start_env_names` returns. A test that names its own start env sets it after this and wins."""
+    from moshpit import startup
+
+    real = startup.start_env_names
+    monkeypatch.setattr(startup, "start_env_names", lambda: real() - set(startup.GITHUB_TOKEN_NAMES))
+
+
+@pytest.fixture(autouse=True)
+def _forge_scope(tmp_path):
+    """Hosts built by tests.forge_helpers use a data dir inside tmp."""
+    from tests import forge_helpers
+
+    forge_helpers.SCOPE["data_dir"] = tmp_path / "forge-scope"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli(monkeypatch):
+    """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
+    sets its own)."""
+    from moshpit.workers import claude
+
+    monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
+
+
+@pytest.fixture(autouse=True)
+def _allow_local_path_remotes(monkeypatch):
+    """Production allows only ssh remotes; tests push to local bare repos, so they also allow `file`."""
+    from moshpit.integrations import push
+
+    monkeypatch.setattr(push, "EXTRA_PROTOCOLS", ("file",), raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _mirror_exists(monkeypatch):
+    """No moshpit mirror exists yet, so production refuses every push. Tests of the push checks and of the merge flow
+    stand in for a later mirror: the push source is the test repo. tests/test_push_gate.py overrides this fixture."""
+    from moshpit.integrations import push
+
+    monkeypatch.setattr(push, "mirror_source", lambda project: Path(project["repo_path"]), raising=False)
 
 
 @pytest.fixture(autouse=True)

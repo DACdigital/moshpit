@@ -53,6 +53,13 @@ def _context_text(f: Path, fallback: str) -> str:
         return fallback
 
 
+def _severity(raw: Any) -> str:
+    """A finding's severity: blocking, should-fix, nit, or the older advisory (counts as a nit). Spelling variants
+    ("should fix", "Should-fix") are accepted. Anything else fails closed: it counts as blocking."""
+    key = re.sub(r"[\s_-]+", "-", str(raw or "").strip().lower())
+    return key if key in ("blocking", "should-fix", "nit", "advisory") else "blocking"
+
+
 def exception_kinds(a: dict) -> list[str]:
     """The kinds a decided gate grants an exception for, in order and without duplicates. A merge with files outside
     the task's owns is a scope exception; `exception: <kind>` in the decision note (any case) grants that kind on any
@@ -114,8 +121,7 @@ class FlowService:
         self.review_poll_s = 5.0
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
-        self.forge_for: Callable[[dict], forge.Forge | None] = lambda p: forge.for_remote(
-            review_post.origin_url(p["repo_path"]), cwd=p["repo_path"])
+        self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
@@ -125,6 +131,12 @@ class FlowService:
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
     # helpers ---------------------------------------------------------------------------------
+
+    def _default_forge_for(self, p: dict) -> forge.Forge | None:
+        """The host of a project's pull requests with its own token; None (and one project note) without a token."""
+        with self.conn() as c:
+            data_dir = integrations_config.data_dir_of(c)
+            return review_post.host_for(c, p, data_dir) if data_dir else None
 
     @contextlib.contextmanager
     def conn(self):
@@ -1105,7 +1117,7 @@ class FlowService:
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
                       "give one finding with that file and a one-line verdict: does the change belong in this task "
-                      "(advisory) or not (blocking)? A report without them is refused.\n") if outside else "")
+                      "(should-fix) or not (blocking)? A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
@@ -1117,7 +1129,8 @@ class FlowService:
                   "clash with existing module names. What main has now (files, and public names of Python files):\n"
                   f"{main_map}\n\nStay in a small context: read only the diff, this task text and the files it touches. "
                   "Report with moshpit_review_report: verdict approve or changes, and findings "
-                  "(blocking or advisory, with file and line).")
+                  "(blocking, should-fix or nit, with file and line). A blocking or should-fix finding means "
+                  "verdict changes.")
         try:
             run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
         except RunError as e:
@@ -1138,9 +1151,7 @@ class FlowService:
             raise ValueError("verdict must be approve or changes")
         clean = []
         for f in findings:
-            sev = f.get("severity", "advisory")
-            if sev not in ("blocking", "advisory"):
-                raise ValueError("severity must be blocking or advisory")
+            sev = _severity(f.get("severity"))  # a missing or null severity fails closed: blocking, not the older advisory
             # reviewers also name the text message, summary or description; keep it under any of them
             text = next((f[k] for k in ("text", "message", "summary", "description", "note") if f.get(k)), "")
             if not str(text).strip():
@@ -1148,6 +1159,8 @@ class FlowService:
             clean.append({"severity": sev, "file": f.get("file"), "line": f.get("line"), "text": str(text)})
         if verdict == "approve" and any(f["severity"] == "blocking" for f in clean):
             raise ValueError("a review with blocking findings must have verdict changes")
+        if any(f["severity"] == "should-fix" for f in clean):  # a should-fix means changes requested, whatever was stated
+            verdict = "changes"
         with self.conn() as c:  # each file outside the task's owns gets its own verdict
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
@@ -1158,7 +1171,7 @@ class FlowService:
             missing = [x for x in outside if x not in named]
             if missing:
                 raise ValueError("give one finding for each file outside the task's owns, with the file and a "
-                                 "one-line verdict (belongs in this task: advisory; does not: blocking): "
+                                 "one-line verdict (belongs in this task: should-fix; does not: blocking): "
                                  + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:

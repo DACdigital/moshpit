@@ -18,6 +18,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: git-config
+        name: no identity in the repo git config
+        entry: scripts/check-git-config.sh
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: safe-reads
         name: no bare read_text in src
         entry: scripts/check-safe-reads.sh

@@ -44,7 +44,7 @@ def _copy(src, dest: Path, subst: dict[str, str]) -> None:
         for child in src.iterdir():
             _copy(child, dest / child.name, subst)
     else:
-        text = read_text_safe(src)
+        text = read_text_safe(src, follow_symlinks=True)  # the package's template files, may be linked
         for k, v in subst.items():
             text = text.replace(k, v)
         dest.write_text(text)
@@ -80,9 +80,28 @@ def _set_options(project_yaml: Path, project_type: list[str] | None, share: floa
     project_yaml.write_text(text)
 
 
+def _is_repo_top(repo: Path) -> bool:
+    """True when `repo` is the top directory of a git repository that owns its config: not a subdirectory of one,
+    and not a linked worktree (its `git config --local` writes the config shared with the main repo). The parent
+    is a ceiling, so git cannot look above `repo` for an enclosing repo."""
+    real = Path(repo).resolve()
+    env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
+    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                        "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != 3:
+        return False
+    top, git_dir, common = (Path(x).resolve() for x in lines)
+    return top == real and git_dir == common
+
+
 def ensure_identity(repo: Path, project_id: str) -> bool:
     """Give the repo a neutral local git identity if it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output. True when it was set."""
+    agent, so a person's name there reaches the crew and its output. True when it was set.
+    Only a path that is itself the top of a repo gets an identity: a plain directory inside another repo would
+    otherwise write into that repo's config."""
+    if not _is_repo_top(repo):
+        return False
     if git(repo, "config", "--local", "--get", "user.name", check=False).stdout.strip():
         return False
     git(repo, "config", "--local", "user.name", f"{project_id}-po")

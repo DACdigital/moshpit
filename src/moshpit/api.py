@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
-from moshpit import audit, db, models, seat, seats
+from moshpit import audit, db, models, seat, seats, startup
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -34,13 +34,16 @@ from moshpit.loader import LoadError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sync_project
+from moshpit.integrations import config as integrations_config
+from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
+from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
-from moshpit.workers.claude import sandbox_status
+from moshpit.workers.claude import sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +138,16 @@ def _with_model(agent: dict, roles: list[dict]) -> dict:
     return agent
 
 
+def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | None:
+    """A note (not an error) for a project with a push config while no moshpit mirror exists: no push runs. An
+    unreadable integrations.yaml is shown as `config_error` elsewhere, so it adds no note here."""
+    try:
+        has_push = bool(integrations_config.section(data_dir, pid, "push"))
+    except ConfigError:
+        return None
+    return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
+
+
 def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
     """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
@@ -144,7 +157,9 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
+    p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = {1: UNCOMMITTED_NOTE, 2: NOT_COMMITTED_NOTE}.get(p.pop("gates_uncommitted", 0) or 0)
+    p["push_note"] = _push_note(p, data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
@@ -164,6 +179,10 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
+    if is_repo and ((repo / ".git").is_symlink() or not (repo / ".git").is_dir()):
+        raise ApiError(400, "REPO_GIT_NOT_A_DIRECTORY",
+                       f"{body.repo_path}: its .git is not a real directory (a linked worktree, a submodule checkout, "
+                       "a --separate-git-dir clone or a symlink). Register the main clone instead.")
     try:
         pid = body.id or slugify(body.name)
     except TemplateError as e:
@@ -235,8 +254,16 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
+    startup.refuse_forge_env()  # also for a server not started by `moshpit serve`: uvicorn --factory, a script
+    startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
+    conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
+    try:
+        startup.refuse_github_token_env(conn0)
+    finally:
+        conn0.close()
     app = FastAPI(title="moshpit", version="0.1.0")
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name

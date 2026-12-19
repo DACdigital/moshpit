@@ -14,6 +14,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.waiting import until
 
 
 @pytest.fixture
@@ -213,7 +214,6 @@ def chrome_flow(tmp_path, repo, monkeypatch):
 def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch):
     """Chrome has written the picture and exited, but a helper process still holds its output pipes open.
     The render is done then: it must return at once and not wait for the helper or the render time limit."""
-    import time
     fake = tmp_path / "chrome"
     fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
                     "sleep 20 &\nexit 0\n")
@@ -222,10 +222,28 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     monkeypatch.setattr(render, "TIMEOUT_S", 4)
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
-    started = time.monotonic()
-    render.render_png(html, tmp_path / "a.png")  # before the fix: RenderError "Chrome timed out after 4s"
+    # before the fix: RenderError "Chrome timed out after 4s". The helper sleeps 20 s, so a render that waited for it
+    # would raise here; no clock needed.
+    render.render_png(html, tmp_path / "a.png")
     assert (tmp_path / "a.png").stat().st_size > 0
-    assert time.monotonic() - started < 3
+
+
+def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
+    """Chrome opens agent-written HTML: the forge tokens must not be in its environment."""
+    fake = tmp_path / "chrome"
+    seen = tmp_path / "env.txt"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
+                    f"env > {seen}\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setenv("MOSHPIT_FORGE_TOKEN_GITHUB", "fake-token-value")
+    monkeypatch.setenv("MOSHPIT_KEEP_ME", "kept")
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    render.render_png(html, tmp_path / "a.png")
+    text = seen.read_text()
+    assert "PATH=" in text and "MOSHPIT_KEEP_ME" not in text  # the fake saw the allow-listed env, not the process one
+    assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
 
 
 def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
@@ -249,7 +267,6 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
 def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
-    import time
     pidfile = tmp_path / "helper.pid"
     fake = tmp_path / "chrome"
     fake.write_text("#!/bin/sh\n"
@@ -271,13 +288,12 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
         except OSError:
             return False
 
-    deadline = time.monotonic() + 2
-    while alive() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    still = alive()
-    if still:
-        os.kill(pid, signal.SIGKILL)  # do not leave it behind
-    assert not still  # before the fix: the helper survived, only a live leader got SIGKILL
+    try:
+        # before the fix: the helper survived, only a live leader got SIGKILL
+        until(lambda: not alive(), "the helper that ignores TERM is gone", wait_s=5)
+    finally:
+        if alive():
+            os.kill(pid, signal.SIGKILL)  # do not leave it behind
 
 
 def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
@@ -890,6 +906,161 @@ def test_review_with_changes_sends_task_back(build_flow):
     assert [r["verdict"] for r in reviews] == ["changes", "approve"]
     f.until(lambda: f.task(ids[0])["status"] == "review", "back in review")
     assert len(f.get(f"/tasks/{ids[0]}/checks").json()["results"]) == 2    # tests ran after each round
+
+
+REVIEW_VERDICTS = [
+    ("approve", [], "approve", []),
+    ("approve", ["nit"], "approve", ["nit"]),
+    ("approve", ["advisory"], "approve", ["advisory"]),
+    ("approve", ["should-fix"], "changes", ["should-fix"]),
+    ("changes", ["should-fix"], "changes", ["should-fix"]),
+    ("approve", ["nit", "should-fix"], "changes", ["nit", "should-fix"]),
+    ("changes", ["blocking"], "changes", ["blocking"]),
+    ("approve", ["should fix"], "changes", ["should-fix"]),
+    ("approve", ["Should-fix"], "changes", ["should-fix"]),
+    ("approve", ["SHOULD_FIX"], "changes", ["should-fix"]),
+    ("approve", [" Nit "], "approve", ["nit"]),
+    ("changes", ["wibble"], "changes", ["blocking"]),  # an unknown severity fails closed: it counts as blocking
+]
+
+
+@pytest.mark.parametrize("stated,severities,verdict,stored", REVIEW_VERDICTS)
+def test_review_verdict_follows_the_severities(build_flow, stated, severities, verdict, stored):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report(stated, "summary", [{"severity": s, "file": "add.py", "line": 1, "text": f"finding {i}"}
+                                                      for i, s in enumerate(severities)])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    reviews = f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "a review")
+    assert reviews[0]["verdict"] == verdict
+    assert [x["severity"] for x in reviews[0]["findings"]] == stored
+
+
+def test_stated_approve_with_blocking_is_still_refused(build_flow):
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        for sev in ("blocking", "wibble"):
+            try:
+                await tools.review_report("approve", "x", [{"severity": sev, "text": "no"}])
+            except ValueError as e:
+                refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    build_one(f)
+    f.until(lambda: len(refused) == 2, "both refused")
+
+
+def test_review_with_missing_or_null_severity_is_blocking(build_flow):
+    """A finding with no severity key, or with severity null, is blocking: a stated approve is refused. It is
+    not the older advisory, which counted as a nit and let the approve through."""
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        for findings in ([{"file": "add.py", "line": 1, "text": "no severity key"}],
+                         [{"severity": None, "file": "add.py", "line": 1, "text": "null severity"}]):
+            try:
+                await tools.review_report("approve", "x", findings)
+            except ValueError as e:
+                refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review")
+    assert len(refused) == 2
+    reviews = f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]
+    assert [r["verdict"] for r in reviews] == ["approve"] and not reviews[0]["findings"]
+
+
+def test_stored_advisory_review_row_still_reads_and_is_labelled(build_flow):
+    """A review row stored with the older severity word advisory still reads: the verdict stands, the finding
+    keeps its severity, and the forge label is Advisory."""
+    from moshpit.integrations import forge
+
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "old word",
+                                  [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    tid = ids[0]
+    reviews = f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    assert reviews[0]["verdict"] == "approve"
+    assert reviews[0]["findings"] == [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}]
+    inline = forge.inline_comments(reviews[0])  # the finding has a file and a line: it is an inline comment
+    assert inline and inline[0]["body"].startswith("**Advisory.**")
+
+
+def test_should_fix_review_goes_back_to_the_builder(build_flow):
+    f = build_flow
+    tries = []
+
+    async def reviewer(client, text, tools):
+        if len(tries) == 1:
+            await tools.review_report("approve", "one small thing",
+                                      [{"severity": "should-fix", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        else:
+            await tools.review_report("approve", "good", [])
+
+    async def backend(client, text, tools):
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\n# second try\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tries) == 2, "builder got the task back")
+    assert "missing docstring" in tries[1] and "should-fix" in tries[1]
+    reviews = f.until(lambda: (x := f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]) and len(x) == 2 and x, "two reviews")
+    assert [r["verdict"] for r in reviews] == ["changes", "approve"]
+
+
+def test_merge_gate_refuses_after_a_should_fix_only_review(build_flow):
+    """The builder fixes the should-fix finding and reports done again; the merge gate still refuses until a
+    new review approves: the latest recorded review is the changes one."""
+    f = build_flow
+    rounds, tries = [], []
+
+    async def reviewer(client, text, tools):
+        rounds.append(text)
+        if len(rounds) == 1:
+            await tools.review_report("approve", "one small thing",
+                                      [{"severity": "should-fix", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        # the second round reports nothing: the task waits in review with the changes review as the latest
+
+    async def backend(client, text, tools):
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\n# second try\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    tid = ids[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tries) == 2, "builder reported done again")
+    f.until(lambda: len(rounds) == 2, "the second review started")
+    assert f.task(tid)["status"] == "review"
+    r = f.post(f"/tasks/{tid}/merge-request")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REVIEW_CHANGES"
 
 
 def test_merge_gate_then_local_merge(build_flow):

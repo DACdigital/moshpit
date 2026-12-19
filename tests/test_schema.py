@@ -61,7 +61,7 @@ def test_newer_schema_is_refused(tmp_path):
     path = tmp_path / "m.db"
     db.init_db(path)
     conn = db.connect(path)
-    conn.execute("INSERT INTO schema_version VALUES (99)")
+    conn.execute("INSERT INTO schema_version VALUES (?)", (db.SCHEMA_VERSION + 1,))  # one newer than the code knows
     conn.commit()
     with pytest.raises(RuntimeError, match="newer"):
         db.init_db(path)
@@ -82,9 +82,9 @@ def test_audit_is_append_only(tmp_path):
 def test_uid_is_sortable_26_chars():
     a = db.new_uid()
     assert len(a) == 26
-    import time
-    time.sleep(0.01)
-    assert db.new_uid() > a
+    from tests.waiting import until
+    # a uid made in a later millisecond sorts after `a`; poll until one is
+    until(lambda: db.new_uid() > a, "a later uid sorts after the first", wait_s=5)
 
 
 def test_next_id_counts_per_project(tmp_path):
@@ -98,6 +98,37 @@ def test_next_id_counts_per_project(tmp_path):
         )
     assert [db.next_id(conn, "a", "task") for _ in range(3)] == [1, 2, 3]
     assert db.next_id(conn, "b", "task") == 1
+
+
+FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT", "forge_error": "TEXT",
+                 "forge_claimed_at": "TEXT"}
+
+
+def test_schema_version_is_23():
+    assert db.SCHEMA_VERSION == 23
+
+
+def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
+    path = tmp_path / "v20.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    for col in FORGE_COLUMNS:  # the v20 task table had none of them
+        conn.execute(f"ALTER TABLE task DROP COLUMN {col}")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (20)")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, branch, created_by, created_at)"
+                 " VALUES ('p', 'T-1', 'tu', 'x', 'Old task', 'task/T-1', 'm', 't')")
+    conn.commit()
+    assert not set(FORGE_COLUMNS) & {r["name"] for r in conn.execute("PRAGMA table_info(task)")}
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    types = {r["name"]: r["type"] for r in c.execute("PRAGMA table_info(task)")}
+    assert {k: types.get(k) for k in FORGE_COLUMNS} == FORGE_COLUMNS
+    row = c.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone()
+    assert row["title"] == "Old task" and all(row[k] is None for k in FORGE_COLUMNS)
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 23
 
 
 def test_v3_database_gets_the_question_and_proposal_gates(tmp_path):
@@ -187,7 +218,7 @@ def test_v21_database_gets_the_gates_uncommitted_column(tmp_path):
     conn.close()
     db.init_db(path)
     c = db.connect(path)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 22 == db.SCHEMA_VERSION
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert "gates_uncommitted" in {r["name"] for r in c.execute("PRAGMA table_info(project)")}
     c.close()
 

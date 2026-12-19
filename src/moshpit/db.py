@@ -135,7 +135,7 @@ def init_db(path: Path | str) -> None:
         if current > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {current} is newer than this moshpit ({SCHEMA_VERSION})")
         if current < SCHEMA_VERSION:
-            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
+            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"), follow_symlinks=True)  # a package file, may be linked
             conn.executescript(schema)
             _add_columns(conn)
             migrate_project_types(conn)
@@ -154,7 +154,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v8 adds project.sandbox_hosts. v9 adds task.owns. v10 adds roadmap_item.human_done and item_mark.
     v11 adds dispatch_state and dispatch_hold (new tables only). v12 adds run.model and the local run
     metering columns. v20 adds the run context token and window columns. v22 adds project.gates_uncommitted.
-    v24 adds a JSON list in discovery.project_type (see migrate_project_types)."""
+    v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -175,7 +175,10 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
                                 ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER"),
                                 ("run", "context_peak_window", "INTEGER"),
-                                ("project", "gates_uncommitted", "INTEGER NOT NULL DEFAULT 0")):  # v22
+                                ("project", "gates_uncommitted", "INTEGER NOT NULL DEFAULT 0"),  # v22
+                                ("task", "pr_number", "INTEGER"),  # v23: the pull request of the forge flow
+                                ("task", "pr_url", "TEXT"), ("task", "forge_state", "TEXT"),
+                                ("task", "forge_error", "TEXT"), ("task", "forge_claimed_at", "TEXT")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
