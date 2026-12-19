@@ -52,11 +52,11 @@ class FakeGh:
 
 
 @pytest.fixture
-def env(tmp_path, conn, monkeypatch):
+def env(tmp_path, conn, monkeypatch, data_dir):
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
-    write_token(tmp_path, "acme", TOKEN)
+    write_token(data_dir, "acme", TOKEN)
     monkeypatch.setenv("GH_TOKEN", "machine-global-login")
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "github", "host": "github.com", "token": "acme",
                   "approved": {"by": "Owner", "at": "2026-12-18"}}}}))
@@ -287,8 +287,8 @@ def test_mark_ready_without_a_pull_request_is_a_structured_no(env, row):
 # round 2 ------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value", ["", "   "])
-def test_an_empty_token_is_refused_and_gh_is_never_called(env, tmp_path, value):
-    write_token(tmp_path, "acme", value)  # the file went empty after the config was read
+def test_an_empty_token_is_refused_and_gh_is_never_called(env, tmp_path, value, data_dir):
+    write_token(data_dir, "acme", value)  # the file went empty after the config was read
     r = open_pr(env)
     assert r["ok"] is False and r["kind"] == "refused"
     assert env.gh.calls == []
@@ -297,11 +297,11 @@ def test_an_empty_token_is_refused_and_gh_is_never_called(env, tmp_path, value):
     assert env.rows()[0]["detail"]["outcome"] == "refused"
 
 
-def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path):
-    write_token(tmp_path, "acme", " \n")
+def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path, data_dir):
+    write_token(data_dir, "acme", " \n")
     with pytest.raises(ValueError):
         env.cfg.token()
-    (tmp_path / "forge" / "acme.token").unlink()
+    (data_dir / "forge" / "acme.token").unlink()
     with pytest.raises(ValueError):
         env.cfg.token()
 
@@ -504,8 +504,8 @@ def test_the_flow_refuses_inside_a_transaction_and_leaves_it_open(env, row, call
     assert row()["title"] == "Add login"
 
 
-def test_note_state_refuses_inside_a_transaction(env, tmp_path):
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+def test_note_state_refuses_inside_a_transaction(env, tmp_path, data_dir):
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"}, "forge": {"kind": "bitbucket"}}}))
     env.conn.execute("UPDATE project SET name = 'Q' WHERE id = 'p'")
     assert forge_config.note_state(env.conn, env.project, forge_config.forge_mode(env.conn, env.project)) is False

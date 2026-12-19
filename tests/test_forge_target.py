@@ -51,11 +51,11 @@ def not_inside(cwd, repo):
 
 
 @pytest.mark.parametrize("evil", EVIL_URLS)
-def test_github_calls_target_the_configured_repo_whatever_the_clone_says(conn, tmp_path, evil):
+def test_github_calls_target_the_configured_repo_whatever_the_clone_says(conn, tmp_path, evil, data_dir):
     repo = clone_with_origin(tmp_path, evil)
-    p = project(conn, repo, tmp_path, "github", "github.com", "git@github.com:acme/repo.git")
+    p = project(conn, repo, data_dir, "github", "github.com", "git@github.com:acme/repo.git")
     rec = Recorder()
-    host = review_post.host_for(conn, p, tmp_path, runner=rec)
+    host = review_post.host_for(conn, p, data_dir, runner=rec)
     calls(host)
     assert len(rec.argvs) >= 4
     for argv, cwd, env in zip(rec.argvs, rec.cwds, rec.envs, strict=False):
@@ -73,11 +73,11 @@ def test_github_calls_target_the_configured_repo_whatever_the_clone_says(conn, t
 
 
 @pytest.mark.parametrize("evil", EVIL_URLS)
-def test_gitlab_calls_target_the_configured_project_and_host(conn, tmp_path, evil):
+def test_gitlab_calls_target_the_configured_project_and_host(conn, tmp_path, evil, data_dir):
     repo = clone_with_origin(tmp_path, evil)
-    p = project(conn, repo, tmp_path, "gitlab", "git.corp.example", "git@git.corp.example:acme/repo.git")
+    p = project(conn, repo, data_dir, "gitlab", "git.corp.example", "git@git.corp.example:acme/repo.git")
     rec = Recorder()
-    host = review_post.host_for(conn, p, tmp_path, runner=rec)
+    host = review_post.host_for(conn, p, data_dir, runner=rec)
     calls(host)
     assert len(rec.argvs) >= 3
     for argv, cwd, env in zip(rec.argvs, rec.cwds, rec.envs, strict=False):
@@ -89,16 +89,16 @@ def test_gitlab_calls_target_the_configured_project_and_host(conn, tmp_path, evi
         assert env["GITLAB_TOKEN"] == TOKEN
 
 
-def test_the_host_is_chosen_without_reading_the_clone(conn, tmp_path):
+def test_the_host_is_chosen_without_reading_the_clone(conn, tmp_path, data_dir):
     """No `git remote get-url` runs: the clone is not even looked at (it may not exist)."""
-    p = project(conn, tmp_path / "no-such-clone", tmp_path, "github", "github.com", "git@github.com:acme/repo.git")
-    assert isinstance(review_post.host_for(conn, p, tmp_path, runner=Recorder()), forge.GitHub)
+    p = project(conn, tmp_path / "no-such-clone", data_dir, "github", "github.com", "git@github.com:acme/repo.git")
+    assert isinstance(review_post.host_for(conn, p, data_dir, runner=Recorder()), forge.GitHub)
     assert not hasattr(review_post, "origin_url")
 
 
-def test_a_host_without_a_repository_refuses_every_call(tmp_path):
+def test_a_host_without_a_repository_refuses_every_call(tmp_path, data_dir):
     rec = Recorder()
-    host = forge.GitHub(rec, None, repo=None, token=TOKEN, data_dir=tmp_path)
+    host = forge.GitHub(rec, None, repo=None, token=TOKEN, data_dir=data_dir)
     with pytest.raises(forge.ForgeError, match="no repository"):
         host.find_pr("b")
     assert rec.argvs == []
