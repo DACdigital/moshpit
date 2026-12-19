@@ -732,3 +732,11 @@ def test_write_mockup_answers_422_when_screens_yaml_is_not_a_plain_file(raced, c
     assert (repo / ".moshpit" / "design" / "v1" / "a.html").read_bytes() == before
     assert not (repo / ".moshpit" / "design" / "v1" / "b.html").exists()  # nothing was written before the refusal
     assert victims_kept(victims)
+
+
+@pytest.mark.parametrize("screen", ["a\n", "a b", "../a", "A", "", "x" * 41, "a.png"])
+def test_write_mockup_refuses_a_screen_id_that_is_not_a_screen_id(raced, conn_of, screen):
+    repo, _, project = raced
+    with pytest.raises(GateError) as err:
+        design.write_mockup(conn_of, None, project, screen, "<p>x</p>", actor_type="agent", actor_id="t")
+    assert err.value.code == "BAD_SCREEN"
