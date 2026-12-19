@@ -29,7 +29,7 @@ def _commit_gates_file(repo: Path, autonomy: str) -> str | None:
         subprocess.run([*git, "commit", "-q", "-m", f"moshpit: set autonomy to {autonomy}",
                         "--", ".moshpit/gates.yaml"], check=True, capture_output=True, env=git_env())
         return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
-                              text=True).stdout.strip()
+                              text=True, env=git_env()).stdout.strip()
     except (OSError, ReadError, subprocess.CalledProcessError):
         return None
 

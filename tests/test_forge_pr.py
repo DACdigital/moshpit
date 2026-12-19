@@ -338,6 +338,51 @@ def test_a_concurrent_move_between_the_call_and_the_write_is_kept(env, row):
     assert row()["forge_state"] == "merging"
 
 
+@pytest.mark.parametrize("call", ["open", "ready"])
+def test_the_adapter_refuses_inside_a_transaction_and_leaves_it_open(env, call):
+    env.conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, description, status, branch, created_by,"
+                     " created_at) VALUES ('p', 'T-1', 'tu', 'PH', 'Add login', 'x', 'building', 'task/T-1', 'm', 't')")
+    assert env.conn.in_transaction  # the caller's open write
+    if call == "open":
+        out = forge.open_pr(env.conn, env.project, env.task, env.cfg, runner=env.gh)
+    else:
+        out = forge.mark_ready(env.conn, env.project, env.task, env.cfg, 7, runner=env.gh)
+    assert out["ok"] is False and out["kind"] == "in_transaction"
+    assert env.gh.calls == [] and env.rows() == []
+    assert env.conn.in_transaction  # not committed for the caller
+    env.conn.rollback()
+    assert env.conn.execute("SELECT COUNT(*) FROM task").fetchone()[0] == 0
+
+
+def test_a_failed_ensure_pr_does_not_mark_a_merging_task(env, row):
+    env.conn.execute("UPDATE task SET forge_state = 'merging' WHERE id = 'T-1'")
+    env.conn.commit()
+    env.gh.timeout = True
+    out = forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+    assert out["ok"] is False
+    assert row()["forge_state"] == "merging" and row()["forge_error"] is None
+
+
+def test_a_failure_after_a_concurrent_move_to_merging_leaves_forge_error_empty(env, row):
+    forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+
+    def runner(argv, stdin=None, cwd=None, env=None):
+        e.conn.execute("UPDATE task SET forge_state = 'merging' WHERE id = 'T-1'")  # another writer, mid-call
+        e.conn.commit()
+        return subprocess.CompletedProcess(argv, 1, "", "boom")
+    e = env
+    out = forge_flow.mark_pr_ready(env.conn, env.project, row(), runner=runner)
+    assert out["ok"] is False
+    assert row()["forge_state"] == "merging" and row()["forge_error"] is None
+
+
+def test_a_successful_ensure_pr_keeps_a_push_failed_error(env, row):
+    env.conn.execute("UPDATE task SET forge_error = 'push_failed' WHERE id = 'T-1'")
+    env.conn.commit()
+    out = forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+    assert out["ok"] and row()["forge_state"] == "pr_open" and row()["forge_error"] == "push_failed"
+
+
 @pytest.mark.parametrize("call", ["ensure", "ready"])
 def test_the_flow_refuses_inside_a_transaction_and_leaves_it_open(env, row, call):
     env.conn.execute("UPDATE task SET title = 'x' WHERE id = 'T-1'")  # the caller's open write

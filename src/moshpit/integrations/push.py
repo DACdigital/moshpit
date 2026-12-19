@@ -10,7 +10,7 @@ from pathlib import Path
 
 from moshpit import audit
 from moshpit.integrations import config
-from moshpit.privacy import forge_free_env
+from moshpit.privacy import forge_free_env, git_env
 
 TIMEOUT_S = 120
 
@@ -30,7 +30,8 @@ def build_argv(branch: str) -> list[str]:
 
 
 def _git(repo, *args, env=None):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, timeout=TIMEOUT_S)
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          env=git_env() if env is None else env, timeout=TIMEOUT_S)
 
 
 def _url_problem(repo, remote) -> str | None:

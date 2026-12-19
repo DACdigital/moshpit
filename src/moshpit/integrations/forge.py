@@ -225,7 +225,10 @@ def load_review(path: Path | str) -> dict:
 # GitHub ----------------------------------------------------------------------------------------------------------
 
 def default_runner(argv, stdin=None, cwd=None, env=None):
-    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60, env=env)
+    """Run gh or glab. Without an `env` the child gets the process env minus the MOSHPIT_FORGE_* variables:
+    a gh or glab extension is code that must not see a project's token."""
+    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60,
+                          env=privacy.forge_free_env() if env is None else env)
 
 
 _THREADS = ("query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name)"
@@ -501,7 +504,8 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
 def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_runner,
             criteria: list[str] | None = None, draft: bool = True) -> dict:
     """Find or create the task's pull request (head `task/<id>`, base the project's main branch). Returns
-    {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported, reason}."""
+    {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported|in_transaction, reason}.
+    in_transaction: the caller has a database write open; nothing was called or committed."""
     def call(gh: GitHubPulls) -> dict:
         return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
                             pr_body(task, criteria), draft)
@@ -510,7 +514,8 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
 
 
 def mark_ready(conn, project: dict, task: dict, cfg, number: int, *, runner: Runner = default_runner) -> dict:
-    """Take the pull request out of draft. Returns {ok: True, number} or {ok: False, kind, reason}."""
+    """Take the pull request out of draft. Returns {ok: True, number} or {ok: False, kind, reason}; kind is
+    unreachable, refused, unsupported or in_transaction (the caller has a database write open: nothing was called)."""
     def call(gh: GitHubPulls) -> dict:
         gh.mark_ready(number)
         return {"number": number}
