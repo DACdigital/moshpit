@@ -1,0 +1,42 @@
+# One `path:pattern: reason` per line. A listed file may keep that exact pattern until its owner scrubs it.
+# reason is "existing, to be scrubbed" for every entry: these hits are on main and other changes clean them up.
+# A new pattern in a listed file is NOT covered: only the listed pattern in that file is allowed.
+src/moshpit/__init__.py:{e}: existing, to be scrubbed
+src/moshpit/api.py:str(e): existing, to be scrubbed
+src/moshpit/api.py:{e}: existing, to be scrubbed
+src/moshpit/cli.py:{e}: existing, to be scrubbed
+src/moshpit/flow/design.py:str(e): existing, to be scrubbed
+src/moshpit/flow/design.py:{e}: existing, to be scrubbed
+src/moshpit/flow/discovery.py:str(e): existing, to be scrubbed
+src/moshpit/flow/merge.py:{e}: existing, to be scrubbed
+src/moshpit/flow/mobilecheck.py:str(e): existing, to be scrubbed
+src/moshpit/flow/mobilecheck.py:{e}: existing, to be scrubbed
+src/moshpit/flow/service.py:str(e): existing, to be scrubbed
+src/moshpit/flow/service.py:{e}: existing, to be scrubbed
+src/moshpit/flow/sources.py:str(e): existing, to be scrubbed
+src/moshpit/flow/sources.py:{e}: existing, to be scrubbed
+src/moshpit/gates/routes.py:str(e): existing, to be scrubbed
+src/moshpit/gates/tasks.py:str(e): existing, to be scrubbed
+src/moshpit/handoff.py:str(e): existing, to be scrubbed
+src/moshpit/handoff.py:{e}: existing, to be scrubbed
+src/moshpit/integrations/config.py:str(e): existing, to be scrubbed
+src/moshpit/integrations/forge.py:str(e): existing, to be scrubbed
+src/moshpit/integrations/forge.py:{e}: existing, to be scrubbed
+src/moshpit/integrations/forge_config.py:str(e): existing, to be scrubbed
+src/moshpit/integrations/forge_config.py:{e}: existing, to be scrubbed
+src/moshpit/integrations/gitlab.py:{e}: existing, to be scrubbed
+src/moshpit/integrations/plane.py:str(e): existing, to be scrubbed
+src/moshpit/integrations/push.py:str(e): existing, to be scrubbed
+src/moshpit/integrations/push.py:{e}: existing, to be scrubbed
+src/moshpit/integrations/review_post.py:{e}: existing, to be scrubbed
+src/moshpit/lead.py:{e}: existing, to be scrubbed
+src/moshpit/lead.py:{err}: existing, to be scrubbed
+src/moshpit/loader.py:str(e): existing, to be scrubbed
+src/moshpit/loader.py:{e}: existing, to be scrubbed
+src/moshpit/runs/manager.py:str(e): existing, to be scrubbed
+src/moshpit/runs/manager.py:str(err): existing, to be scrubbed
+src/moshpit/runs/manager.py:{err}: existing, to be scrubbed
+src/moshpit/runs/routes.py:str(e): existing, to be scrubbed
+src/moshpit/seat.py:str(e): existing, to be scrubbed
+src/moshpit/workers/claude.py:{e}: existing, to be scrubbed
+src/moshpit/workers/mcp.py:{e}: existing, to be scrubbed
