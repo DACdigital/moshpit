@@ -86,6 +86,11 @@ CASES = [
     ("name outside the glob", _doc({"run": "scripts/verify-thing.sh"}), "caught"),
     ("name without .sh", _doc({"run": "scripts/check-new"}), "caught"),
     ("second command in a multi-line run", _doc({"run": "scripts/check-new.sh\nscripts/verify.sh"}), "caught"),
+    ("github.workspace prefix", _doc({"run": "${{ github.workspace }}/scripts/verify.sh"}), "caught"),
+    ("GITHUB_WORKSPACE prefix", _doc({"run": "$GITHUB_WORKSPACE/scripts/verify.sh"}), "caught"),
+    ("quoted PWD prefix", _doc({"run": '"$PWD/scripts/verify.sh"'}), "caught"),
+    ("cd into scripts", _doc({"run": "cd scripts && ./verify.sh"}), "caught"),
+    ("workspace working-directory", _doc({"working-directory": "${{ github.workspace }}/scripts", "run": "./verify.sh"}), "caught"),
 ]
 
 
