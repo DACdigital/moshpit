@@ -104,6 +104,12 @@ def test_a_value_outside_a_closed_set_is_refused(sx, key, value):
     assert problem and "not allowed" in problem and value not in problem.rsplit(", id", 1)[0], problem
 
 
+def test_a_typed_key_with_an_equals_sign_cannot_be_probed_and_is_refused(sx):
+    run_git(sx.repo, "config", "branch.a=b.rebase", "true")  # a valid value, but `git -c` cannot carry this key
+    problem = push._config_problem(sx.repo, push._env(KEY))
+    assert problem and "not allowed" in problem, problem
+
+
 def test_a_typed_key_without_a_value_is_refused_when_git_needs_one(sx):
     run_git(sx.repo, "config", "core.eol", "lf")
     with open(sx.repo / ".git" / "config", "a") as f:
