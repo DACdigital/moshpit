@@ -1,0 +1,110 @@
+"""The forge flow's pull request step, in the flow layer: call the adapter, then store the result on the task.
+
+The adapter makes the network call and writes its audit row. This module writes the task columns, inside a short DB
+write transaction that starts after the network call is over, never across it. Every write is one conditional UPDATE
+on the states it may start from, so a concurrent writer's later state is never moved back."""
+
+import sqlite3
+
+from moshpit import db
+from moshpit.integrations import forge, forge_config
+
+PR_FAILED = "pr_failed"
+# The closed sets of the forge spec (task columns forge_state and forge_error).
+FORGE_STATES = ("pending", "pushed", "pr_open", "pr_ready", "merging", "merged_on_forge", "synced")
+FORGE_ERRORS = ("push_failed", "pr_failed", "merge_refused", "merge_failed", "sync_failed", "not_approved")
+_OPEN_FROM = (None, "pending", "pushed", "pr_open")  # ensure_pr: a later state is never moved back
+_READY_FROM = ("pr_open", "pr_ready")  # mark_pr_ready
+
+
+def _write(conn: sqlite3.Connection, project: dict, task: dict, values: dict, prior: tuple, *,
+           clear_pr_failed: bool = False) -> bool:
+    """UPDATE the task's forge columns where forge_state is one of `prior` (None means NULL). True when a row
+    changed. `clear_pr_failed` empties forge_error only if it is pr_failed, inside the same statement.
+    The caller holds no transaction (checked at entry of the public functions)."""
+    state, error = values.get("forge_state"), values.get("forge_error")
+    if state is not None and state not in FORGE_STATES:
+        raise ValueError(f"forge_state {state!r} is not one of {FORGE_STATES}")
+    if error is not None and error not in FORGE_ERRORS:
+        raise ValueError(f"forge_error {error!r} is not one of {FORGE_ERRORS}")
+    sets = [f"{col} = ?" for col in values]
+    args: list = list(values.values())
+    if clear_pr_failed:
+        sets.append("forge_error = CASE WHEN forge_error = ? THEN NULL ELSE forge_error END")
+        args.append(PR_FAILED)
+    named = [s for s in prior if s is not None]
+    cond = f"forge_state IN ({', '.join('?' * len(named))})" if named else "0"
+    if None in prior:
+        cond = f"({cond} OR forge_state IS NULL)"
+    db.begin_write(conn)
+    try:
+        cur = conn.execute(f"UPDATE task SET {', '.join(sets)} WHERE project_id = ? AND id = ? AND {cond}",
+                           (*args, project["id"], task["id"], *named))
+        conn.commit()
+        return cur.rowcount > 0
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _mode(conn, project: dict) -> forge_config.ForgeMode:
+    mode = forge_config.forge_mode(conn, project)
+    forge_config.note_state(conn, project, mode)
+    return mode
+
+
+def _off(mode: forge_config.ForgeMode) -> dict:
+    return {"ok": False, "kind": "off", "reason": mode.reason}
+
+
+def _busy() -> dict:
+    return {"ok": False, "kind": "in_transaction",
+            "reason": "called inside an open database transaction; commit or roll back first"}
+
+
+def _fresh(conn, project: dict, task: dict) -> dict:
+    row = conn.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (project["id"], task["id"])).fetchone()
+    return dict(row) if row else task
+
+
+def ensure_pr(conn: sqlite3.Connection, project: dict, task: dict, *, runner=forge.default_runner,
+              criteria: list[str] | None = None) -> dict:
+    """Find or create the task's pull request (a draft when it is created) and store it on the task:
+    pr_number, pr_url and forge_state 'pr_open', or forge_error 'pr_failed'. Never raises on a forge problem.
+    Refuses (kind in_transaction) when the caller has a transaction open."""
+    if conn.in_transaction:
+        return _busy()
+    mode = _mode(conn, project)
+    if not mode.on or mode.config is None:
+        return _off(mode)
+    out = forge.open_pr(conn, project, task, mode.config, runner=runner, criteria=criteria)
+    if not out["ok"]:
+        if out["kind"] != "in_transaction":
+            _write(conn, project, task, {"forge_error": PR_FAILED}, _OPEN_FROM)
+        return out
+    _write(conn, project, task, {"pr_number": out["number"], "pr_url": out["url"], "forge_state": "pr_open"},
+           _OPEN_FROM, clear_pr_failed=True)
+    return out
+
+
+def mark_pr_ready(conn: sqlite3.Connection, project: dict, task: dict, *, runner=forge.default_runner) -> dict:
+    """Take the task's pull request out of draft; forge_state becomes 'pr_ready', or forge_error 'pr_failed'.
+    Only a task at pr_open or pr_ready is touched. Refuses when the caller has a transaction open."""
+    if conn.in_transaction:
+        return _busy()
+    mode = _mode(conn, project)
+    if not mode.on or mode.config is None:
+        return _off(mode)
+    cur = _fresh(conn, project, task)
+    if not cur.get("pr_number"):
+        return {"ok": False, "kind": "no_pr", "reason": "the task has no pull request yet"}
+    if cur.get("forge_state") not in _READY_FROM:
+        return {"ok": False, "kind": "wrong_state",
+                "reason": f"the task is at {cur.get('forge_state')}, not pr_open or pr_ready"}
+    out = forge.mark_ready(conn, project, task, mode.config, int(cur["pr_number"]), runner=runner)
+    if not out["ok"]:
+        if out["kind"] != "in_transaction":
+            _write(conn, project, task, {"forge_error": PR_FAILED}, _READY_FROM)
+        return out
+    _write(conn, project, task, {"forge_state": "pr_ready"}, _READY_FROM, clear_pr_failed=True)
+    return out

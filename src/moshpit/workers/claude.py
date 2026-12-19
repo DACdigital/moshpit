@@ -6,12 +6,15 @@ it turns can_use_tool calls into events and waits for answer(). See worker-adapt
 
 import asyncio
 import contextlib
+import errno
 import fnmatch
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import tempfile
 import uuid
 from datetime import datetime
@@ -34,7 +37,8 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit.db import now
+from moshpit.db import default_db_path, now
+from moshpit.privacy import minimal_env
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -62,14 +66,15 @@ SANDBOX_DOMAINS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "
                    "objects.githubusercontent.com"]
 SUMMARY_LIMIT = 500
 STOP_GRACE_S = 5.0
-_env_lock = asyncio.Lock()
 
 
 # Isolation -----------------------------------------------------------------------------------
 
 def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, str]:
-    """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user."""
-    env = {k: v for k, v in base.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")) and k != "CDPATH"}
+    """Env for a worker, built from scratch: the names of privacy.BASE_ENV, CLAUDE_CONFIG_DIR (the seat's, which holds
+    the CLI login: the CLI authenticates from that dir, so no ANTHROPIC_* or other CLAUDE_* name is passed) and the
+    ENABLE_CLAUDEAI_MCP_SERVERS switch set here. Nothing else, so no SSH_AUTH_SOCK, GIT_*, GH_*, cloud or forge name."""
+    env = minimal_env(base)
     # Defence in depth only: the CLI returns to the project directory after each Bash call. The boundary is the
     # `builtin cd -- <workdir> || exit 1` line that `in_root` puts before a read-only role's command.
     env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
@@ -96,20 +101,151 @@ def extra_path() -> str:
     return os.environ.get("MOSHPIT_EXTRA_PATH", "").strip(os.pathsep)
 
 
-@contextlib.asynccontextmanager
-async def scrubbed_process_env(seat: Seat | None):
-    """The SDK merges os.environ into the child env and options.env cannot remove keys, so the
-    parent env is scrubbed while the child starts, then restored."""
-    async with _env_lock:
-        saved = dict(os.environ)
-        cleaned = clean_env(saved, seat)
-        os.environ.clear()
-        os.environ.update(cleaned)
+PACKAGE_DIR = Path(__file__).resolve().parent
+WRAPPER = PACKAGE_DIR / "cli_env.sh"
+_staged: dict[str, str] | None = None  # {"path", "sha256"} of the staged copy, set by stage_wrapper
+# Names the SDK itself sets for the CLI (subprocess_cli.py connect()); their values come from the SDK, not from us.
+SDK_NAMES = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE",
+             "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "CLAUDE_AGENT_SDK_CLIENT_APP",
+             "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP", "PWD")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_cli_path: str | None = None
+
+
+def resolve_cli() -> str:
+    """The absolute path of the real CLI, found the way the SDK finds it (bundled, then PATH) and cached."""
+    global _cli_path
+    if _cli_path is None:
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
         try:
-            yield
+            found = SubprocessCLITransport(prompt="", options=ClaudeAgentOptions())._find_cli()
+        except Exception as e:
+            raise RuntimeError("the claude CLI was not found") from e
+        _cli_path = str(Path(found).resolve())
+    return _cli_path
+
+
+def _uid() -> int:
+    return os.getuid()
+
+
+def _stage_dir_ok(d: Path) -> None:
+    """The staging dir is a real dir (not a symlink) of this user with mode 0700, or this raises, naming the condition."""
+    try:
+        st = d.lstat()
+    except FileNotFoundError:
+        raise RuntimeError("the CLI wrapper dir is missing") from None
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError("the CLI wrapper dir is a symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError("the CLI wrapper dir is not a directory")
+    if st.st_uid != _uid():
+        raise RuntimeError("the CLI wrapper dir is not owned by this user")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        raise RuntimeError(f"the CLI wrapper dir has mode {stat.S_IMODE(st.st_mode):04o}, not 0700")
+
+
+def stage_wrapper(data_dir: Path | str | None = None) -> str:
+    """Copy the packaged cli_env.sh to <data dir>/cli/cli_env.sh (mode 0500, dir 0700, both this user's) and record the
+    SHA-256 of what was installed. The SDK executes this copy, never the packaged file: git checks the package file out
+    group-writable under umask 002, so its own mode proves nothing. The source must be the real file of this package
+    (no symlink, not elsewhere). Refuses a dir that exists with another owner or mode, or that is a symlink."""
+    global _staged
+    try:
+        src_st = WRAPPER.lstat()
+    except OSError:
+        raise RuntimeError("the packaged CLI wrapper is missing") from None
+    if stat.S_ISLNK(src_st.st_mode):
+        raise RuntimeError("the packaged CLI wrapper is a symlink")
+    if not stat.S_ISREG(src_st.st_mode) or WRAPPER.resolve() != PACKAGE_DIR.resolve() / "cli_env.sh":
+        raise RuntimeError("the packaged CLI wrapper is not the file of the moshpit package")
+    body = WRAPPER.read_bytes()
+    base = Path(data_dir) if data_dir is not None else default_db_path().parent
+    base.mkdir(parents=True, exist_ok=True)
+    d = base / "cli"
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    _stage_dir_ok(d)
+    target = d / WRAPPER.name
+    try:
+        mode = target.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise RuntimeError("the CLI wrapper target is not a regular file (a directory or another kind of file)")
+    except FileNotFoundError:
+        pass
+    # Written under a unique name in the same 0700 dir, then renamed over the target: the rename is atomic and
+    # replaces an older copy (or a link in its place) without following it, so two servers on one data dir never see
+    # a half-written or a missing copy and never fight over the name.
+    tmp = d / f".{WRAPPER.name}.{os.getpid()}.{uuid.uuid4().hex}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+    try:
+        try:
+            os.write(fd, body)
+            os.fchmod(fd, 0o500)
         finally:
-            os.environ.clear()
-            os.environ.update(saved)
+            os.close(fd)
+        os.rename(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("the CLI wrapper cannot be put in place") from None
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _staged = {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
+    cli_wrapper()
+    return str(target)
+
+
+def cli_wrapper() -> str:
+    """The staged wrapper, after the checks that run before EVERY exec; it stages first if nothing was staged yet.
+    Fails closed, and the message names the condition: dir (symlink, owner, mode), copy (missing, symlink, not a
+    regular file, owner, mode, hash differing from the installed file)."""
+    if _staged is None:
+        stage_wrapper()
+    assert _staged is not None
+    target = Path(_staged["path"])
+    _stage_dir_ok(target.parent)
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise RuntimeError("the staged CLI wrapper is missing") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise RuntimeError("the staged CLI wrapper is a symlink") from None
+        raise RuntimeError("the staged CLI wrapper cannot be opened") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError("the staged CLI wrapper is not a regular file")
+        if st.st_uid != _uid():
+            raise RuntimeError("the staged CLI wrapper is not owned by this user")
+        if stat.S_IMODE(st.st_mode) != 0o500:
+            raise RuntimeError(f"the staged CLI wrapper has mode {stat.S_IMODE(st.st_mode):04o}, not 0500")
+        with os.fdopen(os.dup(fd), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+    finally:
+        os.close(fd)
+    if digest != _staged["sha256"]:
+        raise RuntimeError("the staged CLI wrapper differs from the installed one (hash mismatch)")
+    return str(target)
+
+
+def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """(cli_path, options.env) for ClaudeAgentOptions. The SDK starts the CLI with {**os.environ, **options.env} and
+    cannot remove a name, and moshpit never writes os.environ (a coroutine or a thread that reads one of its own
+    MOSHPIT_* settings meanwhile would see it gone). So the SDK starts the wrapper, which rebuilds the env from the
+    names of `env` and SDK_NAMES with `env -i` and execs the real CLI: every other name is absent in the CLI. The
+    wrapper's two inputs travel in options.env, so they never touch os.environ and are not passed on."""
+    cli = resolve_cli()
+    if not cli.startswith("/"):
+        raise RuntimeError("the path of the claude CLI must be absolute")
+    names = sorted({*env, *SDK_NAMES})
+    if not all(_NAME.fullmatch(n) for n in names):
+        raise ValueError("an environment name for the CLI is not a plain name")
+    return cli_wrapper(), {**env, "MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": " ".join(names)}
 
 
 # Allow list ----------------------------------------------------------------------------------
@@ -253,10 +389,22 @@ MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only revie
                       "may only read, and the edit tools are off. Write through your moshpit tools.")
 
 
+def read_deny_rules(path: str) -> list[str]:
+    """The Read deny rules of one absolute path. A directory takes `/**` for what is inside it; a file takes the
+    path alone, because a pattern ending in `/**` matches only what is below a directory. A path that does not exist
+    yet (it may become either) takes both."""
+    p = path.rstrip("/")
+    if os.path.isdir(p):
+        return [f"Read(/{p}/**)"]
+    if os.path.exists(p):
+        return [f"Read(/{p})"]
+    return [f"Read(/{p})", f"Read(/{p}/**)"]
+
+
 def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
     Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts."""
-    rules = [f"Read(/{p.rstrip('/')}/**)" for p in deny_read if p.startswith("/")]
+    rules = [rule for p in deny_read if p.startswith("/") for rule in read_deny_rules(p)]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
     if not sandbox_enabled():
         return None, settings
@@ -364,12 +512,12 @@ class ClaudeAdapter:
     async def usage(self, seat: Seat | None, timeout_s: float = 30.0) -> dict | None:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
+        cli_path, cli_env = cli_launch(clean_env(os.environ, seat))
         opts = ClaudeAgentOptions(cwd=tempfile.gettempdir(), model="haiku", strict_mcp_config=True,
-                                  setting_sources=[], env=clean_env({}, seat), max_turns=1)
+                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
         client = self._factory(opts)
         try:
-            async with scrubbed_process_env(seat):
-                await asyncio.wait_for(client.connect(), timeout_s)
+            await asyncio.wait_for(client.connect(), timeout_s)
             if hasattr(client, "get_usage"):
                 resp = await asyncio.wait_for(client.get_usage(), timeout_s)
             else:
@@ -415,8 +563,14 @@ class ClaudeAdapter:
                                                                                "of this project."}}
             return {"continue_": True}
 
+        cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
+                                        **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
+                                        # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
+                                        **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}
+                                           if spec.mode == "plan" or spec.main_checkout else {})})
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
+            cli_path=cli_path,
             model=spec.model,
             system_prompt={"type": "preset", "preset": "claude_code", "append": spec.system_append},
             mcp_servers=servers,
@@ -437,11 +591,7 @@ class ClaudeAdapter:
             disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
-            env={**clean_env({}, spec.seat), **spec.env,
-                 **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
-                 # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
-                 **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"} if spec.mode == "plan" or spec.main_checkout
-                    else {})},
+            env=cli_env,
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
@@ -471,8 +621,7 @@ class ClaudeAdapter:
             raise RuntimeError(f"session {session_id} already has a process")  # one process per session
         sess = _Session(spec, session_id)
         sess.client = self._factory(self.build_options(sess, resume))
-        async with scrubbed_process_env(spec.seat):
-            await sess.client.connect()
+        await sess.client.connect()
         self._sessions[spec.run_id] = sess
         if spec.prompt:
             self._start_turn(sess, spec.prompt)

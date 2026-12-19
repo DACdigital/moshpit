@@ -8,7 +8,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - Do not use Python heredocs, `sed -i`, or `echo` with redirects to change files.
 - Allowed shell commands:
   - `git status`, `git diff`, `git add`, `git commit`, `git log`
-  - `uv run pytest` with a path or `-k`
+  - `scripts/test.sh`, with or without targeted args such as a path or `-k` (the only way to run tests; it sets the timeouts and the memory cap, so do not call `pytest` directly)
   - `uv run ruff check .`
   - `uv run mypy src`
   - `scripts/check-tracker-ids.sh`
@@ -67,7 +67,7 @@ Review workers do only step 4: no commit, no push. Build and fix workers do step
 3. Non-Qwen build workers: if the PR is still a draft, run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
 4. Send the `[done]` message to the lead. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
 
-- **PR state, non-Qwen build workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed. Non-Qwen fix workers: fix rounds stay on the ready PR; never switch it back to draft.
+- **PR state, non-Qwen build workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched through `scripts/test.sh`), run `gh pr ready N` before any review is requested or run. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed. Non-Qwen fix workers: fix rounds stay on the ready PR; never switch it back to draft.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
 - **Who pushes:** build and fix workers push only their own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Non-Qwen build workers open the PR themselves.
 - **Status after push:** send a `[status]` message "pushed <sha>" right after each push. When the lead gets it for a fix round, the lead starts the delta review. The last push of a round needs both the `[status]` message and the `[done]` message.

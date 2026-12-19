@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -47,11 +48,47 @@ def git_identity_args(local_name: str | None, local_email: str | None) -> list[s
 GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL")
 
 
-def git_env(base: dict | None = None) -> dict:
-    """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`."""
+FORGE_ENV_PREFIX = "MOSHPIT_FORGE_"
+
+
+def forge_free_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """A copy of the environment (the process one by default) without any MOSHPIT_FORGE_* variable. The forge
+    tokens are for moshpit only: every child that runs project or agent-written code gets this env."""
     src = os.environ if base is None else base
+    return {k: v for k, v in src.items() if not k.startswith(FORGE_ENV_PREFIX)}
+
+
+BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM")
+# What a child that runs a project's test, setup, acceptance, start or install command also needs: the Python venv
+# of the shell it was started from and the cache and config homes of the tools. None of them holds a secret.
+PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+_SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
+                          re.ASCII)
+
+
+def minimal_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = ()) -> dict[str, str]:
+    """A fixed env built from scratch for a child that runs project or agent-written code: the names of BASE_ENV and
+    of `extra` that `base` (the process env by default) has, and nothing else. A name that looks like a credential
+    (SSH_AUTH_SOCK, GIT_*, GH_*, GITHUB_*, GITLAB_*, AWS_*, GOOGLE_*, AZURE_*, MOSHPIT_FORGE_*, *_TOKEN, *_KEY) is
+    refused in `extra`, so that a later edit cannot let one in by a name on a list."""
+    for name in extra:
+        if _SECRET_NAME.search(name):
+            raise ValueError(f"{name} cannot be passed to a child process")
+    src = os.environ if base is None else base
+    return {k: src[k] for k in (*BASE_ENV, *extra) if k in src}
+
+
+def project_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = ()) -> dict[str, str]:
+    """The env of a project command: BASE_ENV, PROJECT_ENV and the site's own `extra` names."""
+    return minimal_env(base, (*PROJECT_ENV, *extra))
+
+
+def git_env(base: dict | None = None) -> dict:
+    """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`.
+    Forge tokens are dropped too: a git hook or filter is code of the project."""
     # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
-    env = {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
+    env = {k: v for k, v in forge_free_env(base).items()
+           if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
     # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env

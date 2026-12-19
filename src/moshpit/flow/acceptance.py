@@ -38,6 +38,7 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
+from moshpit.privacy import git_env, project_env
 from moshpit.gates.errors import GateError
 from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
@@ -408,7 +409,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
            .replace("{evidence}", shlex.quote(str(out_dir))))
     vps = spec.get("viewports") or DEFAULT_VIEWPORTS
-    env = {**os.environ, "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
+    env = {**project_env(), "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
     code, text = _run_group(cmd, worktree, env, timeout)
