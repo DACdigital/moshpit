@@ -25,7 +25,7 @@ def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
     with open(sx.repo / ".git" / "config", "a") as f:
         f.write("[extensions]\n\trefstorage = files\n[core]\n\tfsmonitor = /tmp/FAKE-hook\n")
     probe = subprocess.run(["git", "-C", str(sx.repo), "config", "--list"], capture_output=True, text=True)
-    if probe.returncode != 0 or probe.stdout.strip():
+    if probe.returncode == 0 and probe.stdout.strip():  # git 2.45+ exits 128 here (or lists nothing): both are tested
         pytest.skip("this git (before 2.45) still reads a version-0 repo with extensions.refstorage")
     assert push._config_problem(sx.repo, push._env(KEY)) == UNREADABLE
     out = go(sx)
