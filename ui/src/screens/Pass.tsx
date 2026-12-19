@@ -23,6 +23,7 @@ function keepNotices(id: string, res: unknown) {
   const fx = (res as Approval | undefined)?.effects || {}
   const notes = ['accepted_error', 'decision_error', 'exception_decision_error'].map((k) => fx[k]).filter((m): m is string => typeof m === 'string' && !!m)
   if (notes.length) effectNotices.set(id, notes)
+  else effectNotices.delete(id)  // a clean decision after a Reverse drops the old warning
 }
 
 function summary(a: Approval): string {

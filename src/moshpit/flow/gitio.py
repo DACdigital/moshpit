@@ -66,17 +66,32 @@ def snapshot(repo: Path | str, rel: str) -> bytes | None:
     return f.read_bytes() if f.is_file() else None
 
 
-def restore_file(repo: Path | str, rel: str, old: bytes | None) -> None:
+def head_blob(repo: Path | str, rel: str) -> bytes | None:
+    """The bytes of `rel` in HEAD, or None when HEAD has no such file."""
+    r = subprocess.run(["git", "-C", str(repo), "show", f"HEAD:{rel}"], capture_output=True, env=git_env())
+    return r.stdout if r.returncode == 0 else None
+
+
+def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     """Put a file back to the bytes `snapshot` took (or remove it when there were none) and unstage it, so a failed
-    write and commit leaves `git status` clean. Never raises: the caller is already reporting the first error."""
+    write and commit leaves `git status` clean. `old` is what the file held before the write.
+
+    A file git has committed is never touched: when the file differs from `old` and HEAD holds it as it is, the
+    commit worked, and a step after it failed. Returns False then (the file is kept), True when the file is as it
+    was. Never raises: the caller is already reporting the first error."""
     f = Path(repo) / rel
     try:
         with REPO_LOCK:
-            if snapshot(repo, rel) != old:
+            now = snapshot(repo, rel)
+            if now != old and head_blob(repo, rel) == now:  # HEAD holds what was written: the commit worked
+                return False
+            if now != old:
                 if old is None:
                     f.unlink(missing_ok=True)
                 else:
                     f.write_bytes(old)
             git(repo, "reset", "-q", "--", rel, check=False)
+            return True
     except Exception:
         log.exception("could not put %s back", rel)
+        return True
