@@ -1,27 +1,38 @@
-"""moshpit never changes os.environ after it starts, not even while a child is being started.
+"""moshpit never changes os.environ after it starts, and the agent CLI gets only an allow-listed env.
 
-The SDK merges os.environ into the child env and options.env can add or override a name but not remove one, so the
-child env is an explicit dict in which every inherited name that is not on the allow list is set to an empty string.
-The states of the process env are: before a connect, during it (another coroutine and a thread are running), after
-it, and after a connect that raised. In every one of them os.environ is the same and moshpit's own settings read the
-same values."""
+The SDK builds the child env as {**os.environ, **options.env}: it can add or override a name but never remove one.
+So the CLI is started through a small wrapper (workers/cli_env.sh, inside the installed package) that runs
+`/usr/bin/env -i` with the allow-listed names and execs the real CLI by absolute path. Every other name is ABSENT in
+the CLI, not empty. os.environ itself is read and never written, so a coroutine or a thread that reads one of
+moshpit's own settings while a child starts sees the same values as before.
+
+The states of the process env: before a connect, during it (another coroutine and a thread are running), after it,
+and after a connect that raised."""
 
 import asyncio
 import os
+import stat
+import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
+import moshpit
 from moshpit import db
 from moshpit.runs.manager import deny_read
 from moshpit.workers import claude
 from moshpit.workers.base import Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path, sandbox_enabled
-from tests.fakes import FakeSDK
 from tests.test_claude_adapter import spec
 
 SECRETS = {"GITHUB_TOKEN": "FAKE-github-token", "GH_TOKEN": "FAKE-gh-token", "SSH_AUTH_SOCK": "/FAKE-sock",
-           "AWS_SECRET_ACCESS_KEY": "FAKE-aws", "ANTHROPIC_API_KEY": "FAKE-anthropic", "MOSHPIT_FORGE_X": "FAKE-forge"}
+           "AWS_SECRET_ACCESS_KEY": "FAKE-aws", "ANTHROPIC_API_KEY": "FAKE-anthropic", "MOSHPIT_FORGE_X": "FAKE-forge",
+           "LD_PRELOAD": "/FAKE/lib.so", "BASH_ENV": "/FAKE/bashrc", "GIT_DIR": "/FAKE/git-dir"}
+LISTED = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM", "CLAUDE_CONFIG_DIR", "ENABLE_CLAUDEAI_MCP_SERVERS",
+          "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE", "PWD",
+          "CLAUDE_AGENT_SDK_CLIENT_APP", "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP",
+          "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"}
 
 
 class SlowClient:
@@ -64,7 +75,7 @@ def project_row(conn, tmp_path):
 
 def settings_seen(conn, project, tmp_path):
     return {"deny": str((tmp_path / "fake-deny").resolve()) in deny_read(conn, project, tmp_path / "data"),
-            "extra": extra_path(), "sandbox": sandbox_enabled(), "db": str(db.default_db_path())}
+            "extra": extra_path(), "sandbox": sandbox_enabled()}
 
 
 EXPECTED = {"deny": True, "extra": "/fake/extra/bin", "sandbox": False}
@@ -88,20 +99,154 @@ async def look_during(conn, project, tmp_path, before):
     return here
 
 
+@pytest.fixture
+def fake_cli(tmp_path, monkeypatch):
+    """A CLI that writes the environment it was started with (NUL separated) to a file and exits."""
+    dump = tmp_path / "cli-env.dump"
+    cli = tmp_path / "fake-claude"
+    cli.write_text(f"#!/bin/sh\n/usr/bin/env -0 > {dump}\n")
+    cli.chmod(0o755)
+    monkeypatch.setattr(claude, "resolve_cli", lambda: str(cli), raising=False)
+
+    def seen() -> dict[str, str]:
+        raw = dump.read_bytes().decode()
+        return dict(item.split("=", 1) for item in raw.split("\0") if item)
+    return seen
+
+
+def start_the_cli_like_the_sdk(opts):
+    """What the SDK does in connect(): the command is cli_path and the flags, the env is os.environ with options.env
+    on top (it drops CLAUDECODE itself)."""
+    merged = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, **opts.env}
+    return subprocess.run([str(opts.cli_path), "--print", "--flag"], env=merged, capture_output=True, text=True,
+                          check=True)
+
+
+def options(tmp_path, **kw):
+    adapter = ClaudeAdapter(lambda o: None)
+    sess = claude._Session(spec(tmp_path, prompt="", **kw), "s-1")
+    return adapter.build_options(sess)
+
+
+# From inside the child -------------------------------------------------------------------------------------------
+
+def test_every_name_that_is_not_listed_is_absent_in_the_cli(settings, fake_cli):
+    start_the_cli_like_the_sdk(options(settings))
+    child = fake_cli()
+    for name in SECRETS:
+        assert name not in child, name  # absent, not empty
+    assert set(child) <= LISTED, sorted(set(child) - LISTED)
+    assert not any(v in "\n".join(child.values()) for v in SECRETS.values())
+    assert "MOSHPIT_DENY_READ" not in child and "MOSHPIT_DB" not in child
+    assert "MOSHPIT_CHILD_KEEP" not in child and "MOSHPIT_CHILD_CLI" not in child  # the wrapper's own input is gone too
+
+
+def test_the_listed_names_have_their_clean_values(settings, fake_cli, monkeypatch):
+    monkeypatch.setenv("HOME", "/FAKE/home")
+    monkeypatch.setenv("PATH", "/FAKE/bin:/usr/bin")
+    start_the_cli_like_the_sdk(options(settings))
+    child = fake_cli()
+    assert child["HOME"] == "/FAKE/home"
+    assert child["PATH"] == "/fake/extra/bin:/FAKE/bin:/usr/bin"  # MOSHPIT_EXTRA_PATH goes in front
+    assert child["CLAUDE_CONFIG_DIR"] == "/seat/dir" and child["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+
+
+def test_a_name_the_run_asks_for_is_passed_and_nothing_else(settings, fake_cli):
+    start_the_cli_like_the_sdk(options(settings, env={"ANTHROPIC_BASE_URL": "http://fake:1"}))
+    child = fake_cli()
+    assert child["ANTHROPIC_BASE_URL"] == "http://fake:1"
+    assert "GH_TOKEN" not in child
+
+
+def test_a_value_with_spaces_and_a_quote_arrives_whole(settings, fake_cli, monkeypatch):
+    monkeypatch.setenv("HOME", "/FAKE/my home/it's")
+    start_the_cli_like_the_sdk(options(settings))
+    assert fake_cli()["HOME"] == "/FAKE/my home/it's"
+
+
+def test_the_cli_gets_its_flags(settings, tmp_path, monkeypatch):
+    cli = tmp_path / "args-claude"
+    out = tmp_path / "args.txt"
+    cli.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {out}\n')
+    cli.chmod(0o755)
+    monkeypatch.setattr(claude, "resolve_cli", lambda: str(cli), raising=False)
+    start_the_cli_like_the_sdk(options(settings))
+    assert out.read_text().split() == ["--print", "--flag"]
+
+
+def test_the_usage_probe_starts_the_cli_the_same_way(settings, fake_cli):
+    seen = []
+
+    class Capture(SlowClient):
+        def __init__(self, opts):
+            super().__init__(opts, asyncio.Event(), asyncio.Event())
+            self.gate.set()
+            seen.append(opts)
+
+    asyncio.run(ClaudeAdapter(Capture).usage(Seat("u", "/seat")))
+    start_the_cli_like_the_sdk(seen[0])
+    child = fake_cli()
+    assert not set(SECRETS) & set(child) and set(child) <= LISTED
+
+
+def test_the_real_sdk_transport_starts_the_wrapper(settings, fake_cli):
+    """connect() of the SDK itself, with the fake CLI: the dump is written, so cli_path and env were used."""
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    opts = options(settings)
+
+    async def go():
+        t = SubprocessCLITransport(prompt="x", options=opts)
+        await t.connect()
+        await asyncio.sleep(0.5)
+        with __import__("contextlib").suppress(Exception):
+            await t.close()
+
+    asyncio.run(go())
+    child = fake_cli()
+    assert not set(SECRETS) & set(child) and set(child) <= LISTED, sorted(child)
+
+
+# The wrapper itself ----------------------------------------------------------------------------------------------
+
+def test_the_wrapper_is_inside_the_installed_package_and_not_writable_by_others():
+    wrapper = Path(claude.cli_wrapper()).resolve()
+    package = Path(moshpit.__file__).resolve().parent
+    assert package in wrapper.parents and wrapper.name == "cli_env.sh"
+    mode = wrapper.stat().st_mode
+    assert mode & stat.S_IXUSR and not mode & (stat.S_IWGRP | stat.S_IWOTH)
+    assert wrapper.stat().st_uid == os.getuid()
+
+
+def test_a_wrapper_that_others_can_write_is_refused(tmp_path, monkeypatch):
+    copy = tmp_path / "cli_env.sh"
+    copy.write_text("#!/bin/sh\n")
+    copy.chmod(0o777)
+    monkeypatch.setattr(claude, "WRAPPER", copy, raising=False)
+    with pytest.raises(RuntimeError, match="wrapper"):
+        claude.cli_wrapper()
+
+
+def test_the_real_cli_must_be_an_absolute_path(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(claude, "resolve_cli", lambda: "claude", raising=False)
+    with pytest.raises(RuntimeError, match="absolute"):
+        options(settings)
+
+
+# os.environ is never written -------------------------------------------------------------------------------------
+
 @pytest.mark.parametrize("how", ["start", "usage"])
 @pytest.mark.parametrize("fail", [False, True])
-def test_os_environ_is_the_same_before_during_and_after_a_connect(settings, conn, how, fail):
+def test_os_environ_is_the_same_before_during_and_after_a_connect(settings, conn, fake_cli, how, fail):
     project = project_row(conn, settings)
     before = dict(os.environ)
-    assert {k: v for k, v in settings_seen(conn, project, settings).items() if k != "db"} == EXPECTED
+    assert settings_seen(conn, project, settings) == EXPECTED
 
     async def go():
         gate, entered = asyncio.Event(), asyncio.Event()
-        clients = []
 
         def factory(opts):
-            clients.append(SlowClient(opts, gate, entered, fail))
-            return clients[-1]
+            return SlowClient(opts, gate, entered, fail)
 
         adapter = ClaudeAdapter(factory)
         coro = adapter.start(spec(settings, prompt="")) if how == "start" else adapter.usage(Seat("u", "/seat"))
@@ -115,61 +260,30 @@ def test_os_environ_is_the_same_before_during_and_after_a_connect(settings, conn
             assert fail and how == "start"
         return during
 
-    during = asyncio.run(go())
-    assert {k: v for k, v in during.items() if k != "db"} == EXPECTED
+    assert asyncio.run(go()) == EXPECTED
     assert dict(os.environ) == before  # after, and after an exception inside the connect
     assert list(os.environ) == list(before)
 
 
-def merged_like_the_sdk(opts_env):
-    """What the SDK's child gets: os.environ, then options.env on top."""
-    inherited = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}  # the SDK drops this one itself
-    return {**inherited, **opts_env}
-
-
-@pytest.mark.parametrize("how", ["run", "usage"])
-def test_the_child_env_holds_no_inherited_secret(settings, how):
-    seen = []
-
-    class Capture(SlowClient):
-        def __init__(self, opts):
-            super().__init__(opts, asyncio.Event(), asyncio.Event())
-            self.gate.set()
-            seen.append(merged_like_the_sdk(opts.env))
-
-    adapter = ClaudeAdapter(Capture)
+def test_a_concurrent_run_keeps_the_deny_list_during_another_runs_connect(settings, conn, fake_cli):
+    project = project_row(conn, settings)
+    before = dict(os.environ)
 
     async def go():
-        if how == "run":
-            await adapter.start(spec(settings, prompt=""))
-        else:
-            await adapter.usage(Seat("u", "/seat"))
+        gate, entered = asyncio.Event(), asyncio.Event()
+        adapter = ClaudeAdapter(lambda o: SlowClient(o, gate, entered))
+        first = asyncio.create_task(adapter.start(spec(settings, prompt="", run_id="A-01.1")))
+        await entered.wait()
+        seen = settings_seen(conn, project, settings)  # what the second run's start would read
+        second = asyncio.create_task(adapter.start(spec(settings, prompt="", run_id="A-02.1")))
+        await asyncio.sleep(0)
+        gate.set()
+        await asyncio.gather(first, second)
+        return seen
 
-    asyncio.run(go())
-    (child,) = seen
-    names = {k for k, v in child.items() if v != ""}
-    assert names <= {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM", "CLAUDE_CONFIG_DIR",
-                     "ENABLE_CLAUDEAI_MCP_SERVERS"}, sorted(names)
-    assert child["CLAUDE_CONFIG_DIR"] in ("/seat/dir", "/seat")
-    assert child["PATH"].startswith("/fake/extra/bin:")
-    text = "\n".join(child.values())
-    assert not any(v in text for v in SECRETS.values())
-    assert "FAKE-deny" not in text and "fake.db" not in text  # moshpit's own settings stay out of the child too
-
-
-def test_a_name_the_run_asks_for_wins_over_the_blank(settings):
-    seen = []
-
-    class Capture(SlowClient):
-        def __init__(self, opts):
-            super().__init__(opts, asyncio.Event(), asyncio.Event())
-            self.gate.set()
-            seen.append(opts.env)
-
-    asyncio.run(ClaudeAdapter(Capture).start(spec(settings, prompt="", env={"ANTHROPIC_BASE_URL": "http://fake:1"})))
-    assert seen[0]["ANTHROPIC_BASE_URL"] == "http://fake:1" and seen[0]["GH_TOKEN"] == ""
+    assert asyncio.run(go()) == EXPECTED
+    assert dict(os.environ) == before
 
 
 def test_the_scrub_helper_is_gone():
     assert not hasattr(claude, "scrubbed_process_env")
-    assert FakeSDK  # the shared fake is still importable from here
