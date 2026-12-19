@@ -87,7 +87,17 @@ def test_every_refusal_class_returns_its_problem_and_keeps_the_old_file(flow):
     assert stored(f) == before
 
 
+def deep(n: int):
+    """A list nested n deep, built in a loop (json.loads itself stops far earlier)."""
+    out: list = []
+    for _ in range(n):
+        out = [out]
+    return out
+
+
 ODD_JSON = {
+    "a list 20000 deep": {"phases": deep(20_000)},
+    "a phase with a list 20000 deep": {"phases": [{"id": "A", "name": "n", "exit_check": deep(20_000)}]},
     "float size": {"phases": [{"id": "A", "name": "n", "exit_check": "c", "items": [{"id": "i", "title": "t", "size": 1.5}]}]},
     "nested lists": {"phases": [[[[["x"]]]]]},
     "deeply nested lists": {"phases": json.loads("[" * 900 + "]" * 900)},
