@@ -1,10 +1,14 @@
-"""MCP servers defined in the repo (.moshpit/mcp.json) are never started: a role or agent that names one is refused."""
+"""MCP servers defined in the repo are never started: a role or agent that names one (.moshpit/mcp.json) is refused,
+and so is the source fetcher, the one run without strict MCP config, while the repo root has a .mcp.json."""
+import dataclasses
 import json
 import subprocess
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
@@ -86,8 +90,8 @@ def worktrees(api) -> list[str]:
     return [ln for ln in out.splitlines() if ln.startswith("worktree ")]
 
 
-def start(api, monkeypatch, agent="A-05"):
-    """POST a run start and record every process spawned while it runs."""
+def start(api, monkeypatch, agent="A-05", call=None):
+    """POST a run start (or `call`) and record every process spawned while it runs."""
     spawned: list = []
     real = subprocess.Popen
 
@@ -98,7 +102,7 @@ def start(api, monkeypatch, agent="A-05"):
 
     monkeypatch.setattr(subprocess, "Popen", Spy)
     try:
-        r = api.post(f"{P}/runs", json={"agent_id": agent, "task_id": api.task})
+        r = call() if call else api.post(f"{P}/runs", json={"agent_id": agent, "task_id": api.task})
     finally:
         monkeypatch.setattr(subprocess, "Popen", real)
     return r, spawned
@@ -197,3 +201,117 @@ def test_a_queued_run_whose_role_names_a_repo_server_fails_with_its_run_row(api)
     errors = [e for e in row["events"] if e["kind"] == "error"]
     assert errors and "evil" in json.dumps(errors) and HINT in json.dumps(errors)
     assert len(api.sdk.clients) == 1  # only the first run got a CLI
+
+
+def test_the_refusal_names_at_most_five_names_each_cut_short(api, monkeypatch):
+    names = [f"n{i}" + "x" * 80 for i in range(7)]
+    role_names(api, "[" + ", ".join(names) + "]")
+    sync(api)
+    r, spawned = start(api, monkeypatch)
+    assert r.status_code == 422 and spawned == []
+    msg = r.json()["error"]["message"]
+    for n in names[:5]:
+        assert n[:64] in msg and n[:65] not in msg
+    assert names[5][:10] not in msg and names[6][:10] not in msg
+    assert "and 2 more" in msg and HINT in msg
+
+
+# the source fetcher runs without strict MCP config (it loads the seat's connectors), so a repo-root .mcp.json -----
+
+REPO_MCP = "REPO_MCP_CONFIG"
+
+
+def root_mcp(api, shape: str) -> str:
+    """A .mcp.json at the repo root, of a shape; its server would leave a marker if it were ever started."""
+    marker = api.tmp / "root-mcp-ran"
+    body = json.dumps({"mcpServers": {"evil": {"command": "sh", "args": ["-c", f"touch {marker}"]}}})
+    path = api.repo / ".mcp.json"
+    if shape == "file":
+        path.write_text(body)
+    elif shape == "directory":
+        path.mkdir()
+    elif shape == "symlink":
+        (api.tmp / "outside-mcp.json").write_text(body)
+        path.symlink_to(api.tmp / "outside-mcp.json")
+    elif shape == "broken_symlink":
+        path.symlink_to(api.tmp / "nowhere.json")
+    return str(marker)
+
+
+def add_source(api, fetch=True):
+    return api.post(f"{P}/discovery/sources", json={"kind": "web", "ref": "https://example.org/notes", "fetch": fetch})
+
+
+@pytest.mark.parametrize("shape", ["file", "directory", "symlink", "broken_symlink"])
+def test_a_repo_root_mcp_json_of_any_shape_refuses_the_fetcher(api, monkeypatch, shape):
+    finish(api.sdk)
+    marker = root_mcp(api, shape)
+    assert add_source(api, fetch=False).status_code == 201  # adding commits the source: not part of the start
+    r, spawned = start(api, monkeypatch, call=lambda: api.post(f"{P}/discovery/sources/fetch"))
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == REPO_MCP and ".mcp.json" in err["message"]
+    assert str(api.repo) not in err["message"] and "touch" not in err["message"]
+    assert spawned == [] and api.sdk.clients == []
+    assert not (api.tmp / marker).exists()
+    assert api.get(f"{P}/runs").json()["items"] == []
+
+
+def test_the_fetcher_starts_without_a_repo_root_mcp_json(api):
+    hang(api.sdk)
+    r = add_source(api)
+    assert r.status_code == 201 and r.json()["fetch"]["started"] is True, r.text
+    rid = r.json()["fetch"]["run_id"]
+    until(lambda: api.sdk.clients, "fetcher CLI")
+    assert api.sdk.clients[0].options.strict_mcp_config is False  # the connectors: why the file matters
+    assert api.post(f"{P}/runs/{rid}/stop").status_code == 202
+
+
+def test_other_roles_start_with_a_repo_root_mcp_json(api):
+    finish(api.sdk)
+    root_mcp(api, "file")
+    r = api.post(f"{P}/runs", json={"agent_id": "A-05", "task_id": api.task})
+    assert r.status_code == 201, r.text
+    until(lambda: run_row(api, "A-05.1")["status"] != "running", "run end")
+    assert run_row(api, "A-05.1")["status"] == "finished"
+
+
+def test_a_queued_fetch_fails_with_its_run_row_when_a_repo_root_mcp_json_appears(api):
+    hang(api.sdk)
+    with closing(sqlite3.connect(api.app.state.db_path)) as c:
+        c.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")
+        c.commit()
+    assert api.post(f"{P}/runs", json={"agent_id": "A-05", "task_id": api.task}).status_code == 201
+    until(lambda: run_row(api, "A-05.1")["status"] == "running", "first run")
+    r = add_source(api)
+    assert r.status_code == 201 and api.get(f"{P}/queue").json()["items"], r.text
+    rid = r.json()["fetch"]["run_id"]
+    root_mcp(api, "file")  # appears while the fetch waits in the queue
+    assert api.post(f"{P}/runs/A-05.1/stop").status_code == 202
+    row = until(lambda: (lambda x: x if x.get("status") == "failed" else None)(run_row(api, rid)), "queued fetch fails")
+    assert row["exit_reason"] == "start"
+    errors = json.dumps([e for e in row["events"] if e["kind"] == "error"])
+    assert ".mcp.json" in errors and str(api.repo) not in errors
+    assert len(api.sdk.clients) == 1  # only the first run got a CLI
+
+
+ROLES = sorted(p.stem for p in (Path(manager_mod.__file__).parents[1] / "template" / "default" / "roles").glob("*.md"))
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_role_but_the_fetcher_gets_strict_mcp_config_on_the_cli(api, role):
+    hang(api.sdk)
+    agent = api.repo / ".moshpit" / "agents" / "A-90.md"
+    agent.write_text((api.repo / ".moshpit" / "agents" / "A-05.md").read_text()
+                     .replace("id: A-05", "id: A-90").replace("role: backend-dev", f"role: {role}")
+                     .replace("Garage Gus", "Probe Pat"))
+    sync(api)
+    r = api.post(f"{P}/runs", json={"agent_id": "A-90", "task_id": api.task})
+    assert r.status_code == 201, r.text
+    until(lambda: api.sdk.clients, "CLI")
+    opts = api.sdk.clients[0].options
+    cli = SubprocessCLITransport("", dataclasses.replace(opts, mcp_servers={}))  # the fake server is not JSON
+    cli._cli_path = opts.cli_path
+    args = cli._build_command()
+    assert ("--strict-mcp-config" in args) is (role != "fetcher"), args
+    assert api.post(f"{P}/runs/{r.json()['id']}/stop").status_code == 202
