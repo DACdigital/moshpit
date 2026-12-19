@@ -4,7 +4,7 @@ import { api, errText, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { Empty, ErrorBox, Guard, NoteDialog, PageHead, ago, useAction } from '../ui'
+import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 /** An agent question that waits for the human: a stuck gate with a question text, decided by a person. */
 export function isOpenQuestion(a: Approval): boolean {
@@ -43,7 +43,7 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
     <article className="pass g-mic" aria-label={`${label}: ${p.question}`}>
       <div className="strip"><span className="hole" /><Icon name="mic" /><span className="vt">{label}</span><span className="hole" /></div>
       <div className="body" style={{ overflowWrap: 'anywhere' }}>
-        <div className="top2"><Who a={a} d={d} /><span className="age">{ago(a.created_at)}</span></div>
+        <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={a.created_at} /></span></div>
         <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
         {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
         {suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}

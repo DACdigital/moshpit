@@ -2,6 +2,7 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
 import shutil
 import socket
 import threading
@@ -124,5 +125,21 @@ def test_the_run_view_with_long_names_does_not_push_the_page_sideways(browser, b
         page.goto(f"{base_url}/#/p/{DEMO_ID}/{path}")
         page.get_by_text(LONG_LABEL.title(), exact=False).first.wait_for()
         assert page.evaluate("document.documentElement.scrollWidth") <= width
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("page_name, where", [("discovery", ".msg .who .when time"), ("approvals", ".pass .top2 .age time"),
+                                              ("questions", ".pass .top2 .age time")])
+def test_times_show_the_exact_time_and_keep_the_relative_time_as_the_hover_text(browser, base_url, page_name, where):
+    ctx = browser.new_context(viewport={"width": 400, "height": 800}, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/{page_name}")
+        el = page.locator(where).first
+        el.wait_for()
+        assert re.fullmatch(r"\d{1,2} [A-Z][a-z]{2}( \d{4})? \d{2}:\d{2}", el.inner_text())
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT[\d:.]+Z", el.get_attribute("datetime"))
+        assert re.search(r"just now|ago", el.get_attribute("title"))
     finally:
         ctx.close()

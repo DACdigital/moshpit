@@ -4,7 +4,7 @@ import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useProject } from '../Shell'
-import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, ago, useAction } from '../ui'
+import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, Time, useAction } from '../ui'
 
 export default function Runs() {
   const { pid, detail, tick } = useProject()
@@ -40,7 +40,7 @@ export default function Runs() {
                       <td className="num">{r.avg_context != null ? kn(r.avg_context) : ''}</td>
                       <td className="num">{r.max_context != null ? kn(r.max_context) : ''}</td>
                       <td className="num">{r.tokens_per_s != null ? r.tokens_per_s.toFixed(1) : ''}</td>
-                      <td>{ago(r.started_at)}</td>
+                      <td><Time ts={r.started_at} /></td>
                     </tr>
                   )
                 })}
@@ -187,7 +187,7 @@ export function RunView() {
                 <dl className="kv" style={{ marginTop: 12 }}>
                   <dt>State</dt><dd>{run.state ?? run.status}</dd>
                   <dt>Mode</dt><dd>{run.mode ?? ''}</dd>
-                  <dt>Started</dt><dd>{ago(run.started_at)}</dd>
+                  <dt>Started</dt><dd><Time ts={run.started_at} /></dd>
                   {run.exit_reason && <><dt>Ended</dt><dd>{run.exit_reason}</dd></>}
                   <dt>Cost</dt><dd>${((run.cost_estimate_usd_micro ?? 0) / 1e6).toFixed(2)} <span className="muted">estimate</span></dd>
                 </dl>

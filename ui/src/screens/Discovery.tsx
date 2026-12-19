@@ -8,7 +8,7 @@ import { useAsync } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { SourcesCard } from './Sources'
 import { useProject } from '../Shell'
-import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, ago, useAction } from '../ui'
+import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
@@ -177,7 +177,7 @@ export default function Discovery() {
                   <div key={msg.id} className={`msg ${me ? 'me' : ''}`}>
                     {!me && <Avatar spec={specFor(role, ag)} size={40} state={ag ? stateOf(ag.status, ag.started_at, ag.step) : undefined} />}
                     <div>
-                      <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span className="when">{ago(msg.ts)}</span></div>
+                      <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span className="when"><Time ts={msg.ts} /></span></div>
                       <div className="bub">{msg.type === 'question' && msg.questions?.length ? msg.questions.map((q, i) => <div key={i}>{q.text}</div>) : <Md text={msg.text} />}{msg.attachment && <div className="plain" style={{ marginTop: 4 }}>Attached: {msg.attachment.name}</div>}</div>
                     </div>
                   </div>
