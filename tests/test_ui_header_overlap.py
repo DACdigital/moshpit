@@ -107,7 +107,8 @@ def test_the_time_never_overlaps_the_role_in_a_header(browser, base_url, page_na
     page = ctx.new_page()
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/{page_name}")
-        page.locator(head).first.wait_for()
+        page.locator(head).locator(role).first.wait_for()  # the role shows once the agents are loaded
+        page.locator(head).locator(time).first.wait_for()
         boxes = page.evaluate(BOXES, [head, role, time])
         assert boxes, f"no header with a role and a time on {page_name}"
         bad = [b for b in boxes if b["hit"] or b["out"]]
