@@ -150,8 +150,8 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .pass .strip .i { width: 17px; height: 17px; stroke-width: 2.4; }
 .g-mic { --g: var(--gold); } .g-pyro { --g: var(--danger); } .g-press { --g: var(--acid); } .g-tab { --g: var(--violet); } .g-aud { --g: var(--pink); } .g-pass { --g: var(--cyan); }
 .pass .body { padding: 10px 14px 12px; min-width: 0; }
-.pass .top2 { display: flex; align-items: center; gap: 8px; font: 600 12px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--card-text-2); flex-wrap: wrap; }
-.pass .top2 .age { margin-left: auto; }
+.pass .top2 { display: flex; align-items: center; gap: 6px 8px; overflow-wrap: anywhere; font: 600 12px/1.1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--card-text-2); flex-wrap: wrap; }
+.pass .top2 .age { margin-left: auto; white-space: nowrap; overflow-wrap: normal; }
 .pass .t { font-weight: 700; font-size: 16px; margin: 6px 0 8px; }
 .pass .detail { font-size: 13px; color: var(--card-text-2); margin: 0 0 8px; white-space: pre-wrap; }
 .pass .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -244,7 +244,10 @@ table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-al
 .msg.me { align-self: flex-end; flex-direction: row-reverse; }
 .msg .bub { background: var(--panel-hi); border-radius: 10px; padding: 9px 12px; font-size: 14.5px; white-space: pre-wrap; word-break: break-word; }
 .msg.me .bub { background: var(--gold); color: var(--ink); }
-.msg .who { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font: 700 12px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase headers */
+.msg > div { min-width: 0; }
+.msg .who .when { font-weight: 400; white-space: nowrap; overflow-wrap: normal; }
+.msg .who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; overflow-wrap: anywhere; margin-bottom: 4px; font: 700 12px/1.1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
 .msg.me .who { justify-content: flex-end; }
 .qcard { background: var(--card); color: var(--card-text); border: 2px solid var(--gold); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .qcard textarea { color: var(--card-text); background: var(--card-2); border-color: var(--ink-hard); min-height: 60px; }
