@@ -8,7 +8,20 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     base: './',
-    server: { proxy: { '/v1': { target, changeOrigin: true } } },
+    // The API refuses a write whose Origin is not its own, so the dev proxy sends the target as the Origin.
+    server: {
+      proxy: {
+        '/v1': {
+          target,
+          changeOrigin: true,
+          configure: (proxy) => {
+            proxy.on('proxyReq', (proxyReq) => {
+              if (proxyReq.getHeader('origin')) proxyReq.setHeader('origin', new URL(target).origin)
+            })
+          },
+        },
+      },
+    },
     build: { outDir: 'dist', sourcemap: false },
   }
 })

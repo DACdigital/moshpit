@@ -8,13 +8,39 @@ from moshpit import folder_dialog, pathguard
 router = APIRouter(prefix="/v1/fs")
 
 
+def _from_own_ui(request: Request) -> bool:
+    """True only for a request from moshpit's own UI. The route has no body and opens a window on the desktop, so a
+    no-cors POST from any other web page must not reach it.
+
+    Allowed: an Origin equal to the origin this server was reached on (scheme://host:port), or no Origin and
+    `Sec-Fetch-Site` same-origin/none (a browser always sends one or the other). A `Sec-Fetch-Site` of cross-site or
+    same-site is refused whatever the Origin. Same rule and code (FOREIGN_ORIGIN) as the session gate; when that
+    gate lands it covers this route and this check can go. The Vite dev server rewrites Origin to the API's own
+    (ui/vite.config.ts), so it passes too.
+    """
+    h = request.headers
+    site = h.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        return False
+    origin = h.get("origin")
+    if origin is None:
+        return site is not None
+    host = h.get("host")
+    return bool(host) and origin == f"{request.url.scheme}://{host}"
+
+
 @router.post("/choose-folder")
 def choose_folder(request: Request):
     """Open the OS folder dialog on the server's desktop. The chosen path gets the same check as a typed one.
 
-    Returns `{cancelled, path}`. Errors: NO_DESKTOP, FOLDER_DIALOG_BUSY, FOLDER_DIALOG_TIMEOUT, PATH_*.
+    Returns `{cancelled, path}`. Errors: FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
+    FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
     """
+    if not _from_own_ui(request):
+        return JSONResponse({"error": {"code": "FOREIGN_ORIGIN", "message": "this request must come from the moshpit UI",
+                                       "details": []}}, status_code=403)
     try:
+        pathguard.allowed_roots()  # a bad fs.roots refuses before any dialog opens
         path = folder_dialog.choose_folder()
         if path is None:
             return {"cancelled": True, "path": None}

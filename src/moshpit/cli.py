@@ -6,6 +6,7 @@ from pathlib import Path
 
 from moshpit import db
 from moshpit.loader import LoadError
+from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
 from moshpit.template import TemplateError, write_template
 
@@ -45,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True), host=HOST, port=args.port)
         return 0
     repo = args.repo.expanduser().resolve()
+    try:
+        check_dir(str(repo), None)  # the same guard as a registration over the API (it always denies ~/.moshpit)
+    except FsError as e:
+        print(f"error: {e.message} ({e.code})", file=sys.stderr)
+        return 1
     try:
         if not (repo / ".moshpit").exists():
             write_template(repo, args.name or repo.name)

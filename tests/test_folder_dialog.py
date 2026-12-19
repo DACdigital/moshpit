@@ -6,7 +6,6 @@ No test here may open a real dialog: an autouse guard makes the real Popen and k
 import itertools
 import queue
 import signal
-import subprocess
 import threading
 import time
 from urllib.parse import quote
@@ -335,7 +334,7 @@ def test_second_request_is_busy(api, home, monkeypatch):
     assert len(w.procs) == 1
     assert slot_is_free()
     # and the slot is free again
-    use(monkeypatch, World(tools=("zenity",), path=str(home)))
+    use(monkeypatch, World(tools=("zenity",), path=str(home / "work")))
     assert choose(api).status_code == 200
 
 

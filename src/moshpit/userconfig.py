@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import FileMissing, read_text_safe
 
 
 def path() -> Path:
@@ -32,12 +32,38 @@ def _fs() -> dict:
     return fs if isinstance(fs, dict) else {}
 
 
+class ConfigError(Exception):
+    """A config value that is present but wrong. The message names the key."""
+
+
 def fs_roots() -> list[str]:
-    """Folders a project may live under (`fs.roots`); the home folder when not set or not a list of strings."""
-    roots = _fs().get("roots")
-    if isinstance(roots, list) and roots and all(isinstance(r, str) and os.path.isabs(r) for r in roots):
-        return list(roots)
-    return [str(Path.home())]
+    """Folders a project may live under (`fs.roots`).
+
+    No file, or no `fs.roots` key, means the home folder. A value that is there but wrong (not a list, an empty
+    list, a relative or missing folder, a file that cannot be read or parsed) raises ConfigError: a bad guard
+    config must never widen access, so there is no fallback to home.
+    """
+    bad = f"fs.roots in {path().name} is invalid"
+    try:
+        data = yaml.safe_load(read_text_safe(path(), follow_symlinks=True))
+    except FileMissing:
+        return [str(Path.home())]
+    except (OSError, ValueError, yaml.YAMLError) as e:  # ValueError: not UTF-8, too large, not a regular file
+        raise ConfigError(f"{bad}: the config file cannot be read or parsed ({type(e).__name__})") from None
+    fs = data.get("fs") if isinstance(data, dict) else None
+    if not isinstance(fs, dict) or "roots" not in fs:
+        if data is not None and not isinstance(data, dict):
+            raise ConfigError(f"{bad}: the config file is not a mapping")
+        return [str(Path.home())]
+    roots = fs["roots"]
+    if not isinstance(roots, list) or not roots:
+        raise ConfigError(f"{bad}: it must be a non-empty list of absolute folders")
+    for r in roots:
+        if not isinstance(r, str) or not os.path.isabs(r):
+            raise ConfigError(f"{bad}: every entry must be an absolute folder path")
+        if not os.path.isdir(r):
+            raise ConfigError(f"{bad}: {r} is not an existing folder")
+    return list(roots)
 
 
 def fs_dialog_timeout() -> float:

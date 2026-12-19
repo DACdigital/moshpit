@@ -173,6 +173,7 @@ input:focus, select:focus, textarea:focus { outline: 3px solid var(--gold); outl
 .pick input { flex: 1; min-width: 0; }
 .pick .btn { flex: none; white-space: nowrap; }
 .pick-err { color: var(--danger); }
+@media (max-width: 900px), (pointer: coarse) { .pick input { min-height: 44px; } }
 @media (max-width: 480px) { .pick { flex-direction: column; } .pick .btn { min-height: 44px; width: 100%; } }
 .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .check input { width: 18px; height: 18px; accent-color: var(--gold); }
