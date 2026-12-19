@@ -9,6 +9,7 @@ import contextlib
 import fnmatch
 import json
 import os
+import re
 import shlex
 import shutil
 import tempfile
@@ -37,8 +38,8 @@ from moshpit.db import now
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, rule_pattern_match,
-                                      uses_cd)
+from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
+                                      rule_allows, rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -176,16 +177,19 @@ def sandbox_status() -> dict:
     return {"ok": True, "enabled": True, "missing": [], "message": None}
 
 
-def bash_reads_denied(command: str, deny_read: tuple[str, ...]) -> str | None:
-    """A denied path named in a Bash command, after expanding ~ and $HOME. Only a first check: the sandbox is
-    what really holds Bash to the workdir, since a command can build a path the text does not show."""
+def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
+    """A denied path named in a Bash command, after expanding ~ and $HOME and collapsing `/./` and `//`, and a
+    denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
+    `resolved_denied`). Only a first check: the sandbox is what really holds Bash to the workdir, since a command
+    can build a path the text does not show."""
     home = str(Path.home())
     text = command.replace("${HOME}", home).replace("$HOME", home)
     text = text.replace("~/", home + "/").replace("~ ", home + " ")
+    text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
             return p
-    return None
+    return resolved_denied(text, deny_read, workdir)
 
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
@@ -229,10 +233,12 @@ def bash_uses_remote(command: str) -> bool:
 
 NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
 NO_BUILD_DENY = ("Read-only role: use only the listed read programs (cat, ls, head, tail, wc, grep, rg, find, git, "
-                 "diff, sort, uniq, cut, tr, file, stat, tree, jq, and any a human added), by name or as /usr/bin/<name>, "
-                 "in every part of the command. Shell builtins such as eval, source, trap, mapfile, fc, history, print "
+                 "diff, sort, uniq, cut, tr, file, stat, tree, and any a human added), by name or as /usr/bin/<name>, "
+                 "in every part of the command, with only their read options (no output file: sort -o, tree -o). "
+                 "Shell builtins such as eval, source, trap, mapfile, fc, history, print "
                  "and echo are not programs. No git -c or aliases, no find -exec or -delete, no rg --pre. Do not build "
-                 "words with $, backticks, backslashes, joined quotes, or unquoted braces or wildcards.")
+                 "words with $, backticks, backslashes, joined quotes, or unquoted braces or wildcards. An unquoted "
+                 "~, ^ or # inside a word counts as a wildcard: quote a revision such as 'HEAD~1'.")
 
 
 def in_root(tool_input: dict, workdir: str) -> dict:
@@ -396,13 +402,13 @@ class ClaudeAdapter:
                     # when it names cd, can build a word out of pieces, or has a command word that is not a listed
                     # program (fail closed: an allow list, see `listed_only`); other commands go to the human gate.
                     cd, classes = uses_cd(command), build_classes(command)
-                    if not listed_only(command, spec.read_programs, spec.allowed_tools):
+                    if not listed_only(command, spec.read_programs, spec.allowed_tools, spec.workdir):
                         classes.append("program")
                     if cd or classes:
                         self._emit(sess, "guard_deny", **command_shape(command, classes + (["cd"] if cd else [])))
                         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                        "permissionDecisionReason": NO_CD_DENY if cd else NO_BUILD_DENY}}
-                hit = bash_reads_denied(command, spec.deny_read)
+                hit = bash_reads_denied(command, spec.deny_read, spec.workdir)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": "Outside your workdir: read only files "
@@ -653,8 +659,11 @@ class ClaudeAdapter:
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
-        if tool.startswith("mcp__moshpit__") or tool in sess.always_allow \
-                or tool_allowed(sess.spec.allowed_tools, tool, tool_input):
+        if tool == "Bash" and sess.spec.mode == "plan":  # a rule covers one simple command inside the root, no more
+            rule_ok = rule_allows(sess.spec.allowed_tools, str(tool_input.get("command") or ""), sess.spec.workdir)
+        else:
+            rule_ok = tool_allowed(sess.spec.allowed_tools, tool, tool_input)
+        if tool.startswith("mcp__moshpit__") or tool in sess.always_allow or rule_ok:
             if tool == "Bash" and sess.spec.mode == "plan":  # a read-only role never depends on the shell's directory
                 return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
             return PermissionResultAllow()

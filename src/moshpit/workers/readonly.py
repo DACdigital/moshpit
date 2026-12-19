@@ -30,14 +30,16 @@ check does not try to model bash. It fails closed: anything bash could expand or
   closed (`listed_only`): every command word of every part (pipes, `;`, `&&`, `||`, subshells, `$(...)`,
   backticks, process substitution, brace groups) is a listed program (`load_programs`: DEFAULT_PROGRAMS plus what
   a human added; never a builtin or a program that runs its arguments), a path only as `/usr/bin/<listed>` or
-  `/bin/<listed>`, and git, find, rg, sort and tail pass their argument rules. Those rules are allow lists, not deny
+  `/bin/<listed>`, and every listed program passes its argument rules. Those rules are allow lists, not deny
   lists: git has no global option but `--no-pager` and `--no-optional-locks`, then a read subcommand (GIT_OPTIONS)
-  with its own option list; find has tests and `-print` only; rg has search options only (OPTIONS); tail has no
-  `-f`. A long option is matched by its whole name (an abbreviation is refused), `--opt=value` is checked as
+  with its own option list; find has tests and `-print` only; every other listed program has the option list of
+  OPTIONS (no output-file option: `sort -o`, `tree -o`, `file -C`; `uniq` has one operand); a part that has only
+  redirections and no word is a deny. A role rule (`rule_allows`) covers one simple command only: no `|`, `&`, `;`,
+  `<`, `>`, `(`, `{`, `$`, backtick or newline, and every path operand resolves inside the root. A long option is matched by its whole name (an abbreviation is refused), `--opt=value` is checked as
   `--opt`, and a combined short word is split letter by letter. A word the walk cannot place is a deny: also an
   unquoted `#`, `^` or `~` inside a word (a glob with EXTENDED_GLOB). A command over MAX_COMMAND is a deny before
   the walk, and the walk is linear. A role rule matches only up to a word boundary (`git diff*` is not
-  `git difftool`) and its part still passes the argument rules. The never-list is compared after lowercasing and
+  `git difftool`) and its command still passes the argument rules. The never-list is compared after lowercasing and
   stripping a trailing version (`python3.12`, `SH`), and holds the shell escapes (pagers, editors, awk, sed ...).
   The hook also denies `cd`, `pushd`, `popd` and `chdir` (`uses_cd`) and any command with `$`, a backtick, a
   backslash, a quote joined to a word, or an unquoted `{`, `*`, `?`, `[` or glued `(` (`build_classes`: the words
@@ -54,13 +56,11 @@ check does not try to model bash. It fails closed: anything bash could expand or
 * Any exception inside the check returns False (gate).
 """
 
-import contextlib
 import fnmatch
 import json
 import os
 import re
 import stat
-import tempfile
 from html.parser import HTMLParser
 
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
@@ -350,7 +350,7 @@ def build_classes(command: str) -> list[str]:
 PROGRAMS_FILE = "read-programs.json"
 MAX_PROGRAMS_FILE = 65536
 DEFAULT_PROGRAMS = frozenset({"cat", "ls", "head", "tail", "wc", "grep", "rg", "find", "git", "diff", "sort", "uniq",
-                              "cut", "tr", "file", "stat", "tree", "jq"})
+                              "cut", "tr", "file", "stat", "tree"})  # no jq: `jq -n env` prints the run env
 # Builtins and reserved words of bash and zsh. They are not programs: never listed, so always denied.
 SHELL_WORDS = frozenset("""
     . : [ [[ ]] ! { } alias autoload bg bind bindkey break builtin bye caller case cd chdir command compadd compctl
@@ -372,24 +372,32 @@ NEVER_PROGRAMS = frozenset("""
     tox nox npm npx pnpm yarn make cmake ninja cargo go java docker podman kubectl ssh scp rsync curl wget nc ncat
     socat tee dd install cp mv rm ln mkdir chmod chown touch truncate shred open xdg-open tar bsdtar cpio zip unzip
     7z 7za 7zr git-shell nsenter systemd-run bwrap fd fdfind ag ack bat batcat
+    nodejs pypy pypy3 ipython luajit ash yash toybox dc m4 sqlite3 setarch unshare setpriv pkexec sudoedit tmux screen
+    ldd ftp telnet mail mutt gnuplot julia guile racket sbcl ocaml ghci erl lldb valgrind w3m lynx firejail run-parts
     """.split())
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+# The dynamic loader runs any program given to it: `ld-linux-x86-64.so.2 /bin/sh`, `ld.so`, `ld-2.31.so`.
+_LOADER = re.compile(r"ld(-.*)?\.so[.0-9]*|ld-linux.*")
 
 
 def normal_program(name: str) -> str:
     """A program name as the never-list compares it: lower case without a trailing version (`python3.12`, `PYTHON`,
-    `perl5.36`, `Bash` and `SH` are the interpreters they look like, also on a case-insensitive file system)."""
-    return re.sub(r"[0-9.]+$", "", name.lower())
+    `perl5.36`, `python-3`, `python3-12`, `Bash` and `SH` are the interpreters they look like, also on a
+    case-insensitive file system)."""
+    return re.sub(r"[-.0-9]+$", "", name.lower())
 
 
 _NEVER_NORMAL = frozenset(normal_program(n) for n in NEVER_PROGRAMS)
 _SHELL_NORMAL = frozenset(normal_program(n) for n in SHELL_WORDS)
 
 
+def _runs_code(name: str) -> bool:
+    return normal_program(name) in _NEVER_NORMAL or bool(_LOADER.fullmatch(name.lower()))
+
+
 def never_listed(name: str) -> bool:
     """True when `name`, as `normal_program` reads it, is a shell word or a program that runs code."""
-    n = normal_program(name)
-    return n in _NEVER_NORMAL or n in _SHELL_NORMAL
+    return _runs_code(name) or normal_program(name) in _SHELL_NORMAL
 
 
 def program_refusal(name: str) -> str | None:
@@ -399,7 +407,7 @@ def program_refusal(name: str) -> str | None:
         return "a bare program name only: letters, digits and . _ + -, no path, space or wildcard"
     if normal_program(name) in _SHELL_NORMAL:
         return "a shell builtin or keyword is not a program"
-    if normal_program(name) in _NEVER_NORMAL:
+    if _runs_code(name):
         return "this program runs code or other programs from its arguments"
     return None
 
@@ -483,31 +491,6 @@ def load_programs(data_dir: "os.PathLike[str] | str | None") -> tuple[frozenset[
     return DEFAULT_PROGRAMS | frozenset(data["added"]), None
 
 
-def add_program(data_dir: "os.PathLike[str] | str", name: str) -> bool:
-    """Add `name` to PROGRAMS_FILE. False when it is listed already. ValueError when the name is refused or the
-    file is (it is never overwritten then: a human fixes it first)."""
-    if why := program_refusal(name):
-        raise ValueError(why)
-    programs, problem = load_programs(data_dir)
-    if problem:
-        raise ValueError("the read programs file is refused: " + problem)
-    if name in programs:
-        return False
-    os.makedirs(data_dir, exist_ok=True)
-    added = sorted(programs - DEFAULT_PROGRAMS | {name})
-    path = os.path.join(os.fspath(data_dir), PROGRAMS_FILE)
-    fd, tmp = tempfile.mkstemp(dir=os.fspath(data_dir), prefix=PROGRAMS_FILE + ".", suffix=".tmp")  # a unique name
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"added": added}, f)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-    return True
-
-
 def _git_ok(args: list[str]) -> bool:
     """`--no-pager` or `--no-optional-locks`, then a subcommand on GIT_OPTIONS whose options are all on its list."""
     i = 0
@@ -523,23 +506,6 @@ def _find_ok(args: list[str]) -> bool:
     return all(w in FIND_OK or re.fullmatch(r"-[0-9]+[A-Za-z]?", w) for w in args if w.startswith("-") and len(w) > 1)
 
 
-def _rg_ok(args: list[str]) -> bool:
-    """Search options only (OPTIONS["rg"]): no `--pre`, `--hostname-bin`, `-z`, `-L`, and no abbreviation."""
-    return _operands(OPTIONS["rg"], args) is not None
-
-
-def _tail_ok(args: list[str]) -> bool:
-    """No `-f`, `-F` or `--follow`: they hold the call until it times out."""
-    return _operands(OPTIONS["tail"], args) is not None
-
-
-def _sort_ok(args: list[str]) -> bool:
-    """No --compress-program, also abbreviated (GNU getopt takes `--compress-prog`)."""
-    return not any(a.startswith("--") and len(a) > 2 and "compress-program".startswith(a[2:].split("=", 1)[0])
-                   for a in args)
-
-
-ARG_RULES = {"git": _git_ok, "find": _find_ok, "rg": _rg_ok, "sort": _sort_ok, "tail": _tail_ok}
 _REDIRECT = re.compile(r"<<<|<<|<>|<&|>>|>&|>\||&>>|&>|<|>")
 
 
@@ -550,12 +516,14 @@ def _simple_commands(command: str) -> list[list[str]] | None:
     outside command position, an unquoted `{` that is not a group, a comment, a here-document, `$` or a backtick
     inside double quotes, an open quote or an unbalanced bracket."""
     out: list[list[str]] = []
-    # closer, and the outer state: words, word being read, pending redirect; None as word: a subshell, else the
-    # substitution is (part of) a word of the outer command
-    stack: list[tuple[str, list[str], list[str] | None, bool]] = []
+    # closer, and the outer state: words, word being read, pending redirect, redirection seen in this part; None as
+    # word: a subshell, else the substitution is (part of) a word of the outer command
+    stack: list[tuple[str, list[str], list[str] | None, bool, bool]] = []
     words: list[str] = []
     cur: list[str] | None = None
     redirect = False  # the next word is a redirection target
+    redirected = False  # this part has a redirection (a part with only that has no command word: a deny)
+    ran = False  # the part is a subshell or a group: its command is inside
 
     def add(chars: str) -> None:  # append in place: a word costs its length, not its length squared
         nonlocal cur
@@ -564,9 +532,9 @@ def _simple_commands(command: str) -> list[list[str]] | None:
         cur.extend(chars)
 
     def open_(closer: str, word: bool) -> None:
-        nonlocal words, cur, redirect
-        stack.append((closer, words, (cur if cur is not None else []) if word else None, redirect))
-        words, cur, redirect = [], None, False
+        nonlocal words, cur, redirect, redirected, ran
+        stack.append((closer, words, (cur if cur is not None else []) if word else None, redirect, redirected))
+        words, cur, redirect, redirected, ran = [], None, False, False, False
 
     def finish() -> None:
         nonlocal cur, redirect
@@ -576,13 +544,13 @@ def _simple_commands(command: str) -> list[list[str]] | None:
             redirect, cur = False, None
 
     def end() -> bool:
-        nonlocal words
+        nonlocal words, redirected, ran
         finish()
-        if redirect:
+        if redirect or redirected and not words and not ran:  # `<x` runs READNULLCMD (a pager) in zsh, `> f` empties a file
             return False
         if words:
             out.append(words)
-        words = []
+        words, redirected, ran = [], False, False
         return True
 
     def at_start() -> bool:
@@ -610,7 +578,7 @@ def _simple_commands(command: str) -> list[list[str]] | None:
             m = _REDIRECT.match(command, i)
             if not m or m.group(0) == "<<":
                 return None
-            redirect = True
+            redirect = redirected = True
             i = m.end()
             continue
         elif c == "$":
@@ -626,7 +594,8 @@ def _simple_commands(command: str) -> list[list[str]] | None:
         elif c == ")" or c == "`" and stack and stack[-1][0] == "`":
             if not stack or stack[-1][0] != c or not end():
                 return None
-            _, words, cur, redirect = stack.pop()
+            _, words, cur, redirect, redirected = stack.pop()
+            ran = cur is None  # a subshell
         elif c == "`":
             open_("`", True)
         elif c == "\\" and any(s[0] == "`" for s in stack):
@@ -636,6 +605,7 @@ def _simple_commands(command: str) -> list[list[str]] | None:
                 return None
             if c == "}" and not end():
                 return None
+            ran = ran or c == "}"
         elif c in "{}*?[#^" or c == "~" and cur is not None:
             return None  # `#`, `^` and a `~` inside a word are globs when the shell has EXTENDED_GLOB
         elif c == "\\":
@@ -698,9 +668,11 @@ def _rule_match(rules: list[str], text: str) -> bool:
 
 
 def _args_ok(words: list[str]) -> bool:
-    """The argument rule of the program the part runs (git, find, rg, sort, tail), if it has one."""
-    rule = ARG_RULES.get(words[0].rsplit("/", 1)[-1])
-    return rule(words[1:]) if rule else True
+    """The argument rule of the program the part runs: git has its own per-subcommand lists, every other program
+    with an entry in OPTIONS (all of the default list) takes only the options on it. A program without an entry
+    (one a human added) has no rule."""
+    cmd = words[0].rsplit("/", 1)[-1]
+    return _git_ok(words[1:]) if cmd == "git" else _options_ok(cmd, words[1:])
 
 
 def _program_ok(words: list[str], programs: frozenset[str] | set[str]) -> bool:
@@ -715,24 +687,93 @@ def _program_ok(words: list[str], programs: frozenset[str] | set[str]) -> bool:
     return _args_ok([name, *words[1:]])
 
 
-def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[str] | None = None) -> bool:
+_COMPOUND = frozenset("|&;<>\n(){}`$")
+
+
+def _real_inside(root: str, p: str, budget: list[int]) -> bool:
+    """Does the path `p` (`~` taken as the home directory first) resolve, symlinks followed, inside the real
+    `root`? A path that does not exist yet resolves through its existing parent. A symlink loop, too many links or
+    too many components, `~user` and any error: False."""
+    if p == "~" or p.startswith("~/"):
+        p = os.path.expanduser(p)
+    if p.startswith("~"):
+        return False
+    real = _resolve("/", p[1:], budget) if p.startswith("/") else _resolve(root, p, budget)
+    return real is not None and (real == root or real.startswith(root + os.sep))
+
+
+def _operands_inside(words: list[str], root: str) -> bool:
+    """Every word after the program, and each path-like piece of it (`--opt=value`, `a:b`, a value glued to a short
+    option), resolves inside `root`: an absolute, `~` or `..` operand that leaves it, a link out of it."""
+    cands = [(words[0], p) for w in words[1:] for p in _candidates(words[0], w)]
+    if len(cands) > MAX_PATHS:
+        return False
+    budget = [MAX_STEPS]
+    return all(p.count("/") < MAX_COMPONENTS and _real_inside(root, p, budget) for _, p in cands)
+
+
+def rule_allows(rules: list[str], command: str, workdir: str | None) -> bool:
+    """May a role rule (`Bash(git diff*)`, `Bash(uv run*)`, `Bash`) let `command` run with no gate? Only one simple
+    command: no `|`, `&`, `;`, `||`, `&&`, redirection, subshell, group, `$` or newline (a rule matches the text with
+    fnmatch, where `*` spans all of those, so `git diff && sort -o a b` matched `git diff*`); it passes the argument
+    rules of its program (`git diff --output=x` and `git -C d log` never do); and every path operand resolves inside
+    the real workdir (see `_operands_inside`). No workdir, no rule."""
+    try:
+        if not workdir or not rules or len(command) > MAX_COMMAND or _COMPOUND & set(command):
+            return False
+        if not _rule_match(rules, command):
+            return False
+        parts = _simple_commands(command)
+        if not parts or len(parts) != 1:
+            return False
+        return _args_ok(parts[0]) and _operands_inside(parts[0], os.path.realpath(workdir))
+    except Exception:  # fail closed
+        return False
+
+
+def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[str] | None = None,
+                workdir: str | None = None) -> bool:
     """True when a read-only role may send `command` to the human gate (or to its own rules): every command word of
-    every part (`_simple_commands`) is a listed program whose arguments pass its rule. When a role rule (`rules`,
-    the role's allow list) matches the whole command, a part may instead match a rule on its own (up to a word
-    boundary, see `rule_pattern_match`), and then it still passes the argument rule of its program, so
-    `Bash(git diff*)` never covers `git diff --output=x`. A command over MAX_COMMAND is refused before any walk, rules
-    or not. Any exception: False."""
+    every part (`_simple_commands`) is a listed program whose arguments pass its rule, or one role rule covers the
+    command (`rule_allows`: a single simple command with its paths inside `workdir`). A command over MAX_COMMAND is
+    refused before any walk, rules or not. Any exception: False."""
     try:
         if len(command) > MAX_COMMAND:
             return False
         parts = _simple_commands(command)
         if not parts:
             return False
-        whole = _rule_match(rules or [], command)
-        return all(_program_ok(p, programs) or whole and _rule_match(rules or [], " ".join(p)) and _args_ok(p)
-                   for p in parts)
+        return rule_allows(rules or [], command, workdir) or all(_program_ok(p, programs) for p in parts)
     except Exception:  # fail closed
         return False
+
+
+def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) -> str | None:
+    """A denied path that a word of `text` reaches once resolved: `~` as the home directory, `.`, `..` and `//`
+    collapsed, symlinks followed (a path that does not exist yet resolves through its existing parent), relative
+    words against the real workdir. Returns the denied path, or the word when it cannot be resolved (a symlink loop,
+    too many links or components: refused). Past MAX_PATHS words or MAX_STEPS components the walk stops: that is
+    only a first check, the sandbox is what holds."""
+    deny = {p.rstrip("/") for p in deny_read if p} | {os.path.realpath(p).rstrip("/") for p in deny_read if p}
+    root = os.path.realpath(workdir) if workdir else None
+    budget = [MAX_STEPS]
+    for w in re.findall(r"[^\s;|&<>()'\"`=:,]+", text)[:MAX_PATHS]:
+        w = w.lstrip("-")
+        if w == "~" or w.startswith("~/"):
+            w = os.path.expanduser(w)
+        if w.startswith("~") or not w:
+            continue
+        if not w.startswith("/") and root is None:
+            continue
+        if w.count("/") >= MAX_COMPONENTS:
+            return w
+        real = _resolve("/", w[1:], budget) if w.startswith("/") else _resolve(root or "/", w, budget)
+        if real is None:
+            return None if budget[0] < 0 else w
+        for d in deny:
+            if real == d or real.startswith(d + os.sep):
+                return d
+    return None
 
 
 def command_shape(command: str, classes: list[str]) -> dict:

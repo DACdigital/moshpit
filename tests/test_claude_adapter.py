@@ -587,13 +587,13 @@ def test_the_prefix_exits_without_running_anything_when_the_workdir_is_gone(tmp_
 
 def test_a_plan_mode_call_the_guard_rejects_but_the_allow_list_matches_runs_with_the_prefix(tmp_path):
     from moshpit.workers.readonly import read_only_bash
-    cmd = "git log --ext-diff"
+    cmd = "uv run pytest -q"
     assert not read_only_bash(cmd, str(tmp_path))
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 
     async def go():
-        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read", "Bash(git log*)"]))
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read", "Bash(uv run*)"]))
         await collect(a, h)
         return await sdk.clients[0].call_tool_gate("Bash", {"command": cmd})
 
