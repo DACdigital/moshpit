@@ -7,7 +7,7 @@ import pytest
 
 from moshpit import db
 from moshpit.api import project_detail as _project_detail
-from moshpit.flow import hygiene
+from moshpit.flow import hygiene, merge
 from moshpit.gates import approvals
 from moshpit.gates.approvals import human_only
 from moshpit.gates.errors import GateError
@@ -402,6 +402,38 @@ def test_a_commit_after_approval_reopens_the_gate_and_merges_nothing(build_flow)
     assert len(reopened) == 1 and reopened[0]["id"] != a["id"]
     assert reopened[0]["payload"]["gates_changed"] == ["lead_role"]
     assert reopened[0]["payload"]["head"] != a["payload"]["head"]
+
+
+def test_a_commit_after_approval_that_touches_no_rules_still_reopens_the_gate(build_flow):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(lambda t: t))
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    commit_in(f.task(tid)["worktree_path"], {"late.py": "x = 1\n"}, "late")  # only the pinned head can see this
+    main_before = f.git("rev-parse", "main").strip()
+    f.ok(f.decide(a["id"]))
+    assert f.git("rev-parse", "main").strip() == main_before
+    assert f.task(tid)["status"] == "review"
+    reopened = f.approvals("merge")
+    assert len(reopened) == 1 and reopened[0]["payload"]["head"] != a["payload"]["head"]
+    assert human_only("merge", reopened[0]["payload"])
+
+
+def test_a_commit_that_lands_while_the_merge_runs_is_not_merged(build_flow, monkeypatch):
+    f = build_flow
+    tid = _to_merge_request(f, _gates_builder(lambda t: t))
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    worktree = f.task(tid)["worktree_path"]
+    real = merge._approved_commit
+
+    def checked_then_moved(*args):
+        sha = real(*args)
+        commit_in(worktree, {"late.py": "x = 1\n"}, "lands after the check")
+        return sha
+
+    monkeypatch.setattr(merge, "_approved_commit", checked_then_moved)
+    f.ok(f.decide(a["id"]))
+    assert f.git("rev-parse", "main^2").strip() == a["payload"]["head"]
+    assert "late.py" not in f.git("ls-tree", "-r", "--name-only", "main")
 
 
 def test_the_merge_merges_exactly_the_approved_commit(build_flow):
