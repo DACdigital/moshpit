@@ -125,6 +125,9 @@ KEPT = [
     'print(str(e))',
     'catalog.add(str(e))',
     'x = f"{e}"  # log.info is not this line',
+    'logs.append(str(e))',
+    'self.log_lines.append(f"{e}")',
+    'login_result.update(error=str(e))',
 ]
 
 
