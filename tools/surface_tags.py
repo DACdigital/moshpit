@@ -5,14 +5,16 @@ Run: uv run python tools/surface_tags.py <base> <head> [--repo <path>]
 `git diff base..head`. Prints one tag per line. Exit 0 when the diff was read, 2 when git or a revision failed.
 
 The first tag, when present, is `security`. The default is security: the diff is tagged unless EVERY changed path is
-on the allowlist below. A removed or renamed file is judged on its old and its new path; a mode change gets no
-special pass. The allowlist is small on purpose, because a miss costs a skipped security review:
-  - docs/** and any *.md, but nothing under a .claude directory (skills and settings steer agents);
+on the allowlist below. A removed or renamed file is judged on its old and its new path. Outside docs/, a mode
+change, or a new mode other than 100644, is security. The allowlist is small on purpose, because a miss costs a
+skipped security review. Path checks are case-insensitive:
+  - docs/** (any file type, on purpose) and any *.md;
   - style files under ui/ (.css, .scss, .sass, .less), not ui code;
-  - tests/**/test_*.py that are NEW files. Changing, deleting or renaming an existing test is security, because
-    that is how a guard is weakened.
-Never allowlisted, whatever the extension: a path inside .claude, .github, scripts, .githooks or a hooks directory,
-AGENTS.md, CLAUDE.md and GEMINI.md at any depth (they steer agents), and a symlink or submodule.
+  - tests/**/test_*.py that are NEW files, none with a `data` directory in the path. Changing, deleting or
+    renaming an existing test is security, because that is how a guard is weakened.
+Never allowlisted, whatever the extension: a path with any component that starts with a dot (.claude, .github,
+.cursor, .githooks ...), or that is scripts or hooks; AGENTS.md, CLAUDE.md, GEMINI.md, copilot-instructions.md and
+.cursorrules at any depth (they steer agents); and a symlink or submodule.
 
 After `security` come the keyword tags (SURFACES, in table order). They are hints only: a tag fires when a changed
 path (old or new) matches a path pattern or an added line (never a removed line) matches a line pattern. They
@@ -81,10 +83,10 @@ _TABLE = [(tag, re.compile("|".join(paths) or _NEVER.pattern, re.IGNORECASE),
           for tag, (paths, lines) in SURFACES.items()]
 
 SECURITY = "security"
-_NEVER_DIRS = {".claude", ".github", "scripts", ".githooks", "hooks", ".husky"}  # any path component
-_AGENT_FILES = {"AGENTS.MD", "CLAUDE.MD", "GEMINI.MD"}  # steer agents, at any depth (compared in upper case)
+_NEVER_DIRS = {"scripts", "hooks"}  # any path component, in any letter case; dot-led components never pass either
+_AGENT_FILES = {"agents.md", "claude.md", "gemini.md", "copilot-instructions.md", ".cursorrules"}  # at any depth
 _STYLE_SUFFIXES = (".css", ".scss", ".sass", ".less")
-_SYMLINK, _SUBMODULE = "120000", "160000"
+_SYMLINK, _SUBMODULE, _PLAIN, _ABSENT = "120000", "160000", "100644", "000000"
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
@@ -96,21 +98,31 @@ class Change(NamedTuple):
 
 def _path_ok(path: str, status: str) -> bool:
     """Is this one path, changed with this status, on the allowlist?"""
-    parts = path.split("/")
-    if _NEVER_DIRS & set(parts) or parts[-1].upper() in _AGENT_FILES:
+    parts = path.lower().split("/")
+    if _NEVER_DIRS & set(parts) or parts[-1] in _AGENT_FILES or any(p.startswith(".") for p in parts):
         return False
     low = path.lower()
     if (parts[0] == "docs" and len(parts) > 1) or low.endswith(".md"):
         return True
     if parts[0] == "ui" and low.endswith(_STYLE_SUFFIXES):
         return True
-    return parts[0] == "tests" and status == "A" and parts[-1].startswith("test_") and parts[-1].endswith(".py")
+    return (parts[0] == "tests" and "data" not in parts and status == "A"
+            and parts[-1].startswith("test_") and parts[-1].endswith(".py"))
+
+
+def _mode_ok(c: Change) -> bool:
+    """Only a plain file may be allowlisted: no symlink, no submodule. Outside docs/, the mode must not change and
+    a new file must be 100644, so a script cannot gain the executable bit unseen."""
+    old, new = c.modes
+    if _SYMLINK in c.modes or _SUBMODULE in c.modes:
+        return False
+    if all(p.split("/")[0] == "docs" and len(p.split("/")) > 1 for p in c.paths):
+        return True
+    return new == _ABSENT or (new == _PLAIN and old in (_PLAIN, _ABSENT))
 
 
 def _change_ok(c: Change) -> bool:
-    if _SYMLINK in c.modes or _SUBMODULE in c.modes:
-        return False
-    return all(_path_ok(p, c.status) for p in c.paths)
+    return _mode_ok(c) and all(_path_ok(p, c.status) for p in c.paths)
 
 
 def _changes(raw: bytes) -> list[Change]:
