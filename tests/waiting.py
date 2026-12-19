@@ -46,6 +46,24 @@ async def hold_open(release: Any, wait_s: float | None = None) -> None:
         await asyncio.sleep(POLL_S)
 
 
+async def until_event(q: asyncio.Queue, match: Callable[[Any], Any], what: str = "event", wait_s: float | None = None) -> Any:
+    """Read events from the queue `q` until `match(event)` is truthy and return that event. The total wait is bounded
+    by `wait_s`; on expiry the error says `what` and the last event seen (the same text as `until`)."""
+    limit = WAIT_S if wait_s is None else wait_s
+    end = time.monotonic() + limit
+    last: Any = None
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise _timeout(what, limit, last)
+        try:
+            last = await asyncio.wait_for(q.get(), left)
+        except TimeoutError:
+            raise _timeout(what, limit, last) from None
+        if match(last):
+            return last
+
+
 async def until_async(cond: Callable[[], Any | Awaitable[Any]], what: str = "condition", wait_s: float | None = None, *,
                       observe: Callable[[], Any] | None = None, every: float = POLL_S / 2) -> Any:
     """`until` for tests on an event loop: it sleeps with `asyncio.sleep`, so the code under test keeps running."""
