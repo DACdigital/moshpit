@@ -50,7 +50,7 @@ target-version = "py312"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
+select = ["E", "F", "I", "B", "UP", "TID251"]
 # Baseline: these rules have existing hits. Remove one from this list and fix
 # its hits to turn it on.
 ignore = [
@@ -66,6 +66,22 @@ ignore = [
     "B008",    # function call in default (1)
     "UP031",   # printf-style formatting (1)
 ]
+
+# Tests only (not src): no wall clock and no fixed sleeps. A test proves a bound by counted work, and waits with
+# tests/waiting.py. A call that is really needed gets a narrow `# noqa: TID251  <reason>`.
+[tool.ruff.lint.per-file-ignores]
+"src/**" = ["TID251"]
+"tests/waiting.py" = ["TID251"]  # the one helper that implements the bounded wait
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"time.sleep".msg = "Do not sleep in a test: wait for the condition with tests/waiting.py (until, hold_open) or an Event."
+"time.perf_counter".msg = "No wall-clock asserts: count work (a step counter the test reads) and compare steps at n and 2n."
+"time.monotonic".msg = "No wall-clock asserts: count work (a step counter the test reads); wait with tests/waiting.py."
+"time.time".msg = "No wall-clock asserts: count work, or pass a fixed fake timestamp as the clock."
+"time.time_ns".msg = "No wall-clock asserts: count work, or pass a fixed fake timestamp as the clock."
+"time.perf_counter_ns".msg = "No wall-clock asserts: count work (a step counter the test reads) and compare steps at n and 2n."
+"time.monotonic_ns".msg = "No wall-clock asserts: count work (a step counter the test reads); wait with tests/waiting.py."
+"time.process_time".msg = "No CPU-time asserts: count work (a step counter the test reads); wait with tests/waiting.py."
 
 # ruff format is not enforced yet: 114 of 163 files would be reformatted.
 

@@ -137,7 +137,7 @@ def test_merges_hand_the_lead_to_a_fresh_sonnet_session_with_the_file(env):
     crew = Crew(env)
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         env.now += 1000
@@ -163,7 +163,7 @@ def test_the_merge_count_starts_again_in_the_new_session(env):
     crew = Crew(env)
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         env.now += 1000
@@ -184,7 +184,7 @@ def test_context_size_is_the_fallback_trigger_on_the_tick(env):
     env.sdk.contexts = [{"totalTokens": 120_000, "maxTokens": 1_000_000}]
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         await env.settle()
@@ -204,7 +204,7 @@ def test_phase_change_is_a_milestone(env):
     crew = Crew(env)
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         await lead.tick()  # takes the baseline
@@ -226,7 +226,7 @@ def test_switched_off_the_lead_keeps_running(env, tmp_path):
     (env.mgr.data_dir / "integrations.yaml").write_text("demo:\n  lead_handoff: {enabled: false}\n")
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         env.now += 1000
@@ -246,7 +246,7 @@ def test_an_unreadable_setting_skips_the_handoff_and_is_audited_once(env):
     (env.mgr.data_dir / "integrations.yaml").write_text("demo:\n  lead_handoff: {merged_tasks: nope}\n")
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         env.now += 1000
@@ -266,7 +266,7 @@ def test_a_note_the_lead_saved_goes_into_the_file_capped(env):
     crew = Crew(env)
 
     async def go():
-        lead = la(env, clock=lambda: time.time() + env.now - 1_000_000)
+        lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         await env.settle()
@@ -308,7 +308,7 @@ def test_a_note_that_cannot_be_read_stops_the_handoff_instead_of_dropping_the_no
 # model, failed start, loops, caps ------------------------------------------------------------------
 
 def lead_clock(env):
-    return lambda: time.time() + env.now - 1_000_000
+    return lambda: time.time() + env.now - 1_000_000  # noqa: TID251  a timestamp value shifted by the fake clock
 
 
 def set_model(env, model):

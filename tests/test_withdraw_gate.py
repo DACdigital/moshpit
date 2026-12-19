@@ -75,7 +75,7 @@ def test_withdrawing_a_changed_spec_gate_does_not_replan_and_frees_the_task(buil
     runs_before = len(f.sql("SELECT id FROM run WHERE project_id = 'demo'"))
     f.ok(f.decide(g1["id"], "withdraw", note="the change was a mistake"))
     f.until(lambda: f.task(tid)["status"] == "ready", "task released by the withdraw")
-    time.sleep(0.5)  # give a wrong replan time to show up
+    time.sleep(0.5)  # noqa: TID251  a negative check has no event to wait for: gives a wrong replan time to show up
     assert len(prompts) == 1, "the planner got a message after a withdraw"
     assert len(f.sql("SELECT id FROM run WHERE project_id = 'demo'")) == runs_before, "a new run started"
     assert [a for a in f.approvals("spec")] == []
