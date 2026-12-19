@@ -27,6 +27,20 @@ from moshpit.gates.engine import _glob_fullmatch, match_action
     ("a*b", "axxc", False),
     ("a*a", "a", False),  # the prefix and the suffix must not overlap
     ("ab*ba", "aba", False),
+    ("a*a*", "a", False),  # a middle piece must not reuse the prefix
+    ("ab*b*", "ab", False),  # nor overlap the prefix partly
+    ("*a*a*", "a", False),  # two middle pieces must not share one character
+    ("a*a*", "aa", True),
+    ("ab*b*", "abb", True),
+    ("*a*a*", "aa", True),
+    ("ab*ab*", "aba", False),
+    ("ab*ab*", "abab", True),
+    ("*ab*ba*", "aba", False),  # the second piece starts inside the first
+    ("*ab*ba*", "abba", True),
+    ("a*b*a", "aba", True),
+    ("a*b*a", "aa", False),  # the suffix must not be the prefix, and the middle needs its own character
+    ("ab*b*ba", "abba", False),  # the middle `b` would sit inside the prefix or the suffix
+    ("ab*b*ba", "abbba", True),
     ("**", "abc", True),
     ("a**b", "ab", True),
     ("a.c", "a.c", True),
@@ -57,16 +71,49 @@ def test_the_glob_equals_the_old_regex_on_random_pairs():
         return re.fullmatch(rx, text, re.DOTALL) is not None
 
     rng = random.Random(201)
-    pat_alphabet = "ab/?[]\\\n.(**"  # stars are weighted up; every character a regex or a glob could read specially
-    text_alphabet = "ab/?[]\\\n.("
-    hits = 0
-    for _ in range(20000):
+    wide = ("ab/?[]\\\n.(**", "ab/?[]\\\n.(")  # stars weighted up; every character a regex or a glob could read specially
+    small = ("ab**", "ab")  # two letters only: the same piece shows up again and again, so pieces collide and overlap
+
+    def from_pattern(pattern: str, text_alphabet: str) -> str:
+        # fill each star with random text (often none), so the pieces sit close together and overlap the prefix and
+        # each other; then, half of the time, change, drop or duplicate one character, mostly near a piece boundary
+        parts = pattern.split("*")
+        text = parts[0]
+        bounds = [len(text)]
+        for part in parts[1:]:
+            text += "".join(rng.choice(text_alphabet) for _ in range(rng.choice((0, 0, 1, 2, 3)))) + part
+            bounds.append(len(text) - len(part))
+            bounds.append(len(text))
+        if text and rng.random() < 0.5:
+            near = [b + d for b in bounds for d in (-1, 0)]
+            i = rng.choice(near) if near and rng.random() < 0.7 else rng.randrange(len(text))
+            i = min(max(i, 0), len(text) - 1)
+            kind = rng.choice(("change", "drop", "dup"))
+            if kind == "change":
+                text = text[:i] + rng.choice(text_alphabet) + text[i + 1:]
+            elif kind == "drop":
+                text = text[:i] + text[i + 1:]
+            else:
+                text = text[:i] + text[i] + text[i:]
+        return text
+
+    hits = derived = derived_hits = 0
+    runs = 20000
+    for n in range(runs):
+        pat_alphabet, text_alphabet = small if n % 4 >= 2 else wide  # half of the runs use the small alphabets
         pattern = "".join(rng.choice(pat_alphabet) for _ in range(rng.randint(0, 7)))
-        text = "".join(rng.choice(text_alphabet) for _ in range(rng.randint(0, 9)))
+        use_pattern = n % 2 == 0  # half of the texts come from the pattern, half are uniform random
+        if use_pattern:
+            text = from_pattern(pattern, text_alphabet)
+        else:
+            text = "".join(rng.choice(text_alphabet) for _ in range(rng.randint(0, 9)))
         want = old(pattern, text)
         hits += want
+        derived += use_pattern
+        derived_hits += want and use_pattern
         assert _glob_fullmatch(pattern, text) is want, (pattern, text)
-    assert hits > 500  # the sample holds plenty of matches, not only misses
+    assert 0.2 < hits / runs < 0.8  # the generator cannot drift back to all misses (or all hits)
+    assert 0.2 < derived_hits / derived < 0.9  # and the pattern-derived half alone is mixed too
 
 
 def test_the_pathological_rule_gives_the_right_answer_on_a_long_text():
