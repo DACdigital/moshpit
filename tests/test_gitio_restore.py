@@ -142,6 +142,37 @@ def test_a_file_committed_on_another_branch_is_kept_on_an_unborn_branch(repo):
     assert (repo / REL).read_bytes() == b"1\n"
 
 
+def test_a_failing_ls_files_on_an_unborn_branch_keeps_the_file(repo):
+    _commit(repo, b"1\n")
+    _git(repo, "checkout", "-q", "--orphan", "fresh")
+    (repo / ".git" / "index").write_bytes(b"garbage, not an index")  # ls-files now exits 128
+    assert gitio.restore_file(repo, REL, None) is False
+    with pytest.raises(gitio.GitReadError):
+        gitio.head_blob(repo, REL)
+    assert (repo / REL).read_bytes() == b"1\n"
+
+
+def test_a_glob_name_does_not_match_a_tracked_file_on_an_unborn_branch(repo):
+    (repo / "ab").write_text("x\n")
+    _git(repo, "add", "--", "ab")
+    _git(repo, "commit", "-q", "-m", "ab")
+    _git(repo, "checkout", "-q", "--orphan", "fresh")  # the index still holds ab
+    (repo / "a*").write_text("new\n")  # untracked
+    assert gitio.restore_file(repo, "a*", None) is True
+    assert not (repo / "a*").exists()
+    assert (repo / "ab").exists()
+
+
+@pytest.mark.parametrize("name", ["a*b", "c[x]", "q?"])
+def test_a_tracked_file_with_glob_characters_is_kept_on_an_unborn_branch(repo, name):
+    (repo / name).write_text("1\n")
+    _git(repo, "add", "--", name)
+    _git(repo, "commit", "-q", "-m", "glob")
+    _git(repo, "checkout", "-q", "--orphan", "fresh")
+    assert gitio.restore_file(repo, name, None) is False
+    assert (repo / name).read_text() == "1\n"
+
+
 def test_a_detached_head_at_a_valid_commit_is_read(repo):
     _commit(repo, b"1\n")
     _git(repo, "checkout", "-q", "--detach")
