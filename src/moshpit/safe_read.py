@@ -200,15 +200,14 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
     """Write `data` as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
     to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
     puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
-    name and never written through; a folder at `name` is an error. A failed write leaves no temp file."""
+    name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
+    A link or a non-folder in the folder chain raises ReadError; a failure of the write itself (a folder at `name`,
+    permission, disk full) is the OSError, as with `write_text`."""
     dfd = _walk(root, parts, create=True)
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     try:
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
-                         0o644, dir_fd=dfd)
-        except OSError as e:
-            raise ReadError(f"{name} cannot be written: {_reason(e)}") from None
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
+                     0o644, dir_fd=dfd)
         try:
             try:
                 view = memoryview(data)
@@ -217,10 +216,10 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
             finally:
                 os.close(fd)
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        except OSError as e:
+        except OSError:
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=dfd)
-            raise ReadError(f"{name} cannot be written: {_reason(e)}") from None
+            raise
     finally:
         os.close(dfd)
 

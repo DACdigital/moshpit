@@ -69,8 +69,8 @@ def render_png(repo: Path, folder: Sequence[str], name: str, png_name: str, size
         raise RenderError("the local render server could not start") from None
     try:
         write_bytes_under(repo, folder, png_name, picture)
-    except ReadError:
-        raise RenderError("the picture cannot be saved: a link or a folder is in the way") from None
+    except (ReadError, OSError):
+        raise RenderError("the picture cannot be saved: a link or a folder is in the way, or the disk refuses") from None
 
 
 def _run_chrome(chrome: str, port: int, name: str, repo: Path, size: tuple[int, int]) -> bytes:
