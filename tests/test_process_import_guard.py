@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "moshpit"
 RUNNER = "sandbox.py"
 FORBIDDEN = {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing", "pydoc", "webbrowser", "posix",
-             "runpy", "cffi", "builtins"}
+             "runpy", "cffi", "builtins",
+             "code", "pdb", "timeit", "pickle"}  # each runs code it is handed (pickle through __reduce__)
+# Forbidden module names that are also everyday attribute names (`e.code`): the import is flagged, not `x.code`.
+COMMON_ATTRS = {"code"}
 # Not modules the import-linter contract can name: builtins is compiled into the interpreter. The AST check covers it.
 NOT_IN_CONTRACT = {"builtins"}
 OS_LIKE = {"os", "posix", "nt"}
@@ -22,8 +25,10 @@ OS_ATTRS = {"os", "_os"}  # `shutil.os.system`: a module that imported os hands 
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 # Starters that sit in modules nobody can forbid (asyncio, concurrent.futures): flagged by name, however reached.
 STARTER = re.compile(r"(create_subprocess_\w+|subprocess_exec|subprocess_shell|ProcessPoolExecutor"
-                     r"|run_process|open_process|to_process)$")  # the last three: anyio
+                     r"|run_process|open_process|to_process"  # anyio
+                     r"|_make_subprocess_transport|\w*SubprocessTransport)$")  # the asyncio loop internals
 CODE_RUNNERS = ("exec", "eval", "__import__", "compile")
+NAME_GETTERS = {"attrgetter", "methodcaller"}  # `operator.attrgetter('system')(os)`: a name lookup the AST cannot follow
 # file -> (the modules it may import, or the dotted starter calls it may make; why). Each is a file that starts only a
 # fixed tool of moshpit's own or names a subprocess type; the old call guard (test_project_command_guard.py) still
 # checks what each one starts.
@@ -79,6 +84,8 @@ def violations(source: str, rel: str) -> list[str]:
                     bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
                 if mod in OS_LIKE and (a.name == "*" or OS_START.match(a.name)):
                     bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
+                if a.name in OS_ATTRS | NAME_GETTERS:  # `from shutil import os as o`, `from tempfile import _os`
+                    bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
                 if STARTER.match(a.name) and f"{mod}.{a.name}" not in allowed:
                     bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
                 if a.name in CODE_RUNNERS or a.name == "import_module":
@@ -95,11 +102,12 @@ def violations(source: str, rel: str) -> list[str]:
             on_os = isinstance(n.value, ast.Name) and n.value.id in os_names
             if on_os and (OS_START.match(n.attr) or n.attr == "__dict__"):
                 bad.append(f"{rel}:{n.lineno} os.{n.attr}")
-            elif n.attr in OS_ATTRS:
+            elif n.attr in OS_ATTRS or n.attr in NAME_GETTERS:
                 bad.append(f"{rel}:{n.lineno} .{n.attr} reached through another object")  # shutil.os.system
             elif STARTER.match(n.attr) and ast.unparse(n) not in allowed:
                 bad.append(f"{rel}:{n.lineno} {ast.unparse(n)}")  # asyncio.create_subprocess_*, loop.subprocess_*
-            elif n.attr in FORBIDDEN and not (isinstance(n.value, ast.Name) and n.value.id == "asyncio"):
+            elif (n.attr in FORBIDDEN - COMMON_ATTRS
+                  and not (isinstance(n.value, ast.Name) and n.value.id == "asyncio")):
                 bad.append(f"{rel}:{n.lineno} .{n.attr} reached through another object")  # `sandbox.subprocess.run`
         elif isinstance(n, ast.Name) and n.id == "__builtins__":
             bad.append(f"{rel}:{n.lineno} __builtins__")
@@ -260,6 +268,8 @@ def test_the_check_lets_the_allowed_ones_through():
     assert violations("import posixpath\nposixpath.join('a', 'b')\n", "mod.py") == []  # not the posix module
     assert violations("import re\nre.compile('x')\n", "mod.py") == []  # not the builtin compile
     assert violations("from concurrent.futures import ThreadPoolExecutor\n", "mod.py") == []
+    assert violations("import operator\noperator.itemgetter(0)\n", "mod.py") == []  # only the name getters
+    assert violations("import asyncio\nasyncio.SubprocessProtocol\n", "mod.py") == []  # a base class, not a transport
 
 
 def test_a_listed_call_is_allowed_in_its_file_only():

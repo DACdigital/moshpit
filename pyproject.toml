@@ -103,7 +103,7 @@ name = "Only the sandbox runner starts processes"
 type = "forbidden"
 source_modules = ["moshpit"]
 forbidden_modules = ["subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing", "pydoc", "webbrowser",
-                     "posix", "runpy", "cffi"]
+                     "posix", "runpy", "cffi", "code", "pdb", "timeit", "pickle"]
 allow_indirect_imports = true
 # One line per file that may import one of them. tests/test_process_import_guard.py keeps this list and its own
 # EXCEPTIONS (with a reason each) equal.
