@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import design, discovery, plan
+from moshpit.flow import design, discovery, discovery_next, plan
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -97,6 +97,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     role_of = {r["id"]: r["role_id"] for r in conn.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,))}
     running = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND status IN ('starting', 'running')",
                            (pid,)).fetchone()[0]
+    live_roles = {r["role_id"] for r in conn.execute(
+        "SELECT role_id FROM agent WHERE project_id = ? AND status IN ('starting', 'running')", (pid,))}
     queued = sum(1 for e in mgr.queue if e.project_id == pid) if mgr is not None else 0
     flow = getattr(mgr, "flow", None) if mgr is not None else None
     checking = sorted((t, k) for (p_, t), k in dict(getattr(flow, "checking", None) or {}).items() if p_ == pid)
@@ -177,8 +179,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
-            return act("idle", "Reply in the Discovery chat", "The analyst and the architect are waiting for you.",
-                       "discovery", "Open")
+            live = [r for r in discovery.DOC_OF_ROLE if r in live_roles]
+            n = discovery_next.next_actor(st, live, p["lead_role"] in live_roles, False)
+            if n["actor"] == "human":
+                return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
+            return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
+                       waiting_on="agents")
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 
