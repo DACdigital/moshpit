@@ -179,6 +179,19 @@ def test_the_login_code_is_in_no_log_audit_bus_event_or_file(app, tmp_path, capl
     assert not any(code in str(e) for e in app.state.bus.__dict__.values())
 
 
+def test_serve_prints_the_url_to_the_terminal_and_keeps_it_out_of_the_access_log(tmp_path, monkeypatch):
+    import sys
+
+    import uvicorn
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(app=app, **kw))
+    out = Tty()
+    monkeypatch.setattr(sys, "stderr", out)
+    assert cli.main(["serve", "--port", "8123", "--db", str(tmp_path / "data" / "m.db")]) == 0
+    assert seen["access_log"] is False  # the request line of the login carries the code
+    assert "http://127.0.0.1:8123/v1/session?login=" in out.getvalue()
+
+
 # agents never get the token ------------------------------------------------------------------------
 
 def test_the_token_files_are_on_every_agent_deny_read_list(tmp_path, repo):
