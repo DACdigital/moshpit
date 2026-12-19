@@ -1,0 +1,109 @@
+"""The session token compare is exact, the Origin check covers every write method, and no websocket gets in."""
+
+import pytest
+from fastapi import WebSocket
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from moshpit.api import create_app
+from moshpit.session import COOKIE
+from tests.test_session_token import BASE, anon, code_of
+
+WRITES = ("post", "put", "patch", "delete")
+
+
+@pytest.fixture
+def app(tmp_path):
+    app = create_app(tmp_path / "data" / "m.db")
+
+    async def dummy():
+        return {"ok": True}
+
+    async def socket(ws: WebSocket):
+        await ws.accept()
+        await ws.send_text("hello")
+        await ws.close()
+
+    app.add_api_route("/v1/dummy", dummy, methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    app.add_api_websocket_route("/v1/dummy/ws", socket)
+    app.add_api_websocket_route("/ws-outside-v1", socket)
+    return app
+
+
+@pytest.fixture
+def token(app):
+    return app.state.session.token
+
+
+def bad_values(token):
+    return {"a prefix": token[:-1], "a short prefix": token[:8], "extra bytes": token + "x", "empty": "",
+            "another token": "x" * len(token), "case changed": token.swapcase(), "padded": f" {token}x "}
+
+
+def test_a_bearer_that_is_not_exactly_the_token_is_refused(app, token):
+    c = anon(app)
+    assert c.get("/v1/dummy", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    for what, value in bad_values(token).items():
+        r = c.get("/v1/dummy", headers={"Authorization": f"Bearer {value}"})
+        assert r.status_code == 401, what
+    assert c.get("/v1/dummy", headers={"Authorization": "Bearer "}).status_code == 401  # an empty Bearer
+    assert c.get("/v1/dummy", headers={"Authorization": "Bearer"}).status_code == 401
+    assert c.get("/v1/dummy", headers={"Authorization": f"Basic {token}"}).status_code == 401
+
+
+def test_a_cookie_that_is_not_exactly_the_token_is_refused(app, token):
+    c = anon(app)
+    assert c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}={token}"}).status_code == 200
+    for what, value in bad_values(token).items():
+        r = c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}={value}"})
+        assert r.status_code == 401, what
+    assert c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}="}).status_code == 401
+    assert c.get("/v1/dummy", headers={"Cookie": f"other={token}"}).status_code == 401  # the right value, the wrong name
+    assert c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}=wrong"}).status_code == 401
+    assert c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}={token}extra"}).status_code == 401
+
+
+def test_the_login_code_is_not_accepted_as_a_bearer_or_a_cookie(app):
+    code = code_of(app.state.session.new_login_url(BASE))
+    c = anon(app)
+    assert c.get("/v1/dummy", headers={"Authorization": f"Bearer {code}"}).status_code == 401
+    assert c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}={code}"}).status_code == 401
+
+
+def logged_in(app) -> TestClient:
+    c = anon(app)
+    assert c.get("/v1/session?login=" + code_of(app.state.session.new_login_url(BASE)), follow_redirects=False
+                 ).status_code == 303
+    return c
+
+
+@pytest.mark.parametrize("method", WRITES)
+def test_the_origin_check_covers_every_write_method(app, token, method):
+    c = logged_in(app)
+    call = getattr(c, method)
+    for origin in ("https://evil.example", "http://127.0.0.1:9999", "null"):
+        r = call("/v1/dummy", headers={"Origin": origin})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN", (method, origin)
+    assert call("/v1/dummy").status_code == 403  # a cookie write without any Origin
+    assert call("/v1/dummy", headers={"Origin": BASE}).status_code == 200
+    h = {"Authorization": f"Bearer {token}"}
+    assert call("/v1/dummy", headers={**h, "Origin": "https://evil.example"}).status_code == 403
+    assert anon(app).request(method, "/v1/dummy", headers=h).status_code == 200  # a bearer needs no Origin
+
+
+@pytest.mark.parametrize("method", WRITES)
+def test_a_write_without_a_session_is_refused_before_anything_else(app, method):
+    assert anon(app).request(method, "/v1/dummy", headers={"Origin": BASE}).status_code == 401
+
+
+@pytest.mark.parametrize("path", ["/v1/dummy/ws", "/ws-outside-v1"])
+def test_no_websocket_gets_in_with_or_without_a_session(app, token, path):
+    attempts = [{}, {"Cookie": f"{COOKIE}=wrong"}, {"Origin": "https://evil.example"}]
+    c = anon(app)  # no `with`: the app's lifespan (the MCP manager) runs once per app
+    for headers in attempts:
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect(path, headers=headers) as ws:
+                ws.receive_text()
+    with pytest.raises(WebSocketDisconnect):  # even a valid session: websockets are not served
+        with c.websocket_connect(path, headers={"Cookie": f"{COOKIE}={token}", "Origin": BASE}) as ws:
+            ws.receive_text()
