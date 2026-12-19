@@ -289,11 +289,12 @@ def _chars(command: str):
 
 
 def _has_glob(command: str) -> bool:
-    """An unquoted `*`, `?` or `[` (a pathname glob: `c?` can name `cd`), or a `(` glued to a word character or to
-    `@ + !` (zsh `c(d|x)`, bash extglob `@(cd)`)."""
+    """A `*`, `?` or `[` anywhere, quoted or not (a pathname glob: `c?` can name `cd`, and `bash -c 'c? ..'` or
+    `trap 'c? ..' DEBUG` runs quoted text as code), or an unquoted `(` glued to a word character or to `@ + !`
+    (zsh `c(d|x)`, bash extglob `@(cd)`). Only used on a command the guard has already rejected."""
     prev = ""
     for ch, quoted in _chars(command):
-        if not quoted and (ch in "*?[" or ch == "(" and (prev.isalnum() or prev in "_@+!")):
+        if ch in "*?[" or not quoted and ch == "(" and (prev.isalnum() or prev in "_@+!"):
             return True
         prev = "x" if quoted else ch
     return False
@@ -309,8 +310,9 @@ def _runs_source(command: str) -> bool:
     or a word such as `builtin`. They run text built at run time (`. <(printf 'c%s ..' d)`)."""
     parts: list[list[str]] = [[]]
     cur: list[str] = []
-    for ch, quoted in _chars(command):
-        if not quoted and ch in " \t;|&(){}<>`$\n\r":
+    for ch in command:
+        # A quote starts a new part too: `sh -c '. /dev/stdin'` and `trap 'eval c?' EXIT` run the quoted text as code.
+        if ch in " \t;|&(){}<>`$\n\r'\"":
             if cur:
                 parts[-1].append("".join(cur))
                 cur = []

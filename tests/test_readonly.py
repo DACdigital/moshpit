@@ -422,7 +422,10 @@ def test_the_bounded_walk_still_resolves_normal_links(tmp_path):
     (". <(printf 'c%s ..' d)", ["source"]), ("source <(echo rehto/.. dc | rev)", ["source"]),
     ("printf 'c%s ..' d | . /dev/stdin", ["source"]), ("git log && eval x", ["source"]),
     ("builtin source x", ["source"]), ("command . x", ["source"]), ("ls; source x", ["source"]),
-    ("find . -name '*.py'", []), ('grep "a?" f', []), ("grep -rn source src", []), ("grep . f", []),
+    ("trap 'c? ..' DEBUG", ["glob"]), ("trap 'eval c?' EXIT", ["glob", "source"]), ("bash -c 'c? ..'", ["glob"]),
+    ("sh -c '. /dev/stdin'", ["source"]), ("env bash -c 'c? ..'", ["glob"]), ("command bash -c '[c]d ..'", ["glob"]),
+    ("find . -exec sh -c '[c]d ..' ';'", ["glob"]), ("sh -c \"source x\"", ["source"]),
+    ("find . -name '*.py'", ["glob"]), ('grep "a?" f', ["glob"]), ("grep -rn source src", []), ("grep . f", []),
     ("echo eval", []), ("cat x.sh | head", []), ("echo \"(a)\"", [])])
 def test_build_classes(cmd, classes):
     assert _ro.build_classes(cmd) == classes
@@ -431,6 +434,11 @@ def test_build_classes(cmd, classes):
 def test_a_quoted_glob_is_still_accepted_and_an_unquoted_one_is_not(tmp_path):
     assert _ro.read_only_bash("find . -name '*.py'", str(tmp_path))
     assert not _ro.read_only_bash("ls *.py", str(tmp_path))
+
+
+def test_the_accepted_commands_are_unchanged_by_the_quoted_build_rules(tmp_path):
+    for cmd in ("find . -name '*.py'", "grep -rn 'foo bar' src", "rg 'a[.]b' src", "git diff", "git log -p"):
+        assert _ro.read_only_bash(cmd, str(tmp_path)), cmd
 
 
 def test_command_shape_caps_the_first_word():
