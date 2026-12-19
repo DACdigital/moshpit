@@ -377,7 +377,7 @@ def test_a_screens_yaml_that_does_not_parse_does_not_break_the_design_pages(desi
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     (f.repo / ".moshpit/design/v1/screens.yaml").write_bytes(body)
     assert f.get("/design").json()["versions"][0]["screens"] == []
     assert f.get("/next").status_code == 200
@@ -395,7 +395,7 @@ def test_a_screens_yaml_alias_or_odd_title_gives_a_small_correct_answer_through_
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     chain = ["a: &a [x, x, x, x, x, x, x, x, x]"] + [
         f"{c}: &{c} [{', '.join('*' + p for _ in range(9))}]" for p, c in zip("abcd", "bcde", strict=True)]
     (f.repo / ".moshpit/design/v1/screens.yaml").write_text(
@@ -430,7 +430,7 @@ def test_comments_request_changes_and_version_two(design_flow):
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     # no feedback yet
     r = f.post("/design/request-changes")
     assert r.status_code == 422 and r.json()["error"]["code"] == "NO_FEEDBACK"
