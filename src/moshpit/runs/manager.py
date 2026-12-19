@@ -185,6 +185,22 @@ def _claude_binaries() -> list[Path]:
     return out
 
 
+def _deploy_keys(c, data_dir) -> list[Path]:
+    """The `push.key` path of every project in integrations.yaml (a config that cannot be read gives none)."""
+    out = []
+    for r in c.execute("SELECT id FROM project"):
+        try:
+            push = config.section(data_dir, r["id"], "push") or {}
+            key = push.get("key") if isinstance(push, dict) else None
+            if key and str(key).strip():
+                path = Path(str(key)).expanduser()
+                if path.is_absolute():  # a relative key means a different file to ssh than to moshpit: it is refused
+                    out.append(path.resolve())  # at the forge config, and no guess is added here
+        except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
+            continue
+    return out
+
+
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     """What a run must not read: moshpit's own source (when run from a checkout), its data dir, ~/.ssh and the
     gh login, the repos
@@ -200,6 +216,10 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).
     cands += [Path.home() / ".claude" / ".credentials.json"] + _claude_binaries()
+    # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
+    # dir entry above is ever narrowed.
+    cands.append(Path(data_dir).resolve() / "forge")
+    cands += _deploy_keys(c, data_dir)
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",

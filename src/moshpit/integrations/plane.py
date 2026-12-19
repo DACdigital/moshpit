@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -26,8 +27,8 @@ log = logging.getLogger("moshpit.plane")
 
 DEFAULT_MCP_CONFIG = "~/.claude.json"
 EXTERNAL_SOURCE = "moshpit"
-MILESTONE_RE = __import__("re").compile(r"^M\d+$")
-ADOPT_RE = __import__("re").compile(r"^\s*(M\d+|R-\d+|T-\d+)\b")
+MILESTONE_RE = re.compile(r"^M\d+$")
+ADOPT_RE = re.compile(r"^\s*(M\d+|R-\d+|T-\d+)\b")
 ALLOWED = {
     "state": {"list"},
     "module": {"list", "create", "update", "manage_workitems"},

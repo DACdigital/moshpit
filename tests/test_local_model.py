@@ -59,6 +59,15 @@ def test_missing_token_env_sends_none_and_warns():
         assert (warn is not None and "T" in warn) == (token_env is not None)
 
 
+def test_an_endpoint_may_not_name_a_forge_variable_as_its_token(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("MOSHPIT_FORGE_X", "FAKE-forge")
+    write_cfg(tmp_path, {"box": BOX, "evil": {**BOX, "token_env": "MOSHPIT_FORGE_X"}})
+    assert set(models.endpoints(tmp_path, "demo")) == {"box"}
+    # and the env builder never reads such a variable, whatever built the endpoint
+    env, _warn = models.local_env(models.Endpoint("evil", "http://x", "MOSHPIT_FORGE_X"), "m", {"MOSHPIT_FORGE_X": "FAKE-forge"})
+    assert "FAKE-forge" not in env.values() and env["ANTHROPIC_AUTH_TOKEN"] == "none"
+
+
 def test_endpoints_come_from_integrations_yaml(tmp_path):
     write_cfg(tmp_path, {"box": BOX, "bad": {"token_env": "X"}})
     eps = models.endpoints(tmp_path, "demo")
