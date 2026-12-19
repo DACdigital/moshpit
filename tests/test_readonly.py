@@ -807,8 +807,9 @@ def test_a_100_kb_command_is_refused_before_any_work(cmd):
 ], ids=["plain", "single-quoted", "double-quoted", "backslashes", "nested-substitution"])
 def test_the_walk_itself_is_linear(make):
     """Every scan loop in this module must add to WORK, or the linear-work tests cannot see it."""
-    _, small = _work(_ro._simple_commands, make(20_000))  # the verdict may be either; the work may not
-    _, double = _work(_ro._simple_commands, make(40_000))
+    # both sizes stay under MAX_COMMAND: a longer command is refused before any walk
+    _, small = _work(_ro._simple_commands, make(3_000))  # the verdict may be either; the work may not
+    _, double = _work(_ro._simple_commands, make(6_000))
     assert small > 1000  # the counter is really counting
     assert double <= 2 * small + 16  # a walk that rescans grows by 4x when the input doubles
 

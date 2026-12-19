@@ -313,6 +313,10 @@ def sandbox_status() -> dict:
     return {"ok": True, "enabled": True, "missing": [], "message": None}
 
 
+_HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
+CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
+
+
 def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
     """A denied path named in a Bash command, after expanding ~ and $HOME and collapsing `/./` and `//`, and a
     denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
@@ -320,17 +324,19 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
     can build a path the text does not show."""
     if len(command) > MAX_COMMAND:  # the cap is on what the agent sent, before any expansion
         return COMMAND_TOO_LONG_DENY
+    if any(c < " " and c not in "\t\n" or c == "\x7f" for c in command):  # HOME_MARK must never collide
+        return CONTROL_CHAR_DENY
     home = str(Path.home())
     # Expansion grows the text: `~/` (2 characters) becomes the home path plus `/`. Bound the expanded text for the
     # worst case, so a command within the cap is never refused for its expanded size.
     expanded_limit = MAX_COMMAND * max(1, (len(home) + 2) // 2)
-    text = command.replace("${HOME}", home).replace("$HOME", home)
+    text = _HOME_VAR.sub(lambda _: home, command)
     text = text.replace("~/", home + "/").replace("~ ", home + " ")
     text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
             return p
-    shell_text = command.replace("${HOME}", HOME_MARK).replace("$HOME", HOME_MARK)  # as sent: parsed within the cap
+    shell_text = _HOME_VAR.sub(HOME_MARK, command)  # as sent: parsed within the cap
     return resolved_denied(text, deny_read, workdir, limit=expanded_limit, shell_text=shell_text)
 
 

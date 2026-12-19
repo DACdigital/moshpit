@@ -787,7 +787,12 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, 
     home = os.path.expanduser("~")
     shell = [x for part in _simple_commands(shell_text) or [] for w in part
              for x in pieces.findall(w.replace(HOME_MARK, home))]
-    words = list(dict.fromkeys(pieces.findall(text) + shell))
+    # The rule: one more view, always. The words of the raw command and of the expanded text with every quote and
+    # backslash removed, as the shell would join them. It only adds candidate paths, so it only fails closed.
+    unquote = str.maketrans("", "", "'\"\\")
+    joined = pieces.findall(shell_text.replace(HOME_MARK, home).translate(unquote)) + pieces.findall(
+        text.translate(unquote))
+    words = list(dict.fromkeys(pieces.findall(text) + shell + joined))
     if len(words) > MAX_PATHS:
         return TOO_MANY_PATHS
     for w in words:
