@@ -94,15 +94,26 @@ def test_another_server_creating_the_target_meanwhile_does_not_break_staging(pkg
     """A second server on the same data dir may create the target between our removal and our create."""
     staged_path(data)
     target = data / "cli" / "cli_env.sh"
-    real_open, raced = os.open, []
+    real_open, real_rename, raced = os.open, os.rename, []
+
+    def racer():
+        target.unlink(missing_ok=True)
+        os.close(real_open(target, os.O_WRONLY | os.O_CREAT, 0o600))
 
     def racing_open(path, flags, mode=0o777, **kw):
-        if Path(path) == target and not raced:
+        if Path(path) == target and flags & os.O_EXCL and not raced:  # a create of the target by name
             raced.append(1)
-            real_open(path, os.O_WRONLY | os.O_CREAT, 0o500)
+            racer()
         return real_open(path, flags, mode, **kw)
 
+    def racing_rename(src, dst, **kw):  # the other server lands its copy just before ours
+        if Path(dst) == target and len(raced) < 2:
+            raced.append(2)
+            racer()
+        return real_rename(src, dst, **kw)
+
     monkeypatch.setattr(os, "open", racing_open)
+    monkeypatch.setattr(os, "rename", racing_rename)
     assert Path(claude.stage_wrapper(data)) == target
     assert target.read_bytes() == BODY and stat.S_IMODE(target.stat().st_mode) == 0o500
     claude.cli_wrapper()
