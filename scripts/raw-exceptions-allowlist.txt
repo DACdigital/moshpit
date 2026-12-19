@@ -63,7 +63,6 @@ src/moshpit/runs/manager.py :: return f"{err}. Fix {config.FILE} and start again
 src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
-src/moshpit/runs/manager.py :: raise RunError(422, "MCP_CONFIG_UNREADABLE", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
 src/moshpit/runs/manager.py :: return Decision(False, f"gate error: {type(ex).__name__}: {ex}") :: response; fixed in its own change
 src/moshpit/runs/manager.py :: self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
