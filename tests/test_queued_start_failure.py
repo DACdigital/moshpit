@@ -261,20 +261,26 @@ def test_a_start_failing_after_the_run_row_exists_still_ends_the_run(env, monkey
     run(go())
 
 
-def test_a_task_that_moved_on_is_not_pulled_back_to_stuck(env, monkeypatch):
+@pytest.mark.parametrize("change, expected", [
+    ("status = 'cancelled'", ("cancelled", "A-05")),  # the task moved on
+    ("agent_id = 'A-04'", ("building", "A-04")),  # another agent took the task meanwhile
+])
+def test_a_task_that_moved_on_is_not_pulled_back_to_stuck(env, monkeypatch, change, expected):
     tid = env.task()
 
     async def go():
         await queue_behind_holder(env, tid)
 
         async def refuse(spec):
-            env.conn.execute("UPDATE task SET status = 'cancelled' WHERE project_id='demo' AND id=?", (tid,))
+            env.conn.execute(f"UPDATE task SET {change} WHERE project_id='demo' AND id=?", (tid,))
             env.conn.commit()
             raise ConnectionError("refused")
 
         monkeypatch.setattr(env.mgr.adapter, "start", refuse)
         await free_the_slot(env)
-        assert task_row(env, tid)["status"] == "cancelled"
+        t = task_row(env, tid)
+        assert (t["status"], t["agent_id"]) == expected
+        assert env.run("A-05.1")["status"] == "failed"  # the failure itself is still recorded
 
     run(go())
 
