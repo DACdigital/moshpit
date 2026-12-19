@@ -83,6 +83,24 @@ def test_invalid_fs_roots_fail_closed_and_name_the_key(env, tmp_path, monkeypatc
         allowed_roots()
 
 
+@pytest.mark.parametrize("text", ["fs: 5\n", "fs: [a]\n", "fs: x\n", "fs: true\n", "fs: 1.5\n"])
+def test_an_fs_value_that_is_not_a_mapping_fails_closed_and_names_fs(env, tmp_path, monkeypatch, text):
+    home, _, data = env
+    (home / "work").mkdir(exist_ok=True)
+    _cfg(tmp_path, monkeypatch, text)
+    with pytest.raises(FsError) as e:
+        check_dir(str(home / "work"), data)
+    assert e.value.code == "FS_ROOTS_INVALID" and "`fs`" in e.value.message
+
+
+@pytest.mark.parametrize("text", ["fs:\n", "fs: {}\n", "fs: ~\n"])
+def test_a_null_or_empty_fs_still_means_home(env, tmp_path, monkeypatch, text):
+    home, _, data = env
+    (home / "work").mkdir(exist_ok=True)
+    _cfg(tmp_path, monkeypatch, text)
+    assert check_dir(str(home / "work"), data) == home / "work"
+
+
 def test_one_bad_entry_among_good_ones_fails_closed(env, tmp_path, monkeypatch):
     home, _, data = env
     _cfg(tmp_path, monkeypatch, yaml.safe_dump({"fs": {"roots": [str(home), "rel"]}}))

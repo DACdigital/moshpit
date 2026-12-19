@@ -42,6 +42,14 @@ def test_init_refuses_when_fs_roots_is_invalid(repo, tmp_path, capsys, monkeypat
     assert not (repo / ".moshpit").exists()
 
 
+def test_init_denies_the_folder_the_db_is_in(repo, tmp_path, capsys):
+    """The db's folder is the data dir: a repo that holds it is refused, like a registration over the API."""
+    dbp = repo / "data" / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 1
+    assert "PATH_DENIED" in capsys.readouterr().err
+    assert not (repo / ".moshpit").exists() and not dbp.exists()
+
+
 def test_init_non_git_dir_fails(tmp_path, capsys):
     plain = tmp_path / "plain"
     plain.mkdir()

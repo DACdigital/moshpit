@@ -18,7 +18,8 @@ from moshpit import folder_dialog
 from moshpit.api import create_app
 
 HANDLE = "/org/freedesktop/portal/desktop/request/1_42/tok"
-OWN = {"Origin": "http://testserver"}  # the UI's own request: same origin as the server
+LOCAL = "http://localhost:8765"  # the address the server is reached on; a non-loopback Host is refused
+OWN = {"Origin": LOCAL}  # the UI's own request: same origin as the server
 _pids = itertools.count(40000)
 
 
@@ -178,7 +179,7 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def api(tmp_path, home):
     app = create_app(tmp_path / "api.db")
-    with TestClient(app) as c:
+    with TestClient(app, base_url=LOCAL) as c:
         yield c
 
 
@@ -451,11 +452,42 @@ def test_invalid_fs_roots_refuse_the_dialog_without_opening_it(tmp_path, home, m
     cfg.write_text("fs:\n  roots: []\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     w = use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "b.db")) as c:
+    with TestClient(create_app(tmp_path / "b.db"), base_url=LOCAL) as c:
         r = choose(c)
     assert r.status_code >= 400 and r.json()["error"]["code"] == "FS_ROOTS_INVALID"
     assert "fs.roots" in r.json()["error"]["message"]
     assert w.procs == []
+
+
+@pytest.mark.parametrize("host", ["evil.example:8765", "evil.example", "127.0.0.1.evil.example:8765", "10.0.0.5:8765"])
+def test_a_rebound_host_is_refused_even_with_a_matching_origin(tmp_path, home, monkeypatch, host):
+    """DNS rebinding: the page's Host and Origin agree and Sec-Fetch-Site says same-origin, but the Host is not loopback."""
+    w = use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "r.db"), base_url=f"http://{host}") as c:
+        r = choose(c, {"Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_HOST", r.text
+    assert w.procs == []
+    assert slot_is_free()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8765", "localhost:5173", "localhost", "[::1]:8765"])
+def test_loopback_hosts_with_any_port_are_allowed(tmp_path, home, monkeypatch, host):
+    use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "l.db"), base_url=f"http://{host}") as c:
+        r = choose(c, {"Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 200, r.text
+
+
+class _BadUtf8Portal(World):
+    def uri(self):
+        return f"'file://{quote(self.path)}%FF'"
+
+
+def test_a_portal_path_with_invalid_utf8_is_path_invalid(api, home, monkeypatch):
+    use(monkeypatch, _BadUtf8Portal(path=str(home / "work")))
+    r = choose(api)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "PATH_INVALID", r.text
+    assert slot_is_free()
 
 
 @pytest.mark.parametrize("make,want", [
