@@ -170,7 +170,9 @@ def test_the_login_code_is_in_no_log_audit_bus_event_or_file(app, tmp_path, capl
     c = anon(app)
     c.get("/v1/session?login=" + code)
     c.get("/v1/projects")
-    assert code not in caplog.text
+    # the test client's own httpx log is the caller's side of the request, not moshpit's: moshpit logs nothing of it
+    mine = [r.getMessage() for r in caplog.records if not r.name.startswith(("httpx", "httpcore", "asyncio"))]
+    assert not any(code in m for m in mine), mine
     cap = capsys.readouterr()
     assert code not in cap.out + cap.err
     for f in (tmp_path / "data").rglob("*"):

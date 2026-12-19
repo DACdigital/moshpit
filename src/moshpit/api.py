@@ -12,7 +12,7 @@ from typing import Annotated, Iterator, Literal
 import yaml
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from moshpit import audit, db, models, seat, seats
 from moshpit import sandbox as project_sandbox
 from moshpit.compare import install as install_compare_routes
+from moshpit.session import LOGIN_TTL_S, Session, SessionGate
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.flow import sources as sources_mod
@@ -231,7 +232,10 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                dispatch_auto: bool = False) -> FastAPI:
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
-    app = FastAPI(title="moshpit", version="0.1.0")
+    # No /docs, /redoc or /openapi.json: they would be routes outside the session classes (session.route_class).
+    app = FastAPI(title="moshpit", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.session = session = Session(path.parent)  # a new token on every start
+    app.add_middleware(SessionGate, session=session)
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
@@ -269,6 +273,27 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         details = [f"{'.'.join(str(p) for p in x['loc'])}: {x['msg']}" for x in e.errors()]
         return JSONResponse({"error": {"code": "VALIDATION_ERROR", "message": "invalid request",
                                        "details": details}}, status_code=422)
+
+    @app.get("/v1/session")
+    def session_probe(request: Request, login: str | None = None):
+        """Public. With `?login=<one-time code>`: sets the session cookie and goes to the UI. Without: whether this
+        request has a session."""
+        if login is None:
+            headers = {k.lower(): v for k, v in request.headers.items()}
+            return {"authenticated": session.authenticated(headers) is not None}
+        if not session.redeem(login):
+            return JSONResponse({"error": {"code": "LOGIN_INVALID", "message": "this login URL was used or has "
+                                           "expired: ask for a new one with `moshpit login`", "details": []}},
+                                status_code=401)
+        resp = RedirectResponse("/", status_code=303)
+        resp.headers["Set-Cookie"] = session.cookie_header()
+        return resp
+
+    @app.post("/v1/session/login-url")
+    def new_login_url(request: Request):
+        """Human: a fresh one-time login URL (the terminal command `moshpit login` asks for it)."""
+        base = f"http://{request.headers.get('host', '127.0.0.1')}"
+        return {"url": session.new_login_url(base), "expires_in": LOGIN_TTL_S}
 
     @app.get("/v1/health")
     def health():

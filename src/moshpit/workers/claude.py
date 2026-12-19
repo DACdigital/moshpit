@@ -217,10 +217,22 @@ MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only revie
                       "may only read, and the edit tools are off. Write through your moshpit tools.")
 
 
+def read_deny_rules(path: str) -> list[str]:
+    """The Read deny rules of one absolute path. A directory takes `/**` for what is inside it; a file takes the
+    path alone, because a pattern ending in `/**` matches only what is below a directory. A path that does not exist
+    yet (it may become either) takes both."""
+    p = path.rstrip("/")
+    if os.path.isdir(p):
+        return [f"Read(/{p}/**)"]
+    if os.path.exists(p):
+        return [f"Read(/{p})"]
+    return [f"Read(/{p})", f"Read(/{p}/**)"]
+
+
 def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
     Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts."""
-    rules = [f"Read(/{p.rstrip('/')}/**)" for p in deny_read if p.startswith("/")]
+    rules = [rule for p in deny_read if p.startswith("/") for rule in read_deny_rules(p)]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
     if not sandbox_enabled():
         return None, settings
