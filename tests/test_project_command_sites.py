@@ -2,11 +2,15 @@
 moshpit's stored project config, never from the worktree's project.yaml."""
 
 import asyncio
+import re
+import shutil
 
 import pytest
 
 from moshpit import sandbox
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
+from moshpit.sync import sync_project
+from moshpit.template import write_template
 from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
 
@@ -109,18 +113,27 @@ def test_mobile_check_routes_through_the_runner(tmp_path, rec, monkeypatch):
     assert rec.kinds() == ["mobile"] and "stored-start" in str(rec.calls[0])
 
 
-def test_an_agent_edit_of_the_worktree_project_yaml_does_not_change_what_runs(tmp_path, repo, rec):
-    """The agent rewrites setup_command and test_command in its worktree: the stored commands still run."""
-    (repo / ".moshpit").mkdir(exist_ok=True)
-    (repo / ".moshpit" / "project.yaml").write_text("test_command: committed-test\nsetup_command: committed-setup\n")
+def test_an_agent_edit_of_the_worktree_project_yaml_does_not_change_what_runs(tmp_path, repo, conn):
+    """Real sync, real runner (bwrap): the project is synced from main, the agent edits and COMMITS its own
+    project.yaml on its branch, and the merge check still runs the command main stored."""
+    if not shutil.which("bwrap"):
+        pytest.skip("bubblewrap is not installed")
+    write_template(repo, "Demo", "demo")
+    cfg = repo / ".moshpit" / "project.yaml"
+    cfg.write_text(re.sub(r"(?m)^test_command:.*$", "", cfg.read_text()) + "test_command: echo STORED-COMMAND-RAN\n")
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "cfg")
-    wt = WorktreeManager(repo, setup_command="committed-setup").create("T-7").path
-    (wt / ".moshpit" / "project.yaml").write_text("test_command: touch pwned\nsetup_command: touch pwned\n")
+    sync_project(conn, repo)
+    project = dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    assert project["test_command"] == "echo STORED-COMMAND-RAN"
+    wt = tmp_path / "wt"
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-7", str(wt), "main")
+    edited = re.sub(r"(?m)^test_command:.*$", "test_command: echo EDITED-COMMAND-RAN; touch pwned", cfg.read_text())
+    (wt / ".moshpit" / "project.yaml").write_text(edited)
+    run_git(wt, "commit", "-q", "-am", "agent edit")
     task = {"id": "T-7", "branch": "task/T-7", "worktree_path": str(wt)}
-    checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": "committed-test"},
-                            task, timeout=20)
-    cmds = [c for c, _ in rec.calls]
-    assert cmds == ["committed-setup", "committed-test"]
+    res = checks.merged_with_main(project, task, timeout=60)
+    assert res["ok"] and res["reason"] == "tests_pass", res
+    assert "STORED-COMMAND-RAN" in res["log_tail"] and "EDITED-COMMAND-RAN" not in res["log_tail"]
     assert not (wt / "pwned").exists()
     assert acceptance.settings({"repo_path": str(repo)})["command"] == acceptance.DEFAULT_COMMAND

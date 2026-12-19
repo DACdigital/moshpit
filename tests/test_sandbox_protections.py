@@ -78,6 +78,24 @@ def test_each_hidden_home_entry_stays_hidden_from_a_bound_tree(world, entry):
     assert SECRET not in r.output, r.output
 
 
+@pytest.mark.parametrize("sub", [".claude/bin", ".claude/plugins/x/bin", ".config/tools/bin", ".config"])
+def test_a_path_dir_under_claude_or_config_is_not_bound(world, monkeypatch, sub):
+    d = world.home / sub
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "tool").write_text(SECRET)
+    monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
+    r = world.run(f"echo \"$PATH\"; cat '{d}/tool' 2>&1; true")
+    assert SECRET not in r.output and str(d) not in r.stdout.splitlines()[0], r.output
+
+
+def test_a_path_dir_elsewhere_under_home_is_still_bound(world, monkeypatch):
+    d = world.home / ".local" / "bin"
+    d.mkdir(parents=True)
+    (d / "tool").write_text("fine")
+    monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
+    assert "fine" in world.run(f"cat '{d}/tool'").output
+
+
 def _argv(w, inner=("/bin/true",)):
     return sandbox.build_bwrap(list(inner), cwd=w.wt, kind="test", data_dir=w.data)
 

@@ -70,6 +70,23 @@ def test_the_login_code_is_not_accepted_as_a_bearer_or_a_cookie(app):
     assert c.get("/v1/dummy", headers={"Cookie": f"{COOKIE}={code}"}).status_code == 401
 
 
+def test_a_login_code_is_compared_in_constant_time_against_every_stored_code(app, monkeypatch):
+    from moshpit import session
+    s = app.state.session
+    codes = [code_of(s.new_login_url(BASE)) for _ in range(3)]
+    seen = []
+    real = session.hmac.compare_digest
+    monkeypatch.setattr(session.hmac, "compare_digest", lambda a, b: seen.append((a, b)) or real(a, b))
+    assert s.redeem("not-a-code") is False
+    assert len(seen) == 3  # no early exit, and no dict lookup that leaks which prefix matched
+    seen.clear()
+    assert s.redeem(codes[1]) is True and len(seen) == 3
+    assert s.redeem(codes[1]) is False  # once
+    assert s.redeem(codes[0][:-1]) is False and s.redeem(codes[0] + "x") is False and s.redeem("") is False
+    assert s.redeem("\u00e9" * 5) is False  # a non-ASCII value is refused, not a crash
+    assert s.redeem(codes[0]) is True and s.redeem(codes[2]) is True
+
+
 def logged_in(app) -> TestClient:
     c = anon(app)
     assert c.get("/v1/session?login=" + code_of(app.state.session.new_login_url(BASE)), follow_redirects=False
