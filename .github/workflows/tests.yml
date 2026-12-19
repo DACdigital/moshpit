@@ -86,7 +86,7 @@ jobs:
     # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
     # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
     # runner's own git; this job pins the range. A skipped test would hide a git difference, so the job fails on
-    # any SKIPPED line that ALLOWED_SKIPS does not list exactly (one "path:line: reason" line per skip).
+    # any skipped test that ALLOWED_SKIPS does not list exactly (one "node id: reason" entry per skip).
     name: git matrix (${{ matrix.git }})
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
@@ -178,33 +178,33 @@ jobs:
           set -o pipefail
           start=$SECONDS
           status=0
-          scripts/test.sh -rs -p no:cacheprovider 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
+          scripts/test.sh -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/junit.xml" 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
           echo "git $LEG suite time: $((SECONDS - start)) s (exit $status)"
           exit "$status"
       - name: No skipped test outside the allow list
         env:
           # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
           # cannot fail. The live smoke test needs a real model and a flag; the pytest job skips it too.
-          # One entry per skip, as pytest prints it without the [n] count. A new skip, or a changed line or
-          # reason, fails the job until it is listed here.
+          # One entry per skipped test, as "node id: reason" (path::test_name, plus the parameter id of a
+          # parametrized test). The run above writes junit.xml; tools/check_skips.py matches each skipped
+          # test's node id and reason against these entries, so line numbers play no part and an edit above
+          # a skip cannot break the job. A new skip, or a changed reason, fails the job until it is listed.
           ALLOWED_SKIPS: |
-            tests/test_autonomy_flip.py:115: root ignores directory permissions
-            tests/test_cover.py:219: root reads any file
-            tests/test_flow.py:487: root can write to a read-only directory
-            tests/test_flow_templates.py:80: root can write to read-only files and directories
-            tests/test_gitio_restore.py:221: root reads any file
-            tests/test_live_smoke.py:42: set MOSHPIT_LIVE=1 to run
-            tests/test_pathguard.py:156: root ignores directory permissions
-            tests/test_readonly.py:672: root reads any file
-            tests/test_safe_read.py:50: root can read any file
+            tests/test_autonomy_flip.py::test_a_write_failure_leaves_the_file_old_and_the_next_sync_says_so: root ignores directory permissions
+            tests/test_cover.py::test_an_unreadable_decisions_file_means_not_covered: root reads any file
+            tests/test_flow.py::test_step2_decide_leaves_nothing_behind_when_the_design_dir_is_read_only: root can write to a read-only directory
+            tests/test_flow.py::test_step5_decide_leaves_nothing_behind_when_decisions_file_cannot_be_written: root can write to a read-only directory
+            tests/test_flow_templates.py::test_the_template_is_read_only[default]: root can write to read-only files and directories
+            tests/test_flow_templates.py::test_the_template_is_read_only[acceptance]: root can write to read-only files and directories
+            tests/test_gitio_restore.py::test_restore_file_keeps_the_file_when_snapshot_fails: root reads any file
+            tests/test_live_smoke.py::test_live_start_gate_done: set MOSHPIT_LIVE=1 to run
+            tests/test_pathguard.py::test_a_folder_that_cannot_be_read_is_a_plain_refusal: root ignores directory permissions
+            tests/test_readonly.py::test_an_unreadable_programs_file_is_refused: root reads any file
+            tests/test_safe_read.py::test_an_unreadable_file_is_an_error_without_the_path: root can read any file
         run: |
           grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" || true
           allowed="$RUNNER_TEMP/allowed-skips.txt"
           printf '%s\n' "$ALLOWED_SKIPS" > "$allowed"
-          # Whole-line, fixed-string match: the [n] count is dropped first, so each entry is exact.
-          unexpected="$(grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" | sed -E 's/^SKIPPED \[[0-9]+\] //' | grep -Fxv -f "$allowed" || true)"
-          if [ -n "$unexpected" ]; then
-            echo "Skipped tests outside the allow list:"
-            echo "$unexpected"
-            exit 1
-          fi
+          # Node id plus reason, never the line: the junit file of the run above is the only data source.
+          # A missing or unparseable junit file, or a malformed entry here, fails the job (exit 2).
+          uv run python tools/check_skips.py --junit "$RUNNER_TEMP/junit.xml" --allowed "$allowed"
