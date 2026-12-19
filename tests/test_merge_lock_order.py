@@ -27,7 +27,7 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
     def slow_git(repo, *args, **kw):
         if "merge" in args and "--no-ff" in args:
             in_merge.set()
-            time.sleep(1.5)  # a slow `git merge` while another writer arrives
+            time.sleep(1.5)  # noqa: TID251  holds a `git merge` open so the second writer arrives inside it; no assert on how long
         return real_git(repo, *args, **kw)
 
     monkeypatch.setattr(merge, "git", slow_git)
@@ -37,41 +37,39 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
         out["merge"] = f.decide(approval)
 
     t = threading.Thread(target=do_merge)
-    start = time.monotonic()
     t.start()
     assert in_merge.wait(10)
     hold = f.c.put(f"{f.p}/roadmap/item/R-1/after", json={"after": []})
     t.join(60)
-    elapsed = time.monotonic() - start
+    assert not t.is_alive(), "the merge is still running"  # a lock-order deadlock shows here
     assert hold.status_code == 200, hold.text
     assert out["merge"].status_code < 300, out["merge"].text
     assert out["merge"].json()["effects"]["merge"]["outcome"] == "merged"
     assert f.task(tid)["status"] == "done"
-    assert elapsed < 15, f"both calls should finish in seconds, took {elapsed:.1f}s"
 
 
 def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow, tmp_path, monkeypatch):
     f = build_flow
-    real_git, in_push = push._git, threading.Event()
+    real_git, in_push, writer_done = push._git, threading.Event(), threading.Event()
+    seen: dict = {}
 
     def slow_push(repo, *args, env=None):
         if "push" in args and any(a.endswith(":refs/heads/main") for a in args):  # the merge commit is pinned
             in_push.set()
-            time.sleep(2)  # a push over a slow network
+            # a push over a slow network: it goes on until the DB writer is done. A writer that waits for the push
+            # cannot finish first, so this wait ends by its limit and `writer_done` is still unset.
+            seen["writer_done_inside_push"] = writer_done.wait(20)
         return real_git(repo, *args, env=env)
 
     monkeypatch.setattr(push, "_git", slow_push)
-    waited: dict = {}
 
     def writer():
         assert in_push.wait(30)
-        time.sleep(0.2)  # inside the push
         con = db.connect(f.c.app.state.db_path)
-        start = time.monotonic()
         db.begin_write(con)
         con.commit()
-        waited["s"] = time.monotonic() - start
         con.close()
+        writer_done.set()
 
     t = threading.Thread(target=writer)
     t.start()
@@ -79,4 +77,4 @@ def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow
     t.join(30)
     assert in_push.is_set()
     assert m["branches"]["local"] == "deleted"
-    assert waited["s"] < 1.0, f"a DB writer waited {waited['s']:.2f}s behind the push"
+    assert seen["writer_done_inside_push"], "a DB writer waited for the push to end"

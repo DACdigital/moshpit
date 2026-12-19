@@ -25,7 +25,7 @@ def test_the_test_command_does_not_see_the_forge_token(conn, repo, tmp_path, mon
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     conn.commit()
-    project = {"id": "p", "test_command": "env"}
+    project = {"id": "p", "test_command": "env", "repo_path": str(repo)}
     task = {"id": "T-1", "worktree_path": str(repo)}
     out = checks.run_checks(conn, None, project, task, tmp_path)
     assert out and out[0]["outcome"] == "pass"

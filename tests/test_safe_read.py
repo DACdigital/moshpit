@@ -5,14 +5,17 @@ import fcntl
 import multiprocessing
 import os
 import resource
+import select
 import signal
 import socket
 import stat
 import subprocess
-import time
+import termios
 from pathlib import Path
 
 import pytest
+
+from tests.waiting import until
 
 from moshpit.safe_read import FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_text_safe
 
@@ -389,6 +392,12 @@ def test_operator_config_files_may_be_links(tmp_path, monkeypatch):
 
 # failure injection: every one of these must end within a second and read at most the cap -------------------
 
+def _unread_bytes(fd):
+    buf = bytearray(4)
+    fcntl.ioctl(fd, termios.FIONREAD, buf)
+    return int.from_bytes(buf, "little")
+
+
 @pytest.mark.parametrize("reader", READERS, ids=IDS)
 def test_a_fifo_with_a_writer_that_never_stops_is_refused_without_reading_it(reader, fifo):
     def pump():  # a separate process, so the reader test forks from a process without threads
@@ -398,12 +407,16 @@ def test_a_fifo_with_a_writer_that_never_stops_is_refused_without_reading_it(rea
             try:
                 os.write(fd, b"x" * 4096)
             except BlockingIOError:  # the pipe is full: a reader would still get data for ever
-                time.sleep(0.001)
+                select.select([], [fd], [])  # until the pipe can take more
 
     writer = multiprocessing.get_context("fork").Process(target=pump, daemon=True)
     writer.start()
     try:
-        time.sleep(0.1)  # let the pipe fill
+        probe = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            until(lambda: _unread_bytes(probe) > 0, "the writer has put data in the pipe")
+        finally:
+            os.close(probe)
         kind, val = _call_within(1, reader, fifo)
     finally:
         writer.kill()
@@ -493,19 +506,15 @@ def _grow_for_ever():
 
 
 def test_the_helper_kills_a_read_that_never_ends():
-    start = time.monotonic()
-    with pytest.raises(pytest.fail.Exception, match="the child was killed"):
+    with pytest.raises(pytest.fail.Exception, match="the child was killed"):  # `_call_within` has its own deadline
         _call_within(1, _read_zero_for_ever)
-    assert time.monotonic() - start < 4
     with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps reading in the background
         os.kill(_call_within.pid, 0)
 
 
 def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
-    start = time.monotonic()
-    kind, val = _call_within(5, _grow_for_ever)
+    kind, val = _call_within(5, _grow_for_ever)  # a child still growing after 5 s is killed: the test fails then
     assert kind == "err" and isinstance(val, MemoryError)
-    assert time.monotonic() - start < 5
     kind, val = _call_within(5, lambda: bytearray(2 * 1024 * 1024 * 1024))
     assert kind == "err" and isinstance(val, MemoryError)
 

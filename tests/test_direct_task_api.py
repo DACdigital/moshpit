@@ -213,17 +213,14 @@ def test_stored_owns_that_cannot_be_normalised_never_raise(client, project):
     assert make_task(client, owns=["src/api/x.py"]).status_code == 201
 
 
-def test_huge_owns_list_is_refused_fast_before_the_lock(client, project, monkeypatch):
-    import time
-
+def test_huge_owns_list_is_refused_by_count_before_the_lock(client, project, monkeypatch):
     def no_lock(conn):
         raise AssertionError("write lock taken")
     monkeypatch.setattr(db, "begin_write", no_lock)
     body = {"title": "t", "owns": [f"src/d{i}/f.py" for i in range(100_000)]}
-    t0 = time.monotonic()
     r = client.post(f"{P}/tasks", json=body)
-    assert time.monotonic() - t0 < 1
     assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_OWNS"
+    assert "100000 entries" in r.json()["error"]["message"]  # refused by the count, no entry was looked at
     assert "200" in r.json()["error"]["message"]
 
 
