@@ -20,6 +20,16 @@ def _no_user_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_data_dir(tmp_path, monkeypatch):
+    """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
+    wrapper copy of an earlier test is carried over."""
+    from moshpit.workers import claude
+
+    monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
+    monkeypatch.setattr(claude, "_staged", None, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cli(monkeypatch):
     """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
     sets its own)."""

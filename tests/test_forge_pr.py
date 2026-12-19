@@ -1,7 +1,9 @@
 """Find-or-create of a pull request (GitHub) and its flow-layer state. A fake runner stands in for `gh`: no network."""
 
 import json
+import os
 import sqlite3
+from pathlib import Path
 import subprocess
 
 import pytest
@@ -304,8 +306,10 @@ def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path):
         env.cfg.token()
 
 
-ALLOWED_GH_ENV = {"PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "NO_PROXY",
-                  "no_proxy", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"}
+BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
+FIXED_GH_ENV = {"PATH", "LANG", "TMPDIR", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GH_PROMPT_DISABLED",
+                "GH_NO_UPDATE_NOTIFIER"} | ({"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set())
+ALLOWED_GH_ENV = FIXED_GH_ENV
 
 
 def test_every_gh_call_gets_only_allow_listed_variables(env, monkeypatch):
@@ -323,12 +327,39 @@ def test_every_gh_call_gets_only_allow_listed_variables(env, monkeypatch):
         assert not any("FAKE" in v and v != TOKEN for v in e.values())
 
 
-def test_proxy_settings_pass_through_to_gh(env, monkeypatch):
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-    monkeypatch.setenv("NO_PROXY", "localhost")
+def test_gh_gets_a_fixed_env_whatever_the_process_env_holds(env, monkeypatch, tmp_path):
+    fakes = {"HTTPS_PROXY": "http://FAKEUSER:FAKEPASS@proxy", "https_proxy": "http://FAKEUSER:FAKEPASS@proxy",
+             "HTTP_PROXY": "http://FAKEUSER:FAKEPASS@proxy", "ALL_PROXY": "socks5://FAKEUSER:FAKEPASS@proxy",
+             "NO_PROXY": "FAKE-no-proxy", "no_proxy": "FAKE-no-proxy", "SSL_CERT_FILE": "/FAKE/bundle.pem",
+             "SSL_CERT_DIR": "/FAKE/certs", "PATH": "/FAKE/bin:/usr/bin", "LANG": "FAKE.lang", "LC_ALL": "FAKE.lc",
+             "TMPDIR": "/FAKE/tmp"}
+    for k, v in fakes.items():
+        monkeypatch.setenv(k, v)
+    before = dict(os.environ)
     open_pr(env)
+    assert env.gh.calls
     for _argv, _stdin, e in env.gh.calls:
-        assert e["HTTPS_PROXY"] == "http://proxy.invalid:3128" and e["NO_PROXY"] == "localhost"
+        assert set(e) == FIXED_GH_ENV, set(e) ^ FIXED_GH_ENV
+        assert not any("FAKE" in v for k, v in e.items() if k != "GH_TOKEN"), e
+        assert e["PATH"] == "/usr/local/bin:/usr/bin:/bin" and e["LANG"] == "C.UTF-8"
+        assert not any("proxy" in k.lower() for k in e)
+        assert Path(e["TMPDIR"]).is_relative_to(tmp_path)  # a moshpit-owned dir of the data dir
+    assert dict(os.environ) == before
+
+
+def test_the_gh_tmp_dir_is_private_and_a_foreign_one_is_refused(env, tmp_path, monkeypatch):
+    open_pr(env)
+    tmp = Path(env.gh.calls[0][2]["TMPDIR"])
+    assert tmp.stat().st_mode & 0o777 == 0o700 and tmp.stat().st_uid == os.getuid()
+    tmp.chmod(0o755)
+    with pytest.raises(forge.ForgeError, match="mode"):
+        forge.GitHubPulls("acme/repo", TOKEN, env.gh, data_dir_of(env.conn)).find("task/T-1")
+
+
+def test_the_forge_path_reads_no_process_env():
+    """A static check: nothing in forge.py or the code it calls to run gh reads os.environ."""
+    src = Path(forge.__file__).read_text()
+    assert "os.environ" not in src and "getenv" not in src
 
 
 def test_a_ready_that_fails_then_succeeds_clears_pr_failed(env, row):

@@ -55,6 +55,23 @@ class SlowClient:
         return {}
 
 
+async def in_flight(entered: asyncio.Event, task: asyncio.Task, timeout_s: float = 5.0):
+    """Wait until the connect is in flight. A start that fails before it connects (a refused wrapper, say) ends the
+    task first: its error is raised here at once, and a start that never gets there fails after timeout_s. A test
+    never hangs on a gate that nobody opens."""
+    waiter = asyncio.ensure_future(entered.wait())
+    try:
+        await asyncio.wait({waiter, task}, timeout=timeout_s, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiter.cancel()
+    if task.done() and not entered.is_set():
+        task.result()  # raises the start's own error
+        raise AssertionError("the start ended without connecting")
+    if not entered.is_set():
+        task.cancel()
+        raise AssertionError("the connect was not reached")
+
+
 @pytest.fixture
 def settings(monkeypatch, tmp_path):
     for k, v in SECRETS.items():
@@ -209,22 +226,39 @@ def test_the_real_sdk_transport_starts_the_wrapper(settings, fake_cli):
 
 # The wrapper itself ----------------------------------------------------------------------------------------------
 
-def test_the_wrapper_is_inside_the_installed_package_and_not_writable_by_others():
-    wrapper = Path(claude.cli_wrapper()).resolve()
+def test_the_wrapper_comes_from_the_installed_package_and_runs_from_a_private_copy(settings):
     package = Path(moshpit.__file__).resolve().parent
-    assert package in wrapper.parents and wrapper.name == "cli_env.sh"
-    mode = wrapper.stat().st_mode
-    assert mode & stat.S_IXUSR and not mode & (stat.S_IWGRP | stat.S_IWOTH)
-    assert wrapper.stat().st_uid == os.getuid()
+    assert claude.WRAPPER.resolve().parent == package / "workers"
+    claude.stage_wrapper(settings / "data")
+    staged = Path(claude.cli_wrapper())
+    assert settings / "data" in staged.parents and staged.name == "cli_env.sh"
+    assert stat.S_IMODE(staged.lstat().st_mode) == 0o500 and staged.lstat().st_uid == os.getuid()
 
 
-def test_a_wrapper_that_others_can_write_is_refused(tmp_path, monkeypatch):
-    copy = tmp_path / "cli_env.sh"
-    copy.write_text("#!/bin/sh\n")
-    copy.chmod(0o777)
-    monkeypatch.setattr(claude, "WRAPPER", copy, raising=False)
-    with pytest.raises(RuntimeError, match="wrapper"):
-        claude.cli_wrapper()
+def test_a_group_writable_packaged_wrapper_still_starts_the_cli(settings, fake_cli, tmp_path, monkeypatch):
+    """The checkout mode (0775 under umask 002) must not stop an agent from starting."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    src = pkg / "cli_env.sh"
+    src.write_bytes(claude.WRAPPER.read_bytes())
+    src.chmod(0o775)
+    monkeypatch.setattr(claude, "PACKAGE_DIR", pkg, raising=False)
+    monkeypatch.setattr(claude, "WRAPPER", src)
+    claude.stage_wrapper(settings / "data")
+    start_the_cli_like_the_sdk(options(settings))
+    assert "PATH" in fake_cli()
+
+
+def test_a_start_that_fails_before_it_connects_fails_fast(settings, monkeypatch):
+    monkeypatch.setattr(claude, "cli_wrapper", lambda: (_ for _ in ()).throw(RuntimeError("refused")))
+
+    async def go():
+        gate, entered = asyncio.Event(), asyncio.Event()
+        task = asyncio.create_task(ClaudeAdapter(lambda o: SlowClient(o, gate, entered)).start(spec(settings, prompt="")))
+        await in_flight(entered, task)
+
+    with pytest.raises(RuntimeError, match="refused"):
+        asyncio.run(asyncio.wait_for(go(), 10))
 
 
 def test_the_real_cli_must_be_an_absolute_path(settings, tmp_path, monkeypatch):
@@ -251,7 +285,7 @@ def test_os_environ_is_the_same_before_during_and_after_a_connect(settings, conn
         adapter = ClaudeAdapter(factory)
         coro = adapter.start(spec(settings, prompt="")) if how == "start" else adapter.usage(Seat("u", "/seat"))
         task = asyncio.create_task(coro)
-        await entered.wait()
+        await in_flight(entered, task)
         during = await look_during(conn, project, settings, before)
         gate.set()
         try:
@@ -273,7 +307,7 @@ def test_a_concurrent_run_keeps_the_deny_list_during_another_runs_connect(settin
         gate, entered = asyncio.Event(), asyncio.Event()
         adapter = ClaudeAdapter(lambda o: SlowClient(o, gate, entered))
         first = asyncio.create_task(adapter.start(spec(settings, prompt="", run_id="A-01.1")))
-        await entered.wait()
+        await in_flight(entered, first)
         seen = settings_seen(conn, project, settings)  # what the second run's start would read
         second = asyncio.create_task(adapter.start(spec(settings, prompt="", run_id="A-02.1")))
         await asyncio.sleep(0)
