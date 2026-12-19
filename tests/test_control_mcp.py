@@ -97,6 +97,70 @@ def test_token_from_env(tmp_path, monkeypatch):
     assert not control_mcp.token_ok(None, "from-env")
 
 
+def test_a_missing_token_file_is_made_with_mode_600_and_a_64_hex_token(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    token = control_mcp.load_token(data)
+    f = data / "mcp.token"
+    assert len(token) == 64 and int(token, 16) >= 0
+    assert f.read_text().strip() == token
+    assert stat.S_IMODE(os.stat(f).st_mode) == 0o600
+
+
+def test_an_existing_empty_token_file_is_replaced_with_mode_600(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    f = data / "mcp.token"
+    f.write_text("")
+    os.chmod(f, 0o644)
+    token = control_mcp.load_token(data)
+    assert len(token) == 64 and int(token, 16) >= 0
+    assert f.read_text().strip() == token
+    assert stat.S_IMODE(os.stat(f).st_mode) == 0o600
+
+
+def test_an_existing_non_empty_token_file_is_returned_unchanged(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    f = data / "mcp.token"
+    f.write_text("a" * 64 + "\n")
+    assert control_mcp.load_token(data) == "a" * 64
+    assert f.read_text() == "a" * 64 + "\n"  # the read path does not rewrite the operator's file
+
+
+def test_a_dangling_symlink_at_the_token_path_is_refused_and_its_target_is_not_created(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    f = data / "mcp.token"
+    target = tmp_path / "target"
+    f.symlink_to(target)
+    with pytest.raises(RuntimeError) as e:
+        control_mcp.load_token(data)
+    assert "mcp.token" in str(e.value)
+    assert not target.exists()  # the write must not follow the link
+
+
+def test_a_fifo_at_the_token_path_is_refused_without_blocking(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    os.mkfifo(data / "mcp.token")
+    with pytest.raises(RuntimeError):
+        control_mcp.load_token(data)  # must not open the FIFO: that blocks forever with no writer
+
+
+def test_a_directory_at_the_token_path_is_refused(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "mcp.token").mkdir()
+    with pytest.raises(RuntimeError):
+        control_mcp.load_token(data)
+
+
 def test_tool_list(mc):
     _, m = mc
     names = {t["name"] for t in m.raw("tools/list").json()["result"]["tools"]}
