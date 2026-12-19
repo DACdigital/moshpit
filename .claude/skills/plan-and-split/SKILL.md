@@ -38,12 +38,11 @@ Split analysis
 For a big PR that is already open: at a design stop, consider a split first, before
 you patch.
 
-## Default: small PRs
+## Small PRs
 
 - One concern per PR. If you need "and" to describe it, split it.
 - A reviewer should read the whole diff in one sitting.
 - Refactors, new features and tests for old code go in separate PRs.
-- Write the split in the plan: a numbered list of PRs, each with one sentence and its tests.
 
 ## A security mechanism gets its own PR
 
