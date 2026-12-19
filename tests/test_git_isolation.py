@@ -80,6 +80,24 @@ def test_guard_reports_a_changed_file(tmp_path):
     assert msg and "changed" in msg and str(cfg) in msg
 
 
+def test_guard_ignores_branch_tracking_added_by_other_sessions(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.write_bytes(b'[core]\n\tbare = false\n[branch "a"]\n\tremote = origin\n')
+    snap = git_isolation.snapshot(cfg)
+    cfg.write_bytes(cfg.read_bytes() + b'[branch "b"]\n\tremote = origin\n\tmerge = refs/heads/b\n')
+    assert git_isolation.changed(cfg, snap) is None
+
+
+def test_guard_still_sees_a_user_key_next_to_branch_sections(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.write_bytes(b'[core]\n\tbare = false\n[branch "a"]\n\tremote = origin\n')
+    snap = git_isolation.snapshot(cfg)
+    cfg.write_bytes(b'[core]\n\tbare = false\n[user]\n\tname = x\n[branch "a"]\n\tremote = origin\n')
+    assert git_isolation.changed(cfg, snap)
+    cfg.write_bytes(b'[core]\n\tbare = false\n[branch "a"]\n\tremote = origin\n[user]\n\temail = x@x\n')
+    assert git_isolation.changed(cfg, snap)
+
+
 def test_guard_reports_a_removed_file(tmp_path):
     cfg = tmp_path / "config"
     cfg.write_bytes(b"[core]\n")
