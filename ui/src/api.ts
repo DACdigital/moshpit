@@ -197,7 +197,7 @@ export interface DiscoveryMessage {
   questions?: { text: string; options?: unknown[] }[]; ts?: string; attachment?: { name: string }
 }
 export interface Check { id: string; ok: boolean; detail?: string; warning?: boolean }
-export interface DesignScreen { name?: string; title?: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
+export interface DesignScreen { id: string; title: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
 export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
   feasibility?: { verdict: string; notes: string } | null
