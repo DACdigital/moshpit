@@ -119,7 +119,7 @@ def _has_line(f: dict) -> bool:
 
 
 def _label(f: dict) -> str:
-    return {"blocking": "**Blocking.**", "should-fix": "**Should-fix.**", "nit": "**Nit.**"}.get(f.get("severity"), "**Advisory.**")
+    return {"blocking": "**Blocking.**", "should-fix": "**Should-fix.**", "nit": "**Nit.**"}.get(str(f.get("severity")), "**Advisory.**")
 
 
 def split_findings(review: dict, root: str | Path | None = None,
