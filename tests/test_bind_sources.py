@@ -138,7 +138,11 @@ def _via_deps_relative(w, p):
 
 
 def _via_git_file(w, p):
-    """The `.git` file of a worktree names the git dir; its common dir is bound read-only."""
+    """The `.git` file of a worktree names the git dir; its common dir is bound read-only. A gitdir that is no git
+    dir (no HEAD, no objects) is refused, so the `normal` target is made one."""
+    if p == w.normal:
+        (p / "HEAD").write_text("ref: refs/heads/main\n")
+        (p / "objects").mkdir(exist_ok=True)
     (w.wt / ".git").write_text(f"gitdir: {p}\n")
     try:
         return False, build(cwd=w.wt, kind="test")
@@ -287,7 +291,15 @@ def test_a_read_only_source_that_is_home_or_a_secret_is_not_bound(world, kind):
     assert str(target_of(world, kind)) not in sources
 
 
-def test_a_symlinked_source_in_the_middle_of_the_path_is_refused_too(world):
+@pytest.mark.parametrize("caller", ["rw", "cwd"])
+def test_home_named_through_a_symlinked_home_var_is_still_home(world, monkeypatch, caller):
+    """$HOME is a link (`/home/u` -> `/var/home/u`) and the source is the real dir: no symlink in the source's path,
+    and no path compare names it HOME. The open dir is HOME by identity, so it is refused."""
+    link = world.tmp / "home-link"
+    link.symlink_to(world.home)
+    monkeypatch.setenv("HOME", str(link))
+    refused, sources = CALLERS[caller][1](world, world.home)
+    assert refused and not sources
     """`link/sub` where `link` leads to HOME: lstat of the last part says it is a dir, the resolve leads into HOME."""
     link = world.tmp / "mid"
     link.symlink_to(world.home)
@@ -296,12 +308,15 @@ def test_a_symlinked_source_in_the_middle_of_the_path_is_refused_too(world):
     assert os.path.realpath(link / ".ssh") == str(world.home / ".ssh")
 
 
-@pytest.mark.parametrize("where", ["home", "secret", "data", "root", "elsewhere/worktrees/x"])
+@pytest.mark.parametrize("where", ["home", "secret", "data", "root", "elsewhere/worktrees/x", "plain dir"])
 def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(world, where):
-    """No symlink at all: the `.git` file names HOME, a secret, the data dir, the root, or a `worktrees/<id>` dir whose
-    `commondir` leads elsewhere. None of it is bound."""
+    """No symlink at all: the `.git` file names HOME, a secret, the data dir, the root, a `worktrees/<id>` dir whose
+    `commondir` leads elsewhere, or a plain dir outside HOME that is no git dir. None of it is bound."""
     if where == "root":
         gitdir = Path("/")
+    elif where == "plain dir":
+        gitdir = world.tmp / "plain"
+        gitdir.mkdir()
     elif where == "elsewhere/worktrees/x":
         gitdir = world.tmp / "elsewhere" / "worktrees" / "x"
         gitdir.mkdir(parents=True)
