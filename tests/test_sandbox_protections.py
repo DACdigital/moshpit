@@ -117,7 +117,9 @@ def test_caps_are_dropped_and_the_flag_is_there(world):
     a = _argv(world)
     assert "--cap-drop" in a and a[a.index("--cap-drop") + 1] == "ALL"
     r = world.run("grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/self/status")
-    assert "CapEff:\t0000000000000000" in r.output and "CapBnd:\t0000000000000000" in r.output, r.output
+    assert "CapEff:\t0000000000000000" in r.output and "NoNewPrivs:\t1" in r.output, r.output
+    if os.geteuid() != 0:  # real root (the CI container) runs bwrap without a user namespace: the bounding set stays
+        assert "CapBnd:\t0000000000000000" in r.output, r.output
 
 
 def test_clearenv_is_first_and_a_polluted_host_env_does_not_reach_the_command(world, monkeypatch):

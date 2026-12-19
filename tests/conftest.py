@@ -69,9 +69,13 @@ def bind_rw(monkeypatch, path):
 @pytest.fixture
 def real_home(monkeypatch):
     """The git isolation points HOME at a scratch dir. A test that runs the real sandbox needs the real one: the runner
-    binds the uv python builds under it (a venv's python links into them). Such a test runs no git."""
+    binds the uv python builds under it (a venv's python links into them). Such a test runs no git. The HOME the
+    session started with, not the passwd entry: in a CI container root's passwd home is /root, while HOME (and uv's
+    pythons) are elsewhere."""
     import pwd
-    monkeypatch.setenv("HOME", pwd.getpwuid(os.getuid()).pw_dir)
+
+    from tests import git_isolation
+    monkeypatch.setenv("HOME", git_isolation._state.get("saved", {}).get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
 
 
 TEST_BASE = "http://127.0.0.1:8765"
