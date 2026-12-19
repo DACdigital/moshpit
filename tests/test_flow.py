@@ -367,6 +367,24 @@ def test_mockup_is_rendered_to_png(chrome_flow):
     assert r.status_code == 200 and r.json() == {"version": 1, "rendered": 1, "errors": []}
 
 
+@pytest.mark.parametrize("body", [b"screens: [", b"screens:\n\t- id: a\n", bytes(range(128, 256))],
+                         ids=["open bracket", "tab indent", "binary"])
+def test_a_screens_yaml_that_does_not_parse_does_not_break_the_design_pages(design_flow, body):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, "Home")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    (f.repo / ".moshpit/design/v1/screens.yaml").write_bytes(body)
+    assert f.get("/design").json()["versions"][0]["screens"] == []
+    assert f.get("/next").status_code == 200
+    r = f.post("/design/v1/render")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "UNSAFE_DESIGN_PATH"
+
+
 def test_external_resources_are_refused(design_flow):
     from moshpit.flow import design
     from moshpit.gates.errors import GateError

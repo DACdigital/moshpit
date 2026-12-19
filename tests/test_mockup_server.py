@@ -6,6 +6,7 @@ import http.server
 import os
 import socket
 import struct
+import subprocess
 import threading
 import zlib
 from pathlib import Path
@@ -755,3 +756,146 @@ def test_a_failed_render_leaves_no_old_picture_and_a_linked_one_is_removed_not_f
             render.render_png(repo, FOLDER, "a.html", name)
         assert not (folder / name).exists() and not (folder / name).is_symlink()
     assert victim.read_bytes() == b"KEEP"
+
+
+# next_version: a link in the design folder is never copied into the new version -------------------------------
+
+def committed_text(repo: Path) -> str:
+    """Every byte HEAD holds under .moshpit/design, as text."""
+    out = subprocess.run(["git", "-C", str(repo), "grep", "-h", "-a", "", "HEAD", "--", ".moshpit/design"],
+                         capture_output=True, text=True, errors="replace")
+    return out.stdout
+
+
+def plant(folder: Path, kind: str, victims: Path) -> None:
+    secret = victims / "secret.txt"
+    secret.write_bytes(b"VICTIMSECRET")
+    if kind == "file link":
+        (folder / "z.png").symlink_to(secret)
+    elif kind == "dangling link":
+        (folder / "z.png").symlink_to(victims / "nothing")
+    elif kind == "folder link":
+        (folder / "z").symlink_to(victims)
+    elif kind == "fifo":
+        os.mkfifo(folder / "z.png")
+    elif kind == "plain subfolder":
+        (folder / "z").mkdir()
+        (folder / "z" / "x.png").write_bytes(b"SUBFOLDERBYTES")
+    elif kind == "link in a subfolder":
+        (folder / "z").mkdir()
+        (folder / "z" / "x.png").symlink_to(secret)
+
+
+@pytest.mark.parametrize("kind", ["file link", "dangling link", "folder link", "fifo", "plain subfolder",
+                                  "link in a subfolder"])
+def test_next_version_copies_plain_files_only(raced, conn_of, tmp_path, kind):
+    """The design folder holds only plain files today. A link, a FIFO or a folder an agent put there is left out of
+    the copy: the bytes behind a link are in neither the new folder nor the commit."""
+    repo, victims, project = raced
+    folder = repo / ".moshpit" / "design" / "v1"
+    (folder / "a.png").write_bytes(b"PNGDATA")
+    plant(folder, kind, victims)
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    new = repo / ".moshpit" / "design" / "v2"
+    assert (new / "a.html").read_bytes() == (folder / "a.html").read_bytes()  # the plain files are copied
+    assert (new / "a.png").read_bytes() == b"PNGDATA" and (new / "screens.yaml").is_file()
+    assert sorted(p.name for p in new.iterdir()) == ["a.html", "a.png", "screens.yaml"]
+    assert "VICTIMSECRET" not in committed_text(repo) and "SUBFOLDERBYTES" not in committed_text(repo)
+    assert victims_kept_but_secret(victims)
+
+
+def victims_kept_but_secret(victims: Path) -> bool:
+    return all(p.read_bytes() in (b"KEEP", b"VICTIMSECRET") for p in victims.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["version link", "design link"])
+def test_next_version_refuses_when_the_folder_is_a_link(raced, conn_of, tmp_path, kind):
+    repo, victims, project = raced
+    design_root = repo / ".moshpit" / "design"
+    plant(design_root / "v1", "file link", victims)
+    real = design_root / "v1"
+    moved = tmp_path / "moved"
+    if kind == "version link":
+        real.rename(moved)
+        real.symlink_to(moved)
+    else:
+        design_root.rename(moved)
+        design_root.symlink_to(moved)
+    with pytest.raises(GateError) as err:
+        design.next_version(conn_of, None, project, actor_id="t")
+    assert err.value.status == 422 and err.value.code == "UNSAFE_DESIGN_PATH" and str(tmp_path) not in str(err.value)
+    assert "VICTIMSECRET" not in committed_text(repo)
+
+
+# screens.yaml that does not parse: every reader copes --------------------------------------------------------
+
+UNPARSABLE = {
+    "open bracket": b"screens: [",
+    "tab indent": b"screens:\n\t- id: a\n",
+    "unknown tag": b"screens: !!python/object:os.system x\n",
+    "binary": bytes(range(128, 256)) * 4,
+    "deep nesting": b"screens: " + b"[" * 20_000,
+    "alias bomb": (b"a: &a [x, x, x, x, x, x, x, x, x]\n" + b"".join(
+        b"%c: &%c [*%c, *%c, *%c, *%c, *%c, *%c, *%c, *%c, *%c]\n" % ((ord("b") + i,) * 2 + (ord("a") + i,) * 9)
+        for i in range(8)) + b"screens: *i\n"),
+}
+
+
+@pytest.fixture
+def broken(raced):
+    def make(body: bytes):
+        repo, victims, project = raced
+        (repo / ".moshpit" / "design" / "v1" / "screens.yaml").write_bytes(body)
+        return repo, project
+    return make
+
+
+@pytest.mark.parametrize("name", list(UNPARSABLE))
+def test_a_screens_yaml_that_does_not_parse_is_no_screens_for_every_reader(broken, conn_of, name):
+    repo, project = broken(UNPARSABLE[name])
+    assert design.read_screens(repo, 1) == []
+    out = design.get_design(conn_of, project)
+    assert out["versions"][0]["screens"] == [] and out["current"] == 1
+
+
+@pytest.mark.parametrize("name", [n for n in UNPARSABLE if n != "alias bomb"])
+def test_rerender_and_write_mockup_answer_422_for_a_screens_yaml_that_does_not_parse(broken, conn_of, name):
+    repo, project = broken(UNPARSABLE[name])
+    for call in (lambda: design.rerender(conn_of, None, project, 1, actor_id="t"),
+                 lambda: design.write_mockup(conn_of, None, project, "b", "<p>b</p>", actor_type="agent", actor_id="t")):
+        with pytest.raises(GateError) as err:
+            call()
+        assert err.value.status == 422 and err.value.code == "UNSAFE_DESIGN_PATH" and len(str(err.value)) < 200
+    assert not (repo / ".moshpit" / "design" / "v1" / "b.html").exists()
+
+
+# every design write that cannot be done is a 422 with names only ---------------------------------------------
+
+@pytest.mark.parametrize("shape", ["folder", "fifo"])
+@pytest.mark.parametrize("site", ["a.html", "screens.yaml", "accepted"])
+def test_a_folder_or_fifo_at_a_written_name_is_a_422_not_a_500(raced, conn_of, tmp_path, site, shape):
+    repo, victims, project = raced
+    folder = repo / ".moshpit" / "design" / ("v1" if site != "accepted" else "")
+    target = folder / site
+    if target.exists():
+        target.unlink()
+    target.mkdir() if shape == "folder" else os.mkfifo(target)
+    call = (lambda: design.write_accepted(conn_of, project)) if site == "accepted" else (
+        lambda: design.write_mockup(conn_of, None, project, "a" if site == "a.html" else "b", "<p>x</p>",
+                                    actor_type="agent", actor_id="t"))
+    with pytest.raises(GateError) as err:
+        call()
+    assert err.value.status == 422 and err.value.code in ("UNSAFE_DESIGN_PATH", "ACCEPTED_UNREADABLE")
+    assert str(tmp_path) not in str(err.value) and victims_kept(victims)
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.phone.png"])
+@pytest.mark.parametrize("shape", ["folder", "fifo"])
+def test_a_folder_or_fifo_at_a_picture_name_is_a_warning_or_replaced_not_a_500(raced, conn_of, name, shape):
+    """A folder at the picture name cannot be replaced: a render warning. A FIFO is replaced by name."""
+    repo, _, project = raced
+    target = repo / ".moshpit" / "design" / "v1" / name
+    target.mkdir() if shape == "folder" else os.mkfifo(target)
+    out = design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t")
+    assert out["rendered"] is (shape == "fifo") and (out["warning"] is None) is (shape == "fifo")
+    assert target.is_file() is (shape == "fifo")
