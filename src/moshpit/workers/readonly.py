@@ -790,8 +790,11 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, 
     # The rule: one more view, always. The words of the raw command and of the expanded text with every quote and
     # backslash removed, as the shell would join them. It only adds candidate paths, so it only fails closed.
     unquote = str.maketrans("", "", "'\"\\")
-    joined = pieces.findall(shell_text.replace(HOME_MARK, home).translate(unquote)) + pieces.findall(
-        text.translate(unquote))
+
+    def stripped(s: str) -> str:  # `\<newline>` goes first; `$'` and `$"` are quotes
+        return s.replace("\\\n", "").replace("$'", "'").replace('$"', '"').translate(unquote)
+
+    joined = pieces.findall(stripped(shell_text.replace(HOME_MARK, home))) + pieces.findall(stripped(text))
     words = list(dict.fromkeys(pieces.findall(text) + shell + joined))
     if len(words) > MAX_PATHS:
         return TOO_MANY_PATHS

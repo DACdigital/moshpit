@@ -317,6 +317,26 @@ _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: 
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 
+ANSI_C_DENY = ("The command has a $'...' quote with a backslash escape inside (for example $'\\x2f'). The check "
+               "cannot decode those. Write the plain text, or use a normal quote.")
+
+
+def _ansi_c_escape(command: str) -> bool:
+    """Is there a `$'` whose quote holds a backslash (an ANSI-C escape)? One forward pass, linear: each scan
+    starts after the end of the last one. An unterminated quote with a backslash counts."""
+    i, n = 0, len(command)
+    while True:
+        i = command.find("$'", i)
+        if i < 0:
+            return False
+        j = i + 2
+        while j < n and command[j] != "'":
+            if command[j] == "\\":
+                return True
+            j += 1
+        i = j + 1
+
+
 def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
     """A denied path named in a Bash command, after expanding ~ and $HOME and collapsing `/./` and `//`, and a
     denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
@@ -326,6 +346,8 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
         return COMMAND_TOO_LONG_DENY
     if any(c < " " and c not in "\t\n" or c == "\x7f" for c in command):  # HOME_MARK must never collide
         return CONTROL_CHAR_DENY
+    if _ansi_c_escape(command):  # stopgap: fail closed until the escapes are decoded
+        return ANSI_C_DENY
     home = str(Path.home())
     # Expansion grows the text: `~/` (2 characters) becomes the home path plus `/`. Bound the expanded text for the
     # worst case, so a command within the cap is never refused for its expanded size.
