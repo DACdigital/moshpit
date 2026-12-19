@@ -9,7 +9,8 @@ tests run on the working tree. A test file is selected when:
 - it is itself a changed `tests/**/test_*.py` file that still exists;
 - it imports a changed module of `src/`, `tools/` or a changed helper of `tests/` (`moshpit.x.y`, `from moshpit.x
   import y`, `from moshpit import x`; the module path is searched as text, so a patch("moshpit.x.y.f") string counts);
-- its name is `test_<stem>*.py` for the stem of a changed `src/` or `tools/` module;
+- its name is `test_<stem>.py` or `test_<stem>_*.py` (a name boundary, not a bare prefix) for the stem of
+  a changed `src/` or `tools/` module;
 - it names a changed non-Python file of `src/` or `tests/`, or a changed `scripts/*.sh`, by its file name (plain text).
 Every changed file is mapped to at least one test or listed as `unmapped`. Docs (`docs/`, top-level `*.md`) and a
 deleted test file need no test. Unmapped: ui/, conftest.py, pyproject, the lock, workflows, and any module no test
@@ -146,7 +147,8 @@ def build(repo: Path, changed: list[str], dirty: list[str]) -> Plan:
             module = module_of(path)
             stem = p.stem if top in ("src", "tools") and p.stem != "__init__" else None
             for t in tests:
-                if stem and Path(t).name.startswith(f"test_{stem}"):
+                name = Path(t).name
+                if stem and (name == f"test_{stem}.py" or name.startswith(f"test_{stem}_")):
                     found.add(t)
                 elif module and imports(text(t), module):
                     found.add(t)
