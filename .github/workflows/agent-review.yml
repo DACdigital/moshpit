@@ -40,9 +40,9 @@ jobs:
       github.event_name == 'pull_request_review'
       && github.event.pull_request.head.repo.full_name == github.repository
       && contains(fromJSON('["OWNER","MEMBER"]'), github.event.review.author_association)
-    # One verdict at a time per PR. A queued run is replaced by a newer queued run, which is fine: the later review wins.
+    # One verdict at a time per reviewed commit. Only reviews on the same commit replace each other while queued: the newest wins.
     concurrency:
-      group: agent-review-${{ github.event.pull_request.number }}
+      group: agent-review-${{ github.event.review.commit_id }}
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 5
