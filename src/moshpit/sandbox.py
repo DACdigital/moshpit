@@ -231,9 +231,11 @@ def _inside(p: Path, roots: Sequence[Path]) -> bool:
 
 def _git_paths(cwd: Path) -> tuple[list[Path], list[Path]]:
     """(read-only, read-write) paths git needs in a linked worktree: the worktree's `.git` file points into the main
-    checkout's `.git/worktrees/<id>`. The whole main `.git` is bound read-only (objects, refs, config for reads) and the
-    worktree's own git dir read-write (its index and HEAD move when a test commits or stages). The main checkout's
-    working files stay hidden."""
+    checkout's `.git/worktrees/<id>`. The whole main `.git` (objects, refs, config, and the worktree's own git dir
+    inside it) is bound read-only, and so is the worktree's `.git` file (see build_bwrap). Nothing of git is writable:
+    whatever picks the repo or the config of moshpit's later host-side git calls (`commondir`, `gitdir`, configs, hooks,
+    HEAD, refs) cannot be changed by a test command. A test command can read git, not stage or commit. The main
+    checkout's working files stay hidden."""
     f = cwd / ".git"
     if not f.is_file():
         return [], []
@@ -248,7 +250,7 @@ def _git_paths(cwd: Path) -> tuple[list[Path], list[Path]]:
         gitdir = (cwd / gitdir)
     gitdir = gitdir.resolve()
     common = gitdir.parent.parent if gitdir.parent.name == "worktrees" else gitdir
-    return [common], [gitdir]
+    return [common], []
 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
@@ -362,6 +364,11 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         bind("--bind", p)
     for tree in rw:
         bind("--bind", Path(tree).resolve())
+    # The worktree's `.git` (a file, or a whole dir in a plain clone) is read-only over the read-write worktree: it
+    # names the git dir and config of every later git call on this worktree.
+    dot_git = cwd / ".git"
+    if cwd_rw and dot_git.exists():
+        a.extend(["--ro-bind", str(dot_git), str(dot_git)])
     for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
         if s.exists() and _inside(s, roots) and not cwd.is_relative_to(s):
             a.extend(["--tmpfs", str(s)] if s.is_dir() else ["--ro-bind", "/dev/null", str(s)])
