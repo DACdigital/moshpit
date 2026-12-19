@@ -135,6 +135,13 @@ def test_an_unborn_branch_holds_nothing_and_a_new_file_is_removed(tmp_path):
     assert not (tmp_path / REL).exists()
 
 
+def test_a_file_committed_on_another_branch_is_kept_on_an_unborn_branch(repo):
+    _commit(repo, b"1\n")
+    _git(repo, "checkout", "-q", "--orphan", "fresh")  # the index still holds the file
+    assert gitio.restore_file(repo, REL, None) is False
+    assert (repo / REL).read_bytes() == b"1\n"
+
+
 def test_a_detached_head_at_a_valid_commit_is_read(repo):
     _commit(repo, b"1\n")
     _git(repo, "checkout", "-q", "--detach")
