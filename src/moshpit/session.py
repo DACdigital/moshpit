@@ -24,16 +24,18 @@ READ_METHODS = ("GET", "HEAD", "OPTIONS")
 HUMAN, MCP, PUBLIC = "human", "mcp", "public"
 
 
-def route_class(method: str, path: str) -> str:
+def route_class(method: str, path: str, api_route: bool = False) -> str:
     """The class of a request: `mcp`, `public` or `human`. Public is only the probe and the static UI (a GET of a
-    path outside /v1 and /mcp); a write outside /v1 is human, so it is refused without a session."""
+    path outside /v1 and /mcp that no API route serves); anything else is human, so it is refused without a session.
+    `api_route` says that an API route (not the UI mount) answers this path: a route added outside /v1 is then
+    human, not a static file."""
     if path == "/mcp" or path.startswith("/mcp/"):
         return MCP
     if path == "/v1/session" and method in ("GET", "HEAD"):
         return PUBLIC
     if path == "/v1" or path.startswith("/v1/"):
         return HUMAN
-    return PUBLIC if method in ("GET", "HEAD") else HUMAN
+    return PUBLIC if method in ("GET", "HEAD") and not api_route else HUMAN
 
 
 def _write_token(path: Path, token: str) -> None:
@@ -103,14 +105,27 @@ class SessionGate:
     """ASGI middleware: the session token on every `human` request, the Host and Origin checks, and nothing for
     `mcp` and `public`. It is not BaseHTTPMiddleware, so event streams are not buffered."""
 
-    def __init__(self, app, session: Session):
-        self.app, self.session = app, session
+    def __init__(self, app, session: Session, router=None):
+        self.app, self.session, self.router = app, session, router
+
+    def _api_route(self, scope) -> bool:
+        """True when a route that is not the UI mount answers this path (any method)."""
+        from starlette.routing import Match, Mount
+        for r in getattr(self.router, "routes", ()):
+            if isinstance(r, Mount):
+                continue
+            try:
+                if r.matches(scope)[0] != Match.NONE:
+                    return True
+            except Exception:  # a route that cannot say: treat it as an API route (default deny)
+                return True
+        return False
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         method = scope.get("method", "GET")
-        cls = route_class(method, scope["path"])
+        cls = route_class(method, scope["path"], self._api_route(scope))
         if cls == MCP:
             return await self.app(scope, receive, send)  # its own bearer token
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}

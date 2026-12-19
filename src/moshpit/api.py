@@ -235,7 +235,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     # No /docs, /redoc or /openapi.json: they would be routes outside the session classes (session.route_class).
     app = FastAPI(title="moshpit", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.session = session = Session(path.parent)  # a new token on every start
-    app.add_middleware(SessionGate, session=session)
+    app.add_middleware(SessionGate, session=session, router=app.router)
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
