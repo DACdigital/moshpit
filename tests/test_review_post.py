@@ -102,13 +102,6 @@ def test_changes_verdict_does_not_resolve(proj, tmp_path):
     assert f.resolved == []
 
 
-def test_origin_url_comes_from_the_repo(repo):
-    from tests.conftest import run_git
-    assert review_post.origin_url(repo) == ""
-    run_git(repo, "remote", "add", "origin", "git@github.com:o/r.git")
-    assert review_post.origin_url(repo) == "git@github.com:o/r.git"
-
-
 THREE = {"verdict": "changes", "summary": "Three.", "findings": [
     {"severity": "blocking", "file": "a.py", "line": 1, "text": "one"},
     {"severity": "advisory", "file": "a.py", "line": 2, "text": "two, advisory"},

@@ -243,18 +243,6 @@ def forge_mode(conn: sqlite3.Connection, project: dict) -> ForgeMode:
     return ForgeMode(True, "on", "Forge mode is on.", cfg)
 
 
-def project_token(conn: sqlite3.Connection, project: dict) -> str | None:
-    """The project's forge token, or None when there is none to use (no forge section, not approved, a refused
-    token file). Never raises; there is no other source of a token."""
-    mode = forge_mode(conn, project)
-    if not mode.on or mode.config is None:
-        return None
-    try:
-        return mode.config.token()
-    except ValueError:  # TokenFileError
-        return None
-
-
 def note_state(conn: sqlite3.Connection, project: dict, mode: ForgeMode) -> bool:
     """One `forge config` audit row per change of state of an invalid section: when it becomes invalid, when the
     problem changes, and when it is fixed. The last row is the memory, so a restart writes nothing twice.

@@ -18,12 +18,6 @@ from moshpit.privacy import git_env
 log = logging.getLogger(__name__)
 
 
-def origin_url(repo: str | Path) -> str:
-    r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True,
-                       env=git_env())
-    return r.stdout.strip() if r.returncode == 0 else ""
-
-
 NOTE_ACTION = "review posting"
 NOTE_OFF = "review posting is off: no forge token configured"
 
@@ -43,17 +37,31 @@ def _note_review_posting(conn: sqlite3.Connection, pid: str, off: bool) -> None:
     conn.commit()
 
 
-def host_for(conn: sqlite3.Connection, project: dict, data_dir: Path | str, url: str | None = None,
-             runner: forge.Runner = forge.default_runner) -> forge.Forge | None:
-    """The host of the project's pull requests, with the project's token; None when the host is not supported, or
-    when there is no token (then the round is kept in moshpit and nothing is posted, and one note says why)."""
-    token = forge_config.project_token(conn, project)
-    host = forge.for_remote(origin_url(project["repo_path"]) if url is None else url, runner,
-                            project["repo_path"], token=token, data_dir=data_dir)
-    if host is None:
+def _usable_token(mode: forge_config.ForgeMode) -> str | None:
+    """The one place that decides when there is a token to use: forge mode is on and the token file is readable.
+    There is no other source (no login of the machine, no environment)."""
+    if not mode.on or mode.config is None:
         return None
+    try:
+        return mode.config.token()
+    except ValueError:  # TokenFileError
+        return None
+
+
+def host_for(conn: sqlite3.Connection, project: dict, data_dir: Path | str,
+             runner: forge.Runner = forge.default_runner) -> forge.Forge | None:
+    """The host of the project's pull requests. Which repository and which host come from the project's forge
+    section and push.remote, never from the clone (an agent writes there). None when the project has no forge
+    section, or when there is no usable token: then the round is kept in moshpit, nothing is posted and one note
+    says why."""
+    mode = forge_config.forge_mode(conn, project)
+    if mode.code == "absent":
+        return None
+    token = _usable_token(mode)
     _note_review_posting(conn, project["id"], off=token is None)
-    return host if token is not None else None
+    if token is None or mode.config is None:
+        return None
+    return forge.for_config(mode.config, runner, project["repo_path"], token=token, data_dir=data_dir)
 
 
 def _err(e: Exception) -> str:

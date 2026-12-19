@@ -58,7 +58,7 @@ def test_github_calls_target_the_configured_repo_whatever_the_clone_says(conn, t
     host = review_post.host_for(conn, p, tmp_path, runner=rec)
     calls(host)
     assert len(rec.argvs) >= 4
-    for argv, cwd, env in zip(rec.argvs, rec.cwds, rec.envs):
+    for argv, cwd, env in zip(rec.argvs, rec.cwds, rec.envs, strict=False):
         line = " ".join(argv)
         assert "evil" not in line and "other" not in line and "{owner}" not in line and "{repo}" not in line, argv
         assert not_inside(cwd, repo), cwd
@@ -80,7 +80,7 @@ def test_gitlab_calls_target_the_configured_project_and_host(conn, tmp_path, evi
     host = review_post.host_for(conn, p, tmp_path, runner=rec)
     calls(host)
     assert len(rec.argvs) >= 3
-    for argv, cwd, env in zip(rec.argvs, rec.cwds, rec.envs):
+    for argv, cwd, env in zip(rec.argvs, rec.cwds, rec.envs, strict=False):
         line = " ".join(argv)
         assert "evil" not in line and "other" not in line and ":id" not in line, argv
         assert not_inside(cwd, repo), cwd

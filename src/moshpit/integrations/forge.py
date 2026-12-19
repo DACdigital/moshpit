@@ -239,14 +239,15 @@ def require_token(token: str | None) -> str:
     return token
 
 
-def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, cwd: str | Path | None,
-             token: str | None, data_dir: Path | str | None) -> subprocess.CompletedProcess:
+def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, token: str | None,
+             data_dir: Path | str | None) -> subprocess.CompletedProcess:
     """Every gh and glab call goes through here: the token is required, the child gets the fixed env of `tool_env`
-    and an empty home dir that is removed after the call."""
+    and runs in a NEUTRAL cwd, an empty 0700 dir of moshpit that is also its HOME and is removed after the call. It
+    never runs in a clone: the tool would read the repository and host from the clone's git config."""
     token = require_token(token)
     root = _private_dir(Path(data_dir) if data_dir is not None else None)
     with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
-        return runner([tool, *argv], stdin=stdin, cwd=cwd, env=tool_env(tool, token, home, str(root)))
+        return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
 
 
 _THREADS = ("query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name)"
@@ -256,12 +257,20 @@ _RESOLVE = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{i
 
 
 class GitHub:
-    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None, *, token: str | None = None,
-                 data_dir: Path | str | None = None):
-        self.run, self.cwd, self.token, self.data_dir = runner, cwd, token, data_dir
+    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None, *, repo: str | None = None,
+                 token: str | None = None, data_dir: Path | str | None = None):
+        """`repo` is owner/name from the forge section. `cwd` is the clone, used only to show finding paths relative
+        to it: gh never runs there (a clone's git config is written by the agent)."""
+        self.run, self.cwd, self.repo, self.token, self.data_dir = runner, cwd, repo, token, data_dir
 
     def _gh(self, *argv: str, stdin: str | None = None):
-        r = run_tool(self.run, "gh", list(argv), stdin=stdin, cwd=self.cwd, token=self.token, data_dir=self.data_dir)
+        if not self.repo or self.repo.count("/") != 1:
+            raise ForgeError("no repository configured for this project")
+        owner, name = self.repo.split("/")
+        args = [a.replace("{owner}", owner).replace("{repo}", name) for a in argv]  # never filled in by gh from a clone
+        if args[0] == "pr":
+            args += ["-R", self.repo]
+        r = run_tool(self.run, "gh", args, stdin=stdin, token=self.token, data_dir=self.data_dir)
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {clean(r.stderr or r.stdout)[:300]}",
                              http_status(f"{r.stderr}\n{r.stdout}"))
@@ -359,30 +368,15 @@ class GitHub:
         return n
 
 
-def _github_url(url: str) -> bool:
-    return bool(re.match(r"^(git@github\.com:|(https?|ssh|git)://([^@/]+@)?github\.com[/:])", url.strip()))
-
-
-def _gitlab_url(url: str) -> bool:
-    """GitLab is a host whose name starts with "gitlab": gitlab.com and self-hosted gitlab.<company> names. A
-    differently named self-hosted GitLab is not recognised (no host list exists in integrations.yaml yet)."""
-    return bool(re.match(r"^(\w[\w.-]*@gitlab[\w.-]*:|(https?|ssh|git)://([^@/]+@)?gitlab[\w.-]*[/:])", url.strip(), re.I))
-
-
-def for_remote(url: str, runner: Runner = default_runner, cwd: str | Path | None = None,
-               is_github: Callable[[str], bool] = _github_url,
-               is_gitlab: Callable[[str], bool] = _gitlab_url, *, token: str | None = None,
-               data_dir: Path | str | None = None) -> Forge | None:
-    """The forge for an origin URL, or None when the host is not supported (then nothing is posted). Its calls run
-    with the project's `token` and the fixed env, or fail when there is no token."""
-    if not url:
-        return None
-    if is_github(url):
-        return GitHub(runner, cwd, token=token, data_dir=data_dir)
-    if is_gitlab(url):
+def for_config(cfg, runner: Runner = default_runner, root: str | Path | None = None, *, token: str | None,
+               data_dir: Path | str | None) -> Forge:
+    """The forge client of a project's forge section (`forge_config.ForgeConfig`): its kind, host and owner/repo are
+    the target of every call. `root` is the clone, used only to show finding paths relative to it; nothing runs there.
+    The calls use the project's `token` and the fixed env, or fail when there is no token."""
+    if cfg.kind == "gitlab":
         from moshpit.integrations.gitlab import GitLab  # gitlab.py imports this module
-        return GitLab(runner, cwd, token=token, data_dir=data_dir)
-    return None
+        return GitLab(runner, root, repo=cfg.owner_repo, host=cfg.host, token=token, data_dir=data_dir)
+    return GitHub(runner, root, repo=cfg.owner_repo, token=token, data_dir=data_dir)
 
 
 # Pull request of the forge flow (GitHub) -------------------------------------------------------------------------
@@ -494,7 +488,7 @@ class GitHubPulls:
         self.repo, self.token, self.run, self.data_dir = owner_repo, token, runner, data_dir
 
     def _gh(self, *argv: str, stdin: str | None = None):
-        r = run_tool(self.run, "gh", list(argv), stdin=stdin, cwd=None, token=self.token, data_dir=self.data_dir)
+        r = run_tool(self.run, "gh", list(argv), stdin=stdin, token=self.token, data_dir=self.data_dir)
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
                              http_status(f"{r.stderr}\n{r.stdout}"))

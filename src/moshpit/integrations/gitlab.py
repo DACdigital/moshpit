@@ -28,19 +28,24 @@ def _listed_in(summary: str, finding: dict, root: str | Path | None) -> bool:
 
 
 class GitLab:
-    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None, *, token: str | None = None,
-                 data_dir: Path | str | None = None):
-        self.run, self.cwd, self.token, self.data_dir = runner, cwd, token, data_dir
+    def __init__(self, runner: Runner = default_runner, cwd: str | Path | None = None, *, repo: str | None = None,
+                 host: str | None = None, token: str | None = None, data_dir: Path | str | None = None):
+        """`repo` (owner/name) and `host` come from the forge section. `cwd` is the clone, used only to show finding
+        paths relative to it: glab never runs there (a clone's git config is written by the agent)."""
+        self.run, self.cwd, self.repo, self.host, self.token, self.data_dir = runner, cwd, repo, host, token, data_dir
 
     def _glab(self, endpoint: str, method: str | None = None, body: dict | None = None, paginate: bool = False):
-        argv = ["glab", "api", endpoint]
+        if not self.repo or not self.host:
+            raise ForgeError("no repository configured for this project")
+        # `:id` would be filled in by glab from the clone's remote; the project path and host are given instead
+        argv = ["glab", "api", endpoint.replace(":id", quote(self.repo, safe="")), "--hostname", self.host]
         if method:
             argv += ["--method", method]
         if paginate:
             argv.append("--paginate")
         if body is not None:
             argv += [*_JSON, "--input", "-"]
-        r = run_tool(self.run, "glab", argv[1:], stdin=json.dumps(body) if body is not None else None, cwd=self.cwd,
+        r = run_tool(self.run, "glab", argv[1:], stdin=json.dumps(body) if body is not None else None,
                      token=self.token, data_dir=self.data_dir)
         if r.returncode != 0:
             raise ForgeError(f"glab api failed: {clean(r.stderr or r.stdout)[:300]}", http_status(f"{r.stderr}\n{r.stdout}"))

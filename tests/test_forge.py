@@ -89,7 +89,7 @@ def test_github_event_is_always_comment_and_comment_ids_come_back():
     assert payload["comments"] == [{"path": "src/a.py", "line": 12, "side": "RIGHT", "body": "**Blocking.** Off by one."}]
     assert payload["body"].startswith("Verdict: changes requested")
     assert posted == {"review_id": 77, "comments": {0: 501}}
-    assert any(argv[:3] == ["gh", "api", "repos/{owner}/{repo}/pulls/5/reviews"] for argv, _ in gh.calls)
+    assert any(argv[:3] == ["gh", "api", "repos/acme/repo/pulls/5/reviews"] for argv, _ in gh.calls)
 
 
 def test_find_pr_by_branch_and_none_when_absent():
@@ -101,7 +101,7 @@ def test_reply_posts_to_the_comment_thread():
     gh = FakeGh()
     scoped_github(gh).reply(5, 501, "Fixed in abc123.")
     argv, stdin = gh.calls[0]
-    assert "repos/{owner}/{repo}/pulls/5/comments/501/replies" in argv
+    assert "repos/acme/repo/pulls/5/comments/501/replies" in argv
     assert json.loads(stdin or "") == {"body": "Fixed in abc123."}
 
 
@@ -116,13 +116,12 @@ def test_resolve_threads_resolves_only_open_threads_of_given_comments():
     assert len(mutations) == 1 and "T1" in " ".join(mutations[0][0])
 
 
-def test_host_detection_is_injectable():
-    assert isinstance(forge.for_remote("git@github.com:org/repo.git", FakeGh()), forge.GitHub)
-    assert isinstance(forge.for_remote("https://github.com/org/repo", FakeGh()), forge.GitHub)
-    assert forge.for_remote("https://bitbucket.org/org/repo", FakeGh()) is None
-    assert forge.for_remote("", FakeGh()) is None
-    # a different host check can be passed in, for tests or another forge
-    assert forge.for_remote("ssh://ghe.local/o/r", FakeGh(), is_github=lambda url: True) is not None
+def test_the_forge_is_chosen_by_the_kind_of_the_forge_section():
+    from moshpit.integrations import forge_config, gitlab
+    c = forge_config.ForgeConfig("github", "github.com", "t", "org/repo", "O", "2026-12-18", None)
+    assert isinstance(forge.for_config(c, FakeGh(), token="x", data_dir=None), forge.GitHub)
+    c = forge_config.ForgeConfig("gitlab", "git.corp.example", "t", "org/repo", "O", "2026-12-18", None)
+    assert isinstance(forge.for_config(c, FakeGh(), token="x", data_dir=None), gitlab.GitLab)
 
 
 def test_runner_failure_raises_forge_error():

@@ -7,7 +7,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from moshpit.integrations import forge, gitlab, review_post
+from moshpit.integrations import forge, review_post
 from tests.forge_helpers import scoped_gitlab
 
 PATCH = "@@ -10,3 +10,4 @@ def f():\n a\n+b\n c\n d\n"  # new lines 10..13
@@ -45,7 +45,8 @@ class FakeGlab:
         self.argvs.append(list(argv))
         assert argv[:2] == ["glab", "api"]
         method = argv[argv.index("--method") + 1] if "--method" in argv else ("POST" if stdin else "GET")
-        path = unquote(argv[2])
+        path = unquote(argv[2]).replace("projects/acme/repo/", "projects/:id/")  # the project path stands for `:id`
+        assert argv[argv.index("--hostname") + 1] == "gitlab.com"
         body = json.loads(stdin) if stdin else {}
         self.calls.append((method, path, body))
         if "--input" in argv:  # a JSON body must say so, or GitLab reads `position` as form data
@@ -260,24 +261,6 @@ def test_output_that_is_not_json_raises_forge_error():
         scoped_gitlab(odd).find_pr("x")
 
 
-# the host check --------------------------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("url", ["git@gitlab.com:org/repo.git", "https://gitlab.com/org/repo", "ssh://git@gitlab.com/o/r.git",
-                                 "https://user@gitlab.corp.example/g/r.git", "git@gitlab.internal:g/sub/r.git"])
-def test_gitlab_hosts_are_recognised(url):
-    assert isinstance(forge.for_remote(url, FakeGlab()), gitlab.GitLab)
-
-
-@pytest.mark.parametrize("url", ["git@github.com:org/repo.git", "https://bitbucket.org/o/r", "https://git.corp.example/o/r",
-                                 "https://example.com/gitlab.com/r", "https://evil.test/?h=gitlab.com", "", "/local/path"])
-def test_other_hosts_are_not_gitlab(url):
-    assert not isinstance(forge.for_remote(url, FakeGlab()), gitlab.GitLab)
-
-
-def test_github_is_still_github_and_the_gitlab_check_is_injectable():
-    assert isinstance(forge.for_remote("git@github.com:o/r.git", FakeGlab()), forge.GitHub)
-    assert isinstance(forge.for_remote("https://git.corp.example/o/r", FakeGlab(), is_gitlab=lambda u: True), gitlab.GitLab)
-
 
 # rounds through review_post --------------------------------------------------------------------------------------
 
@@ -312,9 +295,8 @@ def test_no_mr_means_nothing_posted_and_one_audit_row(proj, tmp_path):
     assert actions(proj) == ["review not posted"]
 
 
-def test_a_non_gitlab_origin_posts_nothing_and_audits_once(proj, tmp_path):
-    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", REVIEW, "feat",
-                                 forge.for_remote("https://git.corp.example/o/r", FakeGlab()))
+def test_no_host_posts_nothing_and_audits_once(proj, tmp_path):
+    out = review_post.post_round(proj, tmp_path / "data", "p", "T-1", "u1", REVIEW, "feat", None)
     assert out["outcome"] == "no_forge" and actions(proj) == ["review not posted"]
 
 
