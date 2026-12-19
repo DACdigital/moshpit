@@ -78,7 +78,19 @@ Review workers do only step 5: no commit, no push. Build and fix workers do step
 
 For build and fix workers. Review workers skip this section.
 
-Before you code: list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
+First step, before any code: the split analysis. Write 5 to 10 lines in the PR body or the issue: the concerns the work touches, the estimated diff size (src plus tests), the security surfaces, and the decision (split or not) with the PR list. Split when any of these is true: more than one concern; a new security mechanism; an estimated diff over about 400 lines of src plus tests; more than 3 modules. The default answer is split. For a big PR that is already open: at a design stop, consider a split first. See [the plan-and-split skill](../.claude/skills/plan-and-split/SKILL.md).
+
+```
+Split analysis
+- Concerns: <list>
+- Estimated diff: <n> lines (src <n>, tests <n>)
+- Modules: <n>
+- Security surfaces: <list, or none>
+- Decision: split / no split
+- PRs: <numbered list, one sentence each>
+```
+
+Then list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
 
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
 - **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Fail-to-pass in [the review-pr skill](../.claude/skills/review-pr/SKILL.md).
