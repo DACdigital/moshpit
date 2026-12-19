@@ -153,6 +153,26 @@ def test_1000_unknown_keys_give_a_short_list_that_ends_with_too_many():
     assert problems[-1] == {"path": "draft", "message": "too many problems: fix these first"}
 
 
+def test_a_10_mb_unknown_key_gives_the_unknown_key_problem_with_the_key_cut():
+    _, problems = rd.validate({"phases": [phase(**{"k" * 10_000_000: 1})]})
+    assert problems == [{"path": "phases[0]", "message": "unknown key '" + "k" * 41}]
+
+
+def test_an_unknown_key_is_cut_before_it_is_turned_into_text():
+    # The cut text is the same either way, so the output cannot tell "cut first" from "cut last". A key that
+    # records every time the whole value is rendered can: it must not be rendered at all.
+    rendered: list[int] = []
+
+    class Key(str):
+        def __repr__(self) -> str:
+            rendered.append(1)
+            return super().__repr__()
+
+    _, problems = rd.validate({"phases": [phase(**{Key("k" * 1000): 1})]})
+    assert problems == [{"path": "phases[0]", "message": "unknown key '" + "k" * 41}]
+    assert rendered == []
+
+
 def test_validate_names_no_agent_text_beyond_a_short_key():
     _, problems = rd.validate({"phases": [phase(**{"k" * 500: 1})]})
     assert len(problems[0]["message"]) < 80
