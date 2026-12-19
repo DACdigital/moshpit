@@ -74,10 +74,13 @@ def store(repo, obj):
     assert roadmap_draft.write({"repo_path": str(repo)}, obj) == []
 
 
+# What playwright says when the page is closed while a refresh is still in flight. Nothing else is ignored.
+GONE = ("Response has been disposed", "Target page, context or browser has been closed")
+
+
 def tampered(change):
-    """A route handler that changes the server's roadmap answer with `change(body)`. Only one failure is ignored:
-    the page was closed while a refresh was still in flight (playwright says the response was disposed or the page
-    closed); any other error is raised."""
+    """A route handler that changes the server's roadmap answer with `change(body)`. Only a closed page (the
+    messages in GONE) is ignored; any other error is raised."""
     from playwright.sync_api import Error
 
     def handler(route):
@@ -86,7 +89,7 @@ def tampered(change):
             change(body)
             route.fulfill(content_type="application/json", body=json.dumps(body))
         except Error as e:
-            if "disposed" not in str(e) and "closed" not in str(e).lower():
+            if not any(text in str(e) for text in GONE):
                 raise
 
     return handler
