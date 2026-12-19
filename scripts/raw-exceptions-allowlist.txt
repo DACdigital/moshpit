@@ -57,7 +57,6 @@ src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches"
 src/moshpit/integrations/push.py :: return "refused", f"push.branches is invalid: {e}" :: response
 src/moshpit/integrations/review_post.py :: return forge.clean(f"{type(e).__name__}: {e}")[:300] :: response
 src/moshpit/runs/manager.py :: problem = str(e) :: stored field
-src/moshpit/runs/manager.py :: error = f"{type(ex).__name__}: {ex}" # scrubbed and cut below, once, for every reason :: event; fixed in its own change
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: return f"{err}. Fix {config.FILE} and start again." :: response
@@ -65,12 +64,12 @@ src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) ::
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: raise RunError(422, "MCP_CONFIG_UNREADABLE", str(e)) from None :: response
-src/moshpit/runs/manager.py :: message = scrub_paths(f"{type(ex).__name__}: {ex}")[:300] :: event; fixed in its own change
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
 src/moshpit/runs/manager.py :: return Decision(False, f"gate error: {type(ex).__name__}: {ex}") :: response; fixed in its own change
 src/moshpit/runs/manager.py :: self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
-src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": str(err)}) :: event
+src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason
+src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/routes.py :: problem = e.problems[0] if isinstance(e, LoadError) else str(e) :: response
-src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=f"{type(e).__name__}: {e}") :: event
+src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}")) :: event; scrubbed by short_reason
 src/moshpit/workers/mcp.py :: return _text(f"{type(e).__name__}: {e}", is_error=True) :: response

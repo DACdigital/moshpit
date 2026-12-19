@@ -6,8 +6,8 @@ Put a clean message in its place: the error's code or type, or a fixed sentence.
 
 A hit is a line that uses the name bound by an `except ... as NAME` in the same file (or e/exc/err/error) as
 str(NAME), repr(NAME), {NAME}, {NAME!r}, {NAME!s}, NAME.args, "%s" % NAME, .format(NAME), or calls
-traceback.format_exc() / print_exc(). Also `detail=str(`. Skipped: comments, log.*()/logger.*() calls and
-print(..., file=sys.stderr).
+traceback.format_exc() / print_exc(). Also `detail=str(`. Skipped: comments, log/logger/logging .debug/info/warning/
+warn/error/exception/critical calls and print(..., file=sys.stderr).
 
 Allowlist scripts/raw-exceptions-allowlist.txt, one `path :: line :: reason` per line, `#` starts a comment.
 The key is the path plus the line text with spaces collapsed (never a line number). N listed copies allow N hits.
@@ -24,7 +24,8 @@ LIST = "scripts/raw-exceptions-allowlist.txt"
 DEFAULT_NAMES = {"e", "exc", "err", "error"}
 EXCEPT_AS = re.compile(r"\bexcept\b[^:\n]*\bas\s+(\w+)\s*:")
 NAME_FREE = re.compile(r"detail=str\(|\btraceback\.format_exc\(|\bprint_exc\(")
-SKIP = re.compile(r"^\s*(#|(self\.)?(log|logger|logging)\w*\.\w+\(|print\(.*file\s*=\s*sys\.stderr)")
+SKIP = re.compile(r"^\s*(#|(self\.)?(log|logger|logging)\.(debug|info|warning|warn|error|exception|critical)\("
+                  r"|print\(.*file\s*=\s*sys\.stderr)")
 
 
 def norm(text: str) -> str:
