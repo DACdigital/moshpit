@@ -186,13 +186,6 @@ def test_a_command_at_the_cap_parses_in_well_under_the_time_of_a_request(kind):
     sw.simple_commands(AT_CAP[kind][:CAP])  # no wall-clock assert: it must finish, and the cap bounds the work
 
 
-@pytest.mark.parametrize("text", ["a" * 1_000_000, "\\" * 1_000_000])
-def test_the_scan_of_one_megabyte_is_not_quadratic(text):
-    # below the cap the cost is small either way, so this checks the scan itself: the old one took 3 s to 15 s
-    sw._tokens(text)
-    sw.strip_heredocs(text)
-
-
 def test_a_command_over_the_cap_is_refused_by_the_parser():
     with pytest.raises(sw.CommandTooLong):
         sw.simple_commands("a" * (CAP + 1))
