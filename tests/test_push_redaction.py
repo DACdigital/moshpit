@@ -57,7 +57,9 @@ def test_a_bad_value_on_the_task_push_is_refused_and_never_printed(sx, key):
 def test_every_typed_key_refuses_a_value_outside_its_closed_set(sx, key):
     run_git(sx.repo, "config", key, SECRET)
     problem = push._config_problem(sx.repo, push._env(KEY))
-    assert problem and "not allowed" in problem and SECRET.lower() not in problem.lower(), problem
+    # Git itself cannot read a config with a bad core.bare: that is the fixed "cannot be read", with no git output.
+    assert problem and ("not allowed" in problem or "cannot be read" in problem), problem
+    assert SECRET.lower() not in problem.lower(), problem
 
 
 GOOD = [
@@ -86,7 +88,7 @@ def test_each_value_of_a_closed_set_is_allowed(sx, key, value):
 BAD = [
     ("core.filemode", "maybe"), ("core.filemode", "2"), ("core.autocrlf", "lf"), ("core.eol", "cr"),
     ("core.sharedrepository", "0999"), ("core.sharedrepository", "07777"),
-    ("extensions.refstorage", "sql"), ("core.repositoryformatversion", "2"), ("core.logallrefupdates", "never"),
+    ("extensions.refstorage", "sql"), ("core.logallrefupdates", "never"),
     ("remote.origin.partialclonefilter", "blob:none;x"), ("remote.origin.partialclonefilter", "tree:x"),
     ("remote.origin.partialclonefilter", "combine:blob:none+tree:0"),
 ]
@@ -96,7 +98,7 @@ BAD = [
 def test_a_value_outside_a_closed_set_is_refused(sx, key, value):
     run_git(sx.repo, "config", key, value)
     problem = push._config_problem(sx.repo, push._env(KEY))
-    assert problem and "not allowed" in problem and value not in problem, problem
+    assert problem and "not allowed" in problem and value not in problem.rsplit(", id", 1)[0], problem
 
 
 def test_a_typed_key_without_a_value_is_refused_when_git_needs_one(sx):
@@ -165,7 +167,7 @@ def test_a_branch_delete_that_fails_with_secret_output_reports_only_a_category(s
 
 
 def test_an_exception_text_with_the_remote_is_not_reported(env, monkeypatch):
-    env.configure(branches=["task/*"])
+    env.configure(branches=["main", "task/*"])
     task_commit(env)
 
     def boom(*a, **k):

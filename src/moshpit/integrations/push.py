@@ -4,6 +4,7 @@ Guards: the `origin` URL must equal the configured remote, the branch must be on
 argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh."""
 
 import hashlib
+import logging
 import re
 import shlex
 import sqlite3
@@ -94,11 +95,74 @@ _ALLOWED_KEYS = re.compile(
     r"|user\.(name|email)")
 
 
+# The only section names a refusal may print. Any other section (it can be a secret) is "other".
+_SECTIONS = frozenset({"core", "remote", "url", "http", "credential", "include", "includeif", "submodule", "push",
+                       "protocol", "gc", "maintenance", "alias", "gpg", "transfer", "ssh", "branch", "user",
+                       "extensions"})
+
+
 def _key_label(key: str) -> str:
-    """What a refusal says about a key: its section and a short hash, never the key (a subsection can hold a
-    credential, for example url.https://user:token@host/.insteadOf). The hash tells two refusals apart."""
-    section = key.partition(".")[0][:20]
-    return f"{section}.* key, id {hashlib.sha256(key.encode()).hexdigest()[:8]}"
+    """What a refusal says about a key: a category from a closed set and a short hash, never the key (a section or a
+    subsection can hold a credential, for example url.https://user:token@host/.insteadOf). The hash tells two
+    refusals apart."""
+    section = key.partition(".")[0].lower()
+    return f"{section if section in _SECTIONS else 'other'}.* key, id {hashlib.sha256(key.encode()).hexdigest()[:8]}"
+
+
+# Git prints the value of a typed key that has a bad value ("bad boolean config value 'X' for 'core.ignorecase'"),
+# and that text must never reach an audit row or a bus event. So each typed key is allowed only with a value from a
+# closed set. Git compares these words without regard to case. A boolean may also have no value (true) or an empty one.
+_BOOL = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
+_REBASE = _BOOL | {"merges", "interactive", "i", "m"}  # pull.rebase, branch.<name>.rebase
+_SHARED = _BOOL | {"umask", "group", "all", "world", "everybody"}
+_OCTAL_MODE = re.compile(r"0[0-7]{3}")
+_PARTIAL_FILTER = re.compile(r"blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9]+|object:type=(tag|commit|tree|blob)")
+_TYPED_SPEC: list[tuple[str, frozenset[str] | re.Pattern[str]]] = [
+        (r"core\.(filemode|bare|ignorecase|precomposeunicode|symlinks|sparsecheckout|sparsecheckoutcone)", _BOOL),
+        (r"extensions\.worktreeconfig|remote\.origin\.promisor|submodule\.[A-Za-z0-9_./-]+\.active", _BOOL),
+        (r"core\.autocrlf", _BOOL | {"input"}),
+        (r"core\.eol", frozenset({"lf", "crlf", "native"})),
+        (r"core\.sharedrepository", _SHARED),
+        (r"extensions\.refstorage", frozenset({"files", "reftable"})),
+        (r"core\.repositoryformatversion", frozenset({"0", "1"})),
+        (r"lfs\.repositoryformatversion", frozenset({"0"})),
+        (r"core\.logallrefupdates", _BOOL | {"always"}),
+        (r"remote\.origin\.partialclonefilter", _PARTIAL_FILTER),
+        (r"pull\.rebase|branch\..+\.rebase", _REBASE),
+]
+_TYPED_VALUES = [(re.compile(p), allowed) for p, allowed in _TYPED_SPEC]
+
+
+def _value_ok(key: str, value: str | None) -> bool:
+    """True if `key` is untyped, or `value` is in its closed set. `value` is None for a key with no `=`."""
+    for pattern, allowed in _TYPED_VALUES:
+        if not pattern.fullmatch(key):
+            continue
+        if value is None:
+            return isinstance(allowed, frozenset) and "" in allowed  # only the boolean sets take no value
+        v = value.lower()
+        if isinstance(allowed, re.Pattern):
+            return allowed.fullmatch(v) is not None
+        return v in allowed or (allowed is _SHARED and _OCTAL_MODE.fullmatch(v) is not None)
+    return True
+
+
+log = logging.getLogger(__name__)
+
+
+def _failure(what: str, r: subprocess.CompletedProcess) -> str:
+    """What a failed git call may say: a fixed category, the exit code and a short hash of the output (so two
+    failures can be told apart). The raw output goes only to the server log at debug level, never to an audit row,
+    a reason, an outcome or a bus event: git can print a config value, a URL or a token."""
+    out = f"{r.stderr or ''}{r.stdout or ''}"
+    log.debug("%s: exit %s: %s", what, r.returncode, scrub_paths(out.strip()[-500:]))
+    return f"{what} (exit {r.returncode}, id {hashlib.sha256(out.encode(errors='replace')).hexdigest()[:8]})"
+
+
+def _exc_text(e: Exception) -> str:
+    """An exception for a report: its type, and its message only for a ConfigError (moshpit's own text). Others,
+    like a timeout, carry the command line, which has the remote URL."""
+    return f"{type(e).__name__}: {e}" if isinstance(e, config.ConfigError) else type(e).__name__
 
 
 def _config_problem(repo, env) -> str | None:
@@ -115,9 +179,9 @@ def _config_problem(repo, env) -> str | None:
     if len(fields) % 3:
         return "the repo config cannot be read"
     for key_value in fields[2::3]:
-        key = key_value.partition("\n")[0]
-        if not _ALLOWED_KEYS.fullmatch(key):
-            return f"the repo config has a key that is not allowed ({_key_label(key)})"
+        key, has_value, value = key_value.partition("\n")
+        if not _ALLOWED_KEYS.fullmatch(key) or not _value_ok(key, value if has_value else None):
+            return f"the repo config has a key or value that is not allowed ({_key_label(key)})"
     return None
 
 
@@ -158,7 +222,7 @@ def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit:
             return {"outcome": "off"}
         return _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     except Exception as e:  # the merge is done; report, do not raise
-        return _report(conn, bus, pid, "push failed", {"error": f"{type(e).__name__}: {e}", "ref": branch},
+        return _report(conn, bus, pid, "push failed", {"error": _exc_text(e), "ref": branch},
                        actor_type, actor_id)
 
 
@@ -201,7 +265,7 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     detail = {**base, "old": old_sha, "new": merge_commit, "range": f"{old_sha[:8]}..{merge_commit[:8]}"}
     if r.returncode != 0:
         # No retry, no force: a rejected push (for example not a fast-forward) waits for a human.
-        return _report(conn, bus, pid, "push failed", {**detail, "output": (r.stderr or r.stdout).strip()[-500:]},
+        return _report(conn, bus, pid, "push failed", {**detail, "output": _failure("push failed", r)},
                        actor_type, actor_id)
     return _report(conn, bus, pid, "pushed", detail, actor_type, actor_id)
 
@@ -237,9 +301,10 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
             elif "remote ref does not exist" in err:
                 outcome, action = "absent", "remote branch already gone"
             else:
-                outcome, action, detail = "failed", "remote branch delete failed", {**detail, "output": err[-500:]}
+                outcome, action, detail = ("failed", "remote branch delete failed",
+                                          {**detail, "output": _failure("delete failed", r)})
     except Exception as e:  # incl. the timeout; the merge is done
-        outcome, action, detail = "failed", "remote branch delete failed", {**detail, "error": f"{type(e).__name__}: {e}"}
+        outcome, action, detail = "failed", "remote branch delete failed", {**detail, "error": _exc_text(e)}
     audit.record(conn, pid, action, "branch", branch, detail, actor_type=actor_type, actor_id=actor_id)
     conn.commit()
     return {"outcome": outcome, **detail}
@@ -287,7 +352,7 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
     # Whether the forge has the commit is asked of the forge; a tracking ref may be stale.
     ls = _git(repo, *_net_opts(), "ls-remote", remote, ref, env=env)
     if ls.returncode != 0:
-        return "failed", (ls.stderr or ls.stdout).strip()[-300:]
+        return "failed", _failure("ls-remote failed", ls)
     for line in ls.stdout.splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1] == ref and parts[0] == sha:
@@ -299,7 +364,7 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
     err = (r.stderr or r.stdout).strip()
     if "non-fast-forward" in err or "fetch first" in err or "[rejected]" in err:
         return "refused", _NOT_FF
-    return "failed", err[-300:]
+    return "failed", _failure("push failed", r)
 
 
 def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str) -> dict:
@@ -318,7 +383,7 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str) -> d
             with REPO_LOCK:  # git only; no database lock is held across the network call
                 outcome, reason = _task_push(project, cfg, branch)
     except Exception as e:  # incl. the timeout and an unreadable integrations.yaml
-        outcome, reason = "failed", f"{type(e).__name__}: {e}"
+        outcome, reason = "failed", _exc_text(e)
     if repo:
         reason = reason.replace(repo, "<repo>")
     reason = scrub_paths(reason)
