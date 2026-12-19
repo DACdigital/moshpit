@@ -76,12 +76,38 @@ def test_a_replan_blocks_its_item_from_the_start_and_applied_ends_it(build):
     r.release()
 
 
+def _planner_agent(f):
+    with f.c.app.state.flow.conn() as c:
+        return c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'").fetchone()["id"]
+
+
+def _release_and_wait_for_the_run_end(f, r):
+    """Release the planner and wait for the event that says its run ended: the run manager commits the run row
+    `finished` and then publishes the planner agent's terminal event, so one probe after the wait reads the end.
+    The wait blocks on the bus instead of polling the database every 10 ms: no timeout and no retry — a run that
+    never ends trips the test timeout, which is the failure this test should show."""
+    agent_id = _planner_agent(f)
+
+    async def wait():
+        q = f.c.app.state.bus.subscribe()
+        try:
+            r.release()
+            while True:
+                ev = await q.get()
+                if (ev["kind"] == "agent" and ev.get("agent_id") == agent_id
+                        and ev["fields"].get("status") in ("done", "failed", "stopped")):
+                    return
+        finally:
+            f.c.app.state.bus.unsubscribe(q)
+    f.c.portal.call(wait)
+
+
 def test_a_planner_that_has_finished_ends_the_block(build):
     f = build
     r = begin(f)
     assert_blocked(probe(f), r.aid)
-    r.release()
-    f.until(lambda: probe(f).status_code == 200, "block ended with the planner run")
+    _release_and_wait_for_the_run_end(f, r)
+    assert probe(f).status_code == 200  # the planner run is over, so the block is over
 
 
 def test_a_rejected_or_withdrawn_proposal_ends_the_block(build):
