@@ -24,6 +24,7 @@ class World:
 
     def __init__(self, root: Path, data_inside_worktree: bool):
         self.home = root / "home"
+        self.home.mkdir()
         self.repo = init_repo(self.home / "proj")
         self.wt = self.home / "proj" / ".worktrees" / "T-1"
         run_git(self.repo, "worktree", "add", "-q", "-b", "task/T-1", str(self.wt), "main")
