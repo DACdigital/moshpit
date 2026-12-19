@@ -910,8 +910,8 @@ def test_the_guard_says_what_it_does_not_see_and_where_the_real_boundary_is():
     """The guard is a tripwire. Its text names the boundary (the allow list and the sandbox) and every form it does
     not flag, so a reader never takes a clean run for proof."""
     text = (ROOT / "scripts" / "check_safe_writes.py").read_text()
-    doc = text.split('"""')[1]
-    for needed in ("tripwire", "allow list", "sandbox", "Known limits", "subprocess", "os.system", "posix_spawn",
+    doc = text.split('"""')[1].lower()
+    for needed in ("tripwire", "allow list", "sandbox", "known limits", "subprocess", "os.system", "posix_spawn",
                    "getattr", "bound method", "eval", "importlib", "ctypes"):
         assert needed in doc, needed
 

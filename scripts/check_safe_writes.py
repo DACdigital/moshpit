@@ -3,22 +3,38 @@
 Write rule: in src/, outside safe_read.py, a call that writes, removes, renames, makes or changes something on a
 path follows links in the path. Use write_bytes_under, write_new_under, copyfile_under or unlink_under from
 moshpit.safe_read. Serve rule: FileResponse, StaticFiles, send_file, a Response built from a file read, and a
-function that opens a file and builds a Response, send a file by path. Read the bytes with read_bytes_under and
-return them in a Response.
+function that reads a file (`open`, `.read_bytes()`, `.read_text()`) and also builds a Response, send a file by
+path. Read the bytes with read_bytes_under and return them in a Response.
+
+THIS GUARD IS A TRIPWIRE, NOT THE BOUNDARY. The boundary is the allow list (every site that may touch a path, with
+its reason, reviewed by a person) plus the sandbox that an agent's own commands run in. A clean run means that no
+spelling this file knows is left unlisted; it does not mean that no write follows a link. The contract of the
+guard is this text: what it flags, and the known limits at the end.
 
 A call is matched by the name it resolves to, not by how it is spelled: the imports of a file are read first, so
 `from shutil import copy as c`, `import os as o` and `from os import replace` are the same calls as the plain
 ones. A call whose mode (`open`, `Path.open`, `gzip.open`, `zipfile.ZipFile`, ...) or flags (`os.open`) the guard
-cannot read as a constant counts as a write: it fails closed.
+cannot read as a constant counts as a write: it fails closed. That includes a mode that may come in through
+`*args` or `**kwargs`. Also flagged: shelve.open and dbm.open unless the flag is "r", sqlite3.connect,
+logging file handlers, tempfile calls with a `dir`, the xattr and chflags calls, and Path.copy, move, copy_into,
+move_into and rmtree.
 
 A site is allowed only by a line in the allow list (scripts/safe-writes-allowlist.txt):
 `path:function:kind: reason`, with kind `write` or `serve`. `function` is the innermost def (or the class, or
 `<module>`) that holds the call. Two functions of one name in one file cannot share a line: that is refused. A line
 that matches no site is stale: it is reported as a warning.
 
-Known limits (a reviewer reads these, the guard does not see them): `getattr(p, "write_text")(...)`, a bound
-method kept in a variable (`w = p.write_text; w(x)`), a name rebound after the import, an `open` in a helper with
-the Response in its caller, a call made through `eval`/`exec`/`importlib`, and any code outside src/*.py.
+Known limits (a reviewer reads these; the guard does not see them):
+- `getattr(p, "write_text")(...)`, and a bound method kept in a variable (`w = p.write_text; w(x)`).
+- A name rebound after the import (`shutil = other`), and an import made through `importlib` or `__import__`.
+- A file read in one function and the Response built in another (the bytes passed as an argument or kept on self).
+- Code that is run from a string or a file: `eval`, `exec`, `compile`, `runpy`.
+- A write made by another program or by native code: `subprocess`, `os.system`, `os.popen`, `os.exec*`,
+  `os.spawn*`, `posix_spawn`, `pty`, `ctypes`, `cffi`, `mmap` on a file opened elsewhere, and a file descriptor
+  that was opened in another place and is only written here (`os.write(fd, ...)`).
+- `Path.replace` and `Path.rename` called with `*args` (they look like `str.replace`); a `.copy(x)` or `.move(x)`
+  on an object of another kind is flagged as if it were a Path (a false alarm that goes on the allow list).
+- Any file that is not `src/**/*.py`: the UI build, shell scripts, templates, and Python outside src/.
 
 Usage: check_safe_writes.py [root]   exit 0 ok (warnings allowed), 1 unlisted site, 2 cannot run."""
 
@@ -39,17 +55,24 @@ SERVE_MSG = ("unsafe serve in src/: read the bytes with read_bytes_under and ret
 
 # Methods that change the file system whatever the object is (a Path, mostly): matched by attribute name.
 METHODS = {"write_text", "write_bytes", "unlink", "mkdir", "touch", "rename", "symlink_to", "hardlink_to", "rmdir",
-           "chmod", "lchmod", "extractall", "extract"}
+           "chmod", "lchmod", "extractall", "extract", "copy_into", "move_into", "rmtree"}
+# Path.copy(target) and Path.move(target) (Python 3.14): one argument, on an object that is not an imported module.
+# dict.copy() and list.copy() take none; copy.copy(x) has an imported module in front.
+ONE_ARG_METHODS = {"copy", "move"}
 # Functions matched by the name they resolve to.
 FUNCS = {f"shutil.{n}" for n in ("copy", "copy2", "copyfile", "copytree", "copymode", "copystat", "move", "rmtree",
                                  "chown", "make_archive", "unpack_archive")}
 FUNCS |= {f"os.{n}" for n in ("replace", "rename", "renames", "unlink", "remove", "rmdir", "mkdir", "makedirs",
                               "symlink", "link", "truncate", "removedirs", "chmod", "lchmod", "chown", "lchown",
-                              "mkfifo", "mknod", "utime")}
+                              "mkfifo", "mknod", "utime", "setxattr", "removexattr", "chflags", "lchflags")}
+FUNCS |= {"sqlite3.connect", "logging.FileHandler", "logging.handlers.RotatingFileHandler",
+          "logging.handlers.TimedRotatingFileHandler", "logging.handlers.WatchedFileHandler"}  # they open or make a file
 # Openers: name -> position of the mode (or flags). A mode that is absent means read.
 OPENERS = {"open": 1, "builtins.open": 1, "io.open": 1, "codecs.open": 1, "gzip.open": 1, "bz2.open": 1,
            "lzma.open": 1, "tarfile.open": 1, "tarfile.TarFile": 1, "zipfile.ZipFile": 1, "os.fdopen": 1,
-           "io.FileIO": 1}
+           "io.FileIO": 1, "gzip.GzipFile": 1, "bz2.BZ2File": 1, "lzma.LZMAFile": 1}
+# shelve.open and dbm.open: the `flag` argument (position 1) is "r" for read only; the default "c" creates the file.
+DB_OPENERS = {"shelve.open", "dbm.open"}
 # tempfile functions and the position of their `dir` argument: a `dir=` puts the file where the caller says.
 TEMPS = {"tempfile.mkstemp": 2, "tempfile.mkdtemp": 2, "tempfile.NamedTemporaryFile": 5,
          "tempfile.TemporaryFile": 5, "tempfile.SpooledTemporaryFile": 7, "tempfile.TemporaryDirectory": 2}
@@ -72,10 +95,20 @@ def _imports(tree: ast.AST) -> dict[str, str]:
     return names
 
 
+UNKNOWN = ast.Starred(value=ast.Name(id="_", ctx=ast.Load()), ctx=ast.Load())  # "an argument the guard cannot read"
+
+
 def _arg(call: ast.Call, pos: int, kw: str) -> ast.expr | None:
-    if len(call.args) > pos and not isinstance(call.args[pos], ast.Starred):
+    """The argument at `pos` or named `kw`; None when it is not given; UNKNOWN when a `*args` at or before `pos`
+    or a `**kwargs` could be carrying it (the caller treats that as not a constant, so as a write)."""
+    if any(isinstance(a, ast.Starred) for a in call.args[:pos + 1]):
+        return UNKNOWN
+    if len(call.args) > pos:
         return call.args[pos]
-    return next((k.value for k in call.keywords if k.arg == kw), None)
+    named = next((k.value for k in call.keywords if k.arg == kw), None)
+    if named is None and any(k.arg is None for k in call.keywords):
+        return UNKNOWN
+    return named
 
 
 def _mode_writes(node: ast.expr | None) -> bool:
@@ -127,9 +160,14 @@ class _Scan(ast.NodeVisitor):
             return f"{q} for write" if _mode_writes(_arg(call, OPENERS[q], "mode")) else None
         if q == "os.open":
             return "os.open for write" if self._flags_write(_arg(call, 1, "flags")) else None
+        if q in DB_OPENERS:
+            flag = _arg(call, 1, "flag")
+            read_only = isinstance(flag, ast.Constant) and flag.value == "r"
+            return None if read_only else f"{q} for write"
         if q in TEMPS:
+            unreadable = any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
             has_dir = any(k.arg == "dir" for k in call.keywords) or len(call.args) > TEMPS[q]
-            return f"{q} with dir" if has_dir else None
+            return f"{q} with dir" if has_dir or unreadable else None
         if q in FUNCS:
             return q
         if not isinstance(f, ast.Attribute):
@@ -138,25 +176,24 @@ class _Scan(ast.NodeVisitor):
             if self._imported_root(f):  # a module's own open (webbrowser.open, Image.open): not a file mode
                 return None
             return ".open for write" if _mode_writes(_arg(call, 0, "mode")) else None
-        if f.attr == "replace" and len(call.args) == 1 and not call.keywords:  # Path.replace; str.replace has two
+        if f.attr == "replace" and ((len(call.args) == 1 and not call.keywords)  # Path.replace; str.replace has two
+                                    or any(k.arg == "target" for k in call.keywords)):
             return ".replace"
+        if f.attr in ONE_ARG_METHODS and len(call.args) == 1 and not call.keywords and not self._imported_root(f):
+            return f".{f.attr}"
         return f".{f.attr}" if f.attr in METHODS else None
 
-    def _is_open(self, call: ast.Call) -> bool:
+    def _is_file_read(self, call: ast.Call) -> bool:
+        """An open, or a `.read_bytes()` / `.read_text()` call: a file taken in by path."""
         q = self._qual(call.func)
-        return q in OPENERS or (isinstance(call.func, ast.Attribute) and call.func.attr == "open")
+        return q in OPENERS or (isinstance(call.func, ast.Attribute) and call.func.attr in FILE_READS)
 
     def _is_response(self, call: ast.Call) -> bool:
         q = self._qual(call.func) or ""
         return q.rsplit(".", 1)[-1].endswith("Response")
 
     def _reads_a_file(self, node: ast.AST) -> bool:
-        for n in ast.walk(node):
-            if isinstance(n, ast.Call):
-                f = n.func
-                if (isinstance(f, ast.Attribute) and f.attr in FILE_READS) or (isinstance(f, ast.Name) and f.id == "open"):
-                    return True
-        return False
+        return any(isinstance(n, ast.Call) and self._is_file_read(n) for n in ast.walk(node))
 
     # -- visiting ----------------------------------------------------------------------------------------
     def _here(self) -> tuple[str, int]:
@@ -165,8 +202,8 @@ class _Scan(ast.NodeVisitor):
     def _def(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         if not isinstance(node, ast.ClassDef):
             calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)]
-            if any(self._is_open(c) for c in calls) and any(self._is_response(c) for c in calls):
-                self.hits.append(("serve", node.name, id(node), node.lineno, "open feeding a Response"))
+            if any(self._is_file_read(c) for c in calls) and any(self._is_response(c) for c in calls):
+                self.hits.append(("serve", node.name, id(node), node.lineno, "a file read and a Response in one function"))
         self.scope.append((node.name, id(node)))
         self.generic_visit(node)
         self.scope.pop()

@@ -28,7 +28,7 @@ src/moshpit/worktree.py:_exclude_root:write: pending: write part 4 (open-PR file
 src/moshpit/worktree.py:create:write: pending: write part 4 (open-PR files); the base is .worktrees or worktree_dir of the checkout, so part 4 validates worktree_dir and walks the base with a descriptor
 src/moshpit/flow/checks.py:_remove_stale:write: pending: write part 4 (open-PR files); removes scratch worktrees under that same checkout base
 src/moshpit/gates/approvals.py:after:write: pending: write part 4 (open-PR files)
-src/moshpit/template.py:write_template:write: pending: no part yet; writes .gitignore of an existing checkout through a link that is already there (left as it is)
+src/moshpit/template.py:write_template:write: pending: write part 4 (open-PR files); writes .gitignore of an existing checkout and follows a link that is already there
 
 # pending: serve sites, moved in the serve parts
 src/moshpit/flow/routes.py:design_file:serve: pending: serve part 1 (design files)
@@ -42,7 +42,7 @@ src/moshpit/gates/autonomy.py:_follow_in_working_tree:write: agent-writable, alr
 
 # not agent-writable
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
-src/moshpit/flow/checks.py:run_checks:write: not agent-writable: check logs in the operator's data folder, named by a checked task id
+src/moshpit/flow/checks.py:run_checks:write: not agent-writable: check logs in the operator's data folder, named by a checked task id; no worktree can stand in that folder, because worktree_dir must be relative, plain and link-free (check_worktree_dir, used by the loader, sync and WorktreeManager)
 src/moshpit/flow/mobilecheck.py:run_project:write: not agent-writable: a log in a fresh temporary folder
 src/moshpit/flow/render.py:_run_chrome:write: not agent-writable: a log in the private browser profile folder moshpit made
 src/moshpit/integrations/plane.py:stdio_session:write: not agent-writable: opens the null device
@@ -51,9 +51,12 @@ src/moshpit/integrations/forge.py:run_tool:write: not agent-writable: a temporar
 src/moshpit/integrations/forge.py:save_review:write: not agent-writable: a review file in the operator's data folder
 src/moshpit/control_mcp.py:_create_token_file:write: not agent-writable: the operator's token file in the data folder, made with O_EXCL and O_NOFOLLOW
 src/moshpit/control_mcp.py:load_token:write: not agent-writable: the operator's token folder and file
-src/moshpit/runs/manager.py:handoff:write: not agent-writable: a note in the operator's data folder
+src/moshpit/runs/manager.py:handoff:write: not agent-writable: a note in the operator's data folder; no worktree can stand there (check_worktree_dir refuses a worktree_dir outside the repo)
 src/moshpit/runs/manager.py:_launch_inner:write: not agent-writable: the operator's seat config folder
-src/moshpit/runs/manager.py:_switch_locked:write: not agent-writable: a note in the operator's data folder
+src/moshpit/runs/manager.py:_switch_locked:write: not agent-writable: a note in the operator's data folder; no worktree can stand there (check_worktree_dir refuses a worktree_dir outside the repo)
+src/moshpit/db.py:connect:write: not agent-writable: opens the operator's database file
+src/moshpit/runs/routes.py:start_run:write: not agent-writable: opens the operator's database file
+src/moshpit/integrations/plane.py:dry_run:write: not agent-writable: opens a copy of the operator's database made for the dry run
 src/moshpit/template.py:_copy:write: not agent-writable: fills .moshpit, a folder that did not exist when the call began (write_template refuses an existing one)
 src/moshpit/template.py:git_init:write: not agent-writable: makes the repository the operator named
 src/moshpit/template.py:_set_options:write: not agent-writable: edits project.yaml in the .moshpit folder that write_template just made
