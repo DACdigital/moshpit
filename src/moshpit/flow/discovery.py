@@ -570,4 +570,5 @@ def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> st
     else:
         names = ", ".join(f"'{t['id']}'" for t in found)
         head = f"Question bank for project types {names} (the questions of every type, none twice), your groups:"
-    return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items())])
+    note = "Put the questions you need in one moshpit_ask_batch call. Do not write them in the chat."
+    return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items()), note])
