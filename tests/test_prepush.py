@@ -1,0 +1,158 @@
+"""scripts/prepush.sh on a throw-away repo with fake uv, gh and check scripts: paths, scope, temp base, result line."""
+
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+
+def _exe(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run([*GIT, *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def fake(tmp_path: Path) -> Path:
+    """A repo with the real prepush.sh, test.sh and select_tests.py; every other command is a logging stub."""
+    repo = tmp_path / "r"
+    (repo / "scripts").mkdir(parents=True)
+    for name in ("prepush.sh", "test.sh"):
+        shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
+    (repo / "tools").mkdir()
+    shutil.copy(ROOT / "tools" / "select_tests.py", repo / "tools" / "select_tests.py")
+    for name in ("check-tracker-ids.sh", "check-git-config.sh", "check-safe-reads.sh"):
+        _exe(repo / "scripts" / name, "exit 0")
+    _exe(repo / "scripts" / "fail-to-pass.sh", 'echo "fail-to-pass $*" >> "$FAKE_LOG"')
+    (repo / "tools" / "check_schema_versions.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    for rel, text in (("ui/app.tsx", "x\n"), ("docs/a.md", "a\n"), ("tests/test_a.py", "def test_a():\n    pass\n")):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    _exe(bin_dir / "uv", 'echo "uv $*" >> "$FAKE_LOG"')
+    _exe(bin_dir / "gh", "exit 1")  # no PR for the branch
+    _exe(bin_dir / "systemd-run",
+         'echo "systemd-run $*" >> "$FAKE_LOG"\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"')
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return repo
+
+
+def _commit(repo: Path, rel: str) -> None:
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("changed\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "change")
+
+
+def _run(repo: Path, tmp_path: Path, *, cwd: str = ".", script: str = "scripts/prepush.sh", env: dict | None = None):
+    plain = tmp_path / "plain-cgroup"
+    plain.write_text("0::/user.slice/app.slice/term.service\n", encoding="utf-8")
+    drop = ("TEST_SH_IN_SCOPE", "PREPUSH_WRAPPED", "PR_BODY_FILE", "PREPUSH_BASE", "TMPDIR")
+    base = {k: v for k, v in os.environ.items() if k not in drop}
+    base.update({"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FAKE_LOG": str(tmp_path / "log"),
+                 "TEST_SH_CGROUP_FILE": str(plain), **(env or {})})
+    proc = subprocess.run([script], cwd=repo / cwd, capture_output=True, text=True, env=base, timeout=60,
+                          check=False)
+    log = tmp_path / "log"
+    return proc, (log.read_text(encoding="utf-8") if log.exists() else "")
+
+
+@pytest.mark.parametrize("cwd,script", [(".", "scripts/prepush.sh"), ("ui", "../scripts/prepush.sh"),
+                                        ("tools", "../scripts/prepush.sh"), ("docs", "../scripts/prepush.sh")])
+def test_prepush_runs_from_any_directory_with_a_relative_path(fake, tmp_path, cwd, script):
+    _commit(fake, "tests/test_a.py")
+    proc, log = _run(fake, tmp_path, cwd=cwd, script=script)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "uv run pytest" in log
+    assert "tests/test_a.py" in log
+
+
+def test_an_inherited_prepush_wrapped_does_not_skip_the_scope(fake, tmp_path):
+    _commit(fake, "tests/test_a.py")
+    proc, log = _run(fake, tmp_path, env={"PREPUSH_WRAPPED": "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # prepush itself runs inside the scope, although the variable came from outside
+    assert any("MemoryMax=6G" in line and "prepush.sh" in line for line in log.splitlines()), log
+
+
+def test_the_scope_is_opened_once_for_the_whole_run(fake, tmp_path):
+    _commit(fake, "tests/test_a.py")
+    proc, log = _run(fake, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.count("MemoryMax=6G") == 1  # the probe `systemd-run -- true` is not a scope
+
+
+def test_the_temp_base_is_short_even_when_tmpdir_is_deep(fake, tmp_path):
+    _commit(fake, "tests/test_a.py")
+    deep = tmp_path / ("d" * 40) / ("e" * 40) / ("f" * 40)
+    deep.mkdir(parents=True)
+    proc, log = _run(fake, tmp_path, env={"TMPDIR": str(deep)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    basetemp = next(w for w in log.split() if w.startswith("--basetemp=")).split("=", 1)[1]
+    assert str(deep) not in basetemp
+    assert len(basetemp) < 50, basetemp
+
+
+# The last stdout line says what was not checked. (id, change, env, exact last line)
+LAST_LINE = [
+    ("all ran", lambda r: _commit(r, "tests/test_a.py"), {"PR_BODY_FILE": "BODY"}, "prepush: PASS"),
+    ("fail-to-pass skipped", lambda r: _commit(r, "tests/test_a.py"), {}, "prepush: PASS (skipped: fail-to-pass)"),
+    ("no related tests", lambda r: _commit(r, "docs/a.md"), {"PR_BODY_FILE": "BODY"},
+     "prepush: PASS (skipped: no related tests)"),
+    ("both skipped", lambda r: _commit(r, "docs/a.md"), {},
+     "prepush: PASS (skipped: no related tests, fail-to-pass)"),
+    ("unmapped files", lambda r: (_commit(r, "tests/test_a.py"), _commit(r, "ui/app.tsx")), {"PR_BODY_FILE": "BODY"},
+     "prepush: PASS (unmapped: 1 file; CI covers them)"),
+    ("skipped and unmapped", lambda r: _commit(r, "ui/app.tsx"), {},
+     "prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 1 file; CI covers them)"),
+]
+
+
+@pytest.mark.parametrize("change,env,last", [c[1:] for c in LAST_LINE], ids=[c[0] for c in LAST_LINE])
+def test_the_result_line_names_everything_that_was_skipped_or_unmapped(fake, tmp_path, change, env, last):
+    change(fake)
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+    env = {k: str(body) if v == "BODY" else v for k, v in env.items()}
+    proc, _ = _run(fake, tmp_path, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines()[-1] == last
+
+
+def test_unmapped_and_dirty_files_are_listed_on_their_own_lines(fake, tmp_path):
+    _commit(fake, "ui/app.tsx")
+    (fake / "notes.txt").write_text("x\n", encoding="utf-8")
+    proc, _ = _run(fake, tmp_path)
+    lines = proc.stdout.splitlines()
+    assert "prepush: unmapped: ui/app.tsx" in lines
+    assert any(line.startswith("prepush: uncommitted changes included") and "notes.txt" in line for line in lines)
+
+
+def test_prepush_runs_a_new_check_script_without_a_list_change(fake, tmp_path):
+    _exe(fake / "scripts" / "check-new.sh", 'echo "check-new ran" >> "$FAKE_LOG"')
+    _commit(fake, "tests/test_a.py")
+    proc, log = _run(fake, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "check-new ran" in log
+
+
+def test_prepush_fails_when_a_check_fails(fake, tmp_path):
+    _exe(fake / "scripts" / "check-safe-reads.sh", "exit 1")
+    proc, _ = _run(fake, tmp_path)
+    assert proc.returncode == 1
+    assert "prepush: FAIL at scripts/check-safe-reads.sh" in proc.stderr
+    assert "PASS" not in proc.stdout

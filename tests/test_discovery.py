@@ -443,7 +443,7 @@ def test_question_bank_prompt_follows_the_project_type(tmp_path, repo, monkeypat
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         f.script.on["analyst"] = f.script.on["architect"] = lambda *a: asyncio.sleep(0)
-        assert f.get("/discovery").json()["project_type"] == "ai"
+        assert f.get("/discovery").json()["project_type"] == ["ai"]
         f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
         f.until(lambda: len(f.script.calls) == 2, "both prompts")
         by = dict(f.script.calls)

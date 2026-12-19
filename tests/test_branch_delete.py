@@ -51,9 +51,9 @@ def audit_actions(f):
     return [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
 
 
-def test_local_and_remote_branch_deleted_when_push_is_on(build_flow, tmp_path):
+def test_local_and_remote_branch_deleted_when_push_is_on(build_flow, tmp_path, data_dir):
     f = build_flow
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True)
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=True)
     assert m["outcome"] == "merged"
     assert branch not in run_git(f.repo, "branch", "--list").split()
     assert run_git(bare, "branch", "--list", "task/*") == ""
@@ -61,17 +61,17 @@ def test_local_and_remote_branch_deleted_when_push_is_on(build_flow, tmp_path):
     assert {"branch deleted", "remote branch deleted"} <= set(audit_actions(f))
 
 
-def test_remote_branch_kept_when_push_is_off(build_flow, tmp_path):
+def test_remote_branch_kept_when_push_is_off(build_flow, tmp_path, data_dir):
     f = build_flow
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=False)
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=False)
     assert m["branches"] == {"local": "deleted"}
     assert branch not in run_git(f.repo, "branch", "--list").split()
     assert branch in run_git(bare, "branch", "--list", "task/*")
 
 
-def test_remote_branch_kept_when_the_push_failed(build_flow, tmp_path):
+def test_remote_branch_kept_when_the_push_failed(build_flow, tmp_path, data_dir):
     f = build_flow
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True, wrong_remote=True)
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=True, wrong_remote=True)
     assert m["outcome"] == "merged" and m["branches"] == {"local": "deleted"}
     assert branch in run_git(bare, "branch", "--list", "task/*")
 
@@ -92,7 +92,7 @@ def test_unmerged_branch_is_never_force_deleted(build_flow, tmp_path):
     assert "task/x" in run_git(f.repo, "branch", "--list").split()
 
 
-def test_remote_delete_failure_does_not_fail_the_merge(build_flow, tmp_path, monkeypatch):
+def test_remote_delete_failure_does_not_fail_the_merge(build_flow, tmp_path, monkeypatch, data_dir):
     f = build_flow
     real = push._git
 
@@ -102,7 +102,7 @@ def test_remote_delete_failure_does_not_fail_the_merge(build_flow, tmp_path, mon
         return real(repo, *args, env=env)
 
     monkeypatch.setattr(push, "_git", flaky)
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True)
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=True)
     assert m["outcome"] == "merged" and f.task(tid)["status"] == "done"
     assert m["branches"]["remote"] == "failed"
     assert "remote branch delete failed" in audit_actions(f)
@@ -174,18 +174,18 @@ def test_opt_out_needs_a_live_decision(proj):
     assert len(warnings) == 3
 
 
-def test_opt_out_keeps_the_branches_in_a_merge(build_flow, tmp_path):
+def test_opt_out_keeps_the_branches_in_a_merge(build_flow, tmp_path, data_dir):
     f = build_flow
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True, project_yaml={"delete_merged": False, "decision": "D-12"},
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=True, project_yaml={"delete_merged": False, "decision": "D-12"},
                                        decisions=po.HEAD + "\n" + DECISION)
     assert m["branches"] == {"local": "kept", "remote": "kept"}
     assert branch in run_git(f.repo, "branch", "--list").split()
     assert branch in run_git(bare, "branch", "--list", "task/*")
 
 
-def test_opt_out_without_decision_is_ignored_in_a_merge(build_flow, tmp_path):
+def test_opt_out_without_decision_is_ignored_in_a_merge(build_flow, tmp_path, data_dir):
     f = build_flow
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True, project_yaml={"delete_merged": False})
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=True, project_yaml={"delete_merged": False})
     assert m["branches"] == {"local": "deleted", "remote": "deleted"}
     assert "branch opt-out ignored" in audit_actions(f)
 

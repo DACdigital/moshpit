@@ -79,9 +79,9 @@ def test_without_a_push_config_the_main_push_stays_off(env):
     assert env.actions() == []
 
 
-def test_the_merge_completes_locally_with_a_push_config(build_flow, tmp_path):
+def test_the_merge_completes_locally_with_a_push_config(build_flow, tmp_path, data_dir):
     f = build_flow
-    tid, branch, bare, m = merged_flow(f, tmp_path, push_on=True)
+    tid, branch, bare, m = merged_flow(f, data_dir, push_on=True)
     assert m["outcome"] == "merged" and f.task(tid)["status"] == "done"
     assert m["branches"] == {"local": "deleted"}
     assert run_git(bare, "branch", "--list", "main") == ""  # main never reached the remote
