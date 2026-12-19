@@ -221,6 +221,19 @@ def s_double_submit(page, path, made):
     assert row(path, made[0]["id"])["answer"] == "SQLite"
 
 
+def s_error_ends_with_a_period(page, path, made):
+    page.route(DECIDE_URL, lambda route: route.fulfill(
+        status=409, headers={"content-type": "application/json"},
+        body='{"error": {"code": "ALREADY_DECIDED", "message": "Already decided."}}'))
+    card = page.locator("article.pass").nth(0)
+    card.get_by_role("textbox").fill("SQLite")
+    card.get_by_role("button", name="Answer").click()
+    alert = page.get_by_role("alert")
+    alert.wait_for()
+    assert alert.inner_text().strip().endswith("Already decided. The list is refreshed.")
+    assert ".." not in alert.inner_text()
+
+
 def s_plain_text(page, path, made):
     dialogs = []
     page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
@@ -253,6 +266,7 @@ STATES = [  # id, batch, older questions without a number, what to do
     ("second_answer_refused", BATCH, (), s_second_answer_refused),
     ("stale_list_reject", BATCH, (), s_stale_reject),
     ("double_submit", BATCH, (), s_double_submit),
+    ("error_ends_with_a_period", BATCH, (), s_error_ends_with_a_period),
     ("plain_text", ONE, (), s_plain_text),
     ("unnumbered", [], ("Old style question?",), s_unnumbered),
     ("empty", [], (), s_empty),
@@ -281,6 +295,19 @@ def test_your_move_points_to_the_list(browser, serve):
         page.get_by_text("Answer 3 backend-dev questions").wait_for()
         page.get_by_role("button", name="Answer").first.click()
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+    finally:
+        page.close()
+
+
+def test_project_home_links_to_the_list_and_has_no_answer_box_or_count_for_questions(browser, serve):
+    base_url, _, _ = serve(BATCH, ("Old style question?",))
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
+        page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
+        page.get_by_text("No passes waiting for you").wait_for()
+        assert page.get_by_role("heading", name="Backstage passes waiting 0").count() == 1
+        assert page.get_by_role("textbox").count() == 0 and page.locator("article.pass").count() == 0
     finally:
         page.close()
 
