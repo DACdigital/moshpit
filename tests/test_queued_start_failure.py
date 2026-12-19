@@ -318,7 +318,6 @@ def test_fail_start_takes_the_write_lock_before_it_reads(env):
     """A second connection holds the write lock and writes the run row. A failure recorded without the lock would
     have read 'no row' first and then inserted a second one."""
     import threading
-    import time
     tid = env.task(status="building")
     env.conn.execute("UPDATE task SET agent_id = 'A-05' WHERE project_id='demo' AND id=?", (tid,))
     env.conn.commit()
@@ -330,7 +329,10 @@ def test_fail_start_takes_the_write_lock_before_it_reads(env):
         " ('demo','A-05.1','u1','A-05','build','running','2000-01-01','2000-01-01')")
     errors: list[BaseException] = []
 
+    started = threading.Event()
+
     def work():
+        started.set()
         try:
             env.mgr._fail_start(entry, "start", "boom")
         except BaseException as ex:  # noqa: BLE001
@@ -338,7 +340,7 @@ def test_fail_start_takes_the_write_lock_before_it_reads(env):
 
     th = threading.Thread(target=work)
     th.start()
-    time.sleep(0.5)
+    assert started.wait(10)  # the writer is running; the open write transaction above keeps it from finishing
     assert th.is_alive()  # waiting for the lock, not writing around it
     assert task_row(env, tid)["status"] == "building"
     other.commit()
