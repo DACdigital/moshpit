@@ -349,11 +349,12 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     if "review_report" in wanted:
         @tool("moshpit_review_report",
               "Report the review of the task branch. verdict is approve or changes. findings is a list of "
-              "{severity (blocking or advisory), file, line, text}. Any blocking finding means verdict changes.",
+              "{severity (blocking, should-fix or nit), file, line, text}. A blocking or should-fix finding means verdict "
+              "changes; only nits, or nothing, means approve.",
               {"type": "object", "properties": {
                   "verdict": {"type": "string"}, "summary": {"type": "string"},
                   "findings": {"type": "array", "items": {"type": "object", "properties": {
-                      "severity": {"type": "string", "enum": ["blocking", "advisory"]}, "file": {"type": "string"},
+                      "severity": {"type": "string", "enum": ["blocking", "should-fix", "nit", "advisory"]}, "file": {"type": "string"},
                       "line": {"type": "integer"}, "text": {"type": "string"}},
                       "required": ["severity", "text"]}}}, "required": ["verdict", "summary"]})
         async def review_report(args):
