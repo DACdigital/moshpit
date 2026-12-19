@@ -87,7 +87,7 @@ def test_every_entry_point_denies_the_same_folders(world, monkeypatch, capsys, e
         return
     app = create_app(world / "w1" / "dbs" / "moshpit.db")
     app.state.runs.data_dir = world / "w3" / "datas"  # a data dir that is not ~/.moshpit
-    with TestClient(app, base_url="http://localhost:8765") as client:
+    with TestClient(app) as client:  # logged in by conftest: session cookie and the app's own Origin
         got = (_rest if entry == "rest" else _mcp)(client, str(path))
     assert got == want, got
 

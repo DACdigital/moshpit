@@ -21,13 +21,13 @@ of a scenario is kept, plus every failing run.
 """
 
 import json
+import logging
 import os
 import re
 import secrets
 import shlex
 import shutil
-import signal
-import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
@@ -36,13 +36,15 @@ from urllib.parse import quote
 
 import yaml
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow.gitio import commit_paths
-from moshpit.privacy import git_env, project_env
 from moshpit.gates.errors import GateError
-from moshpit.privacy import git_env
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import FileMissing, ReadError, open_safe, read_bytes_safe, read_text_safe
 
+log = logging.getLogger(__name__)
+
+MAX_RESULTS_BYTES = 5_000_000
+MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
 DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
@@ -348,8 +350,8 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
 def protected_files(repo: str, base: str, branch: str) -> list[str]:
     """Files the branch changes under a protected folder. -z keeps odd names whole; --no-renames lists both sides of
     a rename, so moving a file out of tests/acceptance is seen."""
-    out = subprocess.run(["git", "-C", repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}"],
-                         capture_output=True, check=True, env=git_env()).stdout.decode("utf-8", "replace").split("\0")
+    out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
+                      check=True).stdout.decode("utf-8", "replace").split("\0")
     return [f for f in out if f.startswith(PROTECTED)]
 
 
@@ -382,10 +384,16 @@ def _stamp() -> str:
 
 
 def _read_junit(path: Path) -> list[dict]:
-    """[{name, outcome}] with outcome pass, fail or skip."""
+    """[{name, outcome}] with outcome pass, fail or skip. The file is in a dir the command wrote: it is read with
+    O_NOFOLLOW from a regular file of a bounded size. Missing or not XML: []. A link, a FIFO or a file that is too big
+    raises a ReadError (a refusal, not "no results")."""
     try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
+        raw = read_bytes_safe(path, max_bytes=MAX_RESULTS_BYTES)
+    except FileMissing:
+        return []
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
         return []
     out = []
     for tc in root.iter("testcase"):
@@ -403,21 +411,31 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     item, pid = spec["item"], spec["pid"]
     root = evidence_root(data_dir, pid, item)
     stamp = _stamp()
-    tmp = root / f"_run-{stamp}"
+    # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
+    tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
     out_dir, results = tmp / "out", tmp / "results.xml"
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
            .replace("{evidence}", shlex.quote(str(out_dir))))
     vps = spec.get("viewports") or DEFAULT_VIEWPORTS
-    env = {**project_env(), "MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
+    env = {"MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
-    code, text = _run_group(cmd, worktree, env, timeout)
-    cases = _read_junit(results)
+    code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp])
+    problem = None
+    try:
+        cases = _read_junit(results)
+    except ReadError as e:
+        log.warning("the acceptance results were refused: %s", e)
+        cases, problem = [], "the acceptance results were refused (see the server log)"
+    if problem is None and out_dir.is_symlink():
+        problem = "the acceptance evidence dir was replaced by a symlink: nothing is taken from it"
     found = []
     for sc in spec["scenarios"]:
         mine = [c for c in cases if matches(sc["id"], c["name"])]
-        if mine:
+        if problem:
+            outcome, msg = "fail", problem
+        elif mine:
             bad = next((c for c in mine if c["outcome"] == "fail"), None)
             skipped = all(c["outcome"] == "skip" for c in mine)
             outcome = "fail" if bad else ("not-run" if skipped else "pass")
@@ -431,7 +449,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
         else:
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
         found.append({"id": sc["id"], "outcome": outcome, "message": msg})
-    ok = code == 0 and all(f["outcome"] == "pass" for f in found)
+    ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
     _ingest(root, tmp, found, stamp, task_id, commit)
     shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
@@ -439,24 +457,12 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
-def _run_group(cmd: str, cwd, env: dict, timeout: int) -> tuple[int | None, str]:
-    """Run a shell command in its own process group. On timeout the whole group is killed and the pipes are not
-    waited for (a child can keep them open)."""
-    proc = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        return proc.returncode, out or ""
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            out, _ = proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            out = ""
-        return None, f"timed out after {timeout}s\n{out or ''}"
+def _run_group(cmd: str, cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
+    """Run the acceptance command through the project-command runner (`env` is the site's own variables, `bind` the
+    runner's data_dir, ro and rw). At a limit the whole process group is killed and the code is None, with the
+    reason first in the text."""
+    r = sandbox.run_project_command(cmd, kind="acceptance", cwd=cwd, timeout=timeout, env=env, **bind)
+    return r.returncode, (f"{r.reason}\n{r.output}" if r.limit else r.output)
 
 
 def _kind(name: str) -> str | None:
@@ -466,8 +472,28 @@ def _kind(name: str) -> str | None:
     return next((k for k, ext in KINDS.items() if low.endswith(ext)), None)
 
 
+def _evidence_files(out_dir: Path) -> list[Path]:
+    """The evidence files of a run: regular files of a known kind under `out_dir`, found without following a link
+    (the dir itself, a dir inside it and a file may all have been replaced by a symlink by the command)."""
+    if out_dir.is_symlink() or not out_dir.is_dir():
+        return []
+    found = []
+    for base, dirs, names in os.walk(out_dir, followlinks=False):
+        dirs[:] = [d for d in dirs if not (Path(base) / d).is_symlink()]
+        found += [Path(base) / n for n in names if _kind(n) and not (Path(base) / n).is_symlink()
+                  and (Path(base) / n).is_file()]
+    return found
+
+
+def _copy_regular(src: Path, dest: Path) -> None:
+    """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
+    walk and here is refused), at most MAX_EVIDENCE_BYTES."""
+    with open_safe(src, max_bytes=MAX_EVIDENCE_BYTES) as r, dest.open("xb") as w:
+        shutil.copyfileobj(r, w)
+
+
 def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, commit: str | None) -> None:
-    files = [p for p in (tmp / "out").rglob("*") if p.is_file() and not p.is_symlink() and _kind(p.name)]
+    files = _evidence_files(tmp / "out")
     for f in found:
         if f["outcome"] == "not-run":
             continue
@@ -481,7 +507,7 @@ def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, 
             while (dest / name).exists():
                 n += 1
                 name = f"{Path(name).stem}-{n}{p.suffix}"
-            shutil.copy2(p, dest / name)
+            _copy_regular(p, dest / name)
         (dest / "result.json").write_text(json.dumps({
             "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
             "ran_at": db.now(), "run": stamp}))

@@ -1299,6 +1299,8 @@ class FlowService:
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
+            if claimed and merged.get("mobile_checked"):
+                payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside

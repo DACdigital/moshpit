@@ -205,6 +205,11 @@ def use(monkeypatch, world):
 
 
 def choose(api, headers=OWN):
+    """A request without an Origin goes with the bearer token and no Origin at all: the session gate refuses a cookie
+    write without one, so only a bearer request reaches the route's own Origin/Sec-Fetch-Site check that way."""
+    if "Origin" not in headers:
+        api.headers.pop("Origin", None)
+        headers = {**headers, "Authorization": f"Bearer {api.app.state.session.token}"}
     return api.post("/v1/fs/choose-folder", headers=headers)
 
 
@@ -492,9 +497,22 @@ def test_invalid_fs_roots_refuse_the_dialog_without_opening_it(tmp_path, home, m
 def test_a_rebound_host_is_refused_even_with_a_matching_origin(tmp_path, home, monkeypatch, host):
     """DNS rebinding: the page's Host and Origin agree and Sec-Fetch-Site says same-origin, but the Host is not loopback."""
     w = use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "db" / "r.db"), base_url=f"http://{host}") as c:
+    # anonymous: the login itself is refused on such a Host; the Host check comes before the session check
+    with TestClient(create_app(tmp_path / "db" / "r.db"), base_url=f"http://{host}", anonymous=True) as c:
         r = choose(c, {"Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_HOST", r.text
+    assert w.procs == []
+    assert slot_is_free()
+
+
+@pytest.mark.parametrize("auth", [{}, {"Authorization": "Bearer not-the-token"}, {"Cookie": "moshpit_session=nope"}],
+                         ids=["no session", "wrong bearer", "wrong cookie"])
+def test_the_session_gate_covers_the_folder_dialog(tmp_path, home, monkeypatch, auth):
+    """The route keeps its own Host/Origin check, and the session gate stands in front of it too."""
+    w = use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "db" / "s.db"), base_url=LOCAL, anonymous=True) as c:
+        r = c.post("/v1/fs/choose-folder", headers={**OWN, "Sec-Fetch-Site": "same-origin", **auth})
+    assert r.status_code == 401 and r.json()["error"]["code"] == "SESSION_REQUIRED", r.text
     assert w.procs == []
     assert slot_is_free()
 
