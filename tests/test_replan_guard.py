@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+import yaml
 
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
@@ -182,7 +183,9 @@ def test_only_the_items_the_replan_names_are_blocked(build):
     assert moved.status_code == 200, moved.text
     rows, yaml_text, head = _order_state(f)
     assert rows != before[0] and ("R-1", '["R-2"]') in rows, rows
-    assert yaml_text != before[1] and head != before[2]
+    items = {i["id"]: i for m in yaml.safe_load(yaml_text)["milestones"] for i in m["items"]}
+    assert items["R-1"]["after"] == ["R-2"] and "after" not in items["R-2"]  # roadmap.yaml holds the new order too
+    assert yaml_text != before[1] and head != before[2]  # and it was committed
     assert_blocked(f.post(f"/tasks/{ids['List bookings']}/transition", {"to": "cancelled"}), r.aid)
     assert f.post(f"/tasks/{ids['Cancel a booking']}/transition", {"to": "cancelled"}).status_code == 200
     r.release()
