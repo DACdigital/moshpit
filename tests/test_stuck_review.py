@@ -37,9 +37,8 @@ def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead
     card = f.until(lambda: (a := f.get("/next").json()["action"])["kind"] == "stuck" and a, "stuck card")
     assert tid in card["title"] and "Implement add()" in card["title"]
     assert "Set test_command in project.yaml" in card["detail"]
-    told = f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "Set test_command in project.yaml" in t],
-                   "message to the lead")
-    assert tid in told[0]
+    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "Set test_command in project.yaml" in t
+                     and tid in t], "message to the lead that names the task")
     stalled = f.get("/next").json()["stalled"]
     assert [(s["id"], s["hint"]) for s in stalled] == [(tid, card["detail"])]  # the panel and the card agree
 

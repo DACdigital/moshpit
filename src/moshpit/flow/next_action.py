@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import design, discovery, plan
+from moshpit.flow import buildstart, design, discovery, plan
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -167,6 +167,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if design.read_screens(p["repo_path"], versions):
                 return act("review_design", f"Review design v{versions}", "Pin comments, ask for changes or approve.",
                            "design", "Review")
+        setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
+        if setup and not stuck_or_stalled:
+            return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not conn.execute(
                 "SELECT 1 FROM roadmap_item WHERE project_id = ? LIMIT 1", (pid,)).fetchone() and not conn.execute(
                 "SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
