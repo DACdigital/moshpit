@@ -12,6 +12,10 @@ fits a class, ask "does the change use the pattern?" and list every instance, no
 Checks that a script does today are marked **script**. Checks marked **by hand** are manual steps
 for the reviewer; no tool exists for them yet; they are described below.
 
+**For builders.** The builder answers these same questions in the PR body before ready (rule:
+"Checklist before ready" in section 7 of [the brief template](../../../docs/worker-brief-template.md)).
+The reviewer checks those answers against the diff; a wrong or missing answer is a finding.
+
 ## Always, for every PR
 
 - Paths are normalised the same way on both sides of every comparison.
