@@ -359,7 +359,7 @@ def test_next_start_then_answer_then_sign_then_wait(flow):
     f.until(lambda: len(f.approvals("stuck")) == 2, "two stuck questions")
     n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "answer" and x, "answer card")
     a = n["action"]
-    assert a["count"] == 2 and a["title"] == "Answer 2 analyst questions" and a["screen"] == "discovery"
+    assert a["count"] == 2 and a["title"] == "Answer 2 analyst questions" and a["screen"] == "questions"
     assert a["primary"] == "Answer" and n["waiting_on"] == "you"
     assert len(f.get("/discovery/messages").json()["pending_questions"]) == 2
 
