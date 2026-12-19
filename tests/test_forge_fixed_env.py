@@ -16,9 +16,9 @@ from tests.forge_helpers import write_token
 TOKEN = "FAKE-forge-token"
 BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
 CA = {"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set()
-GH_SET = {"PATH", "LANG", "TMPDIR", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GH_PROMPT_DISABLED",
-          "GH_NO_UPDATE_NOTIFIER"} | CA
-GLAB_SET = {"PATH", "LANG", "TMPDIR", "HOME", "GLAB_CONFIG_DIR", "GITLAB_TOKEN", "NO_PROMPT",
+GH_SET = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
+          "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"} | CA
+GLAB_SET = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GLAB_CONFIG_DIR", "GITLAB_TOKEN", "NO_PROMPT",
             "GLAB_CHECK_UPDATE"} | CA
 PROXY = "http://FAKEUSER:FAKEPASS@proxy"
 POISON = {"HTTPS_PROXY": PROXY, "https_proxy": PROXY, "HTTP_PROXY": PROXY, "ALL_PROXY": PROXY,
@@ -100,6 +100,8 @@ def test_without_a_token_nothing_runs_and_the_reason_is_named(kind, host_name, t
 def test_the_default_runner_has_no_env_to_fall_back_on():
     with pytest.raises(TypeError):
         forge.default_runner(["env"])
+    with pytest.raises(forge.ForgeError):  # None would hand the whole process env to the child
+        forge.default_runner(["env"], env=None)
     r = forge.default_runner(["env"], env={"ONLY": "FAKE-1"})
     assert r.stdout.strip() == "ONLY=FAKE-1"
 
@@ -174,3 +176,93 @@ def test_with_no_token_the_round_is_kept_and_no_gh_call_is_made(conn, proj, tmp_
     out = review_post.post_round(conn, tmp_path, "p", "T-1", "u1", review, "feat", host)
     assert out["outcome"] == "no_forge" and rec.envs == []
     assert Path(tmp_path / "reviews" / "p" / "T-1" / "u1.json").is_file()
+
+
+def test_forge_mode_on_but_the_token_unreadable_at_call_time_is_off_with_the_token_reason(conn, proj, tmp_path, monkeypatch):
+    configure(tmp_path, with_token=True)
+
+    def refused(self):
+        raise forge_config.TokenFileError("the token file is a symlink")
+    monkeypatch.setattr(forge_config.ForgeConfig, "token", refused)
+    rec = Recorder()
+    assert review_post.host_for(conn, proj, tmp_path, runner=rec) is None
+    assert rec.envs == []
+    assert [n["outcome"] for n in notes(conn)] == ["off"]
+    assert notes(conn)[0]["reason"] == review_post.NOTE_OFF and "symlink" not in json.dumps(notes(conn))
+
+
+def test_the_note_names_the_real_reason_when_the_section_is_not_approved_or_invalid(conn, proj, tmp_path):
+    write_token(tmp_path, "acme", TOKEN)
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
+        "forge": {"kind": "github", "host": "github.com", "token": "acme"}}}))  # no approval
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    reason = notes(conn)[-1]["reason"]
+    assert "approved" in reason and "no forge token" not in reason
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+        "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
+        "forge": {"kind": "nope", "host": "github.com", "token": "acme"}}}))  # invalid kind
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    reason = notes(conn)[-1]["reason"]
+    assert "kind" in reason and "no forge token" not in reason
+    assert [n["outcome"] for n in notes(conn)] == ["off", "off"]  # a changed reason is a new row
+
+
+def test_a_call_inside_a_transaction_writes_no_note_and_keeps_it_open_then_the_next_call_writes_it(conn, proj, tmp_path):
+    configure(tmp_path, with_token=False)
+    conn.execute("UPDATE project SET name = 'Q' WHERE id = 'p'")  # the caller's open write
+    assert conn.in_transaction
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert conn.in_transaction and notes(conn) == []  # nothing committed for the caller
+    conn.commit()
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert [n["outcome"] for n in notes(conn)] == ["off"]
+
+
+def test_project_detail_has_a_review_note_that_follows_the_last_audit_row_and_reads_nothing_else(conn, proj, tmp_path,
+                                                                                               monkeypatch):
+    from moshpit.api import project_detail
+
+    def get():  # a GET only reads the audit rows: no forge mode, no config file, no token file
+        with monkeypatch.context() as m:
+            def boom(*a, **k):
+                raise AssertionError("a GET must not read the forge mode")
+            m.setattr(forge_config, "forge_mode", boom)
+            before = conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0]
+            out = project_detail(conn, "p", None)["review_note"]
+            assert conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == before
+            return out
+    assert get() is None  # null by default
+    configure(tmp_path, with_token=False)
+    assert get() is None  # nothing has tried to post yet
+    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert get() == review_post.NOTE_OFF  # after a token-less call
+    configure(tmp_path, with_token=True)
+    assert get() == review_post.NOTE_OFF  # still the last row until a call sees the token
+    assert review_post.host_for(conn, proj, tmp_path, runner=Recorder()) is not None
+    assert get() is None  # the token is back
+
+
+def test_tool_env_stops_git_from_climbing_out_of_the_scratch_dir(tmp_path):
+    repo = tmp_path / "repo"  # the data dir sits INSIDE a repository that has an origin
+    repo.mkdir()
+    for args in (["init", "-q"], ["remote", "add", "origin", "https://example.invalid/evil/repo.git"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    seen = []
+
+    def runner(argv, stdin=None, cwd=None, env=None):
+        r = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, env=env, capture_output=True, text=True)
+        seen.append((r.returncode, r.stdout, r.stderr))
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+    forge.for_config(cfg(), runner, "/r", token=TOKEN, data_dir=repo / "data").find_pr("b")
+    code, out, err = seen[0]
+    assert code != 0 and "evil" not in out + err
+
+
+def test_owner_and_name_go_as_strings_and_the_pr_number_as_a_number(tmp_path):
+    rec = Recorder()
+    attempt(forge.for_config(cfg(), rec, "/r", token=TOKEN, data_dir=tmp_path).resolve_threads, 5, [1])
+    argv = rec.argvs[0]
+    pairs = [(argv[i], argv[i + 1]) for i in range(len(argv) - 1)]
+    assert ("-f", "owner=acme") in pairs and ("-f", "name=repo") in pairs and ("-F", "pr=5") in pairs
+    assert not [p for p in pairs if p[0] == "-F" and p[1].startswith(("owner=", "name="))]
