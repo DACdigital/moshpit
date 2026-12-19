@@ -136,9 +136,11 @@ _TYPED_SPEC: list[tuple[str, _Typed]] = [
     (r"core\.logallrefupdates", _Typed(True, folded=frozenset({"always"}))),
     # strcasecmp with lf, crlf and native; any other value is ignored by git, we refuse it.
     (r"core\.eol", _Typed(folded=frozenset({"lf", "crlf", "native"}))),
-    # git_config_perm: strcmp with umask, group, all, world, everybody; then an octal number; then git_config_bool.
-    (r"core\.sharedrepository", _Typed(True, exact=frozenset({"umask", "group", "all", "world", "everybody"}),
-                                       shape=re.compile(r"0[0-7]{3}"))),
+    # git_config_perm, not the bool parser: strcmp with umask, group, all, world, everybody; then an octal number
+    # (strtol, so 07777, 777 and -1 are read as modes: world-writable refs, or git dies and prints the value);
+    # then git_config_bool. A bool probe would allow all of those, so this key never uses it. Only the values that
+    # keep git's default mode are allowed: false and 0 (umask) and the word umask. A key with no value is group.
+    (r"core\.sharedrepository", _Typed(exact=frozenset({"false", "umask", "0"}))),
     # rebase_parse_value: git_parse_maybe_bool, then strcmp with merges, m, interactive, i.
     (r"pull\.rebase|branch\..+\.rebase", _Typed(True, exact=frozenset({"merges", "m", "interactive", "i"}))),
     # strcmp with the backend names (git also takes a URI form; we do not).
@@ -175,6 +177,7 @@ def _value_ok(repo, env, key: str, value: str | None) -> bool:
             return True
         if typed.shape is not None and typed.shape.fullmatch(value):
             return True
+        # A key set twice, once with a non-bool word, is listed twice and the bad entry is refused (fails closed).
         return typed.bool_ok and _git_reads_bool(repo, env, key, value)
     return True
 

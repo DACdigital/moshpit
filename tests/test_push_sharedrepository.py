@@ -2,6 +2,7 @@
 check is wrong for it. Only an unset key, `false`, `umask` and `0` are allowed: every other value can make refs and
 objects group or world writable, or make git die printing the value."""
 
+import re
 import subprocess
 
 import pytest
@@ -37,7 +38,7 @@ def test_any_other_sharedrepository_value_is_refused_without_the_value(sx, value
     assert problem is not None and "not allowed" in problem, problem
     assert "core.* key, id " in problem
     if value.strip():
-        assert value not in problem.rsplit(", id", 1)[0], problem
+        assert not re.search(rf"(?<!\w){re.escape(value)}(?!\w)", problem.rsplit(", id", 1)[0]), problem
 
 
 def test_sharedrepository_with_no_value_is_refused(sx):
