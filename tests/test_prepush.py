@@ -142,6 +142,14 @@ def test_unmapped_and_dirty_files_are_listed_on_their_own_lines(fake, tmp_path):
     assert any(line.startswith("prepush: uncommitted changes included") and "notes.txt" in line for line in lines)
 
 
+def test_prepush_runs_a_new_check_script_without_a_list_change(fake, tmp_path):
+    _exe(fake / "scripts" / "check-new.sh", 'echo "check-new ran" >> "$FAKE_LOG"')
+    _commit(fake, "tests/test_a.py")
+    proc, log = _run(fake, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "check-new ran" in log
+
+
 def test_prepush_fails_when_a_check_fails(fake, tmp_path):
     _exe(fake / "scripts" / "check-safe-reads.sh", "exit 1")
     proc, _ = _run(fake, tmp_path)
