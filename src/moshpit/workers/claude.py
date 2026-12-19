@@ -35,7 +35,7 @@ from claude_agent_sdk import (
 )
 
 from moshpit.db import now
-from moshpit.shellwords import simple_commands
+from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
 from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
@@ -219,10 +219,19 @@ def _remote_git_args(args: list[str]) -> bool:
     return False
 
 
+COMMAND_TOO_LONG_DENY = (f"The Bash command is too long (over {MAX_COMMAND} characters). Put a long script in a "
+                         "file with the edit tools and run the file, or split the command.")
+
+
 def bash_uses_remote(command: str) -> bool:
     """True when a Bash command fetches, pulls or otherwise reaches a git remote, anywhere in a chain
-    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count."""
-    for words in simple_commands(command):
+    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count.
+    A command past MAX_COMMAND is not parsed and counts as a hit: it fails closed."""
+    try:
+        parsed = simple_commands(command)
+    except CommandTooLong:
+        return True
+    for words in parsed:
         for i, w in enumerate(words):
             if w == "git" or w.endswith("/git"):
                 if _remote_git_args(words[i + 1:]):
@@ -394,6 +403,11 @@ class ClaudeAdapter:
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
             if (hook_input or {}).get("tool_name") == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
+                if len(command) > MAX_COMMAND:
+                    # Every parse below is capped; this refuses first, in O(1), so no command of an agent can
+                    # hold the event loop. Write a long script to a file with the edit tools instead.
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}

@@ -63,13 +63,15 @@ import re
 import stat
 from html.parser import HTMLParser
 
+from moshpit import shellwords as _shellwords
+
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
                  "sort", "uniq", "diff", "stat", "file", "tree", "basename", "dirname", "true", "nl", "cut", "tr"}
 GIT_READ = {"log", "show", "diff", "status", "ls-files", "blame", "rev-parse"}
 KEYWORDS = {"for", "while", "until", "if", "elif", "else", "fi", "case", "esac", "select", "function", "do", "done",
             "then", "time", "coproc", "eval", "exec", "source", ".", "export", "declare", "typeset", "local",
             "readonly", "set", "unset", "alias", "command", "builtin", "trap", "{", "}", "!", "[[", "in"}
-MAX_COMMAND = 8192
+MAX_COMMAND = _shellwords.MAX_COMMAND
 MAX_WORDS = 256
 MAX_COMPONENTS = 64
 MAX_PATHS = 512  # candidate paths per command
@@ -516,6 +518,8 @@ def _simple_commands(command: str) -> list[list[str]] | None:
     words. None when a word cannot be placed for certain: `$` other than `$(`, an unquoted glob character, a `(`
     outside command position, an unquoted `{` that is not a group, a comment, a here-document, `$` or a backtick
     inside double quotes, an open quote or an unbalanced bracket."""
+    if len(command) > MAX_COMMAND:
+        return None
     out: list[list[str]] = []
     # closer, and the outer state: words, word being read, pending redirect, redirection seen in this part; None as
     # word: a subshell, else the substitution is (part of) a word of the outer command
@@ -756,7 +760,9 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) 
     too many links or components: refused). A `~user` word is expanded, then checked; one that stays unexpanded
     (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
     backslashes removed). Past MAX_PATHS words or MAX_STEPS components the command is refused too: a path that is
-    not checked is not let through."""
+    not checked is not let through. A text past MAX_COMMAND is refused before any walk."""
+    if len(text) > MAX_COMMAND:
+        return TOO_MANY_PATHS
     deny = {p.rstrip("/") for p in deny_read if p} | {os.path.realpath(p).rstrip("/") for p in deny_read if p}
     root = os.path.realpath(workdir) if workdir else None
     budget = [MAX_STEPS]
