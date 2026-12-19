@@ -350,22 +350,25 @@ def test_fail_start_takes_the_write_lock_before_it_reads(env):
     assert task_row(env, tid)["status"] == "stuck"
 
 
-def test_a_user_stop_before_the_first_event_does_not_stick_the_task(env):
+def test_a_user_stop_before_the_first_event_does_not_stick_the_task(env, monkeypatch):
     tid = env.task()
 
     async def go():
-        async def silent(client, text):
-            await client._gate.wait()
-            yield init_msg()  # pragma: no cover
+        stopped = asyncio.Event()
 
-        env.sdk.behavior = silent
-        starting = asyncio.ensure_future(env.mgr.start_run("demo", "A-05", tid))
-        await env.until(lambda: any(lv.agent_id == "A-05" for lv in env.mgr.live.values()), what="live")
+        async def silent(handle):
+            await stopped.wait()  # the stream ends after the stop without a single event
+            return
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(env.mgr.adapter, "events", silent)
+        await env.mgr.start_run("demo", "A-05", tid)
         await env.mgr.stop("demo", "A-05.1")
+        stopped.set()
         await env.until(lambda: not env.mgr.live, what="ended")
         await env.settle()
-        starting.cancel()
         r = env.run("A-05.1")
+        assert r["status"] == "interrupted"
         assert r["exit_reason"] != "crashed", r
         assert task_row(env, tid)["status"] == "building"  # a stop is the user's choice, the task is theirs
 
