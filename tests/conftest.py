@@ -7,6 +7,10 @@ import pytest
 
 from moshpit import db
 
+# Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
+# real repo's .git/config. See tests/git_isolation.py.
+pytest_plugins = ["tests.git_isolation"]
+
 VERSION_TIMEOUT = 5  # seconds for one `--version` call
 VERSION_TOOLS = (
     ("git", ("git",)),

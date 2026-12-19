@@ -114,6 +114,33 @@ def test_test_sh_does_not_open_a_second_scope_inside_a_scope(tmp_path, monkeypat
     assert "MemoryMax" not in log
 
 
+def _cgroup_file(tmp_path, line):
+    path = tmp_path / "cgroup"
+    path.write_text(line + "\n", encoding="utf-8")
+    return {"TEST_SH_CGROUP_FILE": str(path)}
+
+
+def test_test_sh_does_not_open_a_second_scope_inside_an_existing_transient_scope(tmp_path, monkeypatch):
+    line = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1234.scope"
+    proc, log = _run_script(tmp_path, monkeypatch, extra_env=_cgroup_file(tmp_path, line))
+    assert proc.returncode == 0, proc.stderr
+    assert "MemoryMax" not in log
+    assert "test.sh: direct" in proc.stderr
+
+
+def test_test_sh_still_opens_a_scope_from_a_plain_session_cgroup(tmp_path, monkeypatch):
+    line = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-term-1.service"
+    proc, log = _run_script(tmp_path, monkeypatch, extra_env=_cgroup_file(tmp_path, line))
+    assert proc.returncode == 0, proc.stderr
+    assert "MemoryMax=6G" in log
+    assert "test.sh: scope" in proc.stderr
+
+
+def test_test_sh_says_which_mode_it_chose_on_stderr(tmp_path, monkeypatch):
+    proc, _ = _run_script(tmp_path, monkeypatch, scope_works=False)
+    assert proc.stderr.count("test.sh: direct") == 1
+
+
 def test_test_sh_ends_the_whole_run_at_the_overall_limit(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
