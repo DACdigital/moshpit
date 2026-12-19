@@ -163,23 +163,22 @@ def test_skipped_is_decided_from_the_remote_not_the_tracking_ref(env, monkeypatc
     assert not any("push" in a for a in seen)
 
 
-def test_hostile_repo_config_moves_only_the_task_branch(env):
+@pytest.mark.parametrize("key,value", [
+    ("push.followTags", "true"), ("push.recurseSubmodules", "on-demand"), ("push.pushOption", "x"),
+    ("push.default", "matching"), ("remote.origin.mirror", "true"),
+    ("remote.origin.push", "refs/heads/*:refs/heads/*"), ("remote.origin.tagOpt", "--tags"),
+    ("core.sshCommand", "touch FAKE-marker"), ("credential.helper", "touch FAKE-marker"),
+    ("core.hooksPath", "/FAKE/hooks"), ("core.fsmonitor", "touch FAKE-marker"), ("alias.push", "!touch FAKE-marker"),
+])
+def test_any_key_outside_the_allow_list_is_refused_and_moves_nothing(env, key, value):
     env.configure(branches=["task/*"])
     second = env.dir / "second.git"
     run_git(env.dir, "init", "-q", "--bare", "-b", "main", str(second))
-    sha = task_commit(env)
-    run_git(env.repo, "tag", "-a", "v9", "-m", "t")
-    run_git(env.repo, "branch", "other", "main")
-    main_before = run_git(env.bare, "rev-parse", "main")
-    for k, v in (("push.followTags", "true"), ("push.recurseSubmodules", "on-demand"), ("push.pushOption", "x"),
-                 ("push.default", "matching"), ("remote.origin.mirror", "true"),
-                 ("remote.origin.push", "refs/heads/*:refs/heads/*"), ("remote.origin.tagOpt", "--tags")):
-        run_git(env.repo, "config", "--add", k, v)
+    task_commit(env)
+    run_git(env.repo, "config", "--add", key, value)
     out = go(env)
-    assert out["outcome"] == "ok", out
-    assert run_git(env.bare, "for-each-ref", "--format=%(refname)").split() == ["refs/heads/main", "refs/heads/task/T-1"]
-    assert run_git(env.bare, "rev-parse", "main") == main_before
-    assert run_git(env.bare, "rev-parse", "task/T-1") == sha
+    assert out["outcome"] == "refused" and key.lower() in out["reason"].lower() and value not in out["reason"], out
+    assert run_git(env.bare, "for-each-ref", "--format=%(refname)").split() == ["refs/heads/main"]
     assert run_git(second, "for-each-ref") == ""
 
 
@@ -194,12 +193,13 @@ def test_a_planted_pushurl_is_refused_and_reaches_no_repo(env):
     assert run_git(second, "for-each-ref") == "" and run_git(env.bare, "branch", "--list", "task/*") == ""
 
 
-def test_repo_config_cannot_push_tags(env):
+def test_the_push_never_sends_tags_even_with_the_flags_alone(env, monkeypatch):
     env.configure(branches=["task/*"])
     task_commit(env)
     run_git(env.repo, "tag", "-a", "v9", "-m", "t")
+    monkeypatch.setattr(push, "_config_problem", lambda *a, **k: None)  # isolate the flags from the allow list
     run_git(env.repo, "config", "push.followTags", "true")
-    go(env)
+    assert go(env)["outcome"] == "ok"
     assert run_git(env.bare, "tag", "--list") == ""
 
 
@@ -211,6 +211,21 @@ def test_url_rewrites_in_repo_config_are_refused(env):
     run_git(env.repo, "config", f"url.{other}.insteadOf", str(env.bare))
     out = go(env)
     assert out["outcome"] == "refused"
+    assert run_git(other, "for-each-ref") == "" and run_git(env.bare, "branch", "--list", "task/*") == ""
+
+
+@pytest.mark.parametrize("rewrite", ["insteadOf", "pushInsteadOf"])
+def test_the_insteadof_refusal_holds_on_its_own(env, monkeypatch, rewrite):
+    """With the allow list out of the way, a rewrite of the pushurl is still refused (defense in depth)."""
+    env.configure(branches=["task/*"])
+    task_commit(env)
+    other = env.dir / "other.git"
+    run_git(env.dir, "init", "-q", "--bare", "-b", "main", str(other))
+    run_git(env.repo, "config", "remote.origin.pushurl", str(env.bare))
+    run_git(env.repo, "config", f"url.{other}.{rewrite}", str(env.bare))
+    monkeypatch.setattr(push, "_config_problem", lambda *a, **k: None)
+    out = go(env)
+    assert out["outcome"] == "refused" and "rewrites remote URLs" in out["reason"], out
     assert run_git(other, "for-each-ref") == "" and run_git(env.bare, "branch", "--list", "task/*") == ""
 
 
@@ -382,19 +397,214 @@ def test_audit_reason_has_no_absolute_path(env, monkeypatch):
     assert home not in str(rows(env)[0]["detail"])
 
 
-def test_no_db_lock_is_held_during_the_push(env, monkeypatch):
+def test_no_db_lock_is_held_during_the_network_calls(env, monkeypatch):
     env.configure(branches=["task/*"])
     task_commit(env)
-    held = []
+    held = {}
     real = push._git
 
     def watch(repo, *a, **k):
-        if "push" in a:
-            held.append(env.conn.in_transaction)
+        for stage in ("ls-remote", "push"):
+            if stage in a:
+                held.setdefault(stage, []).append(env.conn.in_transaction)
         return real(repo, *a, **k)
     monkeypatch.setattr(push, "_git", watch)
     go(env)
-    assert held == [False]
+    assert held == {"ls-remote": [False], "push": [False]}
+
+
+def test_the_push_waits_for_the_repo_lock(env):
+    import threading
+
+    env.configure(branches=["task/*"])
+    sha = task_commit(env)
+    done = threading.Event()
+    result = []
+
+    def worker():
+        result.append(go(env))
+        done.set()
+    with push.REPO_LOCK:
+        t = threading.Thread(target=worker)
+        t.start()
+        assert not done.wait(0.5), "the push ran while another thread held the repo lock"
+        assert run_git(env.bare, "branch", "--list", "task/*") == ""
+    t.join(30)
+    assert done.is_set() and result[0]["outcome"] == "ok"
+    assert run_git(env.bare, "rev-parse", "task/T-1") == sha
+
+
+URL = "git@forge.invalid:org/repo.git"
+FAKE_SSH = """#!/bin/sh
+# Like sshd: run the requested command, with the repo path swapped for the local bare repo. No network.
+for a; do cmd=$a; done
+exec sh -c "$(printf '%s' "$cmd" | sed "s#'[^']*'\\$#'@BARE@'#")"
+"""
+
+
+@pytest.fixture
+def sx(env, monkeypatch):
+    """`env` with an ssh-form remote (git ignores remote names that start with '/', so a path would hide bugs)."""
+    import os
+
+    bindir = env.dir / "bin"
+    bindir.mkdir()
+    ssh = bindir / "ssh"
+    ssh.write_text(FAKE_SSH.replace("@BARE@", str(env.bare)))
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    run_git(env.repo, "remote", "set-url", "origin", URL)
+    env.configure(remote=URL, branches=["task/*"])
+    env.marker = env.dir / "ran"
+    env.evil = env.dir / "evil.git"
+    run_git(env.dir, "init", "-q", "--bare", "-b", "main", str(env.evil))
+    return env
+
+
+def contained(sx, out):
+    """Nothing ran, nothing reached the evil repo or the real one, the outcome is refused, no value is echoed."""
+    assert out["outcome"] == "refused", out
+    assert not sx.marker.exists()
+    assert run_git(sx.evil, "for-each-ref") == ""
+    assert run_git(sx.bare, "branch", "--list", "task/*") == ""
+    assert str(sx.marker) not in out["reason"] and str(sx.evil) not in out["reason"]
+
+
+def test_an_ssh_form_remote_is_pushed_through_the_fake_ssh(sx):
+    sha = task_commit(sx)
+    assert go(sx)["outcome"] == "ok"
+    assert run_git(sx.bare, "rev-parse", "task/T-1") == sha
+
+
+def test_the_keys_of_a_normal_repo_are_allowed(sx):
+    sha = task_commit(sx)
+    for k, v in (("user.name", "FAKE po"), ("user.email", "FAKE@example.invalid"), ("branch.main.remote", "origin"),
+                 ("branch.main.merge", "refs/heads/main"), ("branch.task/T-1.rebase", "true"), ("gc.auto", "0"),
+                 ("maintenance.auto", "false"), ("core.ignorecase", "false"), ("core.autocrlf", "false"),
+                 ("core.eol", "lf"), ("core.precomposeunicode", "true"), ("extensions.worktreeConfig", "true")):
+        run_git(sx.repo, "config", k, v)
+    run_git(sx.repo, "config", "--worktree", "core.worktree", str(sx.repo))
+    out = go(sx)
+    assert out["outcome"] == "ok", out
+    assert run_git(sx.bare, "rev-parse", "task/T-1") == sha
+
+
+def plant_remote_url(sx):
+    run_git(sx.repo, "config", f"remote.{URL}.url", str(sx.evil))
+
+
+def plant_pushurl(sx):
+    run_git(sx.repo, "config", f"remote.{URL}.pushurl", str(sx.evil))
+
+
+def plant_uploadpack(sx):
+    run_git(sx.repo, "config", f"remote.{URL}.uploadpack", f"touch {sx.marker}; git-upload-pack")
+
+
+def plant_receivepack(sx):
+    run_git(sx.repo, "config", f"remote.{URL}.receivepack", f"touch {sx.marker}; git-receive-pack")
+
+
+def plant_origin_uploadpack(sx):
+    run_git(sx.repo, "config", "remote.origin.uploadpack", f"touch {sx.marker}; git-upload-pack")
+
+
+def plant_origin_receivepack(sx):
+    run_git(sx.repo, "config", "remote.origin.receivepack", f"touch {sx.marker}; git-receive-pack")
+
+
+def plant_ext(sx):
+    run_git(sx.repo, "config", "protocol.allow", "always")
+    run_git(sx.repo, "config", f"remote.{URL}.url", f"ext::sh -c 'touch {sx.marker}'")
+
+
+def plant_include_with_unknown_key(sx):
+    inc = sx.dir / "inc.cfg"
+    inc.write_text(f'[remote "{URL}"]\n\tuploadpack = touch {sx.marker}; git-upload-pack\n')
+    run_git(sx.repo, "config", "include.path", str(inc))
+
+
+def plant_worktree_config(sx):
+    run_git(sx.repo, "config", "extensions.worktreeConfig", "true")
+    run_git(sx.repo, "config", "--worktree", f"remote.{URL}.url", str(sx.evil))
+
+
+def plant_unknown_key_in_include(sx):
+    inc = sx.dir / "inc.cfg"
+    inc.write_text("[core]\n\tFAKEunknown = 1\n")
+    run_git(sx.repo, "config", "include.path", str(inc))
+
+
+PLANTS = [plant_remote_url, plant_pushurl, plant_uploadpack, plant_receivepack, plant_origin_uploadpack,
+          plant_origin_receivepack, plant_ext, plant_include_with_unknown_key, plant_worktree_config,
+          plant_unknown_key_in_include]
+
+
+@pytest.mark.parametrize("plant", PLANTS, ids=lambda p: p.__name__)
+def test_a_planted_route_to_another_destination_or_to_code_is_refused(sx, plant):
+    task_commit(sx)
+    plant(sx)
+    contained(sx, go(sx))
+
+
+@pytest.mark.parametrize("plant", [plant_remote_url, plant_pushurl, plant_uploadpack, plant_receivepack,
+                                   plant_origin_uploadpack, plant_origin_receivepack, plant_ext],
+                         ids=lambda p: p.__name__)
+def test_the_protocol_options_hold_without_the_config_guard(sx, monkeypatch, plant):
+    """Defense in depth: even when the allow list is out of the way, `protocol.allow=never` stops ext:: and file
+    URLs, and no planted route ran code or reached the evil repo."""
+    task_commit(sx)
+    plant(sx)
+    monkeypatch.setattr(push, "EXTRA_PROTOCOLS", ())  # production setting: ssh only
+    monkeypatch.setattr(push, "_config_problem", lambda *a, **k: None)
+    out = go(sx)
+    assert out["outcome"] != "ok", out
+    assert not sx.marker.exists()
+    assert run_git(sx.evil, "for-each-ref") == ""
+
+
+def test_every_network_call_carries_the_protocol_options(sx, monkeypatch):
+    task_commit(sx)
+    seen = []
+    real = push.subprocess.run
+
+    def spy(argv, *a, **k):
+        seen.append(argv)
+        return real(argv, *a, **k)
+    monkeypatch.setattr(push.subprocess, "run", spy)
+    assert go(sx)["outcome"] == "ok"
+    net = [a for a in seen if "ls-remote" in a or "push" in a]
+    assert len(net) == 2
+    for argv in net:
+        assert "protocol.allow=never" in argv and "protocol.ssh.allow=always" in argv
+        assert argv.index("protocol.allow=never") < argv.index("ls-remote" if "ls-remote" in argv else "push")
+
+
+def test_the_file_protocol_is_off_in_production():
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, "-I", "-c", "from moshpit.integrations import push; print(push.EXTRA_PROTOCOLS)"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert out == "()"
+    assert "protocol.file.allow=always" not in push._net_opts(())
+    assert "protocol.file.allow=always" in push._net_opts(("file",))
+
+
+def test_the_config_is_read_before_any_network_call(sx, monkeypatch):
+    task_commit(sx)
+    plant_uploadpack(sx)
+    seen = []
+    real = push.subprocess.run
+
+    def spy(argv, *a, **k):
+        seen.append(argv)
+        return real(argv, *a, **k)
+    monkeypatch.setattr(push.subprocess, "run", spy)
+    contained(sx, go(sx))
+    assert not [a for a in seen if "ls-remote" in a or "push" in a]
+    (listing,) = [a for a in seen if "--list" in a]
+    assert "--show-origin" in listing and "--show-scope" in listing
 
 
 def test_main_push_and_delete_protection_are_unchanged(env):

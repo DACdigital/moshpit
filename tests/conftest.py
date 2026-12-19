@@ -20,6 +20,14 @@ def _no_user_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _allow_local_path_remotes(monkeypatch):
+    """Production allows only ssh remotes; tests push to local bare repos, so they also allow `file`."""
+    from moshpit.integrations import push
+
+    monkeypatch.setattr(push, "EXTRA_PROTOCOLS", ("file",), raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_load_warning_dedup():
     """usage_by_role logs a project.yaml load problem once per process; every test starts with an empty record."""
     from moshpit.runs import routes
