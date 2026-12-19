@@ -227,3 +227,45 @@ def test_test_sh_ends_the_whole_run_at_the_overall_limit(tmp_path, monkeypatch):
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TEST_SH_TIMEOUT": "1", "TEST_SH_IN_SCOPE": "1"}
     proc = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, env=env, timeout=20, check=False)
     assert proc.returncode == 124
+
+
+def _wrapped(tmp_path, monkeypatch, body, *args, scope_works=True, extra_env=None):
+    """Run `test.sh --wrap CHILD ARGS` where CHILD is a shell script made from `body`."""
+    child = tmp_path / "child.sh"
+    child.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    child.chmod(child.stat().st_mode | stat.S_IXUSR)
+    return _run_script(tmp_path, monkeypatch, "--wrap", str(child), *args, scope_works=scope_works,
+                       extra_env={"CHILD_OUT": str(tmp_path / "out"), **(extra_env or {})})
+
+
+@pytest.mark.parametrize("scope_works", [True, False])
+def test_wrap_passes_the_exit_code_of_the_command_through(tmp_path, monkeypatch, scope_works):
+    proc, log = _wrapped(tmp_path, monkeypatch, "exit 7", scope_works=scope_works)
+    assert proc.returncode == 7, proc.stderr
+    assert "uv run pytest" not in log  # the wrapped command replaces pytest, nothing is added to it
+
+
+@pytest.mark.parametrize("scope_works", [True, False])
+def test_wrap_hands_arguments_with_spaces_and_quotes_over_unchanged(tmp_path, monkeypatch, scope_works):
+    args = ["a b", "it's", 'say "hi"', "", "$HOME", "*", "-n", "tab\there"]
+    proc, _ = _wrapped(tmp_path, monkeypatch, 'printf "%s\\n" "$@" > "$CHILD_OUT"', *args, scope_works=scope_works)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "out").read_text(encoding="utf-8").split("\n")[:-1] == args
+
+
+def test_wrap_does_not_open_a_second_scope_for_a_command_that_calls_it_again(tmp_path, monkeypatch):
+    inner = f'bash "{SCRIPT}" --wrap true'
+    proc, log = _wrapped(tmp_path, monkeypatch, inner)
+    assert proc.returncode == 0, proc.stderr
+    assert log.count("MemoryMax=6G") == 1  # the probe `systemd-run -- true` is not a scope
+
+
+def test_wrap_keeps_test_sh_in_scope_for_the_command(tmp_path, monkeypatch):
+    proc, _ = _wrapped(tmp_path, monkeypatch, 'echo "${TEST_SH_IN_SCOPE:-unset}" > "$CHILD_OUT"')
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "out").read_text(encoding="utf-8").strip() == "1"  # set by the scope it opened
+    other = tmp_path / "direct"
+    other.mkdir()
+    proc, _ = _wrapped(other, monkeypatch, 'echo "${TEST_SH_IN_SCOPE:-unset}" > "$CHILD_OUT"',
+                       extra_env={"TEST_SH_IN_SCOPE": "1"})
+    assert (other / "out").read_text(encoding="utf-8").strip() == "1"  # the caller's value is kept
