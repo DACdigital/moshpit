@@ -37,7 +37,7 @@ from moshpit.db import now
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import build_classes, command_shape, read_only_bash, uses_cd
+from moshpit.workers.readonly import build_classes, command_shape, listed_only, read_only_bash, uses_cd
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -226,9 +226,11 @@ def bash_uses_remote(command: str) -> bool:
 
 
 NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
-NO_BUILD_DENY = ("Read-only role: do not build words with $, backticks, braces, backslashes, joined quotes or "
-                 "wildcards (`*`, `?`, `[`), quoted or not, and do not use trap, eval, source or `.`. "
-                 "Write the command out in plain words.")
+NO_BUILD_DENY = ("Read-only role: use only the listed read programs (cat, ls, head, tail, wc, grep, rg, find, git, "
+                 "diff, sort, uniq, cut, tr, file, stat, tree, jq, and any a human added), by name or as /usr/bin/<name>, "
+                 "in every part of the command. Shell builtins such as eval, source, trap, mapfile, fc, history, print "
+                 "and echo are not programs. No git -c or aliases, no find -exec or -delete, no rg --pre. Do not build "
+                 "words with $, backticks, backslashes, joined quotes, or unquoted braces or wildcards.")
 
 
 def in_root(tool_input: dict, workdir: str) -> dict:
@@ -389,8 +391,11 @@ class ClaudeAdapter:
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}
                 if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
                     # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
-                    # when it names cd or can build a word out of pieces; other commands go to the human gate.
+                    # when it names cd, can build a word out of pieces, or has a command word that is not a listed
+                    # program (fail closed: an allow list, see `listed_only`); other commands go to the human gate.
                     cd, classes = uses_cd(command), build_classes(command)
+                    if not listed_only(command, spec.read_programs, spec.allowed_tools):
+                        classes.append("program")
                     if cd or classes:
                         self._emit(sess, "guard_deny", **command_shape(command, classes + (["cd"] if cd else [])))
                         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

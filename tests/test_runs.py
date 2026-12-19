@@ -181,14 +181,17 @@ def test_lead_gets_lead_tools_and_plan_mode(env):
     assert env.run("A-01.1")["mode"] == "plan"
 
 
-BUILT = [("${X:-cd} a", "?", ["dollar", "brace", "cd"]), ("c{d,} a", "?", ["brace", "cd"]),
-         ("$'\\x63d' a", "?", ["dollar", "backslash"]), ("c\\d a", "?", ["backslash", "cd"]),
-         ("'c'd a", "?", ["quote-join", "cd"]), ("echo `id`", "echo", ["backtick"]),
-         ("c? ..", "?", ["glob"]), ("[c]d ..", "?", ["glob"]), ("eval c? ..", "eval", ["glob", "source"]),
-         ("builtin c?", "builtin", ["glob"]), ("c(d|x) ..", "?", ["glob"]),
-         (". <(printf 'c%s ..' d)", ".", ["source"]), ("source <(echo rehto/.. dc | rev)", "source", ["source"]),
-         ("printf 'c%s ..' d | . /dev/stdin", "printf", ["source"]), ("ls *.py", "ls", ["glob"]),
-         ("x" * 100 + " $a", "x" * 32, ["dollar"])]
+P = "program"  # a command word that is not a listed program, or a word the walk cannot place
+BUILT = [("${X:-cd} a", "?", ["dollar", "brace", P, "cd"]), ("c{d,} a", "?", ["brace", P, "cd"]),
+         ("$'\\x63d' a", "?", ["dollar", "backslash", P]), ("c\\d a", "?", ["backslash", P, "cd"]),
+         ("'c'd a", "?", ["quote-join", P, "cd"]), ("echo `id`", "echo", ["backtick", P]),
+         ("c? ..", "?", ["glob", P]), ("[c]d ..", "?", ["glob", P]), ("eval c? ..", "eval", ["glob", P]),
+         ("builtin c?", "builtin", ["glob", P]), ("c(d|x) ..", "?", ["glob", P]),
+         (". <(printf 'c%s ..' d)", ".", [P]), ("source <(echo rehto/.. dc | rev)", "source", [P]),
+         ("printf 'c%s ..' d | . /dev/stdin", "printf", [P]), ("ls *.py", "ls", ["glob", P]),
+         ("x" * 100 + " $a", "x" * 32, ["dollar", P]),
+         ("mapfile -c 1 -C eval a < <(printf ';c%s ..' d)", "mapfile", [P]), ("fc -e : -1", "fc", [P]),
+         ("-", "-", [P]), ("git -c a=b log", "git", [P])]
 
 
 @pytest.mark.parametrize("cmd,first,classes", BUILT)
@@ -238,6 +241,47 @@ def test_denied_shell_command_rows_per_run_are_capped_with_one_more_row(env):
     assert all(o["hookSpecificOutput"]["permissionDecision"] == "deny" for o in env.client().out)
     rows = env.q("SELECT action FROM audit_event WHERE action LIKE '%denied shell command%' ORDER BY id")
     assert [r["action"] for r in rows] == ["denied shell command"] * MAX_GUARD_DENY_ROWS + ["more denied shell commands"]
+
+
+def _start_lead(env):
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    env.sdk.specs = []
+    start = env.mgr.adapter.start
+
+    async def spy(spec):
+        env.sdk.specs.append(spec)
+        return await start(spec)
+
+    env.mgr.adapter.start = spy
+
+    async def go():
+        await env.mgr.start_run("demo", "A-01", tid)
+        await env.until(lambda: env.run("A-01.1")["status"] != "running")
+
+    run(go())
+    return env.mgr.data_dir
+
+
+@pytest.mark.parametrize("text", ["{", '{"added": ["bash"]}', '{"added": ["eval"]}', "[]"])
+def test_a_bad_read_programs_file_gives_the_run_the_defaults_and_one_audit_row(env, text):
+    from moshpit.workers.readonly import DEFAULT_PROGRAMS, PROGRAMS_FILE
+    env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
+    (env.mgr.data_dir / PROGRAMS_FILE).write_text(text)
+    _start_lead(env)
+    assert env.sdk.specs[-1].read_programs == DEFAULT_PROGRAMS
+    rows = env.q("SELECT actor_type, object_type, detail FROM audit_event WHERE action = 'refused read programs file'")
+    assert len(rows) == 1 and rows[0]["object_type"] == "run"
+    assert set(json.loads(rows[0]["detail"])) == {"problem"} and text not in json.loads(rows[0]["detail"])["problem"]
+
+
+def test_a_read_programs_file_adds_its_programs_to_the_run(env):
+    from moshpit.workers.readonly import DEFAULT_PROGRAMS, PROGRAMS_FILE
+    env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
+    (env.mgr.data_dir / PROGRAMS_FILE).write_text('{"added": ["nl"]}')
+    _start_lead(env)
+    assert env.sdk.specs[-1].read_programs == DEFAULT_PROGRAMS | {"nl"}
+    assert env.q("SELECT 1 FROM audit_event WHERE action = 'refused read programs file'") == []
 
 
 def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gate(env):

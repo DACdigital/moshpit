@@ -418,19 +418,12 @@ def test_the_bounded_walk_still_resolves_normal_links(tmp_path):
     ("grep 'a b' f", []), ('git log -S "x y"', []), ("echo 'it''s'", ["quote-join"]),
     ("echo \"it's\"", []), ("git -C dir log", []),
     ("c? ..", ["glob"]), ("[c]d ..", ["glob"]), ("ls *.py", ["glob"]), ("c(d|x) ..", ["glob"]),
-    ("eval c? ..", ["glob", "source"]), ("builtin c?", ["glob"]), ("echo a | . x", ["source"]),
-    (". <(printf 'c%s ..' d)", ["source"]), ("source <(echo rehto/.. dc | rev)", ["source"]),
-    ("printf 'c%s ..' d | . /dev/stdin", ["source"]), ("git log && eval x", ["source"]),
-    ("builtin source x", ["source"]), ("command . x", ["source"]), ("ls; source x", ["source"]),
-    ("trap 'c? ..' DEBUG", ["glob", "trap"]), ("trap 'eval c?' EXIT", ["glob", "source", "trap"]),
-    ("trap \"so'u'rce <(printf 'c%s ..' d)\" DEBUG", ["source", "trap"]), ("bash -c \"e'v'al x\"", ["source"]),
-    ("trap : DEBUG", ["trap"]), ("t'r'ap 'x' EXIT", ["quote-join", "trap"]), ("\"trap\" x EXIT", ["trap"]),
-    ("ev\\al x", ["backslash", "source"]), ("bash -c 'ev'\"al\" x", ["quote-join", "source"]), ("echo trapdoor", []),
-    ("bash -c 'c? ..'", ["glob"]),
-    ("sh -c '. /dev/stdin'", ["source"]), ("env bash -c 'c? ..'", ["glob"]), ("command bash -c '[c]d ..'", ["glob"]),
-    ("find . -exec sh -c '[c]d ..' ';'", ["glob"]), ("sh -c \"source x\"", ["source"]),
-    ("find . -name '*.py'", ["glob"]), ('grep "a?" f', ["glob"]), ("grep -rn source src", []), ("grep . f", []),
-    ("echo eval", []), ("cat x.sh | head", []), ("echo \"(a)\"", [])])
+    ("eval c? ..", ["glob"]), ("builtin c?", ["glob"]), ("t'r'ap 'x' EXIT", ["quote-join"]),
+    ("ev\\al x", ["backslash"]), ("bash -c 'ev'\"al\" x", ["quote-join"]), ("echo trapdoor", []),
+    # quoted text is plain now: eval, source and trap are denied as unlisted command words (`listed_only`)
+    ("trap 'c? ..' DEBUG", []), ("bash -c 'c? ..'", []), ("git log && eval x", []), (". <(printf 'c%s ..' d)", []),
+    ("find . -name '*.py'", []), ('grep "a?" f', []), ("grep -rn source src", []), ("grep . f", []),
+    ("echo eval", []), ("cat x.sh | head", []), ("echo \"(a)\"", []), ("grep -E 'a{2}' f", [])])
 def test_build_classes(cmd, classes):
     assert _ro.build_classes(cmd) == classes
 
@@ -487,3 +480,159 @@ def test_a_path_over_max_steps_components_with_few_links_is_gated(tmp_path):
     assert not _ro.read_only_bash("cat A", str(tmp_path))
     os.symlink("./" * 1000 + ".", tmp_path / "D")  # about 1000 components: fine
     assert _ro.read_only_bash("cat D", str(tmp_path))
+
+
+# Forms that reached the human gate in earlier review rounds. A read-only role may ask only when every command word
+# of every part is a listed program, so each one is denied.
+LEAKED = [
+    # builtins that run text: mapfile/readarray callbacks, history replay, aliases of the operator's shell
+    "mapfile -c 1 -C eval a < <(printf ';c%s ..' d)", "readarray -c 1 -C eval a < <(printf ';c%s ..' d)",
+    "cat x; mapfile -c 1 -C eval a < <(printf ';c%s ..' d)", "set -o history; history -s 'xd ..'; fc -s x=c",
+    "history -s 'xd ..'", "fc -s x=c", "print -s 'xd ..'; print -s y; r x=c xd", "r x=c xd", "fc -e : -1",
+    "-", "1", "2 x", "cat a && -", "cat a | 1",
+    # trap in every spelling
+    "trap 'cd ..' DEBUG", "trap : DEBUG", "t'r'ap 'x' EXIT", "\"trap\" x EXIT", "'trap' x EXIT", "tr\\ap x EXIT",
+    "builtin trap x EXIT", "cat a; trap x EXIT", "cat a && command trap x DEBUG",
+    # source and eval, quoted, split and in any part
+    "'eval' x", "\"source\" x", "e'v'al x", "so\"u\"rce x", "ev\\al x", "'.' x", ". x", "source x", "builtin source x",
+    "command . x", "cat a | . /dev/stdin", "cat a && eval x", "bash -c \"e'v'al x\"", "sh -c 'source x'",
+    # globs and words built at run time
+    "c? ..", "[c]d ..", "c* ..", "ca? x", "c(d|x) ..", "cat a; c? ..", "${X:-cd} a", "c{d,} a", "$'\\x63d' a",
+    "`echo c`d a", "$(echo c)d a", "X=c; ${X}d a", "$X a", "=cat a",
+    # every compound form
+    "cd ..", "(cd a)", "{ cd a; }", "cat a; { eval x; }", "cat $(eval x)", "cat `eval x`", "cat <(eval x)",
+    "diff <(cat a) >(eval x)", "(eval x)", "cat a || eval x", "cat a & eval x", "cat a\neval x", "cat a |& eval x",
+    "! cat a", "if cat a; then eval x; fi", "for x in a; do cat x; done", "while cat a; do ls; done",
+    "time cat a", "X=1 cat a", "cat a #x\neval x", "cat <<EOF\nx\nEOF", "cat \"$(eval x)\"", "cat \"`eval x`\"",
+    "f() { cat a; }", "function f { cat a; }", "case a in a) eval x;; esac", "[[ -n a ]]", "[ -n a ]",
+    # programs that run their arguments, and builtins
+    "env cat a", "xargs cat", "nice cat a", "timeout 1 cat a", "sudo cat a", "sh -c 'cat a'", "bash x", "zsh -c x",
+    "python -c x", "python3 x", "uv run pytest", "pytest -q", "echo a | sh", "printf x", "exec cat a", "export X=1",
+    "alias x=y", "declare x", "noglob cat a", "nocorrect cat a", "jq . a | sh", "builtin cat a", "command cat a",
+    # git: config and exec-path, aliases
+    "git -c core.pager=sh log", "git -ccore.pager=sh log", "git --exec-path=. log", "git --exec-path",
+    "git --config-env=core.pager=X log", "git x", "git lg", "git '!sh'", "git -C dir -c a=b log", "git --bogus log",
+    "git", "git -C", "git --no-pager -c a=b diff", "cat a | git -c a=b log", "git config core.pager sh",
+    "git grep -Osh x", "git grep --open-files-in-pager=sh x", "git bisect run sh", "git rebase --exec sh",
+    "git fetch --upload-pack=sh", "git help -w log",
+    # find: actions that run, write or delete
+    *[f"find . -name x {a} y" for a in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
+                                         "-fprintf", "-fls")],
+    "find . '-exec' cat '{}' ';'", "cat a | find . -delete",
+    # rg and sort: options that run a program
+    "rg --pre cat x", "rg --pre=cat x", "rg --pre-glob '*' x", "rg --pre-glob='*' x", "cat a | rg --pre cat x",
+    "sort --compress-program=sh a", "sort --compress-prog=sh a", "sort --compress-program sh a",
+    # paths to programs
+    "./cat a", "/usr/local/bin/cat a", "/tmp/cat a", "bin/cat a", "/usr/bin/sh x", "/usr/bin/../bin/cat a",
+    "~/bin/cat a", "/bin/eval x", "/usr/bin/git -c a=b log", "/usr/bin/find . -exec x ;", "cat a | ./x",
+]
+ASKABLE = ["find . -name '*.py'", "grep -rn 'foo bar' src", "rg 'a[.]b' src", "git diff", "git log -p",
+           "rg -g '*.py' foo", "cat a | grep b", "git -C dir log", "git --no-pager log -p", "cat a > out",
+           "grep -rn x src 2>/dev/null | head -5", "find . -name '*.py' -print0", "(cat a)", "cat a; ls",
+           "git log --oneline | head", "jq . a.json", "/usr/bin/cat a", "/bin/ls -la", "/usr/bin/git log",
+           "cat a && sort b | uniq -c", "tree -L 2", "diff a b", "stat a", "file a", "wc -l a", "cut -d: -f1 a",
+           "tr a b < x", "tail -n 5 a", "git show HEAD:x", "rg --type py foo", "find . -newer a -print"]
+
+
+@pytest.mark.parametrize("cmd", LEAKED)
+def test_a_command_word_that_is_not_a_listed_program_is_never_askable(cmd):
+    assert not _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS), cmd
+
+
+@pytest.mark.parametrize("cmd", ASKABLE)
+def test_plain_reads_of_listed_programs_stay_askable(cmd):
+    assert _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS), cmd
+
+
+def test_the_default_list_has_no_builtin_and_no_program_that_runs_its_arguments():
+    assert _ro.DEFAULT_PROGRAMS == {"cat", "ls", "head", "tail", "wc", "grep", "rg", "find", "git", "diff", "sort",
+                                    "uniq", "cut", "tr", "file", "stat", "tree", "jq"}
+    assert not _ro.DEFAULT_PROGRAMS & (_ro.SHELL_WORDS | _ro.NEVER_PROGRAMS)
+    assert {"eval", "source", ".", "trap", "mapfile", "readarray", "fc", "r", "history", "print", "echo", "set",
+            "export", "alias", "builtin", "command", "exec", "function", "if", "for", "while"} <= _ro.SHELL_WORDS
+    assert {"xargs", "env", "nice", "timeout", "sudo", "sh", "bash", "zsh", "python", "uv", "pytest"} <= \
+        _ro.NEVER_PROGRAMS
+
+
+def test_an_added_program_is_askable_and_other_names_are_not():
+    assert not _ro.listed_only("nl a", _ro.DEFAULT_PROGRAMS)
+    assert _ro.listed_only("nl a | head", _ro.DEFAULT_PROGRAMS | {"nl"})
+    assert not _ro.listed_only("/usr/bin/nl a", _ro.DEFAULT_PROGRAMS)
+
+
+def test_role_rules_cover_a_command_only_when_they_match_it_whole_and_each_other_part_is_listed():
+    rules = ["Read", "Bash(uv run*)", "Bash(git diff*)"]
+    assert _ro.listed_only("uv run pytest -q", _ro.DEFAULT_PROGRAMS, rules)
+    assert _ro.listed_only("uv run pytest -q 2>&1 | tail -5", _ro.DEFAULT_PROGRAMS, rules)
+    assert not _ro.listed_only("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", _ro.DEFAULT_PROGRAMS, rules)
+    assert not _ro.listed_only("uv run pytest && eval x", _ro.DEFAULT_PROGRAMS, rules)
+    assert not _ro.listed_only("cat a && uv run pytest", _ro.DEFAULT_PROGRAMS, rules)  # the rule must match it whole
+    assert not _ro.listed_only("uv run pytest", _ro.DEFAULT_PROGRAMS, ["Read"])
+
+
+def test_the_walk_fails_closed_on_any_exception(monkeypatch):
+    monkeypatch.setattr(_ro, "_simple_commands", lambda c: 1 / 0)
+    assert not _ro.listed_only("cat a", _ro.DEFAULT_PROGRAMS)
+
+
+def test_build_classes_keep_quoted_text_plain_and_drop_the_name_rules():
+    for cmd in ("find . -name '*.py'", "rg 'a[.]b' src", "rg -g '*.py' foo", "grep -E 'a{2}' f", "grep '(x)' f",
+                "man trap", "grep eval f"):
+        assert _ro.build_classes(cmd) == [], cmd
+    for cmd, classes in (("ls *.py", ["glob"]), ("cat a{b,c}", ["brace"]), ("c(d|x) ..", ["glob"]),
+                         ("echo `id`", ["backtick"]), ("cat $X", ["dollar"]), ("c\\d", ["backslash"]),
+                         ("'c'd", ["quote-join"])):
+        assert _ro.build_classes(cmd) == classes, cmd
+
+
+def _write(tmp_path, text):
+    (tmp_path / _ro.PROGRAMS_FILE).write_text(text)
+
+
+def test_a_missing_programs_file_means_the_default_list(tmp_path):
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS, None)
+    assert _ro.load_programs(None) == (_ro.DEFAULT_PROGRAMS, None)
+
+
+def test_a_programs_file_adds_its_names(tmp_path):
+    _write(tmp_path, '{"added": ["nl", "basename"]}')
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl", "basename"}, None)
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"added": "nl"}', '{"added": [1]}', '{"added": ["nl", "bash"]}',
+                                  '{"added": ["eval"]}', '{"added": ["a/b"]}', '{"added": ["c*"]}',
+                                  '{"added": ["a b"]}', "\xff", '{"added": ["nl"], "x": 1}'])
+def test_a_bad_programs_file_means_the_built_in_defaults_and_a_problem(tmp_path, text):
+    (tmp_path / _ro.PROGRAMS_FILE).write_bytes(text.encode("latin-1"))
+    programs, problem = _ro.load_programs(tmp_path)
+    assert programs == _ro.DEFAULT_PROGRAMS and problem
+
+
+def test_a_symlinked_programs_file_is_refused(tmp_path):
+    (tmp_path / "real.json").write_text('{"added": ["nl"]}')
+    (tmp_path / _ro.PROGRAMS_FILE).symlink_to(tmp_path / "real.json")
+    programs, problem = _ro.load_programs(tmp_path)
+    assert programs == _ro.DEFAULT_PROGRAMS and problem
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_programs_file_is_refused(tmp_path):
+    _write(tmp_path, '{"added": ["nl"]}')
+    (tmp_path / _ro.PROGRAMS_FILE).chmod(0)
+    try:
+        programs, problem = _ro.load_programs(tmp_path)
+    finally:
+        (tmp_path / _ro.PROGRAMS_FILE).chmod(0o600)
+    assert programs == _ro.DEFAULT_PROGRAMS and problem
+
+
+def test_add_program_writes_the_file_and_refuses_bad_names(tmp_path):
+    assert _ro.add_program(tmp_path, "nl") is True
+    assert _ro.add_program(tmp_path, "nl") is False and _ro.add_program(tmp_path, "cat") is False
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
+    for bad in ("", "a/b", "/usr/bin/nl", "a b", "c*", "c?", "[c]", "eval", "source", ".", "trap", "mapfile", "fc",
+                "sh", "bash", "zsh", "python", "env", "xargs", "sudo", "timeout", "nice", "uv", "pytest", "-x",
+                "x" * 65, "a\nb", "é"):
+        with pytest.raises(ValueError):
+            _ro.add_program(tmp_path, bad)
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)

@@ -26,11 +26,15 @@ check does not try to model bash. It fails closed: anything bash could expand or
   callback, would carry no prefix. That was not verified (the CLI is not run in the tests). The adapter sets
   `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` for read-only roles, so such a call still starts in the
   worktree, but this is defence in depth, not the boundary. For read-only roles the adapter's PreToolUse hook
-  denies, for a command this guard does not accept, `cd`, `pushd`, `popd` and `chdir` (`uses_cd`) and any
-  command with `$`, a backtick, `{`, a backslash, a quote joined to a word, `*`, `?` or `[` (quoted or not), a
-  `(` glued to a word, `trap` by name, or `.`, `source` or `eval` as a command word, also after quotes and
-  backslashes are removed (`build_classes`), and logs the shape of the
-  denied command (first word up to 32 characters, classes, length) as an audit row.
+  takes a command this guard does not accept to the human gate only when it passes an allow list that fails
+  closed (`listed_only`): every command word of every part (pipes, `;`, `&&`, `||`, subshells, `$(...)`,
+  backticks, process substitution, brace groups) is a listed program (`load_programs`: DEFAULT_PROGRAMS plus what
+  a human added; never a builtin or a program that runs its arguments), a path only as `/usr/bin/<listed>` or
+  `/bin/<listed>`, and git, find, rg and sort pass their argument rules. A word the walk cannot place is a deny.
+  The hook also denies `cd`, `pushd`, `popd` and `chdir` (`uses_cd`) and any command with `$`, a backtick, a
+  backslash, a quote joined to a word, or an unquoted `{`, `*`, `?`, `[` or glued `(` (`build_classes`: the words
+  the argument rules check are then the words the program gets). It logs the shape of the denied command (first
+  word up to 32 characters, classes, length) as an audit row.
   `diff` is gated when an operand is a directory: it
   compares same-named files inside and follows links there. Options that follow links (grep -R, rg -L,
   find -L/-H/-follow, tree -l, ls -L/-H, diff -r) are not listed. No workdir: gate.
@@ -42,8 +46,11 @@ check does not try to model bash. It fails closed: anything bash could expand or
 * Any exception inside the check returns False (gate).
 """
 
+import fnmatch
+import json
 import os
 import re
+import stat
 from html.parser import HTMLParser
 
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
@@ -290,81 +297,338 @@ def _chars(command: str):
 
 
 def _has_glob(command: str) -> bool:
-    """A `*`, `?` or `[` anywhere, quoted or not (a pathname glob: `c?` can name `cd`, and `bash -c 'c? ..'` or
-    `trap 'c? ..' DEBUG` runs quoted text as code), or an unquoted `(` glued to a word character or to `@ + !`
-    (zsh `c(d|x)`, bash extglob `@(cd)`). Only used on a command the guard has already rejected."""
+    """An unquoted `*`, `?` or `[` (a pathname glob: `find . -e*` can expand to a file named `-exec`), or an
+    unquoted `(` glued to a word character or to `@ + !` (zsh `c(d|x)`, bash extglob `@(cd)`). Quoted text is plain:
+    no listed program runs its arguments as code (see `listed_only`)."""
     prev = ""
     for ch, quoted in _chars(command):
-        if ch in "*?[" or not quoted and ch == "(" and (prev.isalnum() or prev in "_@+!"):
+        if not quoted and (ch in "*?[" or ch == "(" and prev != "" and (prev.isalnum() or prev in "_@+!")):
             return True
         prev = "x" if quoted else ch
     return False
 
 
-SOURCE_WORDS = {".", "source", "eval"}
-BEFORE_COMMAND = {"builtin", "command", "exec", "time", "nohup", "env", "then", "do", "else", "elif", "if", "while",
-                  "until", "!"}
+def build_classes(command: str) -> list[str]:
+    """Which ways a command can build a word out of pieces: `$`, a backtick, an unquoted `{`, `\\`, a quote joined
+    to a word, and an unquoted glob character (`*`, `?`, `[`). These keep the argument rules of `listed_only` true:
+    the words it checks are the words the program gets. Such a command that `read_only_bash` does not accept is
+    denied in a read-only role, never asked."""
+    found = [("dollar", "$" in command), ("backtick", "`" in command),
+             ("brace", any(ch == "{" and not quoted for ch, quoted in _chars(command))),
+             ("backslash", "\\" in command), ("quote-join", _quote_joined(command)), ("glob", _has_glob(command))]
+    return [name for name, hit in found if hit]
 
 
-def _command_words(command: str, joined: bool) -> list[list[str]]:
-    """The words of each part of the command. A quote starts a new part too: `sh -c '. /dev/stdin'` and
-    `trap 'eval c?' EXIT` run the quoted text as code. With `joined`, a quote with a word character or another
-    quote right outside it glues its neighbours instead (`"so'u'rce x"`, `'ev'"al"`) and a backslash is deleted."""
-    parts: list[list[str]] = [[]]
-    cur: list[str] = []
-    n = len(command)
-    for i, ch in enumerate(command):
-        if joined and ch == "\\":
-            continue
-        if ch in " \t;|&(){}<>`$\n\r'\"":
-            glued = ch in "'\"" and joined and bool(cur) and i + 1 < n and (command[i + 1].isalnum()
-                                                                           or command[i + 1] in "_'\"")
-            if glued:
-                continue
-            if cur:
-                parts[-1].append("".join(cur))
-                cur = []
-            if ch not in " \t":
-                parts.append([])
+# The allow list of a read-only role. A command that `read_only_bash` does not accept goes to the human gate only
+# when every command word of every part is one of these programs and its arguments pass the program's rule. The
+# list lives in moshpit's data dir (PROGRAMS_FILE), outside the project repo and the worktrees: agents can neither
+# read nor write it. A human adds a program through POST /v1/read-programs.
+PROGRAMS_FILE = "read-programs.json"
+MAX_PROGRAMS_FILE = 65536
+DEFAULT_PROGRAMS = frozenset({"cat", "ls", "head", "tail", "wc", "grep", "rg", "find", "git", "diff", "sort", "uniq",
+                              "cut", "tr", "file", "stat", "tree", "jq"})
+# Builtins and reserved words of bash and zsh. They are not programs: never listed, so always denied.
+SHELL_WORDS = frozenset("""
+    . : [ [[ ]] ! { } alias autoload bg bind bindkey break builtin bye caller case cd chdir command compadd compctl
+    compdef compgen complete compopt compset continue coproc declare dirs disable disown do done echo echotc echoti
+    elif else emulate enable esac eval exec exit export false fc fg fi float for foreach function functions getln
+    getopts hash history if in integer jobs kill let limit local log logout mapfile noglob nocorrect popd print printf
+    pushd pushln pwd r read readarray readonly rehash repeat return sched select set setopt shift shopt source suspend
+    test then time times trap true ttyctl type typeset ulimit umask unalias unfunction unhash unlimit unset unsetopt
+    until vared wait whence where which while zcompile zformat zle zmodload zparseopts zpty zregexparse zsocket zstyle
+    ztcp
+    """.split())
+# Programs that run a program, code or text from their arguments, or open a shell: never listed.
+NEVER_PROGRAMS = frozenset("""
+    xargs env nice nohup timeout sudo doas su runuser setsid chroot stdbuf ionice taskset flock unbuffer script watch
+    parallel strace ltrace gdb busybox sh bash zsh dash ksh mksh csh tcsh fish python python2 python3 perl ruby node
+    deno bun php lua tclsh awk gawk mawk nawk sed ed ex vi vim nvim emacs nano less more most man info pager uv uvx
+    pip pipx pytest tox nox npm npx pnpm yarn make cmake ninja cargo go java docker podman kubectl ssh scp rsync curl
+    wget nc ncat socat tee dd install cp mv rm ln mkdir chmod chown touch truncate shred open xdg-open
+    """.split())
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+FIND_REFUSED = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+GIT_FLAGS = {"--no-pager", "-P", "-p", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs",
+             "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice"}
+GIT_VALUES = {"-C", "--git-dir", "--work-tree", "--namespace"}  # global options that take a value
+# git's built-in commands (`git --list-cmds=builtins`, 2.43). A subcommand that is not built in is an alias or a
+# `git-<name>` program on PATH. Left out: the ones that run a program or a command line from their arguments or
+# the network (bisect run, rebase --exec, fetch --upload-pack, remote-ext, hook, help -w ...) and `config`, which
+# could set one for a later read (core.pager).
+GIT_BUILTINS = frozenset("""
+    add am annotate apply blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap
+    check-ref-format checkout checkout-index cherry cherry-pick clean column commit commit-graph commit-tree
+    count-objects describe diff diff-files diff-index diff-tree fast-export fmt-merge-msg for-each-ref format-patch
+    fsck fsck-objects gc get-tar-commit-id grep hash-object index-pack init init-db interpret-trailers log ls-files
+    ls-tree mailinfo mailsplit merge merge-base merge-file merge-tree mktag mktree multi-pack-index mv name-rev notes
+    pack-objects pack-redundant pack-refs patch-id prune prune-packed range-diff read-tree reflog repack replace
+    rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-index show-ref sparse-checkout
+    stage stash status stripspace switch symbolic-ref tag unpack-file unpack-objects update-index update-ref var
+    verify-commit verify-pack verify-tag version whatchanged worktree write-tree
+    """.split())
+
+
+def program_refusal(name: str) -> str | None:
+    """Why `name` cannot go on the allow list, or None: a bare program name only, never a builtin or a program
+    that runs its arguments."""
+    if not isinstance(name, str) or not name.isascii() or not _NAME.fullmatch(name):
+        return "a bare program name only: letters, digits and . _ + -, no path, space or wildcard"
+    if name in SHELL_WORDS:
+        return "a shell builtin or keyword is not a program"
+    if name in NEVER_PROGRAMS:
+        return "this program runs code or other programs from its arguments"
+    return None
+
+
+def load_programs(data_dir: "os.PathLike[str] | str | None") -> tuple[frozenset[str], str | None]:
+    """The allow list: the defaults plus the names in PROGRAMS_FILE, and a problem (no file text) when the file is
+    refused. A missing file means the defaults. A symlink, a file that is not regular, unreadable or too big, bad
+    JSON, any key but `added`, or any name `program_refusal` refuses: the built-in defaults, never a wider list."""
+    if not data_dir:
+        return DEFAULT_PROGRAMS, None
+    path = os.path.join(os.fspath(data_dir), PROGRAMS_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return DEFAULT_PROGRAMS, None
+    except OSError as e:
+        return DEFAULT_PROGRAMS, "cannot open the file (symlink or unreadable): " + type(e).__name__
+    try:
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return DEFAULT_PROGRAMS, "not a regular file"
+            raw = f.read(MAX_PROGRAMS_FILE + 1)
+        if len(raw) > MAX_PROGRAMS_FILE:
+            return DEFAULT_PROGRAMS, "file too big"
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as e:
+        return DEFAULT_PROGRAMS, "cannot read the file: " + type(e).__name__
+    if not isinstance(data, dict) or set(data) != {"added"} or not isinstance(data["added"], list):
+        return DEFAULT_PROGRAMS, "the file must be an object with one key, added: a list of names"
+    if any(not isinstance(n, str) or program_refusal(n) for n in data["added"]):
+        return DEFAULT_PROGRAMS, "the file lists a name that is not allowed"
+    return DEFAULT_PROGRAMS | frozenset(data["added"]), None
+
+
+def add_program(data_dir: "os.PathLike[str] | str", name: str) -> bool:
+    """Add `name` to PROGRAMS_FILE. False when it is listed already. ValueError when the name is refused or the
+    file is (it is never overwritten then: a human fixes it first)."""
+    if why := program_refusal(name):
+        raise ValueError(why)
+    programs, problem = load_programs(data_dir)
+    if problem:
+        raise ValueError("the read programs file is refused: " + problem)
+    if name in programs:
+        return False
+    os.makedirs(data_dir, exist_ok=True)
+    added = sorted(programs - DEFAULT_PROGRAMS | {name})
+    path = os.path.join(os.fspath(data_dir), PROGRAMS_FILE)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "x", encoding="utf-8") as f:
+        json.dump({"added": added}, f)
+    os.replace(tmp, path)
+    return True
+
+
+def _git_ok(args: list[str]) -> bool:
+    """Global options from a short list (never -c, --exec-path or --config-env), then a built-in subcommand (never
+    an alias). `git grep` may not open a pager program (-O)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in GIT_FLAGS:
+            i += 1
+        elif a in GIT_VALUES:
+            i += 2
+        elif "=" in a and a.split("=", 1)[0] in GIT_VALUES - {"-C"}:
+            i += 1
         else:
-            cur.append(ch)
-    if cur:
-        parts[-1].append("".join(cur))
-    return parts
+            break
+    if i >= len(args) or args[i] not in GIT_BUILTINS:
+        return False
+    return not (args[i] == "grep" and any(a.startswith(("-O", "--open-files-in-pager")) for a in args[i + 1:]))
 
 
-def _runs_source(command: str) -> bool:
-    """`.`, `source` or `eval` as the command word of any part: after `; | & ( ) { } < >`, a backtick, `$`, a newline,
-    a quote or a word such as `builtin`. They run text built at run time (`. <(printf 'c%s ..' d)`). The check runs
-    twice, on the words as written and on the words with joined quotes and backslashes removed (`bash -c "e'v'al x"`)."""
-    for joined in (False, True):
-        for words in _command_words(command, joined):
-            i = 0
-            while i < len(words) and (words[i] in BEFORE_COMMAND or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[i])):
-                i += 1
-            if i < len(words) and words[i] in SOURCE_WORDS:
-                return True
+def _find_ok(args: list[str]) -> bool:
+    return not any(a in FIND_REFUSED for a in args)
+
+
+def _rg_ok(args: list[str]) -> bool:
+    return not any(a.split("=", 1)[0] in ("--pre", "--pre-glob") for a in args)
+
+
+def _sort_ok(args: list[str]) -> bool:
+    """No --compress-program, also abbreviated (GNU getopt takes `--compress-prog`)."""
+    return not any(a.startswith("--") and len(a) > 2 and "compress-program".startswith(a[2:].split("=", 1)[0])
+                   for a in args)
+
+
+ARG_RULES = {"git": _git_ok, "find": _find_ok, "rg": _rg_ok, "sort": _sort_ok}
+_REDIRECT = re.compile(r"<<<|<<|<>|<&|>>|>&|>\||&>>|&>|<|>")
+
+
+def _simple_commands(command: str) -> list[list[str]] | None:
+    """The words of every simple command, quotes and backslashes removed, through every compound form: `| ; & && ||
+    |&`, newlines, subshells, `$(...)`, backticks, `<(...)`, `>(...)` and `{ ...; }`. Redirection targets are not
+    words. None when a word cannot be placed for certain: `$` other than `$(`, an unquoted glob character, a `(`
+    outside command position, an unquoted `{` that is not a group, a comment, a here-document, `$` or a backtick
+    inside double quotes, an open quote or an unbalanced bracket."""
+    out: list[list[str]] = []
+    # closer, and the outer state: words, word being read, pending redirect; None as word: a subshell, else the
+    # substitution is (part of) a word of the outer command
+    stack: list[tuple[str, list[str], list[str] | None, bool]] = []
+    words: list[str] = []
+    cur: list[str] | None = None
+    redirect = False  # the next word is a redirection target
+
+    def open_(closer: str, word: bool) -> None:
+        nonlocal words, cur, redirect
+        stack.append((closer, words, (cur or []) if word else None, redirect))
+        words, cur, redirect = [], None, False
+
+    def finish() -> None:
+        nonlocal cur, redirect
+        if cur is not None:
+            if not redirect:
+                words.append("".join(cur))
+            redirect, cur = False, None
+
+    def end() -> bool:
+        nonlocal words
+        finish()
+        if redirect:
+            return False
+        if words:
+            out.append(words)
+        words = []
+        return True
+
+    def at_start() -> bool:
+        return not words and cur is None and not redirect
+
+    i, n = 0, len(command)
+    while i < n:
+        c, nxt = command[i], command[i + 1:i + 2]
+        if c in " \t":
+            finish()
+        elif c in "\n;|" or c == "&" and nxt != ">":
+            if not end():
+                return None
+        elif c in "<>&":
+            if nxt == "(" and c != "&":  # process substitution: a word of the outer command
+                finish()
+                open_(")", True)
+                i += 2
+                continue
+            if cur is not None and "".join(cur).isdigit() and not redirect:
+                cur = None  # an fd number: `2>`
+            finish()
+            if redirect:
+                return None
+            m = _REDIRECT.match(command, i)
+            if not m or m.group(0) == "<<":
+                return None
+            redirect = True
+            i = m.end()
+            continue
+        elif c == "$":
+            if nxt != "(":
+                return None
+            open_(")", True)
+            i += 2
+            continue
+        elif c == "(":
+            if not at_start():
+                return None
+            open_(")", False)
+        elif c == ")" or c == "`" and stack and stack[-1][0] == "`":
+            if not stack or stack[-1][0] != c or not end():
+                return None
+            _, words, cur, redirect = stack.pop()
+        elif c == "`":
+            open_("`", True)
+        elif c == "\\" and any(s[0] == "`" for s in stack):
+            return None  # an escaped backtick nests inside backticks
+        elif c in "{}" and cur is None and nxt in ("", " ", "\t", "\n", ";", "|", "&", ")"):
+            if c == "{" and not at_start():
+                return None
+            if c == "}" and not end():
+                return None
+        elif c in "{}*?[" or c == "#" and cur is None:
+            return None
+        elif c == "\\":
+            if not nxt:
+                return None
+            if nxt != "\n":
+                cur = (cur or []) + [nxt]
+            i += 2
+            continue
+        elif c == "'":
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            cur = (cur or []) + list(command[i + 1:j])
+            i = j + 1
+            continue
+        elif c == '"':
+            j, text = i + 1, []
+            while j < n and command[j] != '"':
+                if command[j] in "$`":
+                    return None
+                if command[j] == "\\" and command[j + 1:j + 2] in ("$", "`", '"', "\\", "\n"):
+                    j += 1
+                    if command[j] == "\n":
+                        j += 1
+                        continue
+                text.append(command[j])
+                j += 1
+            if j >= n:
+                return None
+            cur = (cur or []) + text
+            i = j + 1
+            continue
+        else:
+            cur = (cur or []) + [c]
+        i += 1
+    if stack or not end():
+        return None
+    return out
+
+
+def _rule_match(rules: list[str], text: str) -> bool:
+    """Does a role rule (`Bash` or `Bash(pattern*)`, as in the role's allow list) cover `text`?"""
+    for r in rules:
+        if r == "Bash" or r.startswith("Bash(") and r.endswith(")") and fnmatch.fnmatchcase(text, r[5:-1]):
+            return True
     return False
 
 
-def _runs_trap(command: str) -> bool:
-    """`trap` as a word once quotes and backslashes are removed (`t'r'ap`, `"trap"`). It is the only way quoted text
-    runs as code in the agent's own shell (`trap 'cd ..' DEBUG`), so a read-only role never uses it."""
-    text = re.sub(r"[\"'\\{},]", "", command)
-    return "trap" in re.split(r"[^A-Za-z0-9_./]+", text)
+def _program_ok(words: list[str], programs: frozenset[str] | set[str]) -> bool:
+    name = words[0]
+    if "/" in name:  # only a listed program in a system directory: /usr/bin/cat, /bin/ls
+        m = re.fullmatch(r"/(?:usr/)?bin/([^/]+)", name)
+        if not m:
+            return False
+        name = m.group(1)
+    if name not in programs or name in SHELL_WORDS or name in NEVER_PROGRAMS:
+        return False
+    rule = ARG_RULES.get(name)
+    return rule(words[1:]) if rule else True
 
 
-def build_classes(command: str) -> list[str]:
-    """Which ways a command can build a word out of pieces: `$`, a backtick, `{`, `\\`, a quote joined to a word,
-    a glob character (`*`, `?`, `[`, quoted or not) and `.`, `source` or `eval` in command position, also after quotes
-    and backslashes are removed, and `trap` by name. Such a command that `read_only_bash` does not accept is denied
-    in a read-only role, never asked."""
-    bare = re.sub(r"[\"'\\]", "", command)
-    found = [("dollar", "$" in command), ("backtick", "`" in command), ("brace", "{" in command),
-             ("backslash", "\\" in command), ("quote-join", _quote_joined(command)),
-             ("glob", _has_glob(command) or _has_glob(bare)), ("source", _runs_source(command)),
-             ("trap", _runs_trap(command))]
-    return [name for name, hit in found if hit]
+def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[str] | None = None) -> bool:
+    """True when a read-only role may send `command` to the human gate (or to its own rules): every command word of
+    every part (`_simple_commands`) is a listed program whose arguments pass its rule. When a role rule (`rules`,
+    the role's allow list) matches the whole command, a part may instead match a rule on its own, so
+    `uv run pytest -q | tail` still runs and `uv run pytest; eval x` does not. Any exception: False."""
+    try:
+        parts = _simple_commands(command)
+        if not parts:
+            return False
+        whole = _rule_match(rules or [], command)
+        return all(_program_ok(p, programs) or whole and _rule_match(rules or [], " ".join(p)) for p in parts)
+    except Exception:  # fail closed
+        return False
 
 
 def command_shape(command: str, classes: list[str]) -> dict:

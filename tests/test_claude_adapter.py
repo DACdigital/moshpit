@@ -509,7 +509,7 @@ def test_read_only_role_hook_denies_every_cd_form(tmp_path, cmd):
 
 def test_read_only_role_hook_lets_other_commands_and_build_roles_through(tmp_path):
     a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
-    for cmd in ("git diff", "cat x | head", "echo abcd pushdown cdrom", "ls a/cd", "grep -rn cd src", "grep cd f | wc -l",
+    for cmd in ("git diff", "cat x | head", "cat abcd pushdown cdrom", "ls a/cd", "grep -rn cd src", "grep cd f | wc -l",
                 "grep 'a b' f", "git -C dir log", "git log -S 'foo' --oneline"):
         assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == {
             "continue_": True}, cmd
@@ -691,3 +691,58 @@ def test_main_checkout_read_runs_with_the_prefix_too(tmp_path):
 
     r = asyncio.run(go())
     assert r.updated_input["command"].endswith("\ngit status") and r.updated_input["command"].startswith("builtin cd -- ")
+
+
+def _decide(hook, cmd):
+    return asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None))
+
+
+@pytest.mark.parametrize("cmd", __import__("tests.test_readonly", fromlist=["LEAKED"]).LEAKED)
+def test_read_only_role_hook_denies_every_command_with_a_word_that_is_not_a_listed_program(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
+    assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+@pytest.mark.parametrize("cmd", ["mapfile -c 1 -C eval a < <(printf ';c%s ..' d)", "fc -e : -1", "-", "1",
+                                 "git -c a=b log", "./cat a", "cat a; r x=c xd"])
+def test_a_command_with_an_unlisted_word_leaves_a_program_class_in_its_audit_shape(tmp_path, cmd):
+    from moshpit.workers.claude import NO_BUILD_DENY
+    a, h, c, hook = _plan_hook(tmp_path, ["Read"])
+    out = _decide(hook, cmd)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == NO_BUILD_DENY
+    ev = next(e for e in a._get(h).queue._queue if e is not None and e.kind == "guard_deny")
+    assert "program" in ev.data["classes"] and set(ev.data) == {"first_word", "classes", "length"}
+
+
+@pytest.mark.parametrize("cmd", __import__("tests.test_readonly", fromlist=["ASKABLE"]).ASKABLE)
+def test_read_only_role_hook_lets_listed_reads_through_to_the_gate(tmp_path, cmd):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read"])
+    assert _decide(hook, cmd) == {"continue_": True}, cmd
+
+
+def test_the_deny_message_names_the_listed_programs_rule():
+    from moshpit.workers.claude import NO_BUILD_DENY
+    assert "listed" in NO_BUILD_DENY and "eval" in NO_BUILD_DENY and "quoted or not" not in NO_BUILD_DENY
+
+
+def test_a_program_a_human_added_is_askable_in_a_read_only_role(tmp_path):
+    from moshpit.workers.readonly import DEFAULT_PROGRAMS
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go(programs):
+        h = await a.start(spec(tmp_path, mode="plan", allowed_tools=["Read"], read_programs=programs))
+        await collect(a, h)
+        return sdk.clients[-1].options.hooks["PreToolUse"][0].hooks[0]
+
+    cmd = "column -t a"  # not a plain read of the guard's own list
+    assert _decide(asyncio.run(go(DEFAULT_PROGRAMS)), cmd)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _decide(asyncio.run(go(DEFAULT_PROGRAMS | {"column"})), cmd) == {"continue_": True}
+
+
+def test_role_rules_still_run_tests_but_not_with_an_unlisted_part(tmp_path):
+    a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(uv run*)"])
+    assert _decide(hook, "uv run pytest -q 2>&1 | tail -5") == {"continue_": True}
+    for cmd in ("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", "uv run pytest && fc -e : -1",
+                "cat a && uv run pytest"):
+        assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd

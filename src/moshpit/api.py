@@ -39,6 +39,7 @@ from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.workers import readonly
 from moshpit.workers.claude import sandbox_status
 
 log = logging.getLogger(__name__)
@@ -86,6 +87,10 @@ class WizardSource(BaseModel):
 
 
 CreateProject.model_rebuild()
+
+
+class AddReadProgram(BaseModel):
+    name: str = Field(max_length=64)
 
 
 class CreateTask(BaseModel):
@@ -271,6 +276,29 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     @app.get("/v1/health")
     def health():
         return {"status": "ok", "sandbox": sandbox_status()}
+
+    def read_programs_view() -> dict:
+        programs, problem = readonly.load_programs(app.state.runs.data_dir)
+        return {"defaults": sorted(readonly.DEFAULT_PROGRAMS), "added": sorted(programs - readonly.DEFAULT_PROGRAMS),
+                "programs": sorted(programs), "problem": problem}
+
+    @app.get("/v1/read-programs")
+    def get_read_programs():
+        """The programs a read-only role may use in a command that goes to the human gate (workers/readonly)."""
+        return read_programs_view()
+
+    @app.post("/v1/read-programs", status_code=201)
+    def add_read_program(body: AddReadProgram, conn: sqlite3.Connection = Conn):
+        """A human adds one program to the allow list in moshpit's data dir. Each addition is an audit row."""
+        try:
+            added = readonly.add_program(app.state.runs.data_dir, body.name)
+        except ValueError as e:
+            raise ApiError(422, "PROGRAM_REFUSED", str(e))
+        if not added:
+            raise ApiError(409, "PROGRAM_LISTED", f"'{body.name}' is already listed")
+        audit.record(conn, None, "added read program", "read_program", body.name, actor_id=app.state.actor)
+        conn.commit()
+        return read_programs_view()
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
