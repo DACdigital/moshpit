@@ -1,0 +1,165 @@
+"""Only the runner module (src/moshpit/sandbox.py) may import what starts a process. Structural, not a list of calls:
+an import that is not allowed fails, however the call is spelled later. Every other file that imports subprocess is a
+listed exception with a reason. The same modules are forbidden by an import-linter contract in pyproject.toml (run
+`uv run lint-imports`; CI runs it next to pytest). `PATTERNS` shows that the AST check sees the known tricks."""
+
+import ast
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src" / "moshpit"
+RUNNER = "sandbox.py"
+FORBIDDEN = {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing", "pydoc", "webbrowser"}
+OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
+# file -> (the modules it may import, why). Each is a file that starts only a fixed tool of moshpit's own or names a
+# subprocess type; the old call guard (test_project_command_guard.py) still checks what each one starts.
+EXCEPTIONS = {
+    "gitsafe.py": ({"subprocess"}, "pinned git calls"),
+    "flow/gitio.py": ({"subprocess"}, "git on the main repo"),
+    "flow/hygiene.py": ({"subprocess"}, "git reads"),
+    "flow/codemap.py": ({"subprocess"}, "git reads"),
+    "template.py": ({"subprocess"}, "git init and git on the new repo"),
+    "gates/autonomy.py": ({"subprocess"}, "git reads"),
+    "gates/approvals.py": ({"subprocess"}, "git rev-parse"),
+    "integrations/push.py": ({"subprocess"}, "git push"),
+    "integrations/review_post.py": ({"subprocess"}, "git remote and branch reads"),
+    "integrations/forge.py": ({"subprocess"}, "gh and glab argv built in the file"),
+    "api.py": ({"subprocess"}, "only the CalledProcessError name, no call"),
+    "flow/mobilecheck.py": ({"subprocess"}, "only the Popen type hint; the driver runs via the sandbox"),
+}
+
+
+def _root(name: str) -> str:
+    return name.split(".")[0]
+
+
+def violations(source: str, rel: str) -> list[str]:
+    """Every structural way `source` (the file `rel` under src/moshpit) can start a process outside the runner."""
+    if rel == RUNNER:
+        return []
+    allowed = EXCEPTIONS.get(rel, (set(), ""))[0]
+    tree = ast.parse(source)
+    os_names = {"os"}
+    bad = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name == "os" and a.asname:
+                    os_names.add(a.asname)
+                if _root(a.name) in FORBIDDEN and _root(a.name) not in allowed:
+                    bad.append(f"{rel}:{n.lineno} import {a.name}")
+        elif isinstance(n, ast.ImportFrom):
+            mod = n.module or ""
+            if _root(mod) in FORBIDDEN and _root(mod) not in allowed:
+                bad.append(f"{rel}:{n.lineno} from {mod} import ...")
+            for a in n.names:
+                if _root(a.name) in FORBIDDEN and _root(a.name) not in allowed:  # `from moshpit.gitsafe import subprocess`
+                    bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
+                if mod == "os" and OS_START.match(a.name):
+                    bad.append(f"{rel}:{n.lineno} from os import {a.name}")
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute):
+            if isinstance(n.value, ast.Name) and n.value.id in os_names and OS_START.match(n.attr):
+                bad.append(f"{rel}:{n.lineno} os.{n.attr}")
+            elif n.attr in FORBIDDEN and not (isinstance(n.value, ast.Name) and n.value.id == "asyncio"):
+                bad.append(f"{rel}:{n.lineno} .{n.attr} reached through another object")  # `sandbox.subprocess.run`
+        elif isinstance(n, ast.Subscript) and ast.unparse(n.value) == "sys.modules":
+            bad.append(f"{rel}:{n.lineno} sys.modules[...]")
+        elif isinstance(n, ast.Call):
+            f = ast.unparse(n.func)
+            first = n.args[0] if n.args else None
+            literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
+            if f in ("exec", "eval", "__import__", "compile"):
+                bad.append(f"{rel}:{n.lineno} {f}()")
+            elif f in ("importlib.import_module", "importlib.__import__") and (
+                    not literal or _root(first.value) in FORBIDDEN):  # type: ignore[union-attr]
+                bad.append(f"{rel}:{n.lineno} {f} of a name that is not a safe literal")
+            elif f in ("getattr", "vars") and first is not None and ast.unparse(first) in os_names:
+                second = n.args[1] if len(n.args) > 1 else None
+                if f == "vars" or not (isinstance(second, ast.Constant) and not OS_START.match(str(second.value))):
+                    bad.append(f"{rel}:{n.lineno} {f}(os, ...)")
+    return bad
+
+
+def test_the_runner_module_exists():
+    assert (SRC / RUNNER).is_file()
+
+
+def test_nothing_outside_the_runner_and_the_listed_files_imports_a_process_starter():
+    bad = []
+    for p in sorted(SRC.rglob("*.py")):
+        bad += violations(p.read_text(), p.relative_to(SRC).as_posix())
+    assert not bad, f"only sandbox.py may start processes; a new exception needs a reason in EXCEPTIONS: {bad}"
+
+
+def test_the_exceptions_are_real_and_still_needed():
+    for rel, (mods, why) in EXCEPTIONS.items():
+        assert why and (SRC / rel).is_file(), rel
+        tree = ast.parse((SRC / rel).read_text())
+        imported = {_root(a.name) for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        imported |= {_root(n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        assert mods <= imported, f"{rel} no longer imports {mods}: drop the exception"
+
+
+def test_the_import_linter_contract_lists_the_same_exceptions():
+    cfg = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["importlinter"]
+    contract = cfg["contracts"][0]
+    assert contract["type"] == "forbidden" and contract["source_modules"] == ["moshpit"]
+    assert {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing"} <= set(contract["forbidden_modules"])
+    listed = {tuple(s.strip() for s in e.split("->")) for e in contract["ignored_imports"]}
+    runner = {("moshpit.sandbox", "subprocess"), ("moshpit.sandbox", "ctypes")}
+    mine = {("moshpit." + rel[:-3].replace("/", "."), m) for rel, (mods, _) in EXCEPTIONS.items() for m in mods}
+    assert listed - runner == mine
+
+
+# The check itself: each snippet must be flagged in an ordinary module. ------------------------------------------------
+
+PATTERNS = {
+    "import subprocess": "import subprocess\n",
+    "import as": "import subprocess as sp\n",
+    "from import": "from subprocess import run\n",
+    "dotted import": "import multiprocessing.pool\n",
+    "pty": "import pty\n",
+    "ctypes": "import ctypes\nctypes.CDLL(None).system(b'x')\n",
+    "_posixsubprocess": "from _posixsubprocess import fork_exec\n",
+    "re-export import": "from moshpit.gitsafe import subprocess\n",
+    "re-export attribute": "from moshpit import sandbox\nsandbox.subprocess.run(c)\n",
+    "pydoc": "import pydoc\npydoc.pipepager('x', 'sh')\n",
+    "webbrowser": "import webbrowser\nwebbrowser.open(u)\n",
+    "from os import system": "from os import system\n",
+    "from os import execv": "from os import execv\n",
+    "os.system": "import os\nos.system(c)\n",
+    "os alias popen": "import os as o\no.popen(c)\n",
+    "os.posix_spawn": "import os\nos.posix_spawnp('sh', ['sh'], {})\n",
+    "os.fork": "import os\nos.fork()\n",
+    "getattr os": "import os\ngetattr(os, 'system')(c)\n",
+    "getattr os dynamic": "import os\ngetattr(os, name)(c)\n",
+    "vars os": "import os\nvars(os)['system'](c)\n",
+    "sys.modules": "import sys\nsys.modules['subprocess'].run(c)\n",
+    "__import__": "__import__('os').system(c)\n",
+    "__import__ literal": "x = __import__('re')\n",
+    "import_module dynamic": "import importlib\nimportlib.import_module(name)\n",
+    "import_module dangerous": "import importlib\nimportlib.import_module('subprocess')\n",
+    "importlib.__import__": "import importlib\nimportlib.__import__(name)\n",
+    "exec": "exec(code)\n",
+    "eval": "eval(code)\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(PATTERNS))
+def test_the_check_flags(name):
+    assert violations(PATTERNS[name], "mod.py"), name
+
+
+def test_the_check_lets_the_allowed_ones_through():
+    assert violations("import subprocess\nsubprocess.run(['git'])\n", "sandbox.py") == []  # the runner
+    assert violations("import subprocess\n", "gitsafe.py") == []  # a listed file, for the module listed
+    assert violations("import pty\n", "gitsafe.py")  # but not for another one
+    assert violations("import subprocess\n", "flow/other.py")  # nor is a file that is not listed
+    assert violations("import os\nos.killpg(1, 9)\nos.getppid()\n", "mod.py") == []
+    assert violations("import importlib\nimportlib.import_module('json')\n", "mod.py") == []
+    assert violations("import asyncio\nasyncio.subprocess.PIPE\n", "mod.py") == []  # a flag, not a starter
