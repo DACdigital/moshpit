@@ -57,6 +57,22 @@ HANDOFF_PROMPT = (
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
 TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent")
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
+REPO_MCP_CONFIG_MESSAGE = ("the repository has a .mcp.json at its root; moshpit does not start the source fetcher"
+                           " while it exists. Remove it from main.")
+CONNECTOR_ON_TASK_MESSAGE = "the source fetcher runs only in the main checkout; it is never started on a task."
+NAMES_SHOWN, NAME_CHARS = 5, 64  # the server names a refusal repeats: they are agent-writable text
+
+
+def _has_repo_mcp_config(repo_path: str) -> bool:
+    """True when anything is at <repo>/.mcp.json: a file, a directory or a link, broken or not. A connector run is not
+    strict about MCP config, so the CLI could load it. Never read; a path that cannot be checked counts as there."""
+    try:
+        os.lstat(Path(repo_path) / ".mcp.json")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def source_rules(repo) -> tuple:
@@ -495,10 +511,10 @@ class RunManager:
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
                     (project_id, task_id) in self._launching_tasks:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
+            setup = resolve_setup(role, agent)
+            self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
-            setup = resolve_setup(role, agent)
-            self._named_servers(Path(project["repo_path"]), setup["mcp_servers"])
             lead = project["lead_role"] == role["id"]
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
@@ -592,7 +608,7 @@ class RunManager:
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit") -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
         with self._db() as c:
-            _, agent, _, role = self._load(c, project_id, agent_id, None)
+            _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
                 raise RunError(422, "NOT_A_PHASE_ROLE", f"role '{role['id']}' works on tasks; start it with a task")
             self._check_free(project_id, agent_id)
@@ -827,7 +843,8 @@ class RunManager:
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
-    def _load(self, c, pid: str, agent_id: str, task_id: str | None):
+    def _load(self, c, pid: str, agent_id: str, task_id: str | None, phase: bool = False):
+        """phase: a start without a task, which clears the agent's task; it works in the main checkout."""
         project = c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone()
         if not project:
             raise RunError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
@@ -845,6 +862,10 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
+        if role["id"] in CONNECTOR_ROLES and task and not phase:  # a task worktree is agent-writable
+            raise RunError(409, "CONNECTOR_ROLE_WITH_TASK", CONNECTOR_ON_TASK_MESSAGE)
+        if role["id"] in CONNECTOR_ROLES and _has_repo_mcp_config(project["repo_path"]):
+            raise RunError(422, "REPO_MCP_CONFIG", REPO_MCP_CONFIG_MESSAGE)
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
         # A broken auth or seats config refuses the start before any side effect. For a local model only the seats
         # are checked; callers ignore the ("seat", {}) that comes back then.
@@ -1166,7 +1187,7 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
-        extra = self._named_servers(repo, setup["mcp_servers"])
+        extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
         local_env: dict[str, str] = {}
@@ -1254,20 +1275,16 @@ class RunManager:
         return row["m"] / 1e6
 
     @staticmethod
-    def _named_servers(repo: Path, names: list[str]) -> dict:
-        """Extra MCP servers of a role, looked up by name in .moshpit/mcp.json. None by default."""
-        if not names:
-            return {}
-        path = repo / ".moshpit" / "mcp.json"
-        try:
-            text = read_text_safe(path, default=None)
-        except ReadError as e:
-            raise RunError(422, "MCP_CONFIG_UNREADABLE", str(e)) from None
-        known = json.loads(text).get("servers", {}) if text is not None else {}
-        missing = [n for n in names if n not in known]
-        if missing:
-            raise RunError(422, "UNKNOWN_MCP_SERVER", f"MCP server(s) not defined in .moshpit/mcp.json: {missing}")
-        return {n: known[n] for n in names}
+    def _named_servers(names: list[str]) -> dict:
+        """Extra MCP servers of a role or agent. None: the repo is agent-writable, so no repo file defines one,
+        and a named server refuses the start. The seat's account connectors do not come through here."""
+        if names:
+            shown = [str(n)[:NAME_CHARS] for n in names[:NAMES_SHOWN]]
+            more = f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
+            raise RunError(422, "UNKNOWN_MCP_SERVER",
+                           f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
+                           " operator config comes in a later release")
+        return {}
 
     # driver ----------------------------------------------------------------------------------
 

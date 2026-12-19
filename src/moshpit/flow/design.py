@@ -7,8 +7,10 @@ Pins are stored as fractions 0 to 1 (design_comment); the API speaks percent 0 t
 import json
 import re
 import sqlite3
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import yaml
 
@@ -22,10 +24,26 @@ from moshpit.safe_read import ReadError, plain_files_under, read_bytes_under, re
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
-# Anything that would fetch from the network when the page loads.
-_EXTERNAL = re.compile(
-    r"""(<(?:script|img|iframe|link|source|video|audio|embed)\b[^>]*\b(?:src|href|srcset)\s*=\s*["']?\s*(?:https?:)?//"""
-    r"""|url\(\s*["']?\s*(?:https?:)?//|@import\s+(?:url\()?\s*["']?\s*(?:https?:)?//)""", re.I)
+# check_html is a strict backstop, not the render boundary: the render runs from a loopback origin with a CSP, and
+# that is what keeps a page from fetching anything. This check refuses what a mockup has no need for, so a mistake or
+# a parser difference costs less. Parser differences with Chrome are an accepted residual; the known ones are
+# refused below and the render boundary is the loopback origin. It is an allowlist: a reference is allowed only in the two forms below.
+_SCHEME_START = re.compile(r"^[^/?#]*:")  # a colon before the first / ? or #: a scheme, whatever its letters
+_URL_NAME_PARTS = ("src", "href", "url", "action", "poster", "background")
+_URL_NAMES = frozenset({"data", "codebase", "manifest", "cite", "longdesc", "usemap", "icon", "profile", "classid",
+                        "archive", "ping"})
+_LIST_ATTRS = frozenset({"archive", "ping"})  # several URLs separated by spaces
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))""", re.I)
+_CSS_IMPORT = re.compile(r"""@import\s*(?:"([^"]*)"|'([^']*)'|(url\())""", re.I)
+_CSS_URL_FUNC = re.compile(r"(?<![\w-])(?:-webkit-)?(?:image-set|image|src|cross-fade)\(", re.I)
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(\r\n|[^\n\r\f0-9a-fA-F])|(\n|\r|\f))")
+_SRCSET_WS = " \t\n\f\r"
+_REFUSED_TAGS = frozenset({"base", "script", "noscript"})  # noscript is raw text in Chrome, markup in html.parser
+_META_EQUIV = frozenset({"content-type", "x-ua-compatible"})
+_FOREIGN_ROOTS = frozenset({"svg", "math"})
+_ANIMATED_TAGS = frozenset({"animate", "set"})
+# Parsed differently by browsers and html.parser: refused, not guessed. "<!-->" and "<!--->" are abrupt comments.
+_MARKUP_QUIRKS = ("\x00", "--!>", "<![", "<!-->", "<!--->")
 
 
 def design_dir(repo: Path | str) -> Path:
@@ -111,14 +129,202 @@ def read_screens(repo: Path | str, version: int) -> list[dict]:
         return []
 
 
+def _refuse(why: str) -> GateError:
+    return GateError(422, "EXTERNAL_RESOURCE", f"mockups must be self-contained: {why}. Allowed references are a "
+                     "relative path inside the design folder or a data: URL; scripts are not allowed")
+
+
+def _bare(url: str) -> str:
+    """The URL as a browser reads it: control characters (tab, LF, CR included) dropped, edge spaces trimmed."""
+    return "".join(c for c in url if ord(c) > 0x1F and c != "\x7f").strip(" ")
+
+
+def _allowed_ref(url: str) -> bool:
+    """True for a whole data: URL, or a relative path with no leading slash, no .. segment and no scheme. Decoded
+    first: percent escapes (repeatedly, until stable) and a backslash read as a slash."""
+    u = _bare(url)
+    if u[:5].lower() == "data:":
+        return not re.match(r"data:\s*(text/html|application/xhtml)", u, re.I)
+    for _ in range(5):
+        d = unquote(u)
+        if d == u:
+            break
+        u = _bare(d)
+    u = u.replace("\\", "/")
+    if u.startswith("/") or _SCHEME_START.match(u):
+        return False
+    path = re.split(r"[?#]", u, maxsplit=1)[0]
+    return ".." not in path.split("/")
+
+
+def _srcset_urls(value: str) -> list[str]:
+    """The URL of every candidate, split the way the HTML standard does (a data: URL may hold a comma)."""
+    out, i, n = [], 0, len(value)
+    while i < n:
+        while i < n and (value[i] in _SRCSET_WS or value[i] == ","):
+            i += 1
+        j = i
+        while j < n and value[j] not in _SRCSET_WS:
+            j += 1
+        url, i = value[i:j], j
+        if url:
+            out.append(url.rstrip(","))
+        if url.endswith(","):
+            continue
+        depth = 0  # a descriptor, up to the next comma outside parentheses
+        while i < n:
+            c = value[i]
+            i += 1
+            depth += (c == "(") - (c == ")" and depth > 0)
+            if c == "," and depth == 0:
+                break
+    return out
+
+
+def _css_plain(css: str) -> str:
+    """CSS as its tokens read it: comments dropped (not inside a string, not after a backslash), then escapes decoded."""
+    out, i, n, quote = [], 0, len(css), ""
+    while i < n:
+        c = css[i]
+        if c == "\\" and i + 1 < n:
+            out.append(css[i:i + 2])
+            i += 2
+        elif quote:
+            quote = "" if c in (quote, "\n") else quote
+            out.append(c)
+            i += 1
+        elif c in "\"'":
+            quote = c
+            out.append(c)
+            i += 1
+        elif css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+
+    def esc(m: re.Match[str]) -> str:
+        if m.group(3):
+            return ""  # a backslash before a newline continues a string
+        if m.group(2) is not None:
+            return m.group(2)
+        cp = int(m.group(1), 16)
+        return chr(cp) if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF else "\ufffd"
+
+    return _CSS_ESCAPE.sub(esc, "".join(out))
+
+
+def _css_strings(text: str) -> list[str]:
+    return [a or b for a, b in re.findall(r"""(?:"([^"]*)"|'([^']*)')""", text)]
+
+
+def _check_css(css: str) -> None:
+    text = _css_plain(css)
+    for m in _CSS_URL.finditer(text):
+        if not _allowed_ref(next(g for g in m.groups() if g is not None)):
+            raise _refuse("a CSS url() holds a reference that is not allowed")
+    for m in _CSS_IMPORT.finditer(text):
+        if m.group(3) is None and not _allowed_ref(m.group(1) if m.group(1) is not None else m.group(2)):
+            raise _refuse("a CSS @import holds a reference that is not allowed")
+    for m in _CSS_URL_FUNC.finditer(text):
+        end = text.find(")", m.end())
+        for ref in _css_strings(text[m.end():len(text) if end < 0 else end]):
+            if not _allowed_ref(ref):
+                raise _refuse("a CSS image function holds a reference that is not allowed")
+    if "@import" in text.lower() and not _CSS_IMPORT.search(text):
+        raise _refuse("a CSS @import has no readable reference")
+
+
+def _is_url_attr(name: str) -> bool:
+    return name in _URL_NAMES or any(part in name for part in _URL_NAME_PARTS)
+
+
+class _Checker(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._style = False
+        self._css: list[str] = []
+        # open <svg> and <math> elements, counted apart so an unmatched </math> cannot close an <svg>: <style> there is
+        # markup in Chrome, raw text in html.parser
+        self._foreign = dict.fromkeys(_FOREIGN_ROOTS, 0)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _REFUSED_TAGS:
+            raise _refuse(f"<{tag}> is not allowed")
+        if tag == "style" and any(self._foreign.values()):
+            raise _refuse("<style> inside <svg> or <math> is not allowed")
+        if tag in _FOREIGN_ROOTS:
+            self._foreign[tag] += 1
+        self._style = tag == "style"
+        values = {name: value or "" for name, value in attrs}
+        if tag == "meta" and "http-equiv" in values and values["http-equiv"].strip().lower() not in _META_EQUIV:
+            raise _refuse("<meta http-equiv> is allowed only as Content-Type or X-UA-Compatible")
+        if tag in _ANIMATED_TAGS and re.search(r"(href|src)\s*$", values.get("attributename", ""), re.I):
+            raise _refuse(f"<{tag}> may not set a reference")
+        for name, value in attrs:
+            self._attr(name, value or "")
+
+    def _attr(self, name: str, value: str) -> None:
+        if name.startswith("on") or name == "srcdoc":
+            raise _refuse(f"the {name} attribute is not allowed")
+        if "javascript:" in _bare(value).lower():
+            raise _refuse("a javascript: URL is not allowed")
+        if _is_url_attr(name):
+            if name.endswith("srcset"):
+                refs = _srcset_urls(value)
+            else:
+                refs = value.split() if name in _LIST_ATTRS else [value]
+            if not all(_allowed_ref(r) for r in refs):
+                raise _refuse(f"the {name} attribute holds a reference that is not allowed")
+        _check_css(value)  # every attribute value, not only style: a value is cheap to check and a name is easy to miss
+
+    def _end_style(self, tail: str = "") -> None:
+        css = "".join(self._css) + tail
+        self._css = []
+        if "<" in css:  # a "<" in style text is markup in some browser paths, so it is not read as CSS
+            raise _refuse('"<" inside <style> is not allowed')
+        _check_css(css)
+
+    def handle_data(self, data: str) -> None:
+        if self._style:
+            self._css.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._foreign.get(tag):
+            self._foreign[tag] -= 1
+        if tag == "style":
+            self._style = False
+            self._end_style()
+
+    def finish(self) -> None:
+        self.close()
+        if self._style:  # an unclosed <style> runs to the end; some Python versions leave that tail unread
+            self._end_style(self.rawdata)
+
+
+def _lf(text: str) -> str:
+    """Line breaks as the HTML input stream has them: CRLF and a lone CR read as LF."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def check_html(html: str) -> None:
+    html = _lf(html)  # a browser reads CRLF as LF, for example after a backslash in CSS
     if not html.strip():
         raise GateError(422, "EMPTY_MOCKUP", "the mockup is empty")
     if len(html) > MAX_HTML:
         raise GateError(422, "MOCKUP_TOO_LARGE", f"a mockup is limited to {MAX_HTML} characters")
-    if _EXTERNAL.search(html):
-        raise GateError(422, "EXTERNAL_RESOURCE", "mockups must be self-contained: inline CSS, JS, images (data: URLs) "
-                        "and fonts; no http(s) resources")
+    if any(q in html for q in _MARKUP_QUIRKS):
+        raise _refuse("the markup holds a construct that browsers and the checker may read differently")
+    checker = _Checker()
+    try:
+        checker.feed(html)
+        checker.finish()
+    except GateError:
+        raise
+    except Exception:
+        raise _refuse("the markup cannot be parsed") from None
 
 
 def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html: str, title: str | None = None, *,
@@ -126,6 +332,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised."""
     if not SCREEN_RE.fullmatch(screen or ""):
         raise GateError(422, "BAD_SCREEN", "screen id: lowercase letters, digits, - and _, at most 40 characters")
+    html = scrub_paths(_lf(html))  # the text that is checked is the text that is written
     check_html(html)
     pid, repo = project["id"], Path(project["repo_path"])
     version = current_version(conn, pid) or 1
@@ -138,7 +345,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     except ReadError:
         raise unsafe from None
     try:  # no link below the repo is followed, and a link in place of the file is replaced, not written through
-        write_bytes_under(repo, vparts(version), f"{screen}.html", scrub_paths(html).encode())
+        write_bytes_under(repo, vparts(version), f"{screen}.html", html.encode())
     except (ReadError, OSError):  # OSError: a folder at the name, permission, a full disk
         raise unsafe from None
     warning = None
@@ -173,6 +380,16 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
         raise GateError(422, "UNSAFE_DESIGN_PATH", "screens.yaml is a link, not a plain file, or not valid") from None
     if not screens:
         raise GateError(404, "VERSION_NOT_FOUND", f"design version v{version} has no screens")
+    for s in screens:  # the same gate as write_mockup, for every screen, before any render
+        if not _screen_names_ok(s):  # the render loop below reports an entry like this
+            continue
+        try:  # no link below the repo is followed; at most 4 bytes a character, the character cap is check_html's
+            raw = read_bytes_under(repo, vparts(version), s["file"], max_bytes=4 * MAX_HTML)
+            check_html(_lf(raw.decode("utf-8")))
+        except (ReadError, UnicodeDecodeError):
+            raise GateError(422, "MOCKUP_UNREADABLE", f"{s['id']}: the mockup file cannot be read") from None
+        except GateError as e:
+            raise GateError(e.status, e.code, f"{s['id']}: {e.message}") from None
     errors = []
     for n, s in enumerate(screens, 1):
         ok = _screen_names_ok(s)  # screens.yaml is agent-written: any entry, any type
