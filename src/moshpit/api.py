@@ -36,7 +36,7 @@ from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sync_project
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations.plane import PlaneSync
-from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
+from moshpit.project_types import PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
@@ -73,7 +73,8 @@ class CreateProject(BaseModel):
     repo_path: str = Field(min_length=1)
     id: str | None = None
     create_repo: bool = False
-    project_type: str | None = None
+    project_type: str | list[str] | None = None  # one id or a list of ids; always handled as a list
+    max_parallel_agents: int | None = Field(default=None, ge=1, le=200, strict=True)
     share: float | None = Field(default=None, gt=0, le=100)
     first_message: str | None = None
     sources: list["WizardSource"] = Field(default_factory=list, max_length=50)
@@ -154,9 +155,12 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
     repo = Path(body.repo_path).expanduser()
-    if body.project_type is not None and body.project_type not in PROJECT_TYPE_IDS:
-        raise ApiError(422, "VALIDATION_ERROR", "invalid request",
-                       [f"project_type: must be one of {', '.join(PROJECT_TYPE_IDS)}"])
+    types = None
+    if body.project_type is not None:
+        try:
+            types = as_list(body.project_type)
+        except ValueError as e:
+            raise ApiError(422, "VALIDATION_ERROR", "invalid request", [f"project_type: {e}"])
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
@@ -177,7 +181,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     try:
         ensure_identity(repo, pid)
         if not (repo / ".moshpit").exists():
-            write_template(repo, body.name, pid, project_type=body.project_type, share=body.share)
+            write_template(repo, body.name, pid, project_type=types, share=body.share,
+                           max_agents=body.max_parallel_agents)
         sync_project(conn, repo, actor_id=app.state.actor)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
@@ -218,7 +223,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on")})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
-                                                            "queued": len(q["queued"])},
+                                                            "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status()}
 
 

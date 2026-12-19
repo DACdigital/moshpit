@@ -107,8 +107,8 @@ def test_global_queue_endpoint(env, tmp_path):
     assert out["cap"] == 2 and out["running"] == 2
     assert out["queued"] == [{"project_id": "other", "run_id": "A-02.1", "agent_id": "A-02", "position": 1}]
     assert out["by_project"] == [
-        {"project_id": "demo", "running": 2, "share": 1.0, "cap": 30},
-        {"project_id": "other", "running": 0, "share": 2.0, "cap": 30},
+        {"project_id": "demo", "running": 2, "share": 1.0, "cap": 6},
+        {"project_id": "other", "running": 0, "share": 2.0, "cap": 6},
     ]
 
 

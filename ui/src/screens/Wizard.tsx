@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, isMissing, type ProjectType, type SourceDraft } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
+import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
 import { useStore } from '../store'
 import { ErrorBox, PageHead, useAction } from '../ui'
 import { SourceForm, kindName } from './Sources'
@@ -25,19 +26,26 @@ export default function Wizard() {
   const [name, setName] = useState('')
   const [repo, setRepo] = useState('')
   const [create, setCreate] = useState(true)
-  const [type, setType] = useState('generic')
+  const [picked, setPicked] = useState<string[]>(['generic'])
   const [share, setShare] = useState(1)
+  const [maxAgents, setMaxAgents] = useState<number | null>(null)  // null: the server's default
   const [msg, setMsg] = useState('')
   const [srcs, setSrcs] = useState<SourceDraft[]>([])
   const act = useAction()
   const types = useAsync(() => api.projectTypes(), [])
   const kinds = useAsync(() => api.sourceKinds(), [])
+  const queue = useAsync(() => api.queue(), [])
+  const defaultAgents = queue.data?.default_max_agents ?? DEFAULT_MAX_AGENTS
+  const agents = maxAgents ?? defaultAgents
+  const cap = queue.data ? queue.data.cap : undefined  // null: no global limit; undefined: not loaded
+  const toggle = (id: string) => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id])
   const list = types.data && types.data.length ? types.data : FALLBACK_TYPES
   const typesMissing = !!types.error && isMissing(types.error)
 
   const ok1 = name.trim().length > 0 && repo.trim().length > 0
+  const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1
   const submit = async () => {
-    const body = { name: name.trim(), repo_path: repo.trim(), create_repo: create, project_type: type, share, first_message: msg.trim() || undefined, sources: srcs.length ? srcs : undefined }
+    const body = { name: name.trim(), repo_path: repo.trim(), create_repo: create, project_type: picked, max_parallel_agents: agents, share, first_message: msg.trim() || undefined, sources: srcs.length ? srcs : undefined }
     const p = await act.run(() => api.createProject(body))
     if (p) { refresh(); nav(msg.trim() ? `/p/${p.id}/discovery` : `/p/${p.id}`) }
   }
@@ -46,7 +54,7 @@ export default function Wizard() {
     <div className="wiz">
       <PageHead title="New project" sub="Four steps to the stage" />
       <div className="steps" aria-label="Steps">
-        {['Name and repo', 'Type and share', 'Sources', 'What to build'].map((t, i) => (
+        {['Name and repo', 'Type and limits', 'Sources', 'What to build'].map((t, i) => (
           <div key={t} className={`s ${step === i + 1 ? 'on' : step > i + 1 ? 'done' : ''}`}>{i + 1}. {t}</div>
         ))}
       </div>
@@ -70,21 +78,30 @@ export default function Wizard() {
           <>
             <div className="field">
               <span className="lbl">Project type</span>
-              <span className="help">Sets the questions the analyst and the architect ask in Discovery.</span>
+              <span className="help">Pick every type that fits, for example Mobile app and LLM application. The analyst and the architect ask the questions of all of them.</span>
               {typesMissing && <div className="note">The type list comes from the backend and is not available yet. Showing the standard types.</div>}
               <div className="types" role="group" aria-label="Project type">
                 {list.map((t) => (
-                  <button key={t.id} type="button" className="opt" aria-pressed={type === t.id} onClick={() => setType(t.id)}>
+                  <button key={t.id} type="button" className="opt" aria-pressed={picked.includes(t.id)} onClick={() => toggle(t.id)}>
                     <b>{t.name}</b><span>{t.description}</span>
                   </button>
                 ))}
               </div>
+              {picked.length === 0 && <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>Pick at least one type.</span>}
             </div>
             <div className="field">
-              <label htmlFor="w-share">Share of the crew limit</label>
-              <input id="w-share" type="number" min={0.1} step={0.5} value={share} onChange={(e) => setShare(Math.max(0.1, Number(e.target.value) || 1))} style={{ maxWidth: 140 }} />
-              <span className="help">Weight for fair share (agent slots). A project with 2 gets twice the slots of a project with 1 when both are busy. Leave at 1 if unsure.</span>
+              <label htmlFor="w-agents">Max agents at once</label>
+              <input id="w-agents" type="number" min={1} step={1} value={agents} onChange={(e) => setMaxAgents(Math.floor(Number(e.target.value)) || 1)} style={{ maxWidth: 140 }} />
+              <span className="help">How many agents may work in this project at the same time. Each one uses memory and CPU on this machine. {globalLimitText(cap)}</span>
             </div>
+            <details className="field">
+              <summary>Advanced</summary>
+              <label htmlFor="w-share">Priority against other projects</label>
+              <select id="w-share" value={share} onChange={(e) => setShare(Number(e.target.value))} style={{ maxWidth: 220 }}>
+                {PRIORITIES.map((p) => <option key={p.share} value={p.share}>{p.label}</option>)}
+              </select>
+              <span className="help">{PRIORITY_HELP}</span>
+            </details>
           </>
         )}
         {step === 3 && (
@@ -120,7 +137,7 @@ export default function Wizard() {
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
           {step < 4
-            ? <button className="btn btn-go" disabled={step === 1 && !ok1} onClick={() => setStep(step + 1)}>Next<Icon name="chevron" /></button>
+            ? <button className="btn btn-go" disabled={(step === 1 && !ok1) || (step === 2 && !ok2)} onClick={() => setStep(step + 1)}>Next<Icon name="chevron" /></button>
             : <button className="btn btn-go" disabled={act.busy || !ok1} onClick={submit}><Icon name="play" />{act.busy ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
         </div>
       </div>

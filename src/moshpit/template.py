@@ -7,6 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit.privacy import git_env, git_identity_args
+from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe
 
 
@@ -49,17 +50,26 @@ def _copy(src, dest: Path, subst: dict[str, str]) -> None:
         dest.write_text(text)
 
 
-def _set_options(project_yaml: Path, project_type: str | None, share: float | None) -> None:
-    """Minimal text edit of project.yaml: `discovery.type` and `limits.share`."""
+def _set_options(project_yaml: Path, project_type: list[str] | None, share: float | None,
+                 max_agents: int | None = None) -> None:
+    """Minimal text edit of project.yaml: `discovery.type`, `limits.share` and `limits.max_parallel_agents`."""
     text = read_text_safe(project_yaml)
     if project_type:
+        value = project_type[0] if len(project_type) == 1 else "[" + ", ".join(project_type) + "]"
         if re.search(r"^discovery:", text, re.M):
             if re.search(r"^  type:", text, re.M):
-                text = re.sub(r"^(  type:).*$", rf"\1 {project_type}", text, count=1, flags=re.M)
+                text = re.sub(r"^(  type:).*$", rf"\1 {value}", text, count=1, flags=re.M)
             else:
-                text = re.sub(r"^discovery:.*$", f"discovery:\n  type: {project_type}", text, count=1, flags=re.M)
+                text = re.sub(r"^discovery:.*$", f"discovery:\n  type: {value}", text, count=1, flags=re.M)
         else:
-            text = text.rstrip("\n") + f"\ndiscovery:\n  type: {project_type}\n"
+            text = text.rstrip("\n") + f"\ndiscovery:\n  type: {value}\n"
+    if max_agents is not None:
+        if re.search(r"^  max_parallel_agents:", text, re.M):
+            text = re.sub(r"^(  max_parallel_agents:).*$", rf"\1 {max_agents}", text, count=1, flags=re.M)
+        elif re.search(r"^limits:", text, re.M):
+            text = re.sub(r"^limits:.*$", f"limits:\n  max_parallel_agents: {max_agents}", text, count=1, flags=re.M)
+        else:
+            text = text.rstrip("\n") + f"\nlimits:\n  max_parallel_agents: {max_agents}\n"
     if share is not None:
         if re.search(r"^  share:", text, re.M):
             text = re.sub(r"^(  share:).*$", rf"\1 {share}", text, count=1, flags=re.M)
@@ -100,11 +110,14 @@ node_modules/
 
 
 def write_template(repo: Path | str, name: str, project_id: str | None = None, commit: bool = True,
-                   project_type: str | None = None, share: float | None = None) -> str:
+                   project_type: str | list[str] | None = None, share: float | None = None,
+                   max_agents: int | None = None) -> str:
     """Write the default template into <repo>/.moshpit. Returns the project id.
 
     Refuses to overwrite an existing .moshpit folder. Commits the files when asked.
+    `project_type` is one type id or a list of them (ValueError for an unknown one).
     """
+    types = as_list(project_type) if project_type is not None else None
     repo = Path(repo).resolve()
     if not (repo / ".git").exists():
         raise TemplateError(f"{repo} is not a git repository")
@@ -114,8 +127,8 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
     _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name)})
-    if project_type or share is not None:
-        _set_options(target / "project.yaml", project_type, share)
+    if types or share is not None or max_agents is not None:
+        _set_options(target / "project.yaml", types, share, max_agents)
     ignore = repo / ".gitignore"  # D-30: build output never reaches a commit (an agent committed .pyc files)
     if not ignore.exists():
         ignore.write_text(GITIGNORE)
