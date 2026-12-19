@@ -1,13 +1,21 @@
 """The one path check behind the folder dialog and project registration."""
 
 import os
+from pathlib import Path
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
-from moshpit.pathguard import FsError, allowed_roots, check_dir
+from moshpit import pathguard
+from moshpit.pathguard import FsError, allowed_roots
+
+NO_DB = Path("/nonexistent-moshpit-test/db/moshpit.db")  # a db whose folder is nowhere near these tests
+
+
+def check_dir(raw, data, **kw):
+    return pathguard.check_dir(raw, data, db_path=NO_DB, **kw)
 
 
 @pytest.fixture

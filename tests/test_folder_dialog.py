@@ -15,8 +15,11 @@ from fastapi.testclient import TestClient
 
 from tests.waiting import until
 
+import moshpit.api as moshpit_api
 from moshpit import folder_dialog
 from moshpit.api import create_app
+
+REAL_STOP = folder_dialog._stop  # for the one test of _stop itself, before the guard replaces it
 
 HANDLE = "/org/freedesktop/portal/desktop/request/1_42/tok"
 LOCAL = "http://localhost:8765"  # the address the server is reached on; a non-loopback Host is refused
@@ -46,17 +49,19 @@ class Pipe:
     def read(self, n=-1):
         if self.hang:
             self.ev.wait(10)
-        return self.text if n is None or n < 0 else self.text[:n]
+        out, self.text = (self.text, "") if n is None or n < 0 else (self.text[:n], self.text[n:])  # like a pipe: read once
+        return out
 
     def close(self):
         self.ev.set()
 
 
 class Proc:
-    def __init__(self, argv, out="", rc=0, hang=False, stdout=None):
+    def __init__(self, argv, out="", rc=0, hang=False, stdout=None, err=""):
         self.argv, self.returncode = argv, rc
         self.killed = False
         self.stdout = stdout if stdout is not None else Pipe(out, hang)
+        self.stderr = Pipe(err)
         self.pid = next(_pids)
 
     def kill(self):
@@ -80,10 +85,10 @@ class World:
         self.tools, self.portal, self.zenity, self.kdialog, self.path = set(tools), portal, zenity, kdialog, path
         self.zenity_out, self.exec_fail = zenity_out, set(exec_fail)
         self.procs: list[Proc] = []
-        self.envs: list[dict] = []
-        self.kwargs: list[dict] = []
-        self.killpgs: list[tuple[int, int]] = []
+        self.stopped: list[Proc] = []  # what the module's own _stop was asked to kill
         self.monitor: Out | None = None
+        self.close_oserror = False  # the portal Request.Close spawn fails (EMFILE and the like)
+        self.zenity_stderr = ""
 
     def which(self, name):
         return f"/usr/bin/{name}" if name in self.tools else None
@@ -100,12 +105,12 @@ class World:
             return f'"file://{quote(self.path, safe="/\'")}"'
         return f"'file://{quote(self.path)}'"
 
-    def popen(self, argv, **kw):
+    def popen(self, argv):  # the module's own _popen seam
         name = argv[0].rsplit("/", 1)[-1]
         if name in self.exec_fail:
             raise FileNotFoundError(name)
-        self.envs.append(kw.get("env"))
-        self.kwargs.append(kw)
+        if name == "gdbus" and self.close_oserror and any("Request.Close" in a for a in argv):
+            raise OSError(24, "Too many open files")
         if name == "gdbus" and "monitor" in argv:
             self.monitor = Out()
             if self.portal == "dead":  # no such service: the monitor exits at once
@@ -129,7 +134,7 @@ class World:
             p = Proc(argv)
         elif name == "zenity":
             out, rc = self.reply(self.zenity if self.zenity != "hang" else "ok")
-            p = Proc(argv, out=out, rc=rc, hang=self.zenity == "hang")
+            p = Proc(argv, out=out, rc=rc, hang=self.zenity == "hang", err=self.zenity_stderr)
         elif name == "kdialog":
             out, rc = self.reply(self.kdialog)
             p = Proc(argv, out=out, rc=rc)
@@ -138,13 +143,9 @@ class World:
         self.procs.append(p)
         return p
 
-    def killpg(self, pid, sig):
-        self.killpgs.append((pid, sig))
-        for p in self.procs:
-            if p.pid == pid:
-                p.kill()
-                return
-        raise ProcessLookupError
+    def stop(self, p):  # the module's own _stop seam: the whole group is killed there
+        self.stopped.append(p)
+        p.kill()
 
     def names(self):
         return [p.argv[0].rsplit("/", 1)[-1] for p in self.procs]
@@ -156,8 +157,12 @@ def _no_real_processes(*a, **kw):
 
 @pytest.fixture(autouse=True)
 def guard(monkeypatch):
-    monkeypatch.setattr(folder_dialog.subprocess, "Popen", _no_real_processes)
-    monkeypatch.setattr(folder_dialog.os, "killpg", _no_real_processes)
+    # The module's own seams, never the global subprocess.Popen: a merge that makes create_app probe the sandbox
+    # (a subprocess.run) must not be caught by a fake meant for the dialog.
+    monkeypatch.setattr(folder_dialog, "_popen", _no_real_processes)
+    monkeypatch.setattr(folder_dialog, "_stop", _no_real_processes)
+    # create_app asks the sandbox probe at start; the app's own seam keeps these tests off a real bwrap
+    monkeypatch.setattr(moshpit_api, "sandbox_status", lambda: {"ok": True, "message": ""})
     for k in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
         monkeypatch.delenv(k, raising=False)
 
@@ -185,8 +190,8 @@ def api(tmp_path, home):
 
 
 def use(monkeypatch, world):
-    monkeypatch.setattr(folder_dialog.subprocess, "Popen", world.popen)  # the real _popen still builds argv and env
-    monkeypatch.setattr(folder_dialog.os, "killpg", world.killpg)
+    monkeypatch.setattr(folder_dialog, "_popen", world.popen)
+    monkeypatch.setattr(folder_dialog, "_stop", world.stop)
     monkeypatch.setattr(folder_dialog, "_which", world.which)
     return world
 
@@ -293,7 +298,7 @@ def test_zenity_timeout_kills_the_process_group(api, home, monkeypatch):
     r = choose(api)
     assert r.status_code == 504 and r.json()["error"]["code"] == "FOLDER_DIALOG_TIMEOUT"
     assert w.procs[0].killed
-    assert (w.procs[0].pid, signal.SIGKILL) in w.killpgs  # the whole group, not only the pid
+    assert w.procs[0] in w.stopped  # killed through _stop, which kills the whole group (tested below)
     assert slot_is_free()  # the slot is free again after a timeout
 
 
@@ -348,18 +353,30 @@ def test_slot_is_free_after_a_timeout_and_the_next_request_works(api, home, monk
 def test_dialog_processes_get_a_fixed_argv_no_shell_and_a_small_env(api, home, monkeypatch):
     w = use(monkeypatch, World(tools=("zenity",), path=str(home)))
     choose(api)
-    kw = w.kwargs[0]
-    assert not kw.get("shell")
-    assert kw.get("start_new_session") is True
     assert isinstance(w.procs[0].argv, list)
-    assert "SECRET_TOKEN" not in w.envs[0] and w.envs[0]["DISPLAY"] == ":99"
-    assert set(w.envs[0]) <= {"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG"}
+    kw = folder_dialog._popen_kwargs()  # what the real _popen passes to subprocess.Popen
+    assert kw["shell"] is False
+    assert kw["start_new_session"] is True
+    env = kw["env"]
+    assert "SECRET_TOKEN" not in env and env["DISPLAY"] == ":99"
+    assert set(env) <= set(folder_dialog.ENV_KEYS)
 
 
-def test_zenity_output_is_read_as_bytes_with_surrogateescape(api, home, monkeypatch):
-    w = use(monkeypatch, World(tools=("zenity",), path=str(home / "work")))
-    choose(api)
-    assert w.kwargs[0].get("errors") == "surrogateescape"
+def test_xauthority_is_passed_on(home, monkeypatch):
+    monkeypatch.setenv("XAUTHORITY", "/run/user/1000/xauth_x")
+    assert folder_dialog._env()["XAUTHORITY"] == "/run/user/1000/xauth_x"
+
+
+def test_stop_kills_the_whole_process_group(monkeypatch):
+    seen = []
+    monkeypatch.setattr(folder_dialog.os, "killpg", lambda pid, sig: seen.append((pid, sig)))  # a fake, never a real kill
+    p = Proc(["x"])
+    REAL_STOP(p)
+    assert seen == [(p.pid, signal.SIGKILL)]  # the group id is the pid (start_new_session), not only the process
+
+
+def test_zenity_output_is_read_as_bytes_with_surrogateescape():
+    assert folder_dialog._popen_kwargs()["errors"] == "surrogateescape"
 
 
 def test_non_utf8_zenity_output_is_a_plain_refusal(api, home, monkeypatch):
@@ -380,7 +397,7 @@ def test_zenity_output_is_capped_and_the_process_group_killed(api, home, monkeyp
     w = use(monkeypatch, World(tools=("zenity",), zenity_out="/" + "a" * (folder_dialog.MAX_OUTPUT + 10), path=str(home)))
     r = choose(api)
     assert r.status_code == 502 and r.json()["error"]["code"] == "FOLDER_DIALOG_BAD_OUTPUT"
-    assert w.killpgs
+    assert w.stopped
 
 
 def test_a_path_with_a_newline_from_the_dialog_is_refused(api, home, monkeypatch):
@@ -503,3 +520,81 @@ def test_a_returned_path_gets_the_same_check_as_a_typed_one(api, home, tmp_path,
     r = choose(api)
     assert r.status_code in (400, 403), r.text
     assert r.json()["error"]["code"] == want
+
+
+# P4: the next tool is tried only when the one before it could not be reached at all
+
+
+def test_a_failed_close_after_a_portal_timeout_is_the_timeout_and_never_starts_zenity(api, home, monkeypatch):
+    w = World(portal="hang", path=str(home))
+    w.close_oserror = True
+    use(monkeypatch, w)
+    r = choose(api)
+    assert r.status_code == 504 and r.json()["error"]["code"] == "FOLDER_DIALOG_TIMEOUT", r.text
+    names = w.names()
+    assert names == ["gdbus", "gdbus"], names  # monitor, call: the Close spawn raised and nothing else started
+    assert "zenity" not in names and "kdialog" not in names
+    assert slot_is_free()
+
+
+def test_zenity_that_cannot_start_falls_back_to_kdialog(api, home, monkeypatch):
+    w = use(monkeypatch, World(tools=("zenity", "kdialog"), exec_fail=("zenity",), path=str(home / "work")))
+    assert choose(api).json() == {"cancelled": False, "path": str(home / "work")}
+    assert w.names() == ["kdialog"]
+
+
+# zenity: 1 = cancel, 5 = timeout, -1 (255) = error. GTK also exits 1 when it cannot open the display.
+
+
+def test_zenity_that_cannot_open_the_display_is_an_error_not_a_silent_cancel(api, home, monkeypatch):
+    w = World(tools=("zenity", "kdialog"), zenity="cancel", path=str(home))
+    w.zenity_stderr = "Unable to init server: Could not connect\n(zenity:7): Gtk-WARNING **: cannot open display: :99\n"
+    use(monkeypatch, w)
+    r = choose(api)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "FOLDER_DIALOG_FAILED", r.text
+    assert "kdialog" not in w.names()
+    assert slot_is_free()
+
+
+def test_zenity_cancel_with_unrelated_stderr_is_still_a_cancel(api, home, monkeypatch):
+    w = World(tools=("zenity",), zenity="cancel", path=str(home))
+    w.zenity_stderr = "Gtk-Message: failed to load module canberra-gtk-module\n"
+    use(monkeypatch, w)
+    assert choose(api).json() == {"cancelled": True, "path": None}
+
+
+# P2: fs.dialog_timeout_s that is present but wrong is a stable 409, never a 500 or a silent 120 s
+
+
+@pytest.mark.parametrize("value", [".inf", "-.inf", ".nan", "0", "-5", "0.0", "'fast'", "'30'", "true", "false", "null",
+                                   "[1]", "{a: 1}", "601", "1e12", "9.3e9", "1e400"])
+def test_a_bad_dialog_timeout_is_refused_with_a_stable_code_and_no_dialog(tmp_path, home, monkeypatch, value):
+    cfg = tmp_path / "t.yaml"
+    cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+    w = use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "t.db"), base_url=LOCAL) as c:
+        r = choose(c)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "FS_DIALOG_TIMEOUT_INVALID", r.text
+    assert "dialog_timeout_s" in r.json()["error"]["message"]
+    assert w.procs == []
+    assert slot_is_free()
+
+
+@pytest.mark.parametrize("value", ["0.4", "1", "120", "600", "600.0"])
+def test_a_good_dialog_timeout_is_accepted(tmp_path, home, monkeypatch, value):
+    cfg = tmp_path / "g.yaml"
+    cfg.write_text(f"fs:\n  roots: ['{home}']\n  dialog_timeout_s: {value}\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+    use(monkeypatch, World(path=str(home / "work")))
+    with TestClient(create_app(tmp_path / "g.db"), base_url=LOCAL) as c:
+        assert choose(c).status_code == 200
+
+
+def test_no_dialog_timeout_key_means_120_seconds(tmp_path, home, monkeypatch):
+    from moshpit import userconfig
+
+    cfg = tmp_path / "n.yaml"
+    cfg.write_text(f"fs:\n  roots: ['{home}']\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
+    assert userconfig.fs_dialog_timeout() == 120.0
