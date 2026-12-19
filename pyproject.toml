@@ -86,7 +86,6 @@ allow_indirect_imports = true
 # EXCEPTIONS (with a reason each) equal.
 ignored_imports = [
     "moshpit.sandbox -> subprocess",                  # the runner
-    "moshpit.sandbox -> ctypes",                      # the runner: prctl(PDEATHSIG) before exec
     "moshpit.gitsafe -> subprocess",                  # pinned git calls
     "moshpit.flow.gitio -> subprocess",               # git on the main repo
     "moshpit.flow.hygiene -> subprocess",             # git reads

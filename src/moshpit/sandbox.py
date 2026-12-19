@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,17 +59,6 @@ class RunResult:
         return self.returncode == 0 and self.limit is None
 
 
-def _kill_me_with_my_parent(parent: int) -> Callable[[], None]:
-    """A preexec function: PR_SET_PDEATHSIG SIGKILL, then a check that the parent is still there (it may have died
-    between the fork and the prctl, and the signal would never come)."""
-    def set_it() -> None:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.prctl(1, int(signal.SIGKILL), 0, 0, 0) != 0 or os.getppid() != parent:  # 1 = PR_SET_PDEATHSIG
-            os._exit(1)
-    return set_it
-
-
 def _kill_group(pid: int) -> None:
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -77,8 +66,9 @@ def _kill_group(pid: int) -> None:
         pass
 
 
-def _term_descendants(root: int) -> None:
-    """SIGTERM every process below `root` that is not bubblewrap itself (best effort, Linux /proc)."""
+def _term_descendants(root: int, spare_children: bool = False) -> None:
+    """SIGTERM every process below `root` that is not bubblewrap itself (best effort, Linux /proc).
+    `spare_children`: not the direct children of `root` either (pasta under the watcher)."""
     parent: dict[int, int] = {}
     comm: dict[int, str] = {}
     for d in Path("/proc").iterdir():
@@ -96,76 +86,90 @@ def _term_descendants(root: int) -> None:
         frontier = {p for p, pp in parent.items() if pp in frontier and p not in below}
         below |= frontier
     for pid in below:
-        if comm.get(pid) != "bwrap":
+        if comm.get(pid) != "bwrap" and not (spare_children and parent.get(pid) == root):
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
 
 
-def _starttime(pid: int) -> str | None:
-    """Field 22 of /proc/<pid>/stat (the start time in ticks): with the pid it names one process, not a reused pid."""
-    try:
-        with Path(f"/proc/{pid}/stat").open("rb") as f:  # /proc: a bounded kernel file
-            tail = f.read(4096).decode(errors="replace").rpartition(")")[2].split()
-        return tail[19]
-    except (OSError, IndexError):
-        return None
+# The watcher: the parent of pasta, and a child subreaper, so every process of the run that loses its parent (bwrap
+# when pasta dies first, anything that double-forks) is reparented to it and never to init. It starts pasta itself, so
+# there is no moment when pasta runs and nothing watches it. It ends the run's whole tree, walking /proc again until
+# nothing is left below it, in two cases: the lifeline pipe gives EOF (moshpit's end closed: moshpit died, however it
+# died, or it ends the run at a limit), or pasta exits (what pasta left behind goes too). Pasta gets no parent-death
+# signal: it would kill pasta first, and the tree must still hang together when the watcher walks it. The watcher
+# exits with pasta's exit status.
+_WATCHER = """\
+import ctypes, os, select, signal, subprocess, sys, time
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+    sys.stderr.write('moshpit: the sandbox watcher cannot become a subreaper\\n')
+    sys.exit(126)
+life, me, status, child = int(sys.argv[1]), os.getpid(), None, None
 
+def below():
+    parent, dead = {}, set()
+    for d in os.listdir('/proc'):
+        if d.isdigit():
+            try:
+                with open('/proc/%s/stat' % d, 'rb') as f:
+                    t = f.read(4096).decode(errors='replace').rpartition(')')[2].split()
+                parent[int(d)] = int(t[1])
+                if t[0] in ('Z', 'X'):
+                    dead.add(int(d))
+            except (OSError, IndexError, ValueError):
+                pass
+    out, frontier = set(), {me}
+    while frontier:
+        frontier = {p for p, pp in parent.items() if pp in frontier and p not in out}
+        out |= frontier
+    return out - dead
 
-# What the watcher runs: wait for the end of stdin (moshpit's end of the pipe closes when moshpit dies, however it
-# dies), then SIGKILL the process it was given, if it is still that very process, and everything below it. (The death
-# of pasta alone does not take bwrap and the command with it on every host.)
-_WATCHER = ("import os, sys\n"
-            "sys.stdin.buffer.read()\n"
-            "pid, start = int(sys.argv[1]), sys.argv[2]\n"
-            "def stat(p):\n"
-            "    with open('/proc/%s/stat' % p, 'rb') as f:\n"
-            "        return f.read(4096).decode(errors='replace').rpartition(')')[2].split()\n"
-            "try:\n"
-            "    if stat(pid)[19] != start:\n"
-            "        sys.exit(0)\n"
-            "except (OSError, IndexError):\n"
-            "    sys.exit(0)\n"
-            "parent = {}\n"
-            "for d in os.listdir('/proc'):\n"
-            "    if d.isdigit():\n"
-            "        try:\n"
-            "            parent[int(d)] = int(stat(d)[1])\n"
-            "        except (OSError, IndexError, ValueError):\n"
-            "            pass\n"
-            "below, frontier = {pid}, {pid}\n"
-            "while frontier:\n"
-            "    frontier = {p for p, pp in parent.items() if pp in frontier and p not in below}\n"
-            "    below |= frontier\n"
-            "for p in below:\n"
-            "    try:\n"
-            "        os.kill(p, 9)\n"
-            "    except OSError:\n"
-            "        pass\n")
-
-
-def _watch_parent(proc: subprocess.Popen) -> subprocess.Popen | None:
-    """Backup for the parent-death signal, which the kernel clears when the program changes its security domain on exec
-    (pasta under an AppArmor profile). A tiny watcher in its own session kills `proc` when moshpit's pipe end closes."""
-    start = _starttime(proc.pid)
-    if start is None:
-        return None
-    return subprocess.Popen([sys.executable, "-I", "-c", _WATCHER, str(proc.pid), start], stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-
-
-def _stop_watcher(wd: subprocess.Popen | None) -> None:
-    """The run is over and moshpit is alive: the watcher must not fire."""
-    if wd is None:
-        return
-    wd.kill()
-    wd.wait()
-    if wd.stdin:
+def reap():
+    global status
+    while True:
         try:
-            wd.stdin.close()
-        except OSError:
-            pass
+            pid, st = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+        if child is not None and pid == child.pid:
+            status = st
+
+def kill_all():
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        reap()
+        left = below()
+        if not left:
+            return
+        for p in left:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.002)
+
+try:
+    child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL)
+except OSError as e:
+    sys.stderr.write('moshpit: cannot start %s: %s\\n' % (sys.argv[2], e))
+    sys.exit(127)
+while status is None:
+    if select.select([life], [], [], 0.05)[0] and not os.read(life, 64):
+        kill_all()
+        sys.exit(137)
+    reap()
+kill_all()
+if os.WIFSIGNALED(status):
+    try:
+        signal.signal(os.WTERMSIG(status), signal.SIG_DFL)
+    except (OSError, ValueError):
+        pass
+    os.kill(me, os.WTERMSIG(status))
+sys.exit(os.waitstatus_to_exitcode(status))
+"""
 
 
 class _Capture(threading.Thread):
@@ -195,12 +199,24 @@ class _Capture(threading.Thread):
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
                term_grace: float = 0, input_devnull: bool = True, die_with_parent: bool = False) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
-    `die_with_parent`: the process gets SIGKILL when moshpit dies (the Linux parent-death signal, set before exec)."""
-    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
-                            stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True,
-                            preexec_fn=_kill_me_with_my_parent(os.getpid()) if die_with_parent else None)
-    watcher = _watch_parent(proc) if die_with_parent else None
+    `die_with_parent`: `argv` runs under the watcher (see _WATCHER), which ends its whole tree when moshpit dies or
+    the run ends. moshpit holds the write end of the watcher's lifeline pipe and never writes to it."""
+    life_r = life_w = None
+    if die_with_parent:
+        life_r, life_w = os.pipe()  # both ends close-on-exec: no other child of moshpit inherits the write end
+        argv = [sys.executable, "-I", "-c", _WATCHER, str(life_r), *argv]
+    try:
+        proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
+                                stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True,
+                                pass_fds=() if life_r is None else (life_r,))
+    except BaseException:
+        if life_w is not None:
+            os.close(life_w)
+        raise
+    finally:
+        if life_r is not None:
+            os.close(life_r)
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:
@@ -222,14 +238,20 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
             break
     if term_grace:  # SIGTERM first, so a process that can exit cleanly does
         # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
-        _term_descendants(proc.pid)
+        # Under the watcher, not to pasta either: it is the network of what runs below it.
+        _term_descendants(proc.pid, spare_children=life_w is not None)
         try:
             proc.wait(timeout=term_grace)
         except subprocess.TimeoutExpired:
             pass
+    if life_w is not None:  # the watcher ends the whole tree, as it would if moshpit died
+        os.close(life_w)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            pass
     _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
     proc.wait()
-    _stop_watcher(watcher)
     for r in readers:
         r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
     reason = {"timeout": f"timed out after {int(timeout)}s",
@@ -505,8 +527,8 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
         bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
         argv = [tool[1], *PASTA_OPTS, "--", *bw]
-        # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. Pasta itself
-        # must die with moshpit (then bwrap, then everything in its pid namespace).
+        # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. The watcher
+        # (pasta's parent and subreaper) ends pasta, bwrap and all below them when moshpit dies.
         return _run_group(argv, cwd=cwd, env=host_env, timeout=timeout, max_output=max_output,
                           term_grace=term_grace, die_with_parent=True)
 
