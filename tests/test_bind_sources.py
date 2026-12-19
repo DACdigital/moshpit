@@ -4,7 +4,6 @@ bound by its fd: no source may be HOME, the root, the data dir or a secret, and 
 original. One table over every caller of the bind code x (a normal dir, a symlink to a plain dir, to HOME, to a
 secret dir, to the data dir). FAKE home, data dir and secrets only."""
 
-import asyncio
 import os
 import shutil
 import stat
@@ -13,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from moshpit import sandbox
-from moshpit.flow import deps
 from tests.conftest import init_repo, run_git
 
 SECRET = "FAKE-SECRET-VALUE-4711"
@@ -118,14 +116,17 @@ def _via_run_ro(w, p):
 
 
 def _deps(w, p, relative: bool):
-    """deps binds repo/.venv read-write: an agent can replace the `.venv` of a project by a symlink."""
+    """deps binds repo/.venv read-write: an agent can replace the `.venv` of a project by a symlink. deps itself is
+    refused while the sandboxed network is off, so the row binds the venv as deps does, without the network."""
     repo = w.tmp / "repo"
     repo.mkdir()
     if p != w.normal:
         target = os.readlink(p)
         (repo / ".venv").symlink_to(os.path.relpath(target, repo) if relative else target)
-    code, out = asyncio.run(deps._run("true", cwd=str(repo)))
-    return (code == 1 and out == f"did not run: {sandbox.BIND_REFUSED}"), [s for a in w.ran for s in a]
+    else:
+        (repo / ".venv").mkdir()
+    r = sandbox.run_project_command(["true"], kind="deps", cwd=repo, timeout=5, cwd_rw=False, rw=[repo / ".venv"])
+    return r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED, [s for a in w.ran for s in a]
 
 
 def _via_deps(w, p):

@@ -20,15 +20,20 @@ from moshpit.worktree import WorktreeError, WorktreeManager
 REASON = "sandboxed network not available yet"
 
 
+class _Seen(list):
+    armed = True
+
+
 @pytest.fixture
 def spawns(monkeypatch):
-    """Every bwrap or pasta start, recorded and refused; other processes (git) run as usual."""
-    seen: list[list[str]] = []
+    """Every bwrap or pasta start, recorded and refused; other processes (git) run as usual. `seen.armed = False`
+    lets the server's own start-up probe of the sandbox run (it is not a project command)."""
+    seen = _Seen()
     real = subprocess.Popen
 
     def popen(args, *a, **k):
         argv = [str(x) for x in ([args] if isinstance(args, (str, bytes)) else args)]
-        if any(os.path.basename(x) in ("bwrap", "pasta") for x in argv):
+        if seen.armed and any(os.path.basename(x) in ("bwrap", "pasta") for x in argv):
             seen.append(argv)
             raise AssertionError(f"spawned: {argv[:3]}")
         return real(args, *a, **k)
@@ -38,34 +43,37 @@ def spawns(monkeypatch):
 
 
 def _sandbox(kind):
-    def go(tmp_path, repo):
+    def go(tmp_path, repo, spawns):
         r = sandbox.run_project_command("echo ran > ran.txt", kind=kind, cwd=tmp_path, timeout=20, network="user")
         assert r.limit == "unavailable" and r.returncode is None
         return r.reason, [tmp_path / "ran.txt"]
     return go
 
 
-def _create(tmp_path, repo):
+def _create(tmp_path, repo, spawns):
     with pytest.raises(WorktreeError) as e:
         WorktreeManager(repo, setup_command="touch ran.txt").create("T-1")
     return str(e.value), [repo / ".worktrees" / "T-1"]
 
 
-def _run_setup(tmp_path, repo):
+def _run_setup(tmp_path, repo, spawns):
     with pytest.raises(WorktreeError) as e:
         WorktreeManager(repo, setup_command="touch ran.txt").run_setup(tmp_path)
     return str(e.value), [tmp_path / "ran.txt"]
 
 
-def _deps(tmp_path, repo):
+def _deps(tmp_path, repo, spawns):
     ok, out = asyncio.run(deps.install(str(tmp_path), "httpx", "0.27.2"))
     assert ok is False
     return out, [tmp_path / ".venv"]
 
 
-def _api(tmp_path, repo):
+def _api(tmp_path, repo, spawns):
     db = tmp_path / "db" / "api.db"
-    with TestClient(create_app(db)) as c:
+    spawns.armed = False
+    app = create_app(db)
+    with TestClient(app) as c:
+        spawns.armed = True
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
         with sqlite3.connect(db) as conn:
             conn.execute("UPDATE project SET setup_command = 'touch ran.txt' WHERE id = 'demo'")
@@ -82,7 +90,7 @@ ENTRIES = {"sandbox setup": _sandbox("setup"), "sandbox deps": _sandbox("deps"),
 
 @pytest.mark.parametrize("entry", ENTRIES.values(), ids=ENTRIES.keys())
 def test_every_entry_that_asks_for_the_network_refuses_before_it_spawns(tmp_path, repo, spawns, entry):
-    text, never_written = entry(tmp_path, repo)
+    text, never_written = entry(tmp_path, repo, spawns)
     assert REASON in text, text
     assert spawns == []
     assert [p for p in never_written if p.exists()] == []
