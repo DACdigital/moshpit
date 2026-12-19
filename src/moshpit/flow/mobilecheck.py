@@ -351,7 +351,10 @@ def drive(job: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="moshpit-mobile-") as tmp:
         log = Path(tmp) / "app.log"
         with log.open("wb") as out:
-            proc = sandbox.spawn_group(job["start_command"], cwd=os.getcwd(), stdout=out)
+            # The runner gave this process the project env. LC_CTYPE is never on that list: in the C locale python
+            # sets it in its own env at start-up (PEP 538), so the app gets this env without it.
+            env = {k: v for k, v in os.environ.items() if k != "LC_CTYPE"}
+            proc = sandbox.spawn_group(job["start_command"], cwd=os.getcwd(), stdout=out, env=env)
         try:
             if not _wait_for(job["base"], proc, START_WAIT_S):
                 why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
