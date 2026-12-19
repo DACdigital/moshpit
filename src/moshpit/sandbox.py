@@ -5,14 +5,15 @@ command from moshpit's stored project config (or committed main), never from the
 A guard test (tests/test_project_command_guard.py) fails when another module runs `shell=True` or a project command.
 """
 
+import errno
 import logging
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
-import tempfile
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
+NO_BIND_FD = ("this bubblewrap cannot bind an open fd (--bind-fd, bubblewrap 0.8.0 or later): no project command "
+              "runs without it")
 
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
@@ -110,6 +113,7 @@ if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD
     sys.stderr.write('moshpit: the sandbox watcher cannot become a subreaper\\n')
     sys.exit(126)
 life, me, status, child = int(sys.argv[1]), os.getpid(), None, None
+keep = tuple(int(x) for x in sys.argv[2].split(',') if x)  # the bind fds: pasta and bwrap get them
 
 def below():
     parent, dead = {}, set()
@@ -156,9 +160,11 @@ def kill_all():
         time.sleep(0.002)
 
 try:
-    child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL)
+    child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, pass_fds=keep)
+    for fd in keep:
+        os.close(fd)
 except OSError as e:
-    sys.stderr.write('moshpit: cannot start %s: %s\\n' % (sys.argv[2], e))
+    sys.stderr.write('moshpit: cannot start %s: %s\\n' % (sys.argv[3], e))
     sys.exit(127)
 while status is None:
     if select.select([life], [], [], 0.05)[0] and not os.read(life, 64):
@@ -201,19 +207,21 @@ class _Capture(threading.Thread):
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
-               term_grace: float = 0, input_devnull: bool = True, die_with_parent: bool = False) -> RunResult:
+               term_grace: float = 0, input_devnull: bool = True, die_with_parent: bool = False,
+               pass_fds: Sequence[int] = ()) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
     `die_with_parent`: `argv` runs under the watcher (see _WATCHER), which ends its whole tree when moshpit dies or
-    the run ends. moshpit holds the write end of the watcher's lifeline pipe and never writes to it."""
+    the run ends. moshpit holds the write end of the watcher's lifeline pipe and never writes to it. `pass_fds`: the
+    bind fds of build_bwrap, inherited by `argv` (through the watcher and pasta); the caller closes its own."""
     life_r = life_w = None
     if die_with_parent:
         life_r, life_w = os.pipe()  # both ends close-on-exec: no other child of moshpit inherits the write end
-        argv = [sys.executable, "-I", "-c", _WATCHER, str(life_r), *argv]
+        argv = [sys.executable, "-I", "-c", _WATCHER, str(life_r), ",".join(str(fd) for fd in pass_fds), *argv]
     try:
         proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
                                 stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True,
-                                pass_fds=() if life_r is None else (life_r,))
+                                pass_fds=tuple(pass_fds) + (() if life_r is None else (life_r,)))
     except BaseException:
         if life_w is not None:
             os.close(life_w)
@@ -317,6 +325,15 @@ def available() -> tuple[bool, str]:
         _probe[exe] = None if r.returncode == 0 else (
             "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): "
             f"{(r.stderr or '').strip()[:200]}")
+        if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
+            fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                r = subprocess.run([exe, "--ro-bind", "/", "/", "--ro-bind-fd", str(fd), "/usr", "--unshare-pid",
+                                    "--unshare-net", "--die-with-parent", "true"], capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,))
+            finally:
+                os.close(fd)
+            _probe[exe] = None if r.returncode == 0 else NO_BIND_FD
     why = _probe[exe]
     return (True, "") if why is None else (False, why)
 
@@ -344,28 +361,76 @@ def _unsafe_source(p: Path, home: Path, secrets: Sequence[Path], *, holds_secret
     return None
 
 
-def _git_paths(cwd: Path) -> tuple[list[Path], list[Path]]:
-    """(read-only, read-write) paths git needs in a linked worktree: the worktree's `.git` file points into the main
-    checkout's `.git/worktrees/<id>`. The whole main `.git` (objects, refs, config, and the worktree's own git dir
-    inside it) is bound read-only, and so is the worktree's `.git` file (see build_bwrap). Nothing of git is writable:
-    whatever picks the repo or the config of moshpit's later host-side git calls (`commondir`, `gitdir`, configs, hooks,
-    HEAD, refs) cannot be changed by a test command. A test command can read git, not stage or commit. The main
-    checkout's working files stay hidden."""
-    f = cwd / ".git"
-    if not f.is_file():
-        return [], []
+def _open_nofollow(path: str) -> int | None:
+    """An O_PATH fd of the absolute, normalized `path`, opened one part at a time from / with O_NOFOLLOW: a symlink
+    in any part is refused, and the fd is the dir or file that was there at the open, whatever is swapped in later.
+    None when a part does not exist."""
+    if not path.startswith("/") or path != os.path.normpath(path):
+        raise BindRefused(f"{path}: a bind source must be an absolute path without . or ..")
+    fd = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        line = read_text_safe(f, max_bytes=4096).strip()
-    except (OSError, ValueError):
-        return [], []
+        for part in [x for x in path.split("/") if x]:
+            try:
+                nxt = os.open(part, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            except FileNotFoundError:
+                os.close(fd)
+                return None
+            except OSError as e:
+                raise BindRefused(f"{path}: cannot be opened ({errno.errorcode.get(e.errno or 0, 'error')})") from None
+            os.close(fd)
+            fd = nxt
+            if stat.S_ISLNK(os.fstat(fd).st_mode):
+                raise BindRefused(f"{path}: a bind source must have no symlink in its path ({part} is one)")
+        if os.readlink(f"/proc/self/fd/{fd}") != path:
+            raise BindRefused(f"{path}: moved while it was opened")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_small(fd: int, cap: int = 4096) -> str:
+    """The text of the regular file open (O_PATH) on `fd`, up to `cap` bytes."""
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise BindRefused("not a regular file")
+    rfd = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        return os.read(rfd, cap).decode(errors="replace")
+    finally:
+        os.close(rfd)
+
+
+def _git_dirs(cwd: str, dot_git_fd: int) -> tuple[str, str] | None:
+    """(git dir, common dir) named by the worktree's `.git` file, open on `dot_git_fd`; None when it names none. The
+    git dir is the common dir itself, or `<common>/worktrees/<id>` (a linked worktree); its `commondir` file, if any,
+    must lead to that same common dir, and the common dir must be a git dir (HEAD and objects). The whole common dir
+    (objects, refs, config, and the worktree's own git dir inside it) is bound read-only, and so is the `.git` file:
+    nothing of git is writable, so a test command cannot change what moshpit's later host-side git calls use. The main
+    checkout's working files stay hidden."""
+    try:
+        line = _read_small(dot_git_fd).strip()
+    except (OSError, BindRefused):
+        raise BindRefused(f"{cwd}/.git: unreadable") from None
     if not line.startswith("gitdir:"):
-        return [], []
-    gitdir = Path(line.split(":", 1)[1].strip())
-    if not gitdir.is_absolute():
-        gitdir = (cwd / gitdir)
-    gitdir = gitdir.resolve()
-    common = gitdir.parent.parent if gitdir.parent.name == "worktrees" else gitdir
-    return [common], []
+        return None
+    gitdir = os.path.normpath(os.path.join(cwd, line.split(":", 1)[1].strip()))
+    common = os.path.dirname(os.path.dirname(gitdir)) if os.path.basename(os.path.dirname(gitdir)) == "worktrees" \
+        else gitdir
+    cd = os.path.join(gitdir, "commondir")
+    fd = _open_nofollow(cd)
+    if fd is not None:
+        try:
+            named = os.path.normpath(os.path.join(gitdir, _read_small(fd).strip()))
+        finally:
+            os.close(fd)
+        if named != common:
+            raise BindRefused(f"{gitdir}: its commondir is not the dir that holds it")
+    for part in ("HEAD", "objects"):
+        fd = _open_nofollow(os.path.join(common, part))
+        if fd is None:
+            raise BindRefused(f"{common}: not a git dir")
+        os.close(fd)
+    return gitdir, common
 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
@@ -410,31 +475,59 @@ def _push_keys(data_dir: Path) -> list[Path]:
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
                 data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
                 rw: Sequence[Path | str] = (), cwd_rw: bool = True, unshare_net: bool = True,
-                extra: Sequence[str] = ()) -> list[str]:
+                resolver: str | None = None, fds: list[int]) -> list[str]:
     """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
-    nothing else: the hidden paths are masked even when they sit inside a bound tree."""
+    nothing else: the hidden paths are masked even when they sit inside a bound tree.
+
+    Only the fixed system dirs are bound by path. Every other source (BIND_SOURCES) is opened here with no symlink
+    in its path, checked on that open fd, and bound by the fd (--bind-fd, --ro-bind-fd): an agent that swaps a source
+    for a symlink after the check still gets the dir that was checked. The fds are appended to `fds`: the caller
+    passes them to bwrap and closes them after the spawn (on an error here they are closed already). `resolver`: the
+    nameserver of the sandbox's own /etc/resolv.conf, given to bwrap as data (--ro-bind-data)."""
+    start = len(fds)
+    try:
+        return _build_bwrap(inner, cwd=cwd, kind=kind, env=env, data_dir=data_dir, hide=hide, ro=ro, rw=rw,
+                            cwd_rw=cwd_rw, unshare_net=unshare_net, resolver=resolver, fds=fds)
+    except BaseException:
+        for fd in fds[start:]:
+            os.close(fd)
+        del fds[start:]
+        raise
+
+
+# Every source build_bwrap binds by an open fd. Each `bind_fd` call there names one, and tests/test_bind_sources.py has
+# a row per source: a new bind source without a row fails that test.
+BIND_SOURCES = ("cwd", ".git", "git common dir", "ro", "rw", "PATH dir", "toolchain")
+_SYSTEM_SOURCES = (*SYSTEM_RO, "/etc", *SYSTEM_LINKS, "/dev/null")
+
+
+def _bind_system(a: list[str], src: str, dest: str) -> None:
+    """The one path bind: a fixed system path, read-only (no agent writes there)."""
+    if not _inside(Path(src), [Path(s) for s in _SYSTEM_SOURCES]):
+        raise BindRefused(f"{src}: not a fixed system path")
+    a.extend(["--ro-bind", src, dest])
+
+
+def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
+    out = set()
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        out.add((st.st_dev, st.st_ino))
+    return out
+
+
+def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
+                 data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
+                 rw: Sequence[Path | str], cwd_rw: bool, unshare_net: bool, resolver: str | None,
+                 fds: list[int]) -> list[str]:
     exe = shutil.which("bwrap") or "bwrap"
     home = Path.home()
-    cwd = cwd.resolve()
     secrets = secret_paths(data_dir, hide)
     hidden_home = [home / h for h in HIDDEN_IN_HOME]
-
-    def named(tree, *, writable: bool) -> Path | None:
-        """A bind source a caller named, which an agent may have changed (a `.venv` it replaced by a symlink): a
-        symlink is refused (lstat, before the resolve). HOME, the root and a tree above HOME are refused for a
-        read-write bind and skipped for a read-only one (which also skips a tree that holds a secret); a read-write
-        tree inside a secret is refused too. A secret inside a read-write tree is masked, as before."""
-        raw = Path(tree)
-        if raw.is_symlink():
-            raise BindRefused(f"{raw}: a bind source must not be a symlink")
-        p = raw.resolve()
-        why = _unsafe_source(p, home, secrets, holds_secret=not writable, inside_secret=writable)
-        if why and writable:
-            raise BindRefused(f"{raw}: a read-write bind source {why}")
-        return None if why else p
-
-    if _unsafe_source(cwd, home, secrets) or _inside(cwd, hidden_home):
-        raise BindRefused(f"{cwd}: the working dir is HOME, the root or inside a secret")
+    never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv"]
     if unshare_net:
@@ -442,17 +535,55 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     roots: list[Path] = []     # every tree bound so far
     ro_roots: list[Path] = []  # the read-only ones: a read-only bind inside one of them adds nothing
 
-    def bind(flag: str, p: Path) -> None:
-        if not p.exists():
-            return
-        if not (flag == "--ro-bind" and _inside(p, ro_roots)):
-            a.extend([flag, str(p), str(p)])
-        roots.append(p)
-        if flag == "--ro-bind":
-            ro_roots.append(p)
+    def agent_path(raw: Path | str) -> str:
+        """A path an agent can influence, as it is: no resolve (a symlink in it is refused at the open), no `..`."""
+        s = os.fspath(raw)
+        if ".." in Path(s).parts:
+            raise BindRefused(f"{s}: a bind source must not hold ..")
+        return os.path.abspath(s)
 
+    def bind_fd(path: str, *, source: str, writable: bool, refuse: bool, holds_secret: bool = False,
+                inside_secret: bool = False, opened: int | None = None) -> bool:
+        """Open `path` (_open_nofollow), check the open dir and bind it by fd. `refuse`: an unsafe source is an error
+        (else it is skipped). `opened`: `path` is open already on this fd (its owner closes it on an error). False
+        when nothing was bound (missing or skipped)."""
+        if source not in BIND_SOURCES:
+            raise BindRefused(f"{path}: {source} is not a known bind source")
+        p = Path(path)
+        if not writable and _inside(p, ro_roots) and opened is None:
+            return True
+        fd = _open_nofollow(path) if opened is None else opened
+        if fd is None:
+            return False
+        st = os.fstat(fd)
+        why = _unsafe_source(p, home, secrets, holds_secret=holds_secret, inside_secret=inside_secret)
+        if why is None and (st.st_dev, st.st_ino) in never:
+            why = "is HOME, the root or a secret"
+        if why is None and _inside(p, hidden_home):
+            why = "is inside a secret"
+        if why:
+            if opened is None:
+                os.close(fd)
+            if refuse:
+                raise BindRefused(f"{path}: a {source} bind source {why}")
+            return False
+        if opened is None:
+            fds.append(fd)
+        a.extend(["--bind-fd" if writable else "--ro-bind-fd", str(fd), path])
+        roots.append(p)
+        if not writable:
+            ro_roots.append(p)
+        return True
+
+    cwd_s = agent_path(cwd)
+    cwd = Path(cwd_s)
+    if _unsafe_source(cwd, home, secrets) or _inside(cwd, hidden_home):
+        raise BindRefused(f"{cwd}: the working dir is HOME, the root or inside a secret")
     for d in SYSTEM_RO:
-        bind("--ro-bind", Path(d))
+        if Path(d).exists():
+            _bind_system(a, d, d)
+            roots.append(Path(d))
+            ro_roots.append(Path(d))
     # /etc entry by entry, so that resolv.conf (a symlink into /run on many hosts) can be replaced by the sandbox's own
     # in a networked run, and is absent in the others: no network, no resolver.
     a.extend(["--tmpfs", "/etc"])
@@ -460,17 +591,30 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         ep = Path("/etc") / name
         if name == "resolv.conf" or _inside(ep, secrets):
             continue
-        a.extend(["--symlink", os.readlink(ep), str(ep)] if ep.is_symlink() else ["--ro-bind", str(ep), str(ep)])
+        if ep.is_symlink():
+            a.extend(["--symlink", os.readlink(ep), str(ep)])
+        else:
+            _bind_system(a, str(ep), str(ep))
     for link in SYSTEM_LINKS:
         lp = Path(link)
         if lp.is_symlink():
             a.extend(["--symlink", os.readlink(link), link])
         elif lp.exists():
-            bind("--ro-bind", lp)
+            _bind_system(a, link, link)
+            roots.append(lp)
+            ro_roots.append(lp)
     a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", str(home)])
-    git_ro, git_rw = _git_paths(cwd)
+    # The worktree's `.git`: a dir (a plain clone) or a file that names the git dir. Opened like every source: a
+    # symlinked `.git` (`ln -s ../home .git`) is refused.
+    dot_git = os.path.join(cwd_s, ".git")
+    dot_git_fd = _open_nofollow(dot_git)
+    if dot_git_fd is not None:
+        fds.append(dot_git_fd)  # closed with the others; bound below
+    git = None
+    if dot_git_fd is not None and stat.S_ISREG(os.fstat(dot_git_fd).st_mode):
+        git = _git_dirs(cwd_s, dot_git_fd)
     # The main checkout: its files are not bound, so a PATH dir inside it (outside this worktree) is not either.
-    checkouts = [g.parent for g in git_ro if g.name == ".git"]
+    checkouts = [Path(git[1]).parent] if git and Path(git[1]).name == ".git" else []
     visible_path = []
     for d in os.environ.get("PATH", DEFAULT_PATH).split(":"):
         if not d.startswith("/"):
@@ -478,7 +622,7 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         p = Path(d)
         if not p.is_dir():
             continue
-        rp = p.resolve()  # a symlink is judged by where it leads
+        rp = p.resolve()  # the operator's PATH: a symlink is judged by where it leads, and that is bound (by fd)
         if _inside(rp, [home / ".claude", home / ".config"]):  # agent and tool config: never a tool dir for a command
             continue
         if rp in (home, Path("/")) or _inside(rp, secrets) or any(s.is_relative_to(rp) for s in secrets if rp != s):
@@ -486,36 +630,41 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         if any(_inside(rp, [c]) for c in checkouts) and not _inside(rp, [cwd]):
             continue
         if not _inside(rp, roots) and not _inside(rp, [cwd]):
-            bind("--ro-bind", rp)
+            if not bind_fd(str(rp), source="PATH dir", writable=False, refuse=False, holds_secret=True,
+                           inside_secret=True):
+                continue
         visible_path.append(d)
-    for tree in toolchain_ro():  # a fixed list of moshpit's own: no check of a symlink (uv may link its pythons)
-        p = Path(tree).resolve()
-        if p not in (home, Path("/")) and not any(s.is_relative_to(p) for s in secrets):
-            bind("--ro-bind", p)
-    for ro_tree in ro:
-        src = named(ro_tree, writable=False)
-        if src is not None:
-            bind("--ro-bind", src)
-    for p in git_ro:  # from the `.git` file, which an agent wrote: HOME or a secret is never bound
-        if not _unsafe_source(p, home, secrets) and not _inside(p, hidden_home):
-            bind("--ro-bind", p)
-    bind("--bind" if cwd_rw else "--ro-bind", cwd)
-    for p in git_rw:
-        bind("--bind", p)
+    for tree in toolchain_ro():  # moshpit's own list; uv may link its pythons: judged by where they lead
+        bind_fd(str(Path(tree).resolve()), source="toolchain", writable=False, refuse=False, holds_secret=True,
+                inside_secret=True)
+    for ro_tree in ro:  # a read-only tree that is HOME, holds or is inside a secret is skipped; a symlink is refused
+        bind_fd(agent_path(ro_tree), source="ro", writable=False, refuse=False, holds_secret=True, inside_secret=True)
+    if git:  # from the `.git` file, which an agent wrote: HOME, the root, a secret or the data dir itself, and a tree
+        # inside a HOME secret, are refused. A repo the operator keeps under the data dir is bound, as its worktree is.
+        bind_fd(git[1], source="git common dir", writable=False, refuse=True)
+    bind_fd(cwd_s, source="cwd", writable=cwd_rw, refuse=True)
     for rw_tree in rw:
-        src = named(rw_tree, writable=True)
-        if src is not None:
-            bind("--bind", src)
-    # The worktree's `.git` (a file, or a whole dir in a plain clone) is read-only over the read-write worktree: it
-    # names the git dir and config of every later git call on this worktree.
-    dot_git = cwd / ".git"
-    if cwd_rw and dot_git.exists():
-        a.extend(["--ro-bind", str(dot_git), str(dot_git)])
+        bind_fd(agent_path(rw_tree), source="rw", writable=True, refuse=True, inside_secret=True)
+    # The worktree's `.git` (a file, or a whole dir in a plain clone) is read-only over the worktree: it names the git
+    # dir and config of every later git call on this worktree. Bound from the fd it was read from.
+    if dot_git_fd is not None:
+        bind_fd(dot_git, source=".git", writable=False, refuse=True, opened=dot_git_fd)
     for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
         if s.exists() and _inside(s, roots) and not cwd.is_relative_to(s):
-            a.extend(["--tmpfs", str(s)] if s.is_dir() else ["--ro-bind", "/dev/null", str(s)])
-    a.extend(extra)
-    a.extend(["--chdir", str(cwd)])
+            if s.is_dir():
+                a.extend(["--tmpfs", str(s)])
+            else:
+                _bind_system(a, "/dev/null", str(s))
+    if resolver is not None:
+        # A pipe, not a file on disk: bwrap reads it to EOF. The text is far below the pipe buffer, so this never blocks.
+        rfd, wfd = os.pipe()
+        fds.append(rfd)
+        try:
+            os.write(wfd, f"nameserver {resolver}\n".encode())
+        finally:
+            os.close(wfd)
+        a.extend(["--ro-bind-data", str(rfd), "/etc/resolv.conf"])
+    a.extend(["--chdir", cwd_s])
     for k, v in project_env(env, str(home), ":".join(visible_path) or DEFAULT_PATH, kind=kind).items():
         a.extend(["--setenv", k, v])
     a.append("--")
@@ -534,9 +683,10 @@ def toolchain_ro() -> list[Path]:
 
 def python_runtime() -> list[Path]:
     """Read-only trees a python child of moshpit needs inside the sandbox: its venv, the base python, and the dir
-    that holds the moshpit package (the source tree of an editable install)."""
+    that holds the moshpit package (the source tree of an editable install). moshpit's own, so resolved here: the
+    runner refuses a `ro` tree with a symlink in its path."""
     import moshpit
-    return [Path(sys.prefix), Path(sys.base_prefix), Path(moshpit.__file__).resolve().parent.parent]
+    return [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve(), Path(moshpit.__file__).resolve().parent.parent]
 
 
 def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str, timeout: float,
@@ -566,22 +716,20 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
     host_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
     common: dict = dict(cwd=Path(cwd), kind=kind, env=env, data_dir=Path(data_dir) if data_dir else None, hide=hide,
                         ro=ro, rw=rw, cwd_rw=cwd_rw)
-    if not tool:
-        try:
-            plain = build_bwrap(inner, **common)
-        except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
-            log.warning("a bind source was refused: %s", e)
-            return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
-        return _run_group(plain, cwd=cwd, env=host_env, timeout=timeout,
-                          max_output=max_output, term_grace=term_grace)
-    with tempfile.TemporaryDirectory(prefix="moshpit-net-") as tmp:
-        resolv = Path(tmp) / "resolv.conf"
-        resolv.write_text(f"nameserver {NET_DNS}\n")
-        dns_bind = ["--ro-bind", str(resolv), "/etc/resolv.conf"]
+    fds: list[int] = []  # the bind fds: bwrap gets them, and moshpit closes its own once the run is over
+    try:
+        if not tool:
+            try:
+                plain = build_bwrap(inner, fds=fds, **common)
+            except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
+                log.warning("a bind source was refused: %s", e)
+                return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
+            return _run_group(plain, cwd=cwd, env=host_env, timeout=timeout,
+                              max_output=max_output, term_grace=term_grace, pass_fds=fds)
         # pasta makes the user and network namespaces and runs bwrap in them: no `--unshare-net` for bwrap.
         # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
         try:
-            bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
+            bw = build_bwrap(inner, unshare_net=False, resolver=NET_DNS, fds=fds, **common)
         except BindRefused as e:
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
@@ -589,7 +737,10 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. The watcher
         # (pasta's parent and subreaper) ends pasta, bwrap and all below them when moshpit dies.
         return _run_group(argv, cwd=cwd, env=host_env, timeout=timeout, max_output=max_output,
-                          term_grace=term_grace, die_with_parent=True)
+                          term_grace=term_grace, die_with_parent=True, pass_fds=fds)
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def spawn_group(cmd: str, *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:

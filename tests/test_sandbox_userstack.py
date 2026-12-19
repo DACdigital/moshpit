@@ -116,7 +116,7 @@ def test_a_pasta_that_drops_the_parent_death_signal_still_dies_with_moshpit(tmp_
             "import ctypes, subprocess, sys\n"
             "ctypes.CDLL(None).prctl(1, 0, 0, 0, 0)  # PR_SET_PDEATHSIG off\n"
             "a = sys.argv[1:]\n"
-            "sys.exit(subprocess.run(a[a.index('--') + 1:]).returncode)\n")
+            "sys.exit(subprocess.run(a[a.index('--') + 1:], close_fds=False).returncode)\n")
     d = _shim(tmp_path, "pasta", body)
     left = _kill_moshpit_during_a_networked_run(tmp_path, f"{d}:")
     assert not left, left
@@ -130,7 +130,7 @@ def test_a_sandbox_that_outlives_its_pasta_dies_with_moshpit_too(tmp_path):
             "ctypes.CDLL(None).prctl(1, 0, 0, 0, 0)\n"
             "a = sys.argv[1:]\n"
             "cmd = [x for x in a[a.index('--') + 1:] if x != '--die-with-parent']\n"
-            "sys.exit(subprocess.run(cmd).returncode)\n")
+            "sys.exit(subprocess.run(cmd, close_fds=False).returncode)\n")
     d = _shim(tmp_path, "pasta", body)
     left = _kill_moshpit_during_a_networked_run(tmp_path, f"{d}:")
     assert not left, left
@@ -158,10 +158,13 @@ def _py_shim(*, clear: bool = False, strip: bool = False, pidfile: Path | None =
     lines += ["a = sys.argv[1:]", "cmd = a[a.index('--') + 1:]"]
     if strip:
         lines.append("cmd = [x for x in cmd if x != '--die-with-parent']")
+    # close_fds=False: like pasta, the shim hands bwrap the bind fds it inherited
     if detach:
-        lines += ["subprocess.Popen(cmd, start_new_session=True)", "time.sleep(1)", kill, "sys.exit(0)"]
+        lines += ["subprocess.Popen(cmd, start_new_session=True, close_fds=False)", "time.sleep(1)", kill,
+                  "sys.exit(0)"]
     else:
-        lines += [kill, "time.sleep(0.5)" if kill else "", "sys.exit(subprocess.run(cmd).returncode)"]
+        lines += [kill, "time.sleep(0.5)" if kill else "",
+                  "sys.exit(subprocess.run(cmd, close_fds=False).returncode)"]
     return "\n".join(line for line in lines if line) + "\n"
 
 

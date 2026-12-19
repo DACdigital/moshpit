@@ -48,11 +48,14 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
         cmd = [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND",  # no network at all
                f"--user-data-dir={profile}", f"--window-size={size[0]},{size[1]}",
-               "--virtual-time-budget=2000", f"--screenshot={shot}", html.resolve().as_uri()]
+               "--virtual-time-budget=2000", f"--screenshot={shot}", html.absolute().as_uri()]
         # The runner has its own process group and kills it when Chrome's leader exits, so a helper cannot hold
         # the render until the time limit although the picture is long written.
         r = sandbox.run_project_command(cmd, kind="render", cwd=profile, timeout=TIMEOUT_S, max_output=MAX_OUTPUT,
-                                        term_grace=TERM_GRACE_S, ro=[html.resolve().parent, Path(chrome).resolve().parent])
+                                        term_grace=TERM_GRACE_S,
+                                        # the mockup dir as it is: the runner refuses a symlink in its path; Chrome is
+                                        # the operator's, so a link to it is followed here
+                                        ro=[html.absolute().parent, Path(chrome).resolve().parent])
         if r.limit == "timeout":
             raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
         if r.limit == "unavailable":
