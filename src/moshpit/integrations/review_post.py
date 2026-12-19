@@ -59,7 +59,7 @@ def _off_reason(mode: forge_config.ForgeMode, token: str | None) -> str | None:
     section says so (the text comes from the config check and carries no path or token)."""
     if token is not None:
         return None
-    if mode.code == "not_approved":
+    if mode.code in ("not_approved", "refused"):
         return f"review posting is off: {mode.reason}"
     if mode.code == "invalid" and not mode.reason.startswith("forge.token"):
         return f"review posting is off: {forge.safe_reason(mode.reason)}"

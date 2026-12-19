@@ -321,6 +321,25 @@ def _inside(p: Path, roots: Sequence[Path]) -> bool:
     return any(p == r or p.is_relative_to(r) for r in roots)
 
 
+class BindRefused(ValueError):
+    """A bind source the sandbox must not bind: a symlink, HOME, the root, or a tree that is or holds a secret."""
+
+
+def _unsafe_source(p: Path, home: Path, secrets: Sequence[Path], *, holds_secret: bool = False,
+                   inside_secret: bool = False) -> str | None:
+    """Why the resolved tree `p` must not be bound, or None. HOME, the root and a tree above HOME are never bound.
+    `holds_secret` also refuses a tree that holds a secret (a read-only bind skips it); a read-write bind and the git
+    dirs keep such a tree, since the secret inside is masked. `inside_secret` refuses a tree inside a secret (the mask
+    covers a secret inside a bound tree, not a tree inside a secret)."""
+    if p == Path("/") or p == home or home.is_relative_to(p):
+        return "is HOME or the root"
+    if holds_secret and any(s.is_relative_to(p) for s in secrets):
+        return "holds a secret"
+    if inside_secret and _inside(p, secrets):
+        return "is inside a secret"
+    return None
+
+
 def _git_paths(cwd: Path) -> tuple[list[Path], list[Path]]:
     """(read-only, read-write) paths git needs in a linked worktree: the worktree's `.git` file points into the main
     checkout's `.git/worktrees/<id>`. The whole main `.git` (objects, refs, config, and the worktree's own git dir
@@ -394,6 +413,24 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     home = Path.home()
     cwd = cwd.resolve()
     secrets = secret_paths(data_dir, hide)
+    hidden_home = [home / h for h in HIDDEN_IN_HOME]
+
+    def named(tree, *, writable: bool) -> Path | None:
+        """A bind source a caller named, which an agent may have changed (a `.venv` it replaced by a symlink): a
+        symlink is refused (lstat, before the resolve). HOME, the root and a tree above HOME are refused for a
+        read-write bind and skipped for a read-only one (which also skips a tree that holds a secret); a read-write
+        tree inside a secret is refused too. A secret inside a read-write tree is masked, as before."""
+        raw = Path(tree)
+        if raw.is_symlink():
+            raise BindRefused(f"{raw}: a bind source must not be a symlink")
+        p = raw.resolve()
+        why = _unsafe_source(p, home, secrets, holds_secret=not writable, inside_secret=writable)
+        if why and writable:
+            raise BindRefused(f"{raw}: a read-write bind source {why}")
+        return None if why else p
+
+    if _unsafe_source(cwd, home, secrets) or _inside(cwd, hidden_home):
+        raise BindRefused(f"{cwd}: the working dir is HOME, the root or inside a secret")
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv"]
     if unshare_net:
@@ -447,17 +484,24 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
         if not _inside(rp, roots) and not _inside(rp, [cwd]):
             bind("--ro-bind", rp)
         visible_path.append(d)
-    for tree in (*toolchain_ro(), *ro):
+    for tree in toolchain_ro():  # a fixed list of moshpit's own: no check of a symlink (uv may link its pythons)
         p = Path(tree).resolve()
         if p not in (home, Path("/")) and not any(s.is_relative_to(p) for s in secrets):
             bind("--ro-bind", p)
-    for p in git_ro:
-        bind("--ro-bind", p)
+    for ro_tree in ro:
+        src = named(ro_tree, writable=False)
+        if src is not None:
+            bind("--ro-bind", src)
+    for p in git_ro:  # from the `.git` file, which an agent wrote: HOME or a secret is never bound
+        if not _unsafe_source(p, home, secrets) and not _inside(p, hidden_home):
+            bind("--ro-bind", p)
     bind("--bind" if cwd_rw else "--ro-bind", cwd)
     for p in git_rw:
         bind("--bind", p)
-    for tree in rw:
-        bind("--bind", Path(tree).resolve())
+    for rw_tree in rw:
+        src = named(rw_tree, writable=True)
+        if src is not None:
+            bind("--bind", src)
     # The worktree's `.git` (a file, or a whole dir in a plain clone) is read-only over the read-write worktree: it
     # names the git dir and config of every later git call on this worktree.
     dot_git = cwd / ".git"
@@ -519,7 +563,11 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
     common: dict = dict(cwd=Path(cwd), kind=kind, env=env, data_dir=Path(data_dir) if data_dir else None, hide=hide,
                         ro=ro, rw=rw, cwd_rw=cwd_rw)
     if not tool:
-        return _run_group(build_bwrap(inner, **common), cwd=cwd, env=host_env, timeout=timeout,
+        try:
+            plain = build_bwrap(inner, **common)
+        except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
+            return RunResult(None, limit="unavailable", reason=f"a bind source was refused: {e}")
+        return _run_group(plain, cwd=cwd, env=host_env, timeout=timeout,
                           max_output=max_output, term_grace=term_grace)
     with tempfile.TemporaryDirectory(prefix="moshpit-net-") as tmp:
         resolv = Path(tmp) / "resolv.conf"
@@ -527,7 +575,10 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         dns_bind = ["--ro-bind", str(resolv), "/etc/resolv.conf"]
         # pasta makes the user and network namespaces and runs bwrap in them: no `--unshare-net` for bwrap.
         # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
-        bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
+        try:
+            bw = build_bwrap(inner, unshare_net=False, extra=dns_bind, **common)
+        except BindRefused as e:
+            return RunResult(None, limit="unavailable", reason=f"a bind source was refused: {e}")
         argv = [tool[1], *PASTA_OPTS, "--", *bw]
         # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. The watcher
         # (pasta's parent and subreaper) ends pasta, bwrap and all below them when moshpit dies.

@@ -8,8 +8,9 @@ from pathlib import Path
 
 from moshpit import sandbox
 from moshpit.privacy import scrub_paths
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_bytes_safe
 
+MAX_PNG_BYTES = 32 * 1024 * 1024
 DESKTOP = (1440, 900)
 PHONE = (390, 844)
 TIMEOUT_S = 30
@@ -56,14 +57,18 @@ def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
             raise RenderError(f"Chrome timed out after {TIMEOUT_S}s")
         if r.limit == "unavailable":
             raise RenderError(r.reason)
-        log = Path(profile) / "chrome.log"
-        log.write_text(r.output)
-        if shot.is_file() and not shot.is_symlink() and shot.stat().st_size > 0:
-            shutil.move(str(shot), str(png))
+        # `profile` is the sandbox's read-write dir: the command can leave a symlink or a FIFO in it. Nothing is
+        # written there afterwards (the log is r.output), and the picture is read with O_NOFOLLOW from a regular file.
+        try:
+            data = read_bytes_safe(shot, max_bytes=MAX_PNG_BYTES)
+        except ReadError:
+            data = b""  # missing, a link, a FIFO or too big: no picture
+        if data:
+            png.write_bytes(data)
         if not png.exists() or png.stat().st_size == 0:
             # the log tail is user-visible: the profile and HTML dirs are replaced by name (they may be outside
             # home, where scrub_paths does nothing), then scrub_paths takes the home prefix
-            text = read_text_safe(log, default="", errors="replace").strip()
+            text = r.output.strip()
             for d, label in ((profile, "<profile>"), (str(html.resolve().parent), "<html-dir>")):
                 text = text.replace(d, label)  # before the cut, so a path is not split in half
             raise RenderError(f"Chrome made no screenshot: {scrub_paths(text[-200:])}")

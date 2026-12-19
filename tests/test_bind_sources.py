@@ -19,6 +19,7 @@ def world(tmp_path, monkeypatch):
     (home / ".ssh" / "id").write_text("FAKE-key")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
+    monkeypatch.setattr(sandbox, "user_net_tool", lambda: ("pasta", "pasta"))  # nothing runs: _run_group is replaced
     wt = tmp_path / "wt"
     wt.mkdir()
     normal = tmp_path / "tools"

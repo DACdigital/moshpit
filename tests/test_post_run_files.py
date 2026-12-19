@@ -11,8 +11,8 @@ from moshpit.flow import acceptance, render
 
 pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
 
-VICTIM_TEXT = "VICTIM-original"
 JUNIT = '<testsuite><testcase name="test_s1"/></testsuite>'
+VICTIM_TEXT = JUNIT  # valid results: a host read of the victim as the results file would make S1 pass
 
 
 @pytest.fixture
@@ -67,7 +67,6 @@ def _kept(data: Path) -> list[str]:
 
 
 def acceptance_results_symlink(tmp_path, monkeypatch, victim):
-    victim.write_text(JUNIT)  # a read of it would make S1 pass
     out, _ = _acceptance(tmp_path, f"ln -s {victim} {{results}}")
     assert not out["ok"], "the victim's XML was read as the results"
     assert "results" in out["scenarios"][0]["message"] and "not a regular file" in out["scenarios"][0]["message"]

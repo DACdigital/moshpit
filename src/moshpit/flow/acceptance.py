@@ -21,6 +21,7 @@ of a scenario is kept, plus every failing run.
 """
 
 import json
+import os
 import re
 import secrets
 import shlex
@@ -37,8 +38,10 @@ import yaml
 from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import FileMissing, ReadError, open_safe, read_bytes_safe, read_text_safe
 
+MAX_RESULTS_BYTES = 5_000_000
+MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
 DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
@@ -378,10 +381,16 @@ def _stamp() -> str:
 
 
 def _read_junit(path: Path) -> list[dict]:
-    """[{name, outcome}] with outcome pass, fail or skip."""
+    """[{name, outcome}] with outcome pass, fail or skip. The file is in a dir the command wrote: it is read with
+    O_NOFOLLOW from a regular file of a bounded size. Missing or not XML: []. A link, a FIFO or a file that is too big
+    raises a ReadError (a refusal, not "no results")."""
     try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
+        raw = read_bytes_safe(path, max_bytes=MAX_RESULTS_BYTES)
+    except FileMissing:
+        return []
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
         return []
     out = []
     for tc in root.iter("testcase"):
@@ -410,11 +419,19 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
     code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp])
-    cases = _read_junit(results)
+    problem = None
+    try:
+        cases = _read_junit(results)
+    except ReadError as e:
+        cases, problem = [], f"the acceptance results were refused: {e}"
+    if problem is None and out_dir.is_symlink():
+        problem = "the acceptance evidence dir was replaced by a symlink: nothing is taken from it"
     found = []
     for sc in spec["scenarios"]:
         mine = [c for c in cases if matches(sc["id"], c["name"])]
-        if mine:
+        if problem:
+            outcome, msg = "fail", problem
+        elif mine:
             bad = next((c for c in mine if c["outcome"] == "fail"), None)
             skipped = all(c["outcome"] == "skip" for c in mine)
             outcome = "fail" if bad else ("not-run" if skipped else "pass")
@@ -428,7 +445,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
         else:
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
         found.append({"id": sc["id"], "outcome": outcome, "message": msg})
-    ok = code == 0 and all(f["outcome"] == "pass" for f in found)
+    ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
     _ingest(root, tmp, found, stamp, task_id, commit)
     shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
@@ -451,8 +468,28 @@ def _kind(name: str) -> str | None:
     return next((k for k, ext in KINDS.items() if low.endswith(ext)), None)
 
 
+def _evidence_files(out_dir: Path) -> list[Path]:
+    """The evidence files of a run: regular files of a known kind under `out_dir`, found without following a link
+    (the dir itself, a dir inside it and a file may all have been replaced by a symlink by the command)."""
+    if out_dir.is_symlink() or not out_dir.is_dir():
+        return []
+    found = []
+    for base, dirs, names in os.walk(out_dir, followlinks=False):
+        dirs[:] = [d for d in dirs if not (Path(base) / d).is_symlink()]
+        found += [Path(base) / n for n in names if _kind(n) and not (Path(base) / n).is_symlink()
+                  and (Path(base) / n).is_file()]
+    return found
+
+
+def _copy_regular(src: Path, dest: Path) -> None:
+    """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
+    walk and here is refused), at most MAX_EVIDENCE_BYTES."""
+    with open_safe(src, max_bytes=MAX_EVIDENCE_BYTES) as r, dest.open("xb") as w:
+        shutil.copyfileobj(r, w)
+
+
 def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, commit: str | None) -> None:
-    files = [p for p in (tmp / "out").rglob("*") if p.is_file() and not p.is_symlink() and _kind(p.name)]
+    files = _evidence_files(tmp / "out")
     for f in found:
         if f["outcome"] == "not-run":
             continue
@@ -466,7 +503,7 @@ def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, 
             while (dest / name).exists():
                 n += 1
                 name = f"{Path(name).stem}-{n}{p.suffix}"
-            shutil.copy2(p, dest / name)
+            _copy_regular(p, dest / name)
         (dest / "result.json").write_text(json.dumps({
             "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
             "ran_at": db.now(), "run": stamp}))
