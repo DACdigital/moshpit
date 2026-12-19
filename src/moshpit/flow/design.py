@@ -15,7 +15,6 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow import render
-from moshpit.flow.mockup_server import is_plain_name
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import scrub_paths
@@ -112,6 +111,14 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     return {"version": version, "screen": screen, "rendered": warning is None, "warning": warning}
 
 
+def _screen_names_ok(s: dict) -> bool:
+    """file, png and phone_png must be the screen's own names: `<id>.html`, `<id>.png`, `<id>.phone.png`."""
+    sid = s.get("id")
+    if not isinstance(sid, str) or not SCREEN_RE.match(sid):
+        return False
+    return (s.get("file"), s.get("png"), s.get("phone_png")) == (f"{sid}.html", f"{sid}.png", f"{sid}.phone.png")
+
+
 def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     """Render every screen of a version again (for example after Chrome was installed)."""
     repo = Path(project["repo_path"])
@@ -121,8 +128,7 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     errors = []
     for s in screens:
         try:
-            names = [s.get("file"), s.get("png"), s.get("phone_png")]
-            if not all(isinstance(n, str) and is_plain_name(n) for n in names):  # screens.yaml is agent-written
+            if not _screen_names_ok(s):  # screens.yaml is agent-written
                 raise render.RenderError("a file name in screens.yaml is not a plain name")
             render.render_png(repo, vparts(version), s["file"], vdir(repo, version) / s["png"], render.DESKTOP)
             render.render_png(repo, vparts(version), s["file"], vdir(repo, version) / s["phone_png"], render.PHONE)
