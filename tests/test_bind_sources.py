@@ -30,7 +30,6 @@ def world(tmp_path, monkeypatch):
     (data / "session.token").write_text(SECRET)
     monkeypatch.setattr(sandbox, "_protected", [data])
     monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
-    monkeypatch.setattr(sandbox, "user_net_tool", lambda: ("pasta", "pasta"))  # nothing runs: _run_group is replaced
     wt = tmp_path / "wt"
     wt.mkdir()
     normal = tmp_path / "tools"
@@ -347,14 +346,10 @@ def _swap(path: Path, to: Path) -> None:
 
 
 @needs_bwrap
-@pytest.mark.parametrize("network", ["none", "user"])
 @pytest.mark.parametrize("which", ["cwd", "rw", "ro"])
-def test_a_source_swapped_for_a_symlink_after_the_check_still_binds_the_original(tmp_path, monkeypatch, which,
-                                                                                    network):
+def test_a_source_swapped_for_a_symlink_after_the_check_still_binds_the_original(tmp_path, monkeypatch, which):
     """The hook runs between the open of every source and the spawn: it renames the source and puts a symlink to the
     FAKE secret dir in its place. The command still sees the original dir, never the secret."""
-    if network == "user" and not shutil.which("pasta"):
-        pytest.skip("pasta is not installed")
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id").write_text(SECRET)
@@ -373,9 +368,9 @@ def test_a_source_swapped_for_a_symlink_after_the_check_still_binds_the_original
         return real(argv, **k)
     monkeypatch.setattr(sandbox, "_run_group", hook)
     kw = {"rw": [tree]} if which == "rw" else {"ro": [tree]} if which == "ro" else {}
-    kind = "deps" if network == "user" else "render" if which == "ro" else "test"
+    kind = "render" if which == "ro" else "test"
     cmd = f"cat orig.txt '{tree}/orig.txt'; cat id '{tree}/id' '{home}/.ssh/id'; true"
-    r = sandbox.run_project_command(cmd, kind=kind, cwd=wt, timeout=60, network=network, **kw)
+    r = sandbox.run_project_command(cmd, kind=kind, cwd=wt, timeout=60, **kw)
     assert r.limit is None, (r.limit, r.reason, r.output)
     assert f"ORIGINAL-{victim.name}" in r.stdout and SECRET not in r.output, r.output
 

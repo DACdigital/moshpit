@@ -12,10 +12,8 @@ import pytest
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.workers import claude
 from moshpit.workers.claude import Seat, clean_env
-from moshpit.worktree import WorktreeManager
 from tests.conftest import bind_rw, run_git
 from tests.test_forge_env_sites import SandboxSpy
-from tests.test_sandbox_network import fake_pasta  # noqa: F401  (fixture)
 
 FAKES = {"SSH_AUTH_SOCK": "/FAKE-ssh-sock", "GIT_DIR": "/FAKE-git-dir", "GIT_ASKPASS": "/FAKE-askpass","GITHUB_TOKEN": "FAKE-github-token",
          "GH_TOKEN": "FAKE-gh-token", "AWS_SECRET_ACCESS_KEY": "FAKE-aws-secret", "GOOGLE_API_KEY": "FAKE-google",
@@ -62,11 +60,6 @@ def parse(text):
     """The env a child printed, without the names its own shell adds."""
     pairs = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
     return {k: v for k, v in pairs.items() if k not in ("PWD", "OLDPWD", "SHLVL", "_")}
-
-
-def test_the_setup_command_gets_the_project_allow_list(repo, fake_pasta):  # a shim stands in for the user-mode network
-    wt = WorktreeManager(repo, setup_command="env > setup.env").create("T-3")
-    assert_allowed(parse((wt.path / "setup.env").read_text()), PROJECT)
 
 
 def test_the_test_command_gets_the_project_allow_list(conn, repo, tmp_path):
@@ -136,6 +129,7 @@ def test_the_dependency_install_gets_the_project_allow_list(tmp_path, monkeypatc
         return sandbox.RunResult(0, "ok")
 
     monkeypatch.setattr(sandbox, "run_project_command", spy)
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     asyncio.run(deps.install(str(tmp_path), "pkg", "1.0"))
     assert seen
     for env in seen:

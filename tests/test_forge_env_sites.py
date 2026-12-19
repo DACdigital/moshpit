@@ -166,6 +166,7 @@ def test_the_dependency_install_gets_a_clean_env(tmp_path, monkeypatch):
         return sandbox.RunResult(0, "ok")
 
     monkeypatch.setattr(sandbox, "run_project_command", spy)
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     asyncio.run(deps.install(str(tmp_path), "pkg", "1.0"))
     assert seen
     for cmd, env in seen:

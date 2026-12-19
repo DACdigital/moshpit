@@ -79,7 +79,8 @@ def test_merge_check_routes_through_the_runner(tmp_path, repo, rec):
     assert out["ok"] and rec.kinds() == ["merge_check"] and rec.calls[0][0] == "stored-merge-cmd"
 
 
-def test_setup_routes_through_the_runner(repo, rec):
+def test_setup_routes_through_the_runner(repo, rec, monkeypatch):
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     WorktreeManager(repo, setup_command="stored-setup-cmd").create("T-5")
     assert rec.kinds() == ["setup"] and rec.calls[0][0] == "stored-setup-cmd"
 
@@ -92,7 +93,8 @@ def test_acceptance_routes_through_the_runner(tmp_path, rec):
     assert rec.kinds() == ["acceptance"] and "stored-acc" in rec.calls[0][0]
 
 
-def test_deps_install_routes_through_the_runner(tmp_path, rec):
+def test_deps_install_routes_through_the_runner(tmp_path, rec, monkeypatch):
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     ok, _ = asyncio.run(deps.install(str(tmp_path), "httpx", "0.27.2"))
     assert set(rec.kinds()) == {"deps"} and any("httpx==0.27.2" in str(c) for c, _ in rec.calls)
 

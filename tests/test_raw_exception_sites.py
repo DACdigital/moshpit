@@ -20,15 +20,6 @@ def _sandbox_plain(tmp_path, monkeypatch):
     return json.dumps([r.limit, r.reason, r.stdout])
 
 
-def _sandbox_pasta(tmp_path, monkeypatch):
-    monkeypatch.setattr(sandbox, "user_net_tool", lambda: ("pasta", "pasta"))
-    monkeypatch.setattr(sandbox, "NETWORK_KINDS", ("test",))
-    monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
-    monkeypatch.setattr(sandbox, "build_bwrap", lambda *a, **k: (_ for _ in ()).throw(sandbox.BindRefused(MARKER)))
-    r = sandbox.run_project_command("true", kind="test", cwd=tmp_path, timeout=5, network="user")
-    return json.dumps([r.limit, r.reason, r.stdout])
-
-
 def _acceptance(tmp_path, monkeypatch):
     monkeypatch.setattr(acceptance, "_run_group", lambda *a, **k: (0, ""))
     monkeypatch.setattr(acceptance, "_read_junit",
@@ -47,7 +38,6 @@ def _mobile_drive(tmp_path, monkeypatch, capsys):
 
 SITES = {
     "sandbox plain bind refused": lambda t, m, c: _sandbox_plain(t, m),
-    "sandbox pasta bind refused": lambda t, m, c: _sandbox_pasta(t, m),
     "acceptance results refused": lambda t, m, c: _acceptance(t, m),
     "mobile check drive broke": _mobile_drive,
 }
