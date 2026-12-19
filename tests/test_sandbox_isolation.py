@@ -194,6 +194,13 @@ def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
     assert r["status"] != "skipped", r  # and the browser started inside it too
 
 
+def test_the_app_registers_its_data_dir_as_hidden(tmp_path, monkeypatch):
+    from moshpit.api import create_app
+    monkeypatch.setattr(sandbox, "_protected", [])
+    create_app(tmp_path / "appdata" / "moshpit.db")
+    assert (tmp_path / "appdata").resolve() in sandbox._protected
+
+
 def test_without_bwrap_no_project_command_runs(world, monkeypatch):
     monkeypatch.setattr(sandbox.shutil, "which", lambda *a, **k: None)
     r = world.run("echo ran > ran.txt")
