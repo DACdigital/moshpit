@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import random
+import re
 import sqlite3
 import sys
 import threading
@@ -99,6 +100,19 @@ class RunError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+def _short_reason(text: str) -> str:
+    """A failure reason for a task's history: the first line, no paths, no key-like tokens, at most 200 characters."""
+    line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    line = re.sub(r"\S*/\S*", "<path>", line)
+    line = re.sub(r"\b(?=[\w-]*\d)[\w-]{20,}\b", "<secret>", line)
+    return line[:200]
+
+
+def _start_failure(e: BaseException) -> str:
+    """Why a start failed: a RunError says it; anything else gives its type and message."""
+    return e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}"
 
 
 def parse_json(value: Any, default: Any) -> Any:
@@ -394,6 +408,7 @@ class RunManager:
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
+        self._launching_tasks: set[tuple[str, str]] = set()  # (project, task) of entries between the queue and `live`
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
@@ -450,7 +465,8 @@ class RunManager:
                     raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
             self._check_free(project_id, agent_id)
             if any(k[0] == project_id and v.task_id == task_id for k, v in self.live.items()) or \
-                    any(e.project_id == project_id and e.task_id == task_id for e in self.queue):
+                    any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
+                    (project_id, task_id) in self._launching_tasks:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
@@ -465,11 +481,15 @@ class RunManager:
             c.commit()
         decisions = decisions_block(project["repo_path"])
         text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
+        entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
             return await self._enqueue(entry, setup["mode"])
-        except Exception:  # RunError or not: nothing started, so the task goes back (a failed launch sticks it instead)
-            self._give_back(project_id, agent_id, task_id, run_id, before)
+        except Exception as ex:  # RunError or not: nothing started, so the task goes back
+            if entry is not None and (project_id, run_id) not in self.live and self._has_run_row(project_id, run_id):
+                self._fail_start(entry, "start", _start_failure(ex))  # the launch got as far as its run row: it failed
+            else:
+                self._give_back(project_id, agent_id, task_id, run_id, before)
             raise
 
     def _stick_task(self, c, e_pid: str, task_id: str | None, agent_id: str, reason: str) -> dict | None:
@@ -483,7 +503,11 @@ class RunManager:
         if not row or row["status"] != "building" or row["agent_id"] != agent_id:
             return None
         return gate_tasks.apply_transition(c, e_pid, task_id, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                           note=f"start failed: {reason}", via="moshpit")
+                                           note=f"start failed: {_short_reason(reason)}", via="moshpit")
+
+    def _has_run_row(self, pid: str, run_id: str) -> bool:
+        with self._db() as c:
+            return c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone() is not None
 
     def _publish_task(self, pid: str, task: dict | None) -> None:
         if task:
@@ -1026,7 +1050,7 @@ class RunManager:
             except Exception as e:  # a RunError for one agent must not stop the others
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
-                    self._fail_start(nxt, "start", e.message if isinstance(e, RunError) else type(e).__name__)
+                    self._fail_start(nxt, "start", _start_failure(e))
                 except Exception:  # recording the failure must not stop the others either
                     log.exception("queued run %s of %s could not be marked failed", nxt.run_id, nxt.agent_id)
         self._schedule_drain()
@@ -1065,10 +1089,15 @@ class RunManager:
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
+        key = (e.project_id, e.task_id) if e.task_id else None
+        if key:
+            self._launching_tasks.add(key)  # no await before this: a second start for the task sees it
         try:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
+            if key:
+                self._launching_tasks.discard(key)
 
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
@@ -1162,7 +1191,7 @@ class RunManager:
                     " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(),
                      db.now()))
-            stuck = self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
+            stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         self._publish_task(e.project_id, stuck)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
