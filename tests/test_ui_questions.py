@@ -91,6 +91,14 @@ def browser():
         b.close()
 
 
+def loaded(page):
+    """The list is on screen and has settled. The screen asks for the list twice while it opens (the second time
+    250 ms after the first, and the first answer is dropped): a card shown before that is replaced and loses what
+    was typed into it."""
+    page.wait_for_function("performance.getEntriesByType('resource').filter(e => /\\/approvals\\?/.test(e.name)).length >= 2")
+    page.locator("article.pass").first.wait_for()
+
+
 def label(card):
     return card.get_attribute("aria-label").split(":")[0]
 
@@ -165,7 +173,7 @@ def s_reject(page, path, made):
 def s_second_answer_refused(page, path, made):
     state = freeze_list(page)
     page.reload()
-    page.locator("article.pass").first.wait_for()
+    loaded(page)
     state["stale"] = True  # from here the page keeps the list it has
     decide_elsewhere(path, made[0]["id"], answer="first answer")
     card = page.locator("article.pass").nth(0)
@@ -182,7 +190,7 @@ def s_second_answer_refused(page, path, made):
 def s_stale_reject(page, path, made):
     state = freeze_list(page)
     page.reload()
-    page.locator("article.pass").first.wait_for()
+    loaded(page)
     state["stale"] = True  # from here the page keeps the list it has
     decide_elsewhere(path, made[2]["id"], answer="done elsewhere")
     card = page.locator("article.pass").nth(2)
@@ -259,7 +267,7 @@ def test_the_open_questions_screen_in_every_state(browser, serve, batch, plain, 
         page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
         page.get_by_role("heading", name="Open questions").wait_for()
         if made:
-            page.locator("article.pass").first.wait_for()
+            loaded(page)
         run(page, path, made)
     finally:
         page.close()
