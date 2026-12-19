@@ -64,7 +64,8 @@ class FakeClient:
         self._gate = asyncio.Event()
 
     async def connect(self):
-        self.env_at_connect = dict(os.environ)
+        # what the SDK's child gets: os.environ (without CLAUDECODE), then options.env on top
+        self.env_at_connect = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, **self.options.env}
         self.connected = True
 
     async def disconnect(self):

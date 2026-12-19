@@ -48,19 +48,6 @@ def test_clean_env_never_passes_the_forge_token_to_an_agent():
     assert env["PATH"] and "MOSHPIT_EXTRA_PATH" not in env  # built from an allow list, not from a deny list
 
 
-def test_the_parent_env_scrub_hides_the_forge_token_while_a_child_starts(monkeypatch):
-    from moshpit.workers.claude import scrubbed_process_env
-
-    monkeypatch.setenv("MOSHPIT_FORGE_ACME", "FAKE-secret")
-
-    async def go():
-        async with scrubbed_process_env(None):
-            return "MOSHPIT_FORGE_ACME" in os.environ
-
-    assert asyncio.run(go()) is False
-    assert os.environ["MOSHPIT_FORGE_ACME"] == "FAKE-secret"
-
-
 def test_tool_allowed_patterns():
     pats = ["Read", "Bash(pytest*)", "Edit"]
     assert tool_allowed(pats, "Read", {})
@@ -95,8 +82,8 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
     assert o.sandbox["allowUnsandboxedCommands"] is False
     assert o.hooks["PreToolUse"]
-    # the child started with a scrubbed environment, and ours is restored
-    assert "ANTHROPIC_API_KEY" not in c.env_at_connect and "CLAUDE_CODE_OAUTH_TOKEN" not in c.env_at_connect
+    # the child gets the secret names empty, and our own environment was never changed
+    assert c.env_at_connect["ANTHROPIC_API_KEY"] == "" and c.env_at_connect["CLAUDE_CODE_OAUTH_TOKEN"] == ""
     assert c.env_at_connect["CLAUDE_CONFIG_DIR"] == "/seat/dir"
     assert os.environ["ANTHROPIC_API_KEY"] == "secret"
 

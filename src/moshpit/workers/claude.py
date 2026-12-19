@@ -60,7 +60,6 @@ SANDBOX_DOMAINS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "
                    "objects.githubusercontent.com"]
 SUMMARY_LIMIT = 500
 STOP_GRACE_S = 5.0
-_env_lock = asyncio.Lock()
 
 
 # Isolation -----------------------------------------------------------------------------------
@@ -85,20 +84,15 @@ def extra_path() -> str:
     return os.environ.get("MOSHPIT_EXTRA_PATH", "").strip(os.pathsep)
 
 
-@contextlib.asynccontextmanager
-async def scrubbed_process_env(seat: Seat | None):
-    """The SDK merges os.environ into the child env and options.env cannot remove keys, so the
-    parent env is scrubbed while the child starts, then restored."""
-    async with _env_lock:
-        saved = dict(os.environ)
-        cleaned = clean_env(saved, seat)
-        os.environ.clear()
-        os.environ.update(cleaned)
-        try:
-            yield
-        finally:
-            os.environ.clear()
-            os.environ.update(saved)
+def child_env(seat: Seat | None) -> dict[str, str]:
+    """The `env` of ClaudeAgentOptions: the allow-listed env of clean_env, and every other name of os.environ set to
+    an empty string. The SDK builds the child env as {**os.environ, **options.env}: options.env can add or override a
+    name but cannot remove one, and moshpit never changes os.environ after it starts (a coroutine or a thread that
+    reads one of its own MOSHPIT_* settings meanwhile would see it gone). So no inherited value reaches the child:
+    a name that is not on the list arrives empty. CLAUDECODE is left out: the SDK drops it itself."""
+    clean = clean_env(os.environ, seat)
+    blank = {k: "" for k in list(os.environ) if k not in clean and k != "CLAUDECODE"}
+    return {**blank, **clean}
 
 
 # Allow list ----------------------------------------------------------------------------------
@@ -344,11 +338,10 @@ class ClaudeAdapter:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
         opts = ClaudeAgentOptions(cwd=tempfile.gettempdir(), model="haiku", strict_mcp_config=True,
-                                  setting_sources=[], env=clean_env({}, seat), max_turns=1)
+                                  setting_sources=[], env=child_env(seat), max_turns=1)
         client = self._factory(opts)
         try:
-            async with scrubbed_process_env(seat):
-                await asyncio.wait_for(client.connect(), timeout_s)
+            await asyncio.wait_for(client.connect(), timeout_s)
             if hasattr(client, "get_usage"):
                 resp = await asyncio.wait_for(client.get_usage(), timeout_s)
             else:
@@ -402,7 +395,7 @@ class ClaudeAdapter:
             disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
-            env={**clean_env({}, spec.seat), **spec.env,
+            env={**child_env(spec.seat), **spec.env,
                  **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})},
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
@@ -433,8 +426,7 @@ class ClaudeAdapter:
             raise RuntimeError(f"session {session_id} already has a process")  # one process per session
         sess = _Session(spec, session_id)
         sess.client = self._factory(self.build_options(sess, resume))
-        async with scrubbed_process_env(spec.seat):
-            await sess.client.connect()
+        await sess.client.connect()
         self._sessions[spec.run_id] = sess
         if spec.prompt:
             self._start_turn(sess, spec.prompt)

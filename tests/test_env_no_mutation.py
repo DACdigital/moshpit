@@ -123,7 +123,8 @@ def test_os_environ_is_the_same_before_during_and_after_a_connect(settings, conn
 
 def merged_like_the_sdk(opts_env):
     """What the SDK's child gets: os.environ, then options.env on top."""
-    return {**os.environ, **opts_env}
+    inherited = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}  # the SDK drops this one itself
+    return {**inherited, **opts_env}
 
 
 @pytest.mark.parametrize("how", ["run", "usage"])

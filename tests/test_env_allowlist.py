@@ -12,7 +12,7 @@ import pytest
 
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.workers import claude
-from moshpit.workers.claude import Seat, clean_env, scrubbed_process_env
+from moshpit.workers.claude import Seat, child_env, clean_env
 from moshpit.worktree import WorktreeManager
 from tests.test_forge_env_sites import Spy
 
@@ -155,12 +155,11 @@ def test_the_agent_env_is_an_allow_list(fakes):
 
 
 def test_the_agent_child_sees_only_the_allow_list(fakes):
-    async def run():
-        async with scrubbed_process_env(Seat("u", "/seat")):
-            return subprocess.run(["env"], capture_output=True, text=True).stdout
-
-    assert_allowed(parse(asyncio.run(run())), AGENT)
-    assert os.environ["GITHUB_TOKEN"] == FAKES["GITHUB_TOKEN"]  # restored for moshpit itself
+    # what the SDK builds: os.environ (without CLAUDECODE), then options.env
+    child = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, **child_env(Seat("u", "/seat"))}
+    shown = subprocess.run(["env"], capture_output=True, text=True, env=child).stdout
+    assert_allowed({k: v for k, v in parse(shown).items() if v != ""}, AGENT)
+    assert os.environ["GITHUB_TOKEN"] == FAKES["GITHUB_TOKEN"]  # never changed
 
 
 def test_the_agent_env_keeps_the_seat_dir_and_the_extra_path(monkeypatch):
