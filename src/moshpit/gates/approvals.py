@@ -296,7 +296,8 @@ def human_only(gate: str, payload: dict) -> bool:
     """Proposals, new dependencies (D-29) and blocking PO questions always go to the human (the PO), whatever the rules and the
     autonomy mode say. Only the human can decide them."""
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
-            or (gate == "merge" and bool(payload.get("dependency_files"))))
+            or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
+                                         or payload.get("reopened"))))
 
 
 def _check_open(conn, bus, a: dict) -> None:
@@ -341,6 +342,9 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
     if outcome == "withdraw":
         _check_withdraw_safe(a)
+    if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"]):
+        raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
+                        "only a human can decide it")
     if decider_kind == "lead":
         _check_lead(conn, a, decider_id)
         if not (note or "").strip():
