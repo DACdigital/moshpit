@@ -1738,6 +1738,8 @@ class RunManager:
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
+        if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
+            self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id, reason)  # no report: a failed step
         if reason == "crashed" and not live.began and live.task_id and not live.shadow:
             await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         try:

@@ -241,11 +241,25 @@ def test_a_path_in_the_error_never_reaches_the_card_or_the_lead(build_flow, monk
     assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'review step failed' AND detail LIKE ?", f"%{home}%")
 
 
+def test_a_reviewer_that_stops_talking_without_a_report_raises_the_unblock_card(build_flow):
+    """Already handled by the run manager (nudge, then a stuck gate): pinned here, not new."""
+    f = build_flow
+    f.c.app.state.runs.idle_nudge = True  # off in the test crew, on in a real one
+
+    async def reviewer(client, text, tools):
+        return
+
+    f.script.on["reviewer"] = reviewer
+    _to_review(f)
+    card = f.until(lambda: (a := f.get("/next").json()["action"])["kind"] == "unblock" and a, "unblock card")
+    assert "Reviewer" in card["title"]
+
+
 def test_a_reviewer_run_that_ends_without_a_report_marks_the_task_stuck(build_flow):
     f = build_flow
 
     async def reviewer(client, text, tools):
-        return  # the run ends and no review is reported
+        raise RuntimeError("the reviewer process died")  # the run crashes and no review is reported
 
     f.script.on["reviewer"] = reviewer
     tid = _to_review(f)
