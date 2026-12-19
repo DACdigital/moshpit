@@ -241,6 +241,11 @@ def test_the_api_refuses_a_bad_max_agents(client, tmp_path, bad):
     assert r.status_code == 422 and not (tmp_path / "bad").exists()
 
 
+def test_the_split_is_in_the_queue_route_and_the_overview(client, repo):
+    assert client.get("/v1/queue").json()["split"] == []
+    assert client.get("/v1/overview").json()["queue"]["split"] == []
+
+
 def test_the_queue_shows_the_global_cap_when_set_and_none_when_unset(tmp_path, monkeypatch):
     monkeypatch.delenv("MOSHPIT_MAX_AGENTS", raising=False)
     with TestClient(create_app(tmp_path / "a.db")) as c:
