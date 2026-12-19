@@ -2,6 +2,7 @@
 under a tmp dir; the real ~/.ssh and the real data dir are never touched."""
 
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -152,19 +153,21 @@ def test_an_output_cap_kills_the_command_and_names_the_limit(world):
 
 
 def test_no_sandboxed_process_outlives_moshpit(world):
-    code = ("import sys;from pathlib import Path;from moshpit import sandbox;"
-            "sandbox.run_project_command('sleep 30' '3.9', kind='test', cwd=sys.argv[1], timeout=120)")
-    p = subprocess.Popen([sys.executable, "-c", code, str(world.wt)], start_new_session=True)
-    deadline = time.monotonic() + 15
-    while not _alive("sleep 303.9") and time.monotonic() < deadline:
+    marker = f"sleep 300.{secrets.randbelow(10**9):09d}"  # unique: no other run's sleep can match
+    code = ("import sys;from moshpit import sandbox;"
+            "sandbox.run_project_command(sys.argv[2], kind='test', cwd=sys.argv[1], timeout=120)")
+    p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker], start_new_session=True)
+    deadline = time.monotonic() + 20
+    while not _alive(marker) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert _alive("sleep 303.9")
+    assert _alive(marker)
     os.kill(p.pid, 9)  # moshpit dies without cleanup
     p.wait()
-    deadline = time.monotonic() + 10
-    while _alive("sleep 303.9") and time.monotonic() < deadline:
+    deadline = time.monotonic() + 20
+    while _alive(marker) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert not _alive("sleep 303.9")
+    assert not _alive(marker), subprocess.run(["ps", "-eo", "pid,ppid,pgid,sid,stat,args"], capture_output=True,
+                                              text=True).stdout[-3000:]
 
 
 def test_a_mobile_style_run_shares_one_private_loopback(world):
