@@ -18,7 +18,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `gh pr ready N` (not for Qwen workers; the lead runs it; see section 6)
 - Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
 - Review workers never post on GitHub: no PR comments, no reviews, no approvals, no merges. They send the review to the lead, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
-- Fix workers push only their own branch, edit only their own PR body, and never comment on any PR.
+- Fix workers push only their own branch and edit only their own PR body. They never comment, review, approve or merge. A fix worker records its answers in a "Round N" section of the PR body; the format is in Posting in [reviewer-rubric.md](reviewer-rubric.md).
 - For anything else: report it to the lead. Do not work around it.
 
 ## 2. Done reports
@@ -60,7 +60,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - **PR state, non-Qwen workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Fix rounds stay on the ready PR; never switch it back to draft. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
 - **Who pushes:** every worker pushes only its own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Other workers open the PR themselves.
-- **Status after push:** send a `[status]` message "pushed <sha>" right after each push.
+- **Status after push:** send a `[choreo <name> status]` message "pushed <sha>" right after each push. When the lead gets it for a fix round, the lead starts the delta review.
 
 ## 7. Tests and changes
 
@@ -73,7 +73,11 @@ Before you code: list every open decision (anything this brief leaves open). Sen
 - Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
 - Review rules: [reviewer-rubric.md](reviewer-rubric.md). Expect your PR to be judged by them.
 - **No extras:** a fix round does only the items named in the review. Any extra change, even a small one called trivial, needs its own failing test first. If an extra change has no failing test, do not make it: list it in your report as left for later.
-- **Fix rounds, state and flow code:** for state, lock or flow code, the brief lists the states and transitions the fix adds or changes; write a failure-injection test for each (a crash, an error or a concurrent writer at that point), and re-read your diff against that list before pushing.
+- **State, lock and flow code (first build and fix rounds):** the lead writes the list of states and transitions in the brief. Check your work against that list:
+  - write a failure-injection test for each (a crash, an error or a concurrent writer at that point);
+  - mutation check: for each guard, remove it in a scratch copy and confirm a test fails;
+  - re-read your diff against the list before pushing.
+- **Fail-to-pass:** every new test must fail on `main` (see Checks in [reviewer-rubric.md](reviewer-rubric.md)).
 
 ## For the lead
 
