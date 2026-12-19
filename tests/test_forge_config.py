@@ -59,7 +59,10 @@ def test_present_without_approval_is_off_with_the_owner_message(env):
     env.write(forge=f)
     m = env.mode()
     assert (m.on, m.code) == (False, "not_approved")
-    assert "owner has not approved forge mode" in m.reason
+    # the note is plain and short: what happened, then what to do next
+    assert "not approved" in m.reason
+    assert "needs to approve" in m.reason
+    assert len(m.reason.split()) <= 30
 
 
 def test_present_and_approved_is_on(env):
