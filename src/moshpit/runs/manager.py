@@ -45,7 +45,7 @@ from moshpit.workers.base import (
     WorkerEvent,
 )
 from moshpit.workers.mcp import build_server
-from moshpit.workers.readonly import html_to_text
+from moshpit.workers.readonly import html_to_text, load_programs
 
 HANDOFF_PROMPT = (
     "Your context is getting full. Write a handoff note for a fresh session of you and save it "
@@ -68,6 +68,7 @@ IDLE_PROMPT = ("You ended your turn without calling moshpit_done. If the task is
                "now. If you are blocked, call moshpit_ask with your question. Do not stop without one of them.")
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
+MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision, and call moshpit_done with a summary when the task is finished."
@@ -295,6 +296,7 @@ class _Live:
     carried: list[dict] = field(default_factory=list)  # queued messages copied into the successor's first prompt
     handed: list[dict] = field(default_factory=list)  # the carried ones once the fresh run is live: back to this run if it dies
     on_abandon: Callable[[str, str], Any] | None = None  # async (fresh run id, reason): the fresh run died, this one stays
+    guard_denials: int = 0  # denied shell commands seen in this run (see MAX_GUARD_DENY_ROWS)
     paused: bool = False
     turn_active: bool = False
     cut: bool = False  # a turn was cut by the rate-limit pause and needs a nudge
@@ -1085,6 +1087,7 @@ class RunManager:
             local_env, warning = models.local_env(target[0], target[1])
         tools = _Tools(self, live)
         budget = setup["budget"]
+        programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
             workdir=task["worktree_path"] if task else project["repo_path"],
@@ -1097,8 +1100,11 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if project["sandbox_hosts"] is None else tuple(json.loads(project["sandbox_hosts"])),
-            main_checkout=task is None)
+            main_checkout=task is None, read_programs=programs)
         with self._db() as c:
+            if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
+                audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
+                             {"problem": programs_problem}, actor_type="moshpit", actor_id="moshpit")
             n_def = c.execute("SELECT synced_commit FROM project WHERE id = ?", (e.project_id,)).fetchone()[0]
             c.execute(
                 "INSERT INTO run (project_id, id, uid, agent_id, mode, status, resumed_from, handoff_from,"
@@ -1214,6 +1220,20 @@ class RunManager:
         print(f"moshpit: dropped event {ev.kind} of {live.run_id}: database busy", file=sys.stderr)
 
     async def _on_event(self, live: _Live, ev: WorkerEvent) -> None:
+        if ev.kind == "guard_deny":  # the shape of a denied shell command (no text, no path): an audit row only
+            live.guard_denials += 1
+            if live.guard_denials > MAX_GUARD_DENY_ROWS + 1:
+                return
+            with self._db() as c:
+                if live.guard_denials > MAX_GUARD_DENY_ROWS:
+                    audit.record(c, live.project_id, "more denied shell commands", "run", live.run_id, {},
+                                 actor_type="agent", actor_id=live.agent_id)
+                else:
+                    audit.record(c, live.project_id, "denied shell command", "run", live.run_id,
+                                 {k: ev.data.get(k) for k in ("first_word", "classes", "length")},
+                                 actor_type="agent", actor_id=live.agent_id)
+                c.commit()
+            return
         kind = STORED_KIND.get(ev.kind, ev.kind)
         payload = dict(ev.data)
         if kind == "system":
