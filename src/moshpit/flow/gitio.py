@@ -1,5 +1,6 @@
 """Small git helpers for the flow: commit given paths to the project repo, no push."""
 
+import logging
 import subprocess
 import threading
 from pathlib import Path
@@ -7,6 +8,8 @@ from pathlib import Path
 from moshpit.gates.errors import GateError
 from moshpit.privacy import git_env, git_identity_args, scrub_paths
 
+
+log = logging.getLogger(__name__)
 
 # Writes to the project repo (commits, merges) take turns: two git processes on one index would fail.
 REPO_LOCK = threading.RLock()
@@ -48,8 +51,122 @@ def identity_args(repo: Path | str) -> list[str]:
 def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed."""
     with REPO_LOCK:
-        git(repo, "add", "--", *paths)
-        if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
+        try:
+            git(repo, "add", "--", *paths)
+            if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
+                return None
+            git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
+            return head(repo)
+        except Exception:
+            git(repo, "reset", "-q", "--", *paths, check=False)  # a failed commit leaves nothing staged
+            raise
+
+
+def clean_error(e: Exception, repo: Path | str) -> str:
+    """A short reason for a reply or a log line: the exception type and strerror for an OS error, the first part of a
+    git error (git's stderr holds paths), the message of a GateError. Never the repo path or the home directory."""
+    if isinstance(e, GateError):
+        msg = e.message.split(": ", 1)[0] if e.code == "GIT_FAILED" else e.message
+    elif isinstance(e, OSError):
+        msg = f"{type(e).__name__}: {e.strerror or 'failed'}"
+    else:
+        msg = type(e).__name__
+    return scrub_paths(msg.replace(str(repo), "<repo>"))
+
+
+class FileKept(Exception):
+    """A write failed and `restore_file` kept the new bytes on disk (git cannot say whether it committed them). `cause`
+    is the first error. The file is not committed: the next write of it must commit it."""
+
+    def __init__(self, cause: Exception):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+def snapshot(repo: Path | str, rel: str) -> bytes | None:
+    """The bytes of a repo file now, or None when it does not exist. Take it before a write that may have to be undone."""
+    f = Path(repo) / rel
+    return f.read_bytes() if f.is_file() else None
+
+
+class GitReadError(Exception):
+    """git could not say what HEAD holds (a broken object, no repo, git not found). That is not "the file is not in HEAD"."""
+
+
+def _unborn(repo: Path | str, run) -> bool:
+    """True only for a branch with no commit yet: HEAD names refs/heads/<name> and that ref does not exist at all
+    (no file, no entry, nothing broken). A garbage ref, a ref to a missing object, a detached or garbage HEAD, or
+    a symbolic HEAD outside refs/heads is a failure, not an empty history."""
+    s = run("symbolic-ref", "-q", "HEAD")
+    ref = s.stdout.decode(errors="replace").strip()
+    if s.returncode != 0 or s.stderr or not ref.startswith("refs/heads/"):
+        return False
+    r = run("rev-parse", "--verify", "-q", ref)  # a broken ref makes git warn on stderr; a missing one is silent
+    if r.returncode != 1 or r.stderr:
+        return False
+    p = run("rev-parse", "--git-path", ref)
+    return p.returncode == 0 and not (Path(repo) / p.stdout.decode(errors="replace").strip()).exists()
+
+
+def head_blob(repo: Path | str, rel: str) -> bytes | None:
+    """The bytes of `rel` in HEAD, or None when HEAD has no such file (or no commit yet).
+    Raises GitReadError when git itself fails: the answer is then unknown."""
+    def run(*args: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=git_env())
+        except OSError as e:
+            raise GitReadError(type(e).__name__) from None
+
+    h = run("rev-parse", "--verify", "-q", "HEAD")
+    if h.returncode != 0:
+        if _unborn(repo, run):  # no commit yet on this branch
+            # The index may still hold a file committed on another branch: then it is not "nothing committed".
+            # Exit 1 means the index does not hold it; any other result means git cannot say.
+            # `:(literal)` makes the name a plain path, not a glob: `a*` must not match a tracked `ab`.
+            if run("ls-files", "--error-unmatch", "--", f":(literal){rel}").returncode != 1:
+                raise GitReadError("the index holds the file on an unborn branch")
             return None
-        git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
-        return head(repo)
+        raise GitReadError("git rev-parse failed")
+    t = run("ls-tree", "-z", "HEAD", "--", rel)
+    if t.returncode != 0:
+        raise GitReadError("git ls-tree failed")
+    if not t.stdout:
+        return None
+    b = run("cat-file", "blob", f"HEAD:{rel}")
+    if b.returncode != 0:
+        raise GitReadError("git cat-file failed")
+    return b.stdout
+
+
+def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
+    """Put a file back to the bytes `snapshot` took (or remove it when there were none) and unstage it, so a failed
+    write and commit leaves `git status` clean. `old` is what the file held before the write.
+
+    A file git has committed is never touched: when the file differs from `old` and HEAD holds it as it is, the
+    commit worked, and a step after it failed. When git cannot say what HEAD holds, the file is kept as well. Returns
+    False then (the file is kept), True when the file is as it was. Never raises: the caller is already reporting the first error."""
+    f = Path(repo) / rel
+    try:
+        with REPO_LOCK:
+            try:
+                now = snapshot(repo, rel)
+            except Exception:  # cannot say what the file holds: keep it, never guess
+                log.exception("could not read %s; the file is kept", rel)
+                return False
+            if now != old:
+                try:
+                    in_head = head_blob(repo, rel)
+                except GitReadError:  # git cannot say whether it committed: keep the file, never guess
+                    log.exception("could not read %s in HEAD; the file is kept", rel)
+                    return False
+                if in_head == now:  # HEAD holds what was written: the commit worked
+                    return False
+                if old is None:
+                    f.unlink(missing_ok=True)
+                else:
+                    f.write_bytes(old)
+            git(repo, "reset", "-q", "--", rel, check=False)
+            return True
+    except Exception:
+        log.exception("could not put %s back", rel)
+        return True
