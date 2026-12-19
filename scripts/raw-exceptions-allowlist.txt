@@ -19,7 +19,7 @@ src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: inva
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
 src/moshpit/seat.py :: return str(e) # the run is refused and the dispatcher waits, with this reason shown :: response
 src/moshpit/flow/design.py :: warning = str(e) :: response
-src/moshpit/flow/design.py :: errors.append(f"{s['id']}: {e}") :: response
+src/moshpit/flow/design.py :: errors.append(f"{label}: {e}") :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
