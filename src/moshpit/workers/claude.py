@@ -227,7 +227,8 @@ def bash_uses_remote(command: str) -> bool:
 
 NO_CD_DENY = "Read-only role: do not change directory (cd, pushd, popd). Every command runs in the worktree root."
 NO_BUILD_DENY = ("Read-only role: do not build words with $, backticks, braces, backslashes, joined quotes or "
-                 "unquoted wildcards, and do not use eval, source or `.`. Write the command out in plain words.")
+                 "wildcards (`*`, `?`, `[`), quoted or not, and do not use trap, eval, source or `.`. "
+                 "Write the command out in plain words.")
 
 
 def in_root(tool_input: dict, workdir: str) -> dict:

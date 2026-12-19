@@ -27,8 +27,9 @@ check does not try to model bash. It fails closed: anything bash could expand or
   `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` for read-only roles, so such a call still starts in the
   worktree, but this is defence in depth, not the boundary. For read-only roles the adapter's PreToolUse hook
   denies, for a command this guard does not accept, `cd`, `pushd`, `popd` and `chdir` (`uses_cd`) and any
-  command with `$`, a backtick, `{`, a backslash, a quote joined to a word, an unquoted `*`, `?` or `[`, a `(`
-  glued to a word, or `.`, `source` or `eval` as a command word (`build_classes`), and logs the shape of the
+  command with `$`, a backtick, `{`, a backslash, a quote joined to a word, `*`, `?` or `[` (quoted or not), a
+  `(` glued to a word, `trap` by name, or `.`, `source` or `eval` as a command word, also after quotes and
+  backslashes are removed (`build_classes`), and logs the shape of the
   denied command (first word up to 32 characters, classes, length) as an audit row.
   `diff` is gated when an operand is a directory: it
   compares same-named files inside and follows links there. Options that follow links (grep -R, rg -L,
@@ -305,14 +306,21 @@ BEFORE_COMMAND = {"builtin", "command", "exec", "time", "nohup", "env", "then", 
                   "until", "!"}
 
 
-def _runs_source(command: str) -> bool:
-    """`.`, `source` or `eval` as the command word of any part: after `; | & ( ) { } < >`, a backtick, `$`, a newline
-    or a word such as `builtin`. They run text built at run time (`. <(printf 'c%s ..' d)`)."""
+def _command_words(command: str, joined: bool) -> list[list[str]]:
+    """The words of each part of the command. A quote starts a new part too: `sh -c '. /dev/stdin'` and
+    `trap 'eval c?' EXIT` run the quoted text as code. With `joined`, a quote with a word character or another
+    quote right outside it glues its neighbours instead (`"so'u'rce x"`, `'ev'"al"`) and a backslash is deleted."""
     parts: list[list[str]] = [[]]
     cur: list[str] = []
-    for ch in command:
-        # A quote starts a new part too: `sh -c '. /dev/stdin'` and `trap 'eval c?' EXIT` run the quoted text as code.
+    n = len(command)
+    for i, ch in enumerate(command):
+        if joined and ch == "\\":
+            continue
         if ch in " \t;|&(){}<>`$\n\r'\"":
+            glued = ch in "'\"" and joined and bool(cur) and i + 1 < n and (command[i + 1].isalnum()
+                                                                           or command[i + 1] in "_'\"")
+            if glued:
+                continue
             if cur:
                 parts[-1].append("".join(cur))
                 cur = []
@@ -322,22 +330,40 @@ def _runs_source(command: str) -> bool:
             cur.append(ch)
     if cur:
         parts[-1].append("".join(cur))
-    for words in parts:
-        i = 0
-        while i < len(words) and (words[i] in BEFORE_COMMAND or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[i])):
-            i += 1
-        if i < len(words) and words[i] in SOURCE_WORDS:
-            return True
+    return parts
+
+
+def _runs_source(command: str) -> bool:
+    """`.`, `source` or `eval` as the command word of any part: after `; | & ( ) { } < >`, a backtick, `$`, a newline,
+    a quote or a word such as `builtin`. They run text built at run time (`. <(printf 'c%s ..' d)`). The check runs
+    twice, on the words as written and on the words with joined quotes and backslashes removed (`bash -c "e'v'al x"`)."""
+    for joined in (False, True):
+        for words in _command_words(command, joined):
+            i = 0
+            while i < len(words) and (words[i] in BEFORE_COMMAND or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[i])):
+                i += 1
+            if i < len(words) and words[i] in SOURCE_WORDS:
+                return True
     return False
+
+
+def _runs_trap(command: str) -> bool:
+    """`trap` as a word once quotes and backslashes are removed (`t'r'ap`, `"trap"`). It is the only way quoted text
+    runs as code in the agent's own shell (`trap 'cd ..' DEBUG`), so a read-only role never uses it."""
+    text = re.sub(r"[\"'\\{},]", "", command)
+    return "trap" in re.split(r"[^A-Za-z0-9_./]+", text)
 
 
 def build_classes(command: str) -> list[str]:
     """Which ways a command can build a word out of pieces: `$`, a backtick, `{`, `\\`, a quote joined to a word,
-    an unquoted glob (`c?`) and `.`, `source` or `eval` in command position. Such a command that `read_only_bash`
-    does not accept is denied in a read-only role, never asked."""
+    a glob character (`*`, `?`, `[`, quoted or not) and `.`, `source` or `eval` in command position, also after quotes
+    and backslashes are removed, and `trap` by name. Such a command that `read_only_bash` does not accept is denied
+    in a read-only role, never asked."""
+    bare = re.sub(r"[\"'\\]", "", command)
     found = [("dollar", "$" in command), ("backtick", "`" in command), ("brace", "{" in command),
-             ("backslash", "\\" in command), ("quote-join", _quote_joined(command)), ("glob", _has_glob(command)),
-             ("source", _runs_source(command))]
+             ("backslash", "\\" in command), ("quote-join", _quote_joined(command)),
+             ("glob", _has_glob(command) or _has_glob(bare)), ("source", _runs_source(command)),
+             ("trap", _runs_trap(command))]
     return [name for name, hit in found if hit]
 
 

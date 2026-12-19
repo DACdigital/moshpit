@@ -482,7 +482,9 @@ CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "
             "c? ..", "[c]d ..", "eval c? ..", "builtin c?", "c(d|x) ..", ". <(printf 'c%s ..' d)",
             "source <(echo rehto/.. dc | rev)", "printf 'c%s ..' d | . /dev/stdin", "git diff && c* ..", "ls *.py",
             "trap 'c? ..' DEBUG", "trap 'eval c?' EXIT", "bash -c 'c? ..'", "sh -c '. /dev/stdin'",
-            "env bash -c 'c? ..'", "command bash -c '[c]d ..'", "find . -exec sh -c '[c]d ..' ';'"]
+            "env bash -c 'c? ..'", "command bash -c '[c]d ..'", "find . -exec sh -c '[c]d ..' ';'",
+            "trap \"so'u'rce <(printf 'c%s ..' d)\" DEBUG", "bash -c \"e'v'al x\"", "trap : DEBUG",
+            "t'r'ap 'x' EXIT", "\"trap\" x EXIT", "ev\\al x"]
 
 
 def _plan_hook(tmp_path, allowed):
