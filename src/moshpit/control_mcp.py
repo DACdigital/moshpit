@@ -35,7 +35,7 @@ from moshpit.api import (ApiError, CreateProject, WizardSource, create_project_f
 from moshpit.flow import next_action, plan, po
 from moshpit.gates import approvals
 from moshpit.gates.routes import check_covers
-from moshpit.gates.errors import GateError
+from moshpit.gates.errors import GateError, StepFailed
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import list_runs_data
 from moshpit.safe_read import read_text_safe
@@ -295,8 +295,8 @@ def install(app: FastAPI) -> MCPServer:
             if cov:
                 try:
                     fx = {**(fx or {}), "decision": flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")}
-                except Exception as e:  # the gate is decided; say the cover was not saved
-                    fx = {**(fx or {}), "decision_error": f"approved, but the decision was not saved: {e}"[:300]}
+                except StepFailed as e:  # the gate is decided; say the cover was not saved
+                    fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
         record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                answer=answer)
         return {**a, "effects": fx} if fx else a

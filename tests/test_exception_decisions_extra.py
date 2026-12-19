@@ -74,7 +74,8 @@ def test_a_failed_write_still_returns_the_decision(env, monkeypatch):
     a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
     done = f.ok(f.decide(a["id"]))
     assert done["status"] == "approved"
-    assert "disk full" in done["effects"]["exception_decision_error"]
+    assert done["effects"]["exception_decision_error"].startswith("approved, but the exception decision was not saved: OSError")
+    assert "disk full" not in str(done)  # the raw message may hold a path: the reply has the type only
     assert "exception_decision" not in done["effects"]
     assert citing(f, a["id"]) == []
     assert "### D-3: " not in text(f)
