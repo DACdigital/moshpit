@@ -1,0 +1,243 @@
+"""The start queue: an agent start the flow makes is never lost when it is refused as busy.
+
+Real app, real run manager, scripted agents. A refused start (task busy, agent busy, no agent) is kept in the
+database and made again when a run ends, at server start, when an agent is added, and right after it was queued
+while nothing is live. Nothing here waits on a timer.
+"""
+
+import threading
+
+import pytest
+
+from tests.flow_env import GOOD_ADD, commit_in
+from tests.waiting import hold_open
+
+TWO_ITEMS = {"milestones": [{"id": "M1", "name": "Core", "items": [
+    {"id": "R-1", "title": "Add", "spec": "1. add works.",
+     "tasks": [{"title": "Add", "owns": ["add.py"], "description": "a", "role": "backend-dev"}]},
+    {"id": "R-2", "title": "Sub", "spec": "1. sub works.",
+     "tasks": [{"title": "Sub", "owns": ["sub.py"], "description": "b", "role": "backend-dev"}]}]}]}
+ONE_ITEM = {"milestones": [{"id": "M1", "name": "Core", "items": [
+    {"id": "R-1", "title": "Add", "spec": "1. add works.",
+     "tasks": [{"title": "Add", "owns": ["add.py"], "description": "a", "role": "backend-dev"}]}]}]}
+
+BLOCKING = [{"severity": "blocking", "file": "add.py", "line": 1, "text": "fix it"}]
+
+
+@pytest.fixture
+def flow(build_api):
+    client, f = build_api()
+    with client:
+        yield f
+
+
+def drain(f):
+    """One drain of the queue, as a run end would do it."""
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.drain_start_queue)
+
+
+def write(f, query, *args):
+    with f.c.app.state.flow.conn() as c:
+        c.execute(query, args)
+        c.commit()
+
+
+def rows(f):
+    return f.sql("SELECT task_id, kind, role, failures FROM start_queue ORDER BY queued_at, task_id")
+
+
+def numbered_builder(calls):
+    async def backend(client, text, tools):
+        if text.startswith("Task"):
+            calls.append(text)
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD + f"# round {len(calls)}\n"})
+            await tools.done("implemented", [])
+    return backend
+
+
+def ready_and_dispatched(f, plan):
+    ids = f.plan_and_approve_specs(plan)
+    f.until(lambda: all(f.task(t)["status"] == "ready" for t in ids), "ready")
+    return ids
+
+
+def test_the_builder_restarts_after_review_changes_even_though_the_reviewer_run_is_live(flow):
+    """The reviewer reports `changes` from inside its own run: the builder start is refused as task busy, then made
+    when that run ends. Before the queue it was only audited and the task stayed in building."""
+    f, calls, reviews = flow, [], []
+
+    async def reviewer(client, text, tools):
+        reviews.append(text)
+        if len(reviews) == 1:
+            await tools.review_report("changes", "fix it", BLOCKING)
+        else:
+            await tools.review_report("approve", "ok", [])
+
+    f.script.on["backend-dev"] = numbered_builder(calls)
+    f.script.on["reviewer"] = reviewer
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(calls) == 2, "the builder was started again")
+    f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 2, "second review")
+    assert f.task(tid)["status"] == "review"
+    assert rows(f) == []
+
+
+def test_a_review_refused_as_agent_busy_starts_when_the_reviewer_run_ends(flow):
+    """One reviewer, two finished builders: the second review waits and starts as the first run ends."""
+    f, calls, reviews, release = flow, [], [], threading.Event()
+
+    async def reviewer(client, text, tools):
+        reviews.append(text)
+        if len(reviews) == 1:
+            await hold_open(release)
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["backend-dev"] = numbered_builder(calls)
+    f.script.on["reviewer"] = reviewer
+    t1, t2 = ready_and_dispatched(f, TWO_ITEMS)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(reviews) == 1, "first review live")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: [r["kind"] for r in rows(f)] == ["review"], "second review queued")
+    assert rows(f)[0]["task_id"] == t2 and len(reviews) == 1
+    release.set()
+    f.until(lambda: len(reviews) == 2, "second review started", wait_s=3)  # no 5 s poll
+    f.until(lambda: rows(f) == [], "queue empty")
+
+
+def test_a_review_with_no_reviewer_starts_when_a_reviewer_is_added(flow):
+    f, calls, reviews = flow, [], []
+
+    async def reviewer(client, text, tools):
+        reviews.append(text)
+        await tools.review_report("approve", "ok", [])
+
+    write(f, "UPDATE agent SET def_status = 'retired' WHERE role_id = 'reviewer'")
+    f.script.on["backend-dev"] = numbered_builder(calls)
+    f.script.on["reviewer"] = reviewer
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: [r["kind"] for r in rows(f)] == ["review"], "review queued for no agent")
+    assert not reviews
+    f.ok(f.post("/agents", {"role": "reviewer", "stage_name": "Late reviewer"}), 201)
+    f.until(lambda: reviews, "review started by the new agent", wait_s=3)
+    f.until(lambda: rows(f) == [], "queue empty")
+    assert f.task(tid)["status"] == "review"
+
+
+def test_a_queued_start_is_made_right_away_when_nothing_is_live(flow):
+    """No run is live, so no run will end: the start is tried straight after it is queued. Here it is obsolete (the
+    task is not in review), so it is dropped with an audit row instead of waiting for ever."""
+    f = flow
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    flow_svc = f.c.app.state.flow
+    f.c.portal.call(flow_svc.queue_start, "demo", tid, "review", "reviewer", {})
+    f.until(lambda: rows(f) == [], "queue empty")
+    assert "dropped queued start" in [a["action"] for a in f.get("/audit").json()["items"]]
+
+
+def test_the_same_start_is_queued_once(flow):
+    f = flow
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    with f.c.app.state.flow.conn() as c:
+        from moshpit.flow import start_queue
+        for text in ("first", "second"):
+            start_queue.enqueue(c, "demo", tid, "builder_restart", "backend-dev", {"prompt": text})
+        start_queue.enqueue(c, "demo", tid, "review", "reviewer", {})
+        c.commit()
+    assert sorted(r["kind"] for r in rows(f)) == ["builder_restart", "review"]
+    assert f.sql("SELECT payload FROM start_queue WHERE kind = 'builder_restart'")[0]["payload"] == '{"prompt": "second"}'
+
+
+def test_a_start_that_fails_for_another_reason_three_times_marks_the_task_stuck(flow):
+    """A builder start for an agent of the wrong role is refused, not busy: it counts, and the third strike stops it."""
+    f, calls = flow, []
+    f.script.on["backend-dev"] = numbered_builder(calls)
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    reviewer = f.sql("SELECT id FROM agent WHERE role_id = 'reviewer' AND def_status = 'active'")[0]["id"]
+    write(f, "UPDATE task SET status = 'building' WHERE id = ?", tid)
+    with f.c.app.state.flow.conn() as c:
+        from moshpit.flow import start_queue
+        start_queue.enqueue(c, "demo", tid, "builder_restart", "backend-dev", {"prompt": "again", "agent_id": reviewer})
+        c.commit()
+    for strike in (1, 2):
+        drain(f)
+        assert [r["failures"] for r in rows(f)] == [strike] and f.task(tid)["status"] == "building"
+    drain(f)
+    assert rows(f) == []
+    t = f.task(tid)
+    assert t["status"] == "stuck"
+    notes = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'changed task status'", tid)]
+    assert any("ROLE_MISMATCH" in n for n in notes)
+
+
+def test_a_busy_refusal_is_not_a_failure(flow):
+    f = flow
+    flow_svc = f.c.app.state.flow
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    release = threading.Event()
+
+    async def hold(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["backend-dev"] = hold
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.task(tid)["status"] == "building" and f.sql("SELECT 1 FROM run WHERE status = 'running'"), "live")
+    agent = f.task(tid)["agent_id"]
+    with flow_svc.conn() as c:
+        from moshpit.flow import start_queue
+        start_queue.enqueue(c, "demo", tid, "builder_restart", "backend-dev", {"prompt": "again", "agent_id": agent})
+        c.commit()
+    for _ in range(5):
+        drain(f)
+    assert [(r["kind"], r["failures"]) for r in rows(f)] == [("builder_restart", 0)]
+    release.set()
+
+
+def test_the_queue_survives_a_restart(flow):
+    from moshpit.flow import start_queue
+    f = flow
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    with f.c.app.state.flow.conn() as c:
+        start_queue.enqueue(c, "demo", tid, "review", "reviewer", {})
+        c.commit()
+    from moshpit.flow.service import FlowService
+    old = f.c.app.state.flow
+    fresh = FlowService(old.db_path, old.bus, old.get_mgr, "local")
+    with fresh.conn() as c:
+        assert [(r["task_id"], r["kind"]) for r in start_queue.pending(c)] == [(tid, "review")]
+
+
+def test_a_queue_left_by_a_stopped_server_is_drained_at_start(build_api):
+    import sqlite3
+    client, f = build_api()
+    db_path = client.app.state.db_path
+    with sqlite3.connect(db_path) as c:
+        c.execute("INSERT INTO start_queue (project_id, task_id, kind, role, payload, failures, queued_at)"
+                  " VALUES ('demo', 'T-404', 'review', 'reviewer', '{}', 0, '2026-01-01T00:00:00Z')")
+    with client:
+        f.until(lambda: f.sql("SELECT 1 FROM start_queue") == [], "queue drained at server start")
+        assert "dropped queued start" in [a["action"] for a in f.get("/audit").json()["items"]]
+
+
+def test_a_drain_asks_the_dispatcher_for_a_pass(build_api):
+    """With auto dispatch on, a ready task that a pause kept back is started by the pass the drain asks for. The pause
+    is taken off in the database, which sends no event: only the drain can cause the pass."""
+    client, f = build_api(dispatch_auto=True)
+    with client:
+        async def idle(client, text, tools):
+            return None
+
+        f.script.on["backend-dev"] = idle
+        f.ok(f.post("/build/dispatcher/pause", json={"reason": "test"}))
+        tid = ready_and_dispatched(f, ONE_ITEM)[0]
+        write(f, "DELETE FROM dispatch_state")
+        assert f.task(tid)["status"] == "ready"
+        with f.c.app.state.flow.conn() as c:
+            from moshpit.flow import start_queue
+            start_queue.enqueue(c, "demo", "T-404", "review", "reviewer", {})
+            c.commit()
+        drain(f)
+        f.until(lambda: f.task(tid)["status"] in ("building", "review"), "started by the pass the drain asked for")
