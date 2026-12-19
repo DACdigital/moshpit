@@ -11,30 +11,46 @@ common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/
 cfg="$common/config"
 [ -f "$cfg" ] || { echo "check-git-config: no $cfg"; exit 2; }
 
-# Allowed key prefixes (git lowercases section and key names; subsection names keep their case).
-# One per line: prefix, then why it is there.
+# Allowed keys, exact (git lowercases section and key names; subsection names keep their case).
+# A pattern may use * for the subsection (a remote or branch name). Keys that run a command or redirect git
+# (core.fsmonitor, hooksPath, sshCommand, pager, editor, worktree, remote.*.uploadpack, ...) are not here on purpose.
 allowed=(
-  "core."                       # written by `git init`: repositoryformatversion, filemode, bare, logallrefupdates
-  "remote."                     # written by `git clone` and `git remote add`: url, fetch, pushurl
-  "branch."                     # upstream tracking: written by `git clone`, `git branch --track`, `git push -u`
-  "extensions.worktreeconfig"   # turns on per-worktree config; a worktree's own identity belongs in config.worktree
+  core.repositoryformatversion core.filemode core.bare core.logallrefupdates   # written by `git init`
+  core.ignorecase core.precomposeunicode core.symlinks                          # probed by `git init` or `git clone`
+  gc.auto                       # written by actions/checkout
+  extensions.worktreeconfig     # turns on per-worktree config, which is checked below
+  "remote.*.url" "remote.*.fetch" "remote.*.pushurl"   # `git clone`, `git remote add`
+  "branch.*.remote" "branch.*.merge" "branch.*.rebase" # upstream tracking
 )
+# config.worktree may also hold a per-worktree identity.
+allowed_worktree=("${allowed[@]}" user.name user.email)
 
-# --name-only prints each key once per value; sort -u makes the report short.
-keys=$(git config --file "$cfg" --list --name-only 2>&1) || {
-  echo "check-git-config: cannot read $cfg: $keys"; exit 2; }
 bad=()
-while IFS= read -r key; do
-  [ -n "$key" ] || continue
-  ok=0
-  for prefix in "${allowed[@]}"; do
-    case "$key" in "$prefix"*) ok=1; break ;; esac
-  done
-  [ "$ok" -eq 1 ] || bad+=("$key")
-done < <(printf '%s\n' "$keys" | sort -u)
+# check_file <file> <allowed pattern>...: appends every key of <file> that matches no pattern to bad.
+check_file() {
+  local file="$1" keys key pat ok
+  shift
+  # --name-only prints each key once per value; sort -u makes the report short.
+  keys=$(git config --file "$file" --list --name-only 2>&1) || {
+    echo "check-git-config: cannot read $file: $keys"; exit 2; }
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    ok=0
+    for pat in "$@"; do
+      # shellcheck disable=SC2254
+      case "$key" in $pat) ok=1; break ;; esac
+    done
+    [ "$ok" -eq 1 ] || bad+=("$key  (in $file)")
+  done < <(printf '%s\n' "$keys" | sort -u)
+}
+
+check_file "$cfg" "${allowed[@]}"
+for wcfg in "$common/config.worktree" "$common"/worktrees/*/config.worktree; do
+  [ -f "$wcfg" ] && check_file "$wcfg" "${allowed_worktree[@]}"
+done
 
 if [ "${#bad[@]}" -gt 0 ]; then
-  echo "check-git-config: $cfg holds keys that are not allowed:"
+  echo "check-git-config: $common holds keys that are not allowed:"
   printf '  %s\n' "${bad[@]}"
   echo "A shared repo config must hold no identity. Remove them with \`git config --file $cfg --unset-all <key>\`;"
   echo "find what wrote them (a test or a script that ran \`git config\` without -C <tmp>)."

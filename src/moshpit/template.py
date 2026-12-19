@@ -71,13 +71,18 @@ def _set_options(project_yaml: Path, project_type: str | None, share: float | No
 
 
 def _is_repo_top(repo: Path) -> bool:
-    """True when `repo` is the top directory of a git repository, not a subdirectory of one. The parent is a
-    ceiling, so git cannot look above `repo` for an enclosing repo."""
+    """True when `repo` is the top directory of a git repository that owns its config: not a subdirectory of one,
+    and not a linked worktree (its `git config --local` writes the config shared with the main repo). The parent
+    is a ceiling, so git cannot look above `repo` for an enclosing repo."""
     real = Path(repo).resolve()
     env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
-    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                       env=env)
-    return r.returncode == 0 and Path(r.stdout.strip()).resolve() == real
+    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                        "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != 3:
+        return False
+    top, git_dir, common = (Path(x).resolve() for x in lines)
+    return top == real and git_dir == common
 
 
 def ensure_identity(repo: Path, project_id: str) -> bool:

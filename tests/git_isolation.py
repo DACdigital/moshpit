@@ -16,7 +16,7 @@ from pathlib import Path
 FAKE_NAME = "moshpit tests"
 FAKE_EMAIL = "tests@example.invalid"
 GUARD_ENV = "MOSHPIT_GUARDED_GIT_CONFIG"  # tests of the guard itself point it at a scratch file
-_OWN_ENV = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES")
+_OWN_ENV = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "HOME", "XDG_CONFIG_HOME")
 
 _state: dict = {}
 
@@ -29,18 +29,33 @@ def snapshot(path: Path) -> bytes | None:
         return None
 
 
+_TRACKING_KEYS = (b"remote", b"merge", b"rebase", b"description")
+
+
 def _without_branch_sections(data: bytes | None) -> bytes | None:
-    """The config without its [branch "..."] sections. The repo is shared by every worktree, and a person or a
-    worker running `git branch --track` or `git push -u` meanwhile adds those: they are not a test's doing."""
+    """The config without the tracking keys (remote, merge, rebase, description) of its [branch "..."] sections.
+    The repo is shared by every worktree, and a person or a worker running `git branch --track` or `git push -u`
+    meanwhile adds those: they are not a test's doing. Other branch keys (pushRemote, ...) are still compared."""
     if data is None:
         return None
-    keep, skipping = [], False
+    keep, header = [], None  # header: the [branch "..."] line we are inside, else None
     for line in data.splitlines(keepends=True):
-        if line.lstrip().startswith(b"["):
-            skipping = line.lstrip().lower().startswith(b"[branch ")
-        if not skipping:
+        stripped = line.strip()
+        if stripped.startswith(b"["):
+            header = stripped if stripped.lower().startswith(b"[branch ") else None
+            if header is None:
+                keep.append(line)
+        elif header is None:
             keep.append(line)
+        elif stripped.split(b"=", 1)[0].strip().lower() not in _TRACKING_KEYS:
+            keep.append(header + b" " + stripped + b"\n")  # a key that is not tracking: compared, with its header
     return b"".join(keep)
+
+
+def is_worker(config) -> bool:
+    """True inside a pytest-xdist worker. Only the controller compares the shared config: a worker that
+    finished early would see another worker's writes."""
+    return hasattr(config, "workerinput")
 
 
 def changed(path: Path, before: bytes | None) -> str | None:
@@ -66,15 +81,21 @@ def _real_git_config(root: Path) -> Path | None:
 def pytest_configure(config):
     if _state:
         return
-    guarded = _real_git_config(Path(config.rootpath))
+    guarded = None if is_worker(config) else _real_git_config(Path(config.rootpath))
     scratch = Path(tempfile.mkdtemp(prefix="moshpit-git-isolation-")).resolve()
     (scratch / "cwd").mkdir()
-    gitconfig = scratch / "gitconfig"
+    # HOME and XDG_CONFIG_HOME too: moshpit's git_env() drops GIT_CONFIG_*, so its git calls find the global
+    # config through HOME. The same fake file is what both routes reach.
+    (scratch / "home").mkdir()
+    (scratch / "xdg").mkdir()
+    gitconfig = scratch / "home" / ".gitconfig"
     gitconfig.write_text(f"[user]\n\tname = {FAKE_NAME}\n\temail = {FAKE_EMAIL}\n[init]\n\tdefaultBranch = main\n")
     _state.update(
         scratch=scratch, guarded=guarded, before=snapshot(guarded) if guarded else None,
         cwd=os.getcwd(), saved={k: os.environ.get(k) for k in _OWN_ENV},
     )
+    os.environ["HOME"] = str(scratch / "home")
+    os.environ["XDG_CONFIG_HOME"] = str(scratch / "xdg")
     os.environ["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
     os.environ["GIT_CEILING_DIRECTORIES"] = str(scratch)

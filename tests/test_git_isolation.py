@@ -30,7 +30,7 @@ def test_the_session_runs_in_a_scratch_dir_not_in_the_checkout():
 def test_global_and_system_config_are_fake():
     assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
     g = Path(os.environ["GIT_CONFIG_GLOBAL"])
-    assert g.is_file() and not g.resolve().is_relative_to(Path.home().resolve())
+    assert g.is_file() and not g.resolve().is_relative_to(_real_home())
     assert git("config", "--global", "--get", "user.email").stdout.strip() == "tests@example.invalid"
     assert git("config", "--get", "user.name").stdout.strip() == "moshpit tests"
 
