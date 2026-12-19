@@ -12,16 +12,85 @@ import subprocess
 from pathlib import Path
 
 from moshpit import audit, db
-from moshpit.integrations import config, forge
+from moshpit.integrations import config, forge, forge_config
 from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
 
 
-def origin_url(repo: str | Path) -> str:
-    r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True,
-                       env=git_env())
-    return r.stdout.strip() if r.returncode == 0 else ""
+NOTE_ACTION = "review posting"
+NOTE_OFF = "review posting is off: no forge token configured"
+
+
+def _last_note(conn: sqlite3.Connection, pid: str) -> dict:
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+                       (pid, NOTE_ACTION)).fetchone()
+    return json.loads(row["detail"]) if row else {}
+
+
+def review_note(conn: sqlite3.Connection, pid: str) -> str | None:
+    """The one line for the project page: why review posting is off, or None. Read only: it reads the last audit row
+    and nothing else (no forge mode, no config file, no token file), so a GET has no side effect and no cost."""
+    last = _last_note(conn, pid)
+    return (last.get("reason") or NOTE_OFF) if last.get("outcome") == "off" else None
+
+
+def _note_review_posting(conn: sqlite3.Connection, pid: str, reason: str | None) -> None:
+    """One audit row per change of state (the last row is the memory): "off" with its reason when posting stops (no
+    token, or a section that is not approved or invalid), "on" when it is back. A repeated check writes nothing.
+    Inside the caller's open transaction nothing is written (the row commits): the next call outside one writes it."""
+    if conn.in_transaction:
+        log.info("review posting note not written: the call came inside an open transaction")
+        return
+    last = _last_note(conn, pid)
+    was_off = last.get("outcome") == "off"
+    if reason is None and not was_off:
+        return
+    if reason is not None and was_off and last.get("reason") == reason:
+        return
+    detail = ({"outcome": "off", "reason": reason} if reason is not None
+              else {"outcome": "on", "reason": "review posting is on"})
+    audit.record(conn, pid, NOTE_ACTION, "project", pid, detail, actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+
+
+def _off_reason(mode: forge_config.ForgeMode, token: str | None) -> str | None:
+    """Why review posting is off, or None when it is on. The token reasons share one text; an unapproved or invalid
+    section says so (the text comes from the config check and carries no path or token)."""
+    if token is not None:
+        return None
+    if mode.code == "not_approved":
+        return f"review posting is off: {mode.reason}"
+    if mode.code == "invalid" and not mode.reason.startswith("forge.token"):
+        return f"review posting is off: {forge.safe_reason(mode.reason)}"
+    return NOTE_OFF
+
+
+def _usable_token(mode: forge_config.ForgeMode) -> str | None:
+    """The one place that decides when there is a token to use: forge mode is on and the token file is readable.
+    There is no other source (no login of the machine, no environment)."""
+    if not mode.on or mode.config is None:
+        return None
+    try:
+        return mode.config.token()
+    except ValueError:  # TokenFileError
+        return None
+
+
+def host_for(conn: sqlite3.Connection, project: dict, data_dir: Path | str,
+             runner: forge.Runner = forge.default_runner) -> forge.Forge | None:
+    """The host of the project's pull requests. Which repository and which host come from the project's forge
+    section and push.remote, never from the clone (an agent writes there). None when the project has no forge
+    section, or when there is no usable token: then the round is kept in moshpit, nothing is posted and one note
+    says why."""
+    mode = forge_config.forge_mode(conn, project)
+    if mode.code == "absent":
+        return None
+    token = _usable_token(mode)
+    _note_review_posting(conn, project["id"], _off_reason(mode, token))
+    if token is None or mode.config is None:
+        return None
+    return forge.for_config(mode.config, runner, project["repo_path"], token=token, data_dir=data_dir)
 
 
 def _err(e: Exception) -> str:
