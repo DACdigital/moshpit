@@ -145,11 +145,23 @@ def _reader_on(fd: int, name: str, cap: int) -> BinaryIO:
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 
 
+def _single(name: str) -> str:
+    """`name` if it is one path component: a non-empty text with no slash and no NUL that is not `.` or `..`.
+    Every `*_under` helper checks each folder part and the file name with this, before it opens or makes anything,
+    so no name can leave the folder it is given. Anything else raises ReadError (the text holds no path)."""
+    if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\0" in name:
+        raise ReadError("a name is not a single plain path component")
+    return name
+
+
 def _walk(root: Path | str, parts: Sequence[str], *, create: bool = False) -> int:
     """A descriptor on the folder `root/parts...`. `root` itself is the operator's (it may be reached through a
     link); every part below it is opened with O_NOFOLLOW|O_DIRECTORY relative to its parent descriptor, so a link
     anywhere below the root is refused, and no path is resolved a second time (no check-then-use gap).
-    `create` makes missing folders. Raises ReadError; the text holds the name of the failing part only."""
+    `create` makes missing folders. Raises ReadError; the text holds the name of the failing part only. Every part
+    must be a single path component (checked before anything is opened or made)."""
+    for part in parts:
+        _single(part)
     try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as e:
@@ -175,6 +187,7 @@ def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_b
     the descriptor that was checked. For a file an agent can place (see the module text on what O_NOFOLLOW does
     not cover). Raises a ReadError that names the file only."""
     cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
+    _single(name)
     dfd = _walk(root, parts)
     try:
         try:
@@ -216,7 +229,9 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
     puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
     name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
     A link or a non-folder in the folder chain raises ReadError; a failure of the write itself (a folder at `name`,
-    permission, disk full) is the OSError, as with `write_text`."""
+    permission, disk full) is the OSError, as with `write_text`. `name` and every part must be a single path
+    component, else ReadError before anything is made."""
+    _single(name)  # the parts are checked by _walk before it makes a folder
     dfd = _walk(root, parts, create=True)
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     try:
@@ -242,6 +257,7 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
 
 def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
     """Remove the name `root/parts.../name` (a link is removed, never followed). A missing name is fine."""
+    _single(name)
     dfd = _walk(root, parts)
     try:
         try:

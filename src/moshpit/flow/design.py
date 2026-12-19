@@ -86,7 +86,20 @@ def read_screens_strict(repo: Path | str, version: int) -> list[dict]:
     """The well-formed screens. An entry that is not (agent-written screens.yaml) is left out, so no caller
     meets a missing key or a name that points out of the folder. A screens.yaml that cannot be read (a link, a
     FIFO, not UTF-8, not YAML) raises ReadError: the writers refuse on it."""
-    return [s for s in _read_screens_raw(repo, version) if _screen_names_ok(s)]
+    return [_clean(s) for s in _read_screens_raw(repo, version) if _screen_names_ok(s)]
+
+
+MAX_TITLE = 200
+
+
+def _clean(s: dict) -> dict:
+    """A screen built from the known keys only. screens.yaml is agent-written and YAML aliases make a few bytes into a
+    huge value once it is encoded, so no other key and no non-text title is carried on. A title that is not a text
+    of at most MAX_TITLE characters is dropped (the entry stays, titled by its id)."""
+    title = s.get("title")
+    ok = isinstance(title, str) and len(title) <= MAX_TITLE
+    return {"id": s["id"], "title": title if ok else s["id"], "file": s["file"], "png": s["png"],
+            "phone_png": s["phone_png"]}
 
 
 def read_screens(repo: Path | str, version: int) -> list[dict]:
@@ -218,8 +231,10 @@ def write_accepted(conn, project: dict) -> None:
     repo = project["repo_path"]
     if cur.strip() == str(v):
         try:  # a file left on disk by an earlier failed commit is not committed: do it now
-            if head_blob(repo, rel) == f.read_bytes():
+            if head_blob(repo, rel) == read_bytes_under(repo, (".moshpit", "design"), "accepted"):
                 return
+        except ReadError as e:  # a link raced in since the text read
+            raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None
         except (GitReadError, OSError):
             pass
     old = snapshot(repo, rel)

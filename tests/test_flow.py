@@ -385,6 +385,30 @@ def test_a_screens_yaml_that_does_not_parse_does_not_break_the_design_pages(desi
     assert r.status_code == 422 and r.json()["error"]["code"] == "UNSAFE_DESIGN_PATH"
 
 
+@pytest.mark.parametrize("field", ["title: *e", "title: [1], note: *e", "title: 7", "title: '" + "t" * 201 + "'"],
+                         ids=["bomb in title", "bomb in extra key", "title not a str", "title too long"])
+def test_a_screens_yaml_alias_or_odd_title_gives_a_small_correct_answer_through_the_routes(design_flow, field):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, "Home")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    chain = ["a: &a [x, x, x, x, x, x, x, x, x]"] + [
+        f"{c}: &{c} [{', '.join('*' + p for _ in range(9))}]" for p, c in zip("abcd", "bcde")]
+    (f.repo / ".moshpit/design/v1/screens.yaml").write_text(
+        "\n".join(chain) + "\nscreens:\n- {id: home, file: home.html, png: home.png, phone_png: home.phone.png, "
+        + field + "}\n")
+    r = f.get("/design")
+    assert r.status_code == 200 and len(r.content) < 3_000
+    screen = r.json()["versions"][0]["screens"][0]
+    assert screen["id"] == "home" and isinstance(screen["title"], str) and len(screen["title"]) <= 200
+    assert "note" not in screen
+    assert f.get("/next").status_code == 200
+
+
 def test_external_resources_are_refused(design_flow):
     from moshpit.flow import design
     from moshpit.gates.errors import GateError
