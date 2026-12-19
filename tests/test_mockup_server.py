@@ -740,3 +740,18 @@ def test_write_mockup_refuses_a_screen_id_that_is_not_a_screen_id(raced, conn_of
     with pytest.raises(GateError) as err:
         design.write_mockup(conn_of, None, project, screen, "<p>x</p>", actor_type="agent", actor_id="t")
     assert err.value.code == "BAD_SCREEN"
+
+
+def test_a_failed_render_leaves_no_old_picture_and_a_linked_one_is_removed_not_followed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, "exit 0\n")))  # draws nothing
+    repo = make_mockup(tmp_path)
+    folder = repo.joinpath(*FOLDER)
+    victim = tmp_path / "victim.png"
+    victim.write_bytes(b"KEEP")
+    (folder / "a.png").write_bytes(b"OLD")
+    (folder / "b.png").symlink_to(victim)
+    for name in ("a.png", "b.png"):
+        with pytest.raises(render.RenderError, match="no screenshot"):
+            render.render_png(repo, FOLDER, "a.html", name)
+        assert not (folder / name).exists() and not (folder / name).is_symlink()
+    assert victim.read_bytes() == b"KEEP"
