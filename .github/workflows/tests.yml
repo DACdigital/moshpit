@@ -106,7 +106,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1  # libatomic1: Playwright's node
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
             apt-get update
