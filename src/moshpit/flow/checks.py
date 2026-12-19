@@ -10,7 +10,7 @@ from pathlib import Path
 from moshpit import audit, db
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import head
+from moshpit.flow.gitio import branch_sha, head
 from moshpit.gates.errors import GateError
 from moshpit.privacy import git_env
 
@@ -65,7 +65,8 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
 
 
 def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
-                     data_dir: Path | None = None, mobile_spec: dict | None = None) -> dict:
+                     data_dir: Path | None = None, mobile_spec: dict | None = None,
+                     main_sha: str | None = None, head_sha: str | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same.
@@ -73,7 +74,10 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
-    repo, main, branch = project["repo_path"], project["main_branch"], task["branch"]
+    repo = project["repo_path"]
+    # Commit ids, not names: a tag named like a branch would win. The caller passes the ids its gate pins.
+    main = main_sha or branch_sha(repo, project["main_branch"])
+    branch = head_sha or branch_sha(repo, task["branch"])
     base = Path(task["worktree_path"]).parent
     wt = base / f"_merge-{task['id']}-{secrets.token_hex(4)}"  # one path per call: two checks never share a worktree
 
@@ -93,6 +97,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
         for extra in (acceptance_spec or {}).get("extra") or []:  # finished tasks of the same item: one whole feature
+            extra = branch_sha(repo, extra)
             r = git("-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "--no-edit",
                     extra, cwd=wt)
             if r.returncode != 0:

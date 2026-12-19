@@ -51,7 +51,10 @@ def git_env(base: dict | None = None) -> dict:
     """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`."""
     src = os.environ if base is None else base
     # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
-    return {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
+    env = {k: v for k, v in src.items() if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
+    # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
 
 
 def neutral_actor(value: str | None) -> str:

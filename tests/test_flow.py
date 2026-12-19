@@ -811,7 +811,9 @@ def test_review_and_test_result(build_flow):
     assert res["results"][0]["command"] == "python3 check.py" and res["results"][0]["commit_sha"]
     assert "ok" in open(res["results"][0]["log_ref"]).read()
     # the reviewer ran on the task branch, with the task prompt, and its report is stored
-    assert seen["cwd"] == t["worktree_path"] and f"git diff main...task/{ids[0]}" in seen["prompt"]
+    main_id = f.git("rev-parse", "refs/heads/main").strip()
+    head_id = f.git("rev-parse", f"refs/heads/task/{ids[0]}").strip()
+    assert seen["cwd"] == t["worktree_path"] and f"git diff {main_id}...{head_id}" in seen["prompt"]
     assert "tests: pass" in seen["prompt"] and "R-1.md" in seen["prompt"]
     assert "small context" in seen["prompt"]  # a fresh reviewer run on the diff, not the lead
     assert res["reviews"][0]["verdict"] == "approve" and res["reviews"][0]["findings"][0]["severity"] == "advisory"
