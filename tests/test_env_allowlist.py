@@ -144,7 +144,7 @@ def test_the_dependency_install_gets_the_project_allow_list(tmp_path, monkeypatc
         assert_allowed(env, PROJECT)
 
 
-def test_the_render_child_gets_the_base_allow_list(tmp_path, monkeypatch, fakes):
+def test_the_render_child_gets_the_base_allow_list(tmp_path, monkeypatch, fakes, real_toolchain):
     bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     dump = tmp_path / "chrome.env"
     fake = tmp_path / "chrome"

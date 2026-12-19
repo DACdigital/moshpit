@@ -605,8 +605,9 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
             os.close(fd)
 
 
-def spawn_group(cmd: str, *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:
-    """Start a long-running shell command in its own process group (for code that is already inside the sandbox:
-    the mobile check driver starts the app with it)."""
-    return subprocess.Popen(cmd, shell=True, cwd=cwd, env=None if env is None else dict(env),
+def spawn_group(cmd: str | Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+    """Start a long-running command in its own process group, for code that is already inside the sandbox: the
+    mobile check driver starts the app (a shell string), the render driver starts Chrome (an argv list, no shell)."""
+    return subprocess.Popen(cmd if isinstance(cmd, str) else list(cmd), shell=isinstance(cmd, str), cwd=cwd,
+                            env=None if env is None else dict(env),
                             stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True)

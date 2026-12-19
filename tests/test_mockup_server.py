@@ -22,6 +22,7 @@ from moshpit.gates.errors import GateError
 from tests.conftest import bind_rw, init_repo
 from tests.waiting import until
 
+pytestmark = pytest.mark.usefixtures("real_toolchain")  # the render runs its python driver in the real sandbox
 NEEDS_CHROME = pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
 FOLDER = (".moshpit", "design", "v1")
 CANARY = (255, 0, 255)  # magenta: no other colour on these pages
@@ -183,7 +184,7 @@ def make_mockup(tmp_path: Path, text: str = "<p>x</p>") -> Path:
     return repo
 
 
-def test_chrome_maps_one_name_to_the_server_and_everything_else_to_nothing(tmp_path, monkeypatch, real_home):
+def test_chrome_maps_one_name_to_the_server_and_everything_else_to_nothing(tmp_path, monkeypatch):
     bind_rw(monkeypatch, tmp_path)  # the fake writes its argv outside the sandbox's private /tmp
     args = tmp_path / "args.txt"
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f'printf "%s\\n" "$@" > {args}\n')))
@@ -237,7 +238,7 @@ def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_pat
     assert str(tmp_path) not in str(err.value) and "could not start" in str(err.value)
 
 
-def test_the_render_stops_chrome_and_the_server_when_chrome_times_out(tmp_path, monkeypatch, real_home):
+def test_the_render_stops_chrome_and_the_server_when_chrome_times_out(tmp_path, monkeypatch):
     marker = "31.53"  # a sleep no other test starts: its /proc cmdline finds it
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"sleep {marker}\n")))
     monkeypatch.setattr(render, "TIMEOUT_S", 1)
@@ -274,7 +275,7 @@ def python_chrome(tmp_path: Path, body: str) -> Path:
     return f
 
 
-def test_the_sandboxed_chrome_gets_the_page_from_mockup_invalid_with_the_csp(tmp_path, monkeypatch, real_home):
+def test_the_sandboxed_chrome_gets_the_page_from_mockup_invalid_with_the_csp(tmp_path, monkeypatch):
     """What the server in the render sandbox answers to the Chrome there: the mockup bytes at mockup.invalid with the
     CSP header, and a 404 (with the CSP too) for any other host name."""
     bind_rw(monkeypatch, tmp_path)
@@ -300,7 +301,7 @@ def test_the_sandboxed_chrome_gets_the_page_from_mockup_invalid_with_the_csp(tmp
     assert (repo.joinpath(*FOLDER) / "a.png").read_bytes() == b"PNGDATA"
 
 
-def test_chrome_runs_in_a_network_namespace_of_its_own(tmp_path, monkeypatch, real_home):
+def test_chrome_runs_in_a_network_namespace_of_its_own(tmp_path, monkeypatch):
     bind_rw(monkeypatch, tmp_path)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"readlink /proc/self/ns/net > {tmp_path}/netns\n")))
     repo = make_mockup(tmp_path)
@@ -318,7 +319,7 @@ def own_address() -> str | None:
 
 
 @pytest.mark.parametrize("which", ["loopback", "own address"])
-def test_chrome_in_the_render_sandbox_cannot_connect_to_a_host_address(tmp_path, monkeypatch, real_home, which):
+def test_chrome_in_the_render_sandbox_cannot_connect_to_a_host_address(tmp_path, monkeypatch, which):
     """A listener on the host, at its loopback and at its own network address: an outbound connect from the render
     sandbox fails, and the listener is never reached."""
     address = "127.0.0.1" if which == "loopback" else own_address()
@@ -777,7 +778,7 @@ def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced
 
 
 @pytest.mark.parametrize("name", ["a.png", "a.phone.png"])
-def test_a_picture_is_never_made_at_the_path_chrome_was_given(tmp_path, monkeypatch, real_home, name):
+def test_a_picture_is_never_made_at_the_path_chrome_was_given(tmp_path, monkeypatch, name):
     """Chrome draws into a private folder: the path it gets is not under the design folder."""
     bind_rw(monkeypatch, tmp_path)  # the fake writes its argv outside the sandbox's private /tmp
     args = tmp_path / "args.txt"

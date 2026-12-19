@@ -26,9 +26,11 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
     ("folder_dialog.py", "_popen"): "the desktop folder dialog (gdbus, zenity, kdialog) with a fixed argv",
 }
 FIXED_PROGRAMS = {"git"}
-# The runner's own low-level starters: only the mobile check driver (which runs inside the sandbox) may use one.
+# The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may
+# use one.
 RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group"}
-RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group")}
+RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
+                           ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
 DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",

@@ -78,6 +78,19 @@ def real_home(monkeypatch):
     monkeypatch.setenv("HOME", git_isolation._state.get("saved", {}).get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
 
 
+@pytest.fixture
+def real_toolchain(monkeypatch):
+    """A test that runs a python driver in the real sandbox (the render) and also runs git: HOME stays the scratch
+    one (git isolation), and the runner binds the uv python builds and browsers from the real HOME (a venv's python
+    links into them)."""
+    import pwd
+
+    from moshpit import sandbox
+    from tests import git_isolation
+    home = Path(git_isolation._state.get("saved", {}).get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+    monkeypatch.setattr(sandbox, "toolchain_ro", lambda: [home / ".local/share/uv/python", home / ".cache/ms-playwright"])
+
+
 TEST_BASE = "http://127.0.0.1:8765"
 
 

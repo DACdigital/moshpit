@@ -9,7 +9,8 @@ import pytest
 
 from moshpit.flow import acceptance, render
 
-pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
+pytestmark = [pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed"),
+              pytest.mark.usefixtures("real_toolchain")]  # the render runs its python driver in the real sandbox
 
 JUNIT = '<testsuite><testcase name="test_s1"/></testsuite>'
 VICTIM_TEXT = JUNIT  # valid results: a host read of the victim as the results file would make S1 pass
@@ -40,7 +41,7 @@ def _render(tmp_path):
 # render: the profile dir is the sandbox's read-write cwd ---------------------------------------------------------
 
 def render_log_symlink(tmp_path, monkeypatch, victim):
-    _chrome(tmp_path, monkeypatch, f'ln -s {victim} "$PWD/chrome.log"; ln -s {victim} "$PWD/page.html"; '
+    _chrome(tmp_path, monkeypatch, f'ln -s {victim} "$PWD/chrome.log"; ln -sf {victim} "$PWD/page.html"; '
                                    'echo FAKE-CHROME-SAID-THIS')
     with pytest.raises(render.RenderError, match="no screenshot.*FAKE-CHROME-SAID-THIS"):
         _render(tmp_path)
