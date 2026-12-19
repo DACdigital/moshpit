@@ -1,5 +1,10 @@
 """Render an HTML mockup to a PNG with headless Chrome. The page comes from a loopback server for this one render
-(never file://), with the UI CSP; the network is blocked."""
+(never file://), with the UI CSP. Chrome resolves one host name (mockup.invalid, to that server) and nothing else:
+no other loopback port, no other host, no network.
+
+The mockup is named by moshpit's own code (the repo, the version folder, a plain name), never by a path an agent
+wrote. Its bytes are read once, by a descriptor walk that refuses every link below the repo, and the server serves
+exactly those bytes."""
 
 import glob
 import os
@@ -7,16 +12,18 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
-from moshpit.flow.mockup_server import is_plain_name, ServerError, serve_folder
+from moshpit.flow.mockup_server import MOCKUP_HOST, ServerError, is_plain_name, serve_one
 from moshpit.privacy import minimal_env, scrub_paths
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe
 
 DESKTOP = (1440, 900)
 PHONE = (390, 844)
 TIMEOUT_S = 30
 TERM_GRACE_S = 2
+MAX_HTML_BYTES = 16 * 1024 * 1024
 
 
 class RenderError(Exception):
@@ -36,28 +43,35 @@ def find_chrome() -> str | None:
     return pw[-1] if pw else None
 
 
-def render_png(html: Path, png: Path, size: tuple[int, int] = DESKTOP) -> None:
+def render_png(repo: Path, folder: Sequence[str], name: str, png: Path, size: tuple[int, int] = DESKTOP) -> None:
+    """Render `repo/<folder...>/<name>` to `png`. `folder` and `name` come from moshpit's code (plain names)."""
     chrome = find_chrome()
     if not chrome:
         raise RenderError("no Chrome or Chromium found (set MOSHPIT_CHROME)")
-    png.parent.mkdir(parents=True, exist_ok=True)
-    png.unlink(missing_ok=True)  # a failed render must not leave an old picture
-    if not is_plain_name(html.name):
+    if not is_plain_name(name) or any(p in ('', '.', '..') or '/' in p for p in folder):
         raise RenderError("the mockup file name is not a plain name")
     try:
-        with serve_folder(html.resolve().parent) as base:
-            _run_chrome(chrome, f"{base}/{html.name}", html, png, size)
+        body = read_bytes_under(repo, folder, name, max_bytes=MAX_HTML_BYTES)
+    except ReadError as e:  # a fixed sentence and the error type: no path, no file text
+        raise RenderError(f"the mockup cannot be read ({type(e).__name__}): a link, a missing file or not a plain file") from None
+    # Only now is the folder known to hold no link, so only now is the picture's place touched.
+    png.parent.mkdir(parents=True, exist_ok=True)
+    png.unlink(missing_ok=True)  # a failed render must not leave an old picture
+    try:
+        with serve_one(name, body) as port:
+            _run_chrome(chrome, port, name, repo, png, size)
     except ServerError:
         raise RenderError("the local render server could not start") from None
 
 
-def _run_chrome(chrome: str, url: str, html: Path, png: Path, size: tuple[int, int]) -> None:
+def _run_chrome(chrome: str, port: int, name: str, repo: Path, png: Path, size: tuple[int, int]) -> None:
     with tempfile.TemporaryDirectory(prefix="moshpit-chrome-") as profile:
-        # Every name but the loopback IP maps to nothing, so the page can reach no host but this render's server.
+        # One name maps to this render's server and every other name or address (127.0.0.1 on any port, 127.0.0.2,
+        # localhost, [::1]) maps to nothing, so no navigation or request can reach another server.
         cmd = [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-               "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+               "--disable-extensions", f"--host-resolver-rules=MAP {MOCKUP_HOST} 127.0.0.1:{port}, MAP * ~NOTFOUND",
                f"--user-data-dir={profile}", f"--window-size={size[0]},{size[1]}",
-               "--virtual-time-budget=2000", f"--screenshot={png}", url]
+               "--virtual-time-budget=2000", f"--screenshot={png}", f"http://{MOCKUP_HOST}/{name}"]
         # Output goes to a file, not a pipe: a pipe stays open while any Chrome helper process lives, and
         # waiting for it would hold the render until the time limit although the picture is long written.
         # Own process group, so the helpers are stopped with Chrome.
@@ -86,9 +100,9 @@ def _run_chrome(chrome: str, url: str, html: Path, png: Path, size: tuple[int, i
                     pass
                 proc.wait()  # reap, so no zombie is left
         if not png.exists() or png.stat().st_size == 0:
-            # the log tail is user-visible: the profile and HTML dirs are replaced by name (they may be outside
+            # the log tail is user-visible: the profile and repo dirs are replaced by name (they may be outside
             # home, where scrub_paths does nothing), then scrub_paths takes the home prefix
             text = read_text_safe(log, default="", errors="replace").strip()
-            for d, label in ((profile, "<profile>"), (str(html.resolve().parent), "<html-dir>")):
+            for d, label in ((profile, "<profile>"), (str(repo.resolve()), "<repo>"), (str(repo), "<repo>")):
                 text = text.replace(d, label)  # before the cut, so a path is not split in half
             raise RenderError(f"Chrome made no screenshot: {scrub_paths(text[-200:])}")

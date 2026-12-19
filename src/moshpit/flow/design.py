@@ -15,11 +15,12 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow import render
+from moshpit.flow.mockup_server import is_plain_name
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
@@ -35,6 +36,11 @@ def design_dir(repo: Path | str) -> Path:
 
 def vdir(repo: Path | str, version: int) -> Path:
     return design_dir(repo) / f"v{version}"
+
+
+def vparts(version: int) -> tuple[str, str, str]:
+    """The version folder below the repo root, as names (what render_png and the safe writers take)."""
+    return (".moshpit", "design", f"v{version}")
 
 
 def current_version(conn, pid: str) -> int | None:
@@ -82,12 +88,14 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     _ensure_row(conn, pid, version)
     conn.commit()  # never hold the write lock while rendering and committing to git
     d = vdir(repo, version)
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{screen}.html").write_text(scrub_paths(html))
+    try:  # no link below the repo is followed, and a link in place of the file is refused, not written through
+        write_bytes_under(repo, vparts(version), f"{screen}.html", scrub_paths(html).encode())
+    except ReadError:
+        raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or the mockup file is a link or not a plain file") from None
     warning = None
     try:
-        render.render_png(d / f"{screen}.html", d / f"{screen}.png", render.DESKTOP)
-        render.render_png(d / f"{screen}.html", d / f"{screen}.phone.png", render.PHONE)
+        render.render_png(repo, vparts(version), f"{screen}.html", d / f"{screen}.png", render.DESKTOP)
+        render.render_png(repo, vparts(version), f"{screen}.html", d / f"{screen}.phone.png", render.PHONE)
     except render.RenderError as e:
         warning = str(e)
     screens = [s for s in read_screens(repo, version) if s["id"] != screen]
@@ -113,8 +121,11 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     errors = []
     for s in screens:
         try:
-            render.render_png(vdir(repo, version) / s["file"], vdir(repo, version) / s["png"], render.DESKTOP)
-            render.render_png(vdir(repo, version) / s["file"], vdir(repo, version) / s["phone_png"], render.PHONE)
+            names = [s.get("file"), s.get("png"), s.get("phone_png")]
+            if not all(isinstance(n, str) and is_plain_name(n) for n in names):  # screens.yaml is agent-written
+                raise render.RenderError("a file name in screens.yaml is not a plain name")
+            render.render_png(repo, vparts(version), s["file"], vdir(repo, version) / s["png"], render.DESKTOP)
+            render.render_png(repo, vparts(version), s["file"], vdir(repo, version) / s["phone_png"], render.PHONE)
         except render.RenderError as e:
             errors.append(f"{s['id']}: {e}")
     commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: render")
