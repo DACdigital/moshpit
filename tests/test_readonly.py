@@ -551,6 +551,15 @@ LEAKED = [
     # paths to programs
     "./cat a", "/usr/local/bin/cat a", "/tmp/cat a", "bin/cat a", "/usr/bin/sh x", "/usr/bin/../bin/cat a",
     "~/bin/cat a", "/bin/eval x", "/usr/bin/git -c a=b log", "/usr/bin/find . -exec x ;", "cat a | ./x",
+    # options of every listed program are on its list, and output files are never named
+    "sort -o out a", "sort --output=out a", "sort -oout a", "uniq a b", "uniq -c a out", "tree -o out", "tree -oout",
+    "file -C -m x", "file -C", "jq -n env", "jq . a", "cat --bogus a", "cat -Z a", "ls --bogus", "ls -P a",
+    "head -x a", "wc --files0-from=x", "wc -z a", "grep --exclude-from=x p a", "grep --bogus p a",
+    "diff --to-file=x a", "diff --bogus a b", "cut --bogus a", "tr --bogus a b", "stat --printf=x a",
+    "tree --bogus", "tree -R", "file --bogus a", "head --bogus a",
+    # a part with a redirection and no word: zsh runs READNULLCMD, or the redirect empties a file
+    "cat a; <x", "cat a && > src/x.py", "cat a; >x", "cat a | <x", "<x", "> x", "cat a; 2> x", "cat a\n<x",
+    "(<x)", "cat a || >> x",
 ]
 ASKABLE = ["find . -name '*.py'", "grep -rn 'foo bar' src", "rg 'a[.]b' src", "git diff", "git log -p",
            "rg -g '*.py' foo", "cat a | grep b", "git --no-pager log -p", "cat a > out",
@@ -565,7 +574,7 @@ ASKABLE = ["find . -name '*.py'", "grep -rn 'foo bar' src", "rg 'a[.]b' src", "g
            "tail -5 a", "find . -type f -mtime -3 -size +1M", "find . '(' -name a -o -name b ')' -print",
            "find . -not -path './x/*' -name '*.md'", "find src -maxdepth 2 -mindepth 1 -type d",
            "grep -rn x src 2>/dev/null | head -5", "find . -name '*.py' -print0", "(cat a)", "cat a; ls",
-           "git log --oneline | head", "jq . a.json", "/usr/bin/cat a", "/bin/ls -la", "/usr/bin/git log",
+           "git log --oneline | head", "/usr/bin/cat a", "/bin/ls -la", "/usr/bin/git log",
            "cat a && sort b | uniq -c", "tree -L 2", "diff a b", "stat a", "file a", "wc -l a", "cut -d: -f1 a",
            "tr a b < x", "tail -n 5 a", "git show HEAD:x", "rg --type py foo", "find . -newer a -print"]
 
@@ -582,7 +591,8 @@ def test_plain_reads_of_listed_programs_stay_askable(cmd):
 
 def test_the_default_list_has_no_builtin_and_no_program_that_runs_its_arguments():
     assert _ro.DEFAULT_PROGRAMS == {"cat", "ls", "head", "tail", "wc", "grep", "rg", "find", "git", "diff", "sort",
-                                    "uniq", "cut", "tr", "file", "stat", "tree", "jq"}
+                                    "uniq", "cut", "tr", "file", "stat", "tree"}
+    assert "jq" not in _ro.DEFAULT_PROGRAMS
     assert not _ro.DEFAULT_PROGRAMS & (_ro.SHELL_WORDS | _ro.NEVER_PROGRAMS)
     assert {"eval", "source", ".", "trap", "mapfile", "readarray", "fc", "r", "history", "print", "echo", "set",
             "export", "alias", "builtin", "command", "exec", "function", "if", "for", "while"} <= _ro.SHELL_WORDS
@@ -596,14 +606,17 @@ def test_an_added_program_is_askable_and_other_names_are_not():
     assert not _ro.listed_only("/usr/bin/nl a", _ro.DEFAULT_PROGRAMS)
 
 
-def test_role_rules_cover_a_command_only_when_they_match_it_whole_and_each_other_part_is_listed():
+def test_a_role_rule_covers_one_simple_command_and_nothing_compound():
     rules = ["Read", "Bash(uv run*)", "Bash(git diff*)"]
-    assert _ro.listed_only("uv run pytest -q", _ro.DEFAULT_PROGRAMS, rules)
-    assert _ro.listed_only("uv run pytest -q 2>&1 | tail -5", _ro.DEFAULT_PROGRAMS, rules)
-    assert not _ro.listed_only("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", _ro.DEFAULT_PROGRAMS, rules)
-    assert not _ro.listed_only("uv run pytest && eval x", _ro.DEFAULT_PROGRAMS, rules)
-    assert not _ro.listed_only("cat a && uv run pytest", _ro.DEFAULT_PROGRAMS, rules)  # the rule must match it whole
-    assert not _ro.listed_only("uv run pytest", _ro.DEFAULT_PROGRAMS, ["Read"])
+    wd = _WD["path"]
+    assert _ro.listed_only("uv run pytest -q", _ro.DEFAULT_PROGRAMS, rules, wd)
+    assert _ro.listed_only("uv run pytest -q tests/a.py", _ro.DEFAULT_PROGRAMS, rules, wd)
+    for cmd in ("uv run pytest -q 2>&1 | tail -5", "uv run pytest; mapfile -c 1 -C eval a < <(printf x)",
+                "uv run pytest && eval x", "cat a && uv run pytest", "uv run pytest > out", "uv run pytest /etc/x",
+                "uv run pytest ../x"):
+        assert not _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS, rules, wd), cmd
+    assert not _ro.listed_only("uv run pytest", _ro.DEFAULT_PROGRAMS, ["Read"], wd)
+    assert not _ro.listed_only("uv run pytest", _ro.DEFAULT_PROGRAMS, rules)  # no workdir: no rule
 
 
 def test_the_walk_fails_closed_on_any_exception(monkeypatch):
@@ -662,16 +675,12 @@ def test_an_unreadable_programs_file_is_refused(tmp_path):
     assert programs == _ro.DEFAULT_PROGRAMS and problem
 
 
-def test_add_program_writes_the_file_and_refuses_bad_names(tmp_path):
-    assert _ro.add_program(tmp_path, "nl") is True
-    assert _ro.add_program(tmp_path, "nl") is False and _ro.add_program(tmp_path, "cat") is False
-    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
+def test_program_refusal_refuses_bad_names():
+    assert not hasattr(_ro, "add_program")  # only a human edits the file, until the API can tell a human session
     for bad in ("", "a/b", "/usr/bin/nl", "a b", "c*", "c?", "[c]", "eval", "source", ".", "trap", "mapfile", "fc",
                 "sh", "bash", "zsh", "python", "env", "xargs", "sudo", "timeout", "nice", "uv", "pytest", "-x",
                 "x" * 65, "a\nb", "é"):
-        with pytest.raises(ValueError):
-            _ro.add_program(tmp_path, bad)
-    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
+        assert _ro.program_refusal(bad), bad
 
 
 # Options: an allow list per git subcommand, for rg and for find. Anything not listed is refused, so abbreviations,
@@ -680,7 +689,7 @@ REVIEWER_RULES = ["Read", "Grep", "Glob", "Bash(git diff*)", "Bash(git log*)", "
 
 
 def _ask(cmd, rules=None):
-    return _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS, rules)
+    return _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS, rules, _WD["path"])
 
 
 @pytest.mark.parametrize("cmd", [
@@ -808,26 +817,6 @@ def test_the_walk_places_no_word_with_an_extended_glob_character(cmd):
 
 def test_a_quoted_extended_glob_character_is_plain_text_in_the_walk():
     assert _ro._simple_commands("grep '^a#b~c' f") == [["grep", "^a#b~c", "f"]]
-
-
-def test_add_program_is_not_stopped_by_a_stale_temp_file_and_leaves_none_behind(tmp_path):
-    path = os.path.join(tmp_path, _ro.PROGRAMS_FILE)
-    for stale in (path + ".tmp", f"{path}.{os.getpid()}.tmp"):
-        open(stale, "w").write("old")
-    assert _ro.add_program(tmp_path, "nl") is True
-    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
-    assert sorted(os.listdir(tmp_path)) == sorted([_ro.PROGRAMS_FILE, _ro.PROGRAMS_FILE + ".tmp",
-                                                   f"{_ro.PROGRAMS_FILE}.{os.getpid()}.tmp"])  # the stale ones stay
-
-
-def test_add_program_removes_its_temp_file_when_the_replace_fails(tmp_path, monkeypatch):
-    def boom(*a, **k):
-        raise OSError("disk")
-
-    monkeypatch.setattr(_ro.os, "replace", boom)
-    with pytest.raises(OSError):
-        _ro.add_program(tmp_path, "nl")
-    assert os.listdir(tmp_path) == []
 
 
 # The programs file: its size and its kind.

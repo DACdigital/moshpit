@@ -742,9 +742,9 @@ def test_a_program_a_human_added_is_askable_in_a_read_only_role(tmp_path):
 
 def test_role_rules_still_run_tests_but_not_with_an_unlisted_part(tmp_path):
     a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(uv run*)"])
-    assert _decide(hook, "uv run pytest -q 2>&1 | tail -5") == {"continue_": True}
+    assert _decide(hook, "uv run pytest -q") == {"continue_": True}
     for cmd in ("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", "uv run pytest && fc -e : -1",
-                "cat a && uv run pytest"):
+                "cat a && uv run pytest", "uv run pytest -q 2>&1 | tail -5"):
         assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
 
 
