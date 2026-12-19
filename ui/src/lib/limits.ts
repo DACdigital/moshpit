@@ -16,9 +16,10 @@ export const PRIORITY_HELP =
   'Only matters when several projects are being built at the same time and there are not enough agent slots for all of them. ' +
   'A high-priority project then gets about twice as many agents as a normal one. With one project running, this setting does nothing.'
 
-/** The global limit across projects (cap from /v1/queue, null when MOSHPIT_MAX_AGENTS is not set). */
+/** The global limit across projects (cap from /v1/queue). null: MOSHPIT_MAX_AGENTS is not set. undefined: not loaded yet, say nothing. */
 export function globalLimitText(cap: number | null | undefined): string {
-  return cap == null ? 'No global limit across projects.' : `Global limit across all projects: ${cap} agents at once.`
+  if (cap === undefined) return ''
+  return cap === null ? 'No global limit across projects.' : `Global limit across all projects: ${cap} agents at once.`
 }
 
 export interface SplitRow { project_id: string; running: number; of: number; share: number }

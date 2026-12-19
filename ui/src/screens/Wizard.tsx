@@ -43,7 +43,7 @@ export default function Wizard() {
   const typesMissing = !!types.error && isMissing(types.error)
 
   const ok1 = name.trim().length > 0 && repo.trim().length > 0
-  const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1
+  const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1 && agents <= 200
   const submit = async () => {
     const body = { name: name.trim(), repo_path: repo.trim(), create_repo: create, project_type: picked, max_parallel_agents: agents, share, first_message: msg.trim() || undefined, sources: srcs.length ? srcs : undefined }
     const p = await act.run(() => api.createProject(body))
@@ -91,7 +91,7 @@ export default function Wizard() {
             </div>
             <div className="field">
               <label htmlFor="w-agents">Max agents at once</label>
-              <input id="w-agents" type="number" min={1} step={1} value={agents} onChange={(e) => setMaxAgents(Math.floor(Number(e.target.value)) || 1)} style={{ maxWidth: 140 }} />
+              <input id="w-agents" type="number" min={1} max={200} step={1} value={agents} onChange={(e) => setMaxAgents(Math.floor(Number(e.target.value)) || 1)} style={{ maxWidth: 140 }} />
               <span className="help">How many agents may work in this project at the same time. Each one uses memory and CPU on this machine. {globalLimitText(cap)}</span>
             </div>
             <details className="field">

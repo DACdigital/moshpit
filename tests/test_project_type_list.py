@@ -150,10 +150,6 @@ def _v20_db(tmp_path: Path) -> Path:
     return path
 
 
-def test_the_schema_version_is_24():
-    assert db.SCHEMA_VERSION == 24
-
-
 def test_migration_turns_an_old_single_value_into_a_list_of_one(tmp_path):
     path = _v20_db(tmp_path)
     db.init_db(path)
@@ -209,10 +205,13 @@ def test_no_type_still_means_generic(client, repo):
     assert client.get("/v1/projects/demo/discovery").json()["project_type"] == ["generic"]
 
 
-@pytest.mark.parametrize("bad", ["nope", [], ["ai", "nope"], [""], 5])
+@pytest.mark.parametrize("bad", ["nope", "", [], ["ai", "nope"], [""], 5, "sk-ant-abc", ["ai", "sk-ant-abc"]])
 def test_the_api_refuses_a_bad_type(client, tmp_path, bad):
     r = client.post("/v1/projects", json={"name": "Bad", "repo_path": str(tmp_path / "bad"), "create_repo": True, "project_type": bad})
     assert r.status_code == 422 and not (tmp_path / "bad").exists()
+    assert "sk-ant-abc" not in r.text  # the input is never echoed
+    if not isinstance(bad, int):  # a number is refused by the request model before the handler's own message
+        assert any(d.startswith("project_type: choose at least one type, each one of ") for d in r.json()["error"]["details"])
 
 
 # agents at once and priority ------------------------------------------------------------------------

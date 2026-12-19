@@ -59,6 +59,7 @@ def has_type(value: object, type_id: str) -> bool:
 
 # Settings a type can set, and which value is stricter when two types set the same one. The one place that
 # says what "stricter" means: a higher bound, a lower limit, or true for a required gate.
+# Not wired in yet; used when the mobile gate lands.
 STRICTER: dict[str, Callable[[Any, Any], Any]] = {
     "mobile_required": lambda a, b: bool(a) or bool(b),  # a required check or gate stays required
     "max_task_hours": min,  # a lower limit
@@ -68,13 +69,15 @@ STRICTER: dict[str, Callable[[Any, Any], Any]] = {
 }
 
 # What each type sets (only the settings it cares about). The question bank is not here: it is the union.
+# Not wired in yet; used when the mobile gate lands.
 TYPE_RULES: dict[str, dict[str, Any]] = {
     "mobile": {"mobile_required": True},
 }
 
 
 def combine_rules(types: list[str], rules: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The settings of several types together: every setting any of them sets, the stricter value where two differ."""
+    """The settings of several types together: every setting any of them sets, the stricter value where two differ.
+    Not wired in yet; used when the mobile gate lands."""
     table = TYPE_RULES if rules is None else rules
     out: dict[str, Any] = {}
     for t in types:
