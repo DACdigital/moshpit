@@ -108,14 +108,18 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
             return {"ok": False, "reason": "acceptance_missing", "item": acceptance_spec["item"],
                     "log_tail": f"tests/acceptance/{acceptance_spec['item']}/ is missing in the merged tree"}
         warnings = list((mobile_spec or {}).get("warnings") or [])
+        mobile_ran = False
         if mobile_spec and mobile_spec.get("config"):
             m = mobilecheck.run_project(mobile_spec, wt, timeout=timeout)
+            mobile_ran = m["status"] == "pass"
             if m["status"] == "fail":
                 return {"ok": False, "reason": "mobile_fail", "findings": m["findings"], "message": m["message"],
                         "start_failed": bool(m.get("start_failed")), "log_tail": ""}
             if m["status"] == "skipped":
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}
+        if mobile_ran:
+            extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
         if acceptance_spec and data_dir:
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=head(wt),
                                timeout=timeout)
