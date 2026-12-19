@@ -135,7 +135,9 @@ export type RoadmapPhase = {
   progress: { tasks_done: number; tasks_total: number; scenarios_pass: number; scenarios_total: number; pct: number }
   items: RoadmapItem[]
 }
-export type RoadmapView = { phases: RoadmapPhase[] }
+/** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
+export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
+export type RoadmapView = { phases: RoadmapPhase[]; draft?: RoadmapDraft | null }
 export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
 export interface AcceptanceItem {
