@@ -24,7 +24,6 @@ from moshpit.flow.gitio import REPO_LOCK, commit_paths, git
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
 from moshpit.gates.errors import GateError
-from moshpit.privacy import scrub_data
 from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
@@ -126,7 +125,7 @@ def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> 
         for m in milestones:
             if m.get("id") == mid:
                 m["items"] = sorted(m.get("items") or [], key=lambda i: rank.get(i.get("id"), len(rank)))
-    return yaml.safe_dump(scrub_data(doc), sort_keys=False)
+    return plan.roadmap_text(doc)
 
 
 def _warnings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> list[str]:

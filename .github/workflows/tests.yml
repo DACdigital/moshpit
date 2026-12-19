@@ -49,6 +49,8 @@ jobs:
         run: scripts/check-git-config.sh
       - name: Safe file reads
         run: scripts/check-safe-reads.sh
+      - name: No raw exception text in route responses
+        run: scripts/check-raw-exceptions.sh
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy
@@ -63,6 +65,11 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Cache the Playwright browser (keyed on the locked dependencies, which pin the Playwright version)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
       - name: Git identity for tests that commit
@@ -71,4 +78,6 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Run tests
+        env:
+          TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
         run: scripts/test.sh -rs -p no:cacheprovider
