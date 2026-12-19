@@ -388,6 +388,8 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
         problem = None
         if not remote or not cfg.get("key"):
             problem = "push config needs remote and key"
+        elif mirror_source(project) is None:  # the gate: before any git call
+            problem = NEEDS_MIRROR
         elif (not branch.startswith("task/") or branch == project["main_branch"]
               or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]):
             problem = f"'{branch}' is a protected branch"
@@ -440,7 +442,7 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
     if mirror_source(project) is None:  # the gate: before any git call
         return "refused", NEEDS_MIRROR
     try:
-        allowed =branch_allowed(cfg.get("branches") or [], branch)
+        allowed = branch_allowed(cfg.get("branches") or [], branch)
     except config.ConfigError as e:
         return "refused", f"push.branches is invalid: {e}"
     if not allowed:
