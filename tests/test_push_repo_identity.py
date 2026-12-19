@@ -24,7 +24,10 @@ def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
     task_commit(sx)
     with open(sx.repo / ".git" / "config", "a") as f:
         f.write("[extensions]\n\trefstorage = files\n[core]\n\tfsmonitor = /tmp/FAKE-hook\n")
-    probe = subprocess.run(["git", "-C", str(sx.repo), "config", "--list"], capture_output=True, text=True)
+    # No system or global config: on CI the global config has keys, which would make an ignored repo list non-empty.
+    probe_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    probe = subprocess.run(["git", "-C", str(sx.repo), "config", "--list"], capture_output=True, text=True,
+                           env=probe_env)
     if probe.returncode == 0 and probe.stdout.strip():  # git 2.45+ exits 128 here (or lists nothing): both are tested
         pytest.skip("this git (before 2.45) still reads a version-0 repo with extensions.refstorage")
     assert push._config_problem(sx.repo, push._env(KEY)) == UNREADABLE
