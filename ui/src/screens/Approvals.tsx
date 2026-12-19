@@ -4,6 +4,7 @@ import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead } from '../ui'
 import { PassCard } from './Pass'
+import { isOpenQuestion } from './Questions'
 
 export default function Approvals() {
   const { pid, detail, tick } = useProject()
@@ -11,7 +12,8 @@ export default function Approvals() {
   if (!pid) return <Navigate to="/" replace />
   const items = q.data?.items ?? []
   const open = items.filter((a) => a.status === 'open')
-  const mine = open.filter((a) => a.mode === 'human')
+  const asks = open.filter(isOpenQuestion)  // answered in one list, on the Open questions screen
+  const mine = open.filter((a) => a.mode === 'human' && !isOpenQuestion(a))
   const lead = open.filter((a) => a.mode !== 'human')
   const decided = items.filter((a) => a.status !== 'open')
   const specs = mine.filter((a) => a.gate === 'spec').length
@@ -20,7 +22,8 @@ export default function Approvals() {
       <PageHead title="Approvals" sub="Backstage passes"><span className="plain">Approval = backstage pass</span></PageHead>
       <Guard loading={q.loading} error={q.error} what="approvals">
         <h2 className="sec">Waiting for you <small>{mine.length}</small></h2>
-        {specs > 1 && <p><Link className="btn btn-line btn-sm" to={`/p/${pid}/spec-review`}>Review {specs} specs in one view, with what changed</Link></p>}
+        {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
+        {specs > 1 &&<p><Link className="btn btn-line btn-sm" to={`/p/${pid}/spec-review`}>Review {specs} specs in one view, with what changed</Link></p>}
         {mine.length === 0
           ? <Empty icon="ticket" title="No passes waiting">When an agent needs a yes, a question answered or a risky action allowed, a pass lands here. Start Discovery or send work to the crew and they will show up.</Empty>
           : <div className="stack">{mine.map((a) => <PassCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} />)}</div>}

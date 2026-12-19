@@ -181,7 +181,8 @@ export default function Discovery() {
                   </div>
                 )
               })}
-              {(m.data?.pending_questions ?? []).map((a) => <QuestionCard key={a.id} a={a} onAnswer={answerQ} who={(() => { const ag = detail?.agents.find((x) => x.id === a.agent_id); return { ag, role: detail?.roles.find((r) => r.id === ag?.role_id) } })()} />)}
+              {(m.data?.pending_questions ?? []).some((a) => a.payload?.number) && <div className="note"><Link to={`/p/${pid}/questions`}>{(m.data?.pending_questions ?? []).filter((a) => a.payload?.number).length} numbered questions wait in Open questions</Link></div>}
+              {(m.data?.pending_questions ?? []).filter((a) => !a.payload?.number).map((a) => <QuestionCard key={a.id} a={a} onAnswer={answerQ} who={(() => { const ag = detail?.agents.find((x) => x.id === a.agent_id); return { ag, role: detail?.roles.find((r) => r.id === ag?.role_id) } })()} />)}
             </div>
             <div className="compose">
               <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write to the crew. Ctrl+Enter sends." aria-label="Message"
