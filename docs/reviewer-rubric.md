@@ -13,7 +13,7 @@ rounds, fail-to-pass, call-site greps, symlinks and odd names, partial reviews.
 
 ## Severity words
 
-See "Finding format" in the skill: blocking, should-fix, nit, follow-up.
+See "Finding format" in the skill: blocking, should-fix, nit, advisory.
 
 ## Verdict
 

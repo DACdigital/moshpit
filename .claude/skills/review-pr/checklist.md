@@ -10,8 +10,7 @@ finding. Each surface ends with the **fix pattern** that closes the whole class.
 fits a class, ask "does the change use the pattern?" and list every instance, not only the first.
 
 Checks that a script does today are marked **script**. Checks marked **by hand** are manual steps
-for the reviewer; no tool exists for them yet. The manual steps are described in the last
-section.
+for the reviewer; no tool exists for them yet; they are described below.
 
 ## Always, for every PR
 
@@ -24,7 +23,7 @@ section.
 
 | # | Question | How |
 |---|---|---|
-| S1 | Does every new process start go through an approved starter? Spawning includes `subprocess.*`, `os.system`, `os.exec*`, `os.spawn*`, `posix_spawn*`, `pty.spawn`, `asyncio.create_subprocess_*`, `anyio.run_process`, `multiprocessing`, process pools, `runpy`, `ctypes`. | grep for each spelling |
+| S1 | Does every new process start go through an approved starter? Spawning includes `subprocess.*`, `loop.subprocess_*`, `os.system`, `os.exec*`, `os.spawn*`, `posix_spawn*`, `posix`, `pty.spawn`, `asyncio.create_subprocess_*`, `anyio.run_process`, `anyio.open_process`, `anyio.to_process`, `multiprocessing`, process pools, `runpy`, `ctypes`, `cffi`. | grep for each spelling |
 | S2 | Is `env=` given on every call, built from a fixed list of names, never `os.environ` minus a prefix? Is `env=None` refused? | script: the default runner refuses `env=None`; grep the rest of `src/` |
 | S3 | Is there a test per spawn site that sets FAKE secrets in the parent and checks that the child env is a subset of the allow list? | read the tests |
 | S4 | Can the child reach a secret another way: the parent's `/proc/<pid>/environ`, an inherited fd (needs `O_CLOEXEC`), a wrapper or parent shell env? | by hand |
@@ -94,7 +93,7 @@ temporary repos only (`scripts/check-git-config.sh` guards this).
 | H5 | Can an internal marker or a control character come from the input? | by hand |
 | H6 | Does a permission rule such as `Bash(git diff*)` match only one simple command, up to a word boundary (no `&&`, pipe, `;` or redirection)? | table of inputs |
 | H7 | Does the run match what the check assumes: the cwd (prefix `builtin cd -- <root> \|\| exit 1`), the real shell (zsh, not bash), `CDPATH`, the operator's aliases? | by hand |
-| H8 | Is the guard linear with a hard cap, proven by counted work and not by a timer? | script: the `WORK` counter in `workers/readonly.py` and ruff `TID251` |
+| H8 | Is the guard linear with a hard cap, proven by counted work and not by a timer? | script: the `WORK` counter in `src/moshpit/workers/readonly.py` and ruff `TID251` |
 | H9 | Is the test a generated matrix or a differential test (real bash, stdlib shlex), not a hand list of examples? Is there a no-over-denial control list? | read the tests |
 
 **Fix pattern.** An allow list of programs and options. Check several word views (raw, expanded,
@@ -142,7 +141,7 @@ them.
 | # | Question | How |
 |---|---|---|
 | D1 | Is the migration additive, with a schema number that does not clash with main or other open PRs, and a test from the last version that keeps old rows? | script: `tools/check_schema_versions.py` |
-| D2 | Do tests pin behaviour and not the `SCHEMA_VERSION` number? | read |
+| D2 | Do tests pin behaviour and not the `SCHEMA_VERSION` number? | script: `tools/check_schema_versions.py` on CI; a stale pin fails the test run |
 | D3 | Is each transition a conditional UPDATE on the allowed earlier states, under the write lock, not a read followed by a write? | read |
 | D4 | Do closed sets (states, errors, severities) exist as constants and are they checked on write? Does a missing value fail closed? | read |
 | D5 | Does the PR body list the states and transitions it adds, with a failure-injection test for each (crash, error, concurrent writer)? Does every failure leave a consistent state? | compare the body list with the diff |
@@ -198,25 +197,56 @@ settings from a startup snapshot, and the guard-removal check for every lock.
 | T11 | Do the test's name and docstring match what it asserts? | read |
 
 **Fix pattern.** Failing test first, in its own commit. One table test per class. Counted work in
-place of time. Remove each added guard and read the list of guards that survive, instead of
-hunting for them by hand.
+place of time. Remove each added guard and list the guards that survive, instead of hunting for
+them by hand.
 
 ## Manual steps for checks with no tool yet
 
 No script exists for these. Do them by hand and quote the result in the review.
 
-- **Guard removal (T3, F8, C5, H3).** In a scratch copy, delete one added guard line at a time
-  with an editor tool, run the touched tests, and list every guard whose removal leaves all tests
-  green. Re-sync the venv in the copy and confirm the module path first (see the skill).
+- **Guard removal, the mutation check (T3, F8, C5, H3).** Run it in a scratch copy outside the
+  repo. A copied `.venv` still imports the real worktree's source through the editable install,
+  so every mutation looks like it survived: run `uv sync` inside the copy and check that
+  `python -c "import moshpit; print(moshpit.__file__)"` points into the copy. Delete one added
+  guard line at a time with an editor tool, not `sed -i`, run the touched tests, and list every
+  guard whose removal leaves all tests green. Delete the copy afterwards.
 - **Foreign Host and Origin over every route (R1).** List the routes from the app object. Send
   each one a foreign `Host` and a foreign `Origin`. Each side-effect route must refuse. Add a
   route in the scratch copy and check that it is covered without a new test row.
 - **Raw exception text (E1, R6).** grep `src/` for `str(e)`, `repr(e)` and
   `f"{type(e).__name__}: {e}"` where the result reaches an event, an audit row or a reply.
 - **CI on a merge with other open PRs (C7).** In a scratch copy, merge the other open PR
-  branches that touch the same areas, then run `scripts/test.sh` and the linters on the result.
+  branches that touch the same areas, then run the tests touched by either side, or read CI on
+  the scratch merge. CI runs the full suite and is the final gate.
 - **Surface tags.** Map changed paths and imports to tags by hand (see the top of this file) and
   compare with the tags in the PR.
+
+## Posting protocol
+
+Only the lead posts to the forge. Workers never comment, review, approve or merge: a review
+worker sends the full review to the lead as its `[done]` message, and the lead posts it on the
+PR as a COMMENT review, not approve and not request changes. The product reviewer does not post
+either; it reports with `moshpit_review_report`, and the lead posts that report.
+
+- The lead puts inline comments only on lines that are in the diff. Anything that is not a diff
+  line goes in the review body.
+- A fix worker records its answers in a "Round N" section of the PR body. Round N keeps the
+  earlier text and adds to it; that section is the record. One line per numbered finding, in the
+  wording of the fix-findings skill:
+
+  ```
+  ## Round 2
+  1. Fixed. Cause: <one line>. Fix: <one line>. Test: tests/test_x.py::test_y (table, 12 rows).
+  2. Fixed with 1 (same class).
+  3. Not fixed: <reason>. Needs a new mechanism; proposed as a separate PR.
+  4. Not a bug: <reason with evidence>.
+  ```
+
+  A Qwen fix worker cannot edit the body: it sends its Round N lines in its `[done]` message,
+  and the lead adds them to the body.
+- When a delta review confirms a fix, the lead replies "Fixed in <sha>" on the inline thread and
+  resolves it. Unconfirmed threads stay open. The lead never resolves a thread a human started.
+- There is no limit on review rounds.
 
 ## Spec stage: the trust table
 
