@@ -55,7 +55,7 @@ def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow
     real_git, in_push = push._git, threading.Event()
 
     def slow_push(repo, *args, env=None):
-        if "push" in args and "refs/heads/main:refs/heads/main" in args:
+        if "push" in args and any(a.endswith(":refs/heads/main") for a in args):  # the merge commit is pinned
             in_push.set()
             time.sleep(2)  # a push over a slow network
         return real_git(repo, *args, env=env)
