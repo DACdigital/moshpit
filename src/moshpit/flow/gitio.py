@@ -108,7 +108,8 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
         if _unborn(repo, run):  # no commit yet on this branch
             # The index may still hold a file committed on another branch: then it is not "nothing committed".
             # Exit 1 means the index does not hold it; any other result means git cannot say.
-            if run("ls-files", "--error-unmatch", "--", rel).returncode != 1:
+            # `:(literal)` makes the name a plain path, not a glob: `a*` must not match a tracked `ab`.
+            if run("ls-files", "--error-unmatch", "--", f":(literal){rel}").returncode != 1:
                 raise GitReadError("the index holds the file on an unborn branch")
             return None
         raise GitReadError("git rev-parse failed")
