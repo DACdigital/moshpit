@@ -75,49 +75,89 @@ def test_a_nul_in_a_plain_command_is_refused(tmp_path):
     assert got and "control character" in got
 
 
-@pytest.mark.parametrize("cmd", ["cat $'\\x2fetc/shadow'", "cat $'\\x73'hadow", "ls $'a\\nb'", "ls $\"x\" $'ab\\'"])
-def test_an_ansi_c_quote_with_a_backslash_is_refused(tmp_path, cmd):
-    got = claude.bash_reads_denied(cmd, DENY, str(tmp_path))
-    assert got and "$'" in got and "backslash" in got
+def _needs_parser(got):
+    return bool(got) and "full shell parser" in got
 
 
-@pytest.mark.parametrize("cmd", ["ls $'a b'", "echo $'x' $'y z'", "echo $x\\y"])
-def test_an_ansi_c_quote_without_a_backslash_is_not_refused(tmp_path, cmd):
+@pytest.mark.parametrize("cmd", ["ls $'a b'", "echo $'x' $'y z'", "echo $x\\y", "eval ls", "sh -c 'ls'"])
+def test_a_command_without_all_three_of_dollar_quote_backslash_is_not_refused(tmp_path, cmd):
     assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) is None
 
 
-# The rule has no shell context: a `$'` anywhere and a backslash anywhere after it is refused, even when the
-# `$'` is inside another quote, a comment or a heredoc. Fail closed until the escapes are decoded.
+# The rule does no parsing: the raw command with a dollar sign, a single quote and a backslash (any order), or a
+# re-parse (eval, source, `. file`, xargs, -exec, sh -c) with a dollar sign or a backslash, is refused.
+# Every probe of the reviews is a row. Fail closed until the full shell parser.
 REPROS = [
-    "echo '$' ; cat $'\\x2fetc/shadow'",
-    "echo \"$'\" ; cat $'\\x2fetc/shadow'",
-    "echo # $'\ncat $'\\x2fetc/shadow'",
-    "cat <<E\n$'\nE\ncat $'\\x2fetc/shadow'",
+    "cat $'\\x2fetc/shadow'",                            # plain ANSI-C escape
+    "cat $'\\x73'hadow",
+    "echo '$' ; cat $'\\x2fetc/shadow'",                # `$'` inside single quotes
+    "echo \"$'\" ; cat $'\\x2fetc/shadow'",             # inside double quotes
+    "echo # $'\ncat $'\\x2fetc/shadow'",                # in a comment
+    "cat <<E\n$'\nE\ncat $'\\x2fetc/shadow'",           # in a heredoc body
+    "cat $\\\n'\\x2fetc/shadow'",                       # the dollar sign split by a line continuation
+    "cat $\\\n\\\n'\\x2fetc/shadow'",                   # a double continuation
+    "eval \"cat \\$\"\"'\\\\x2fetc/shadow'\"",          # eval rebuilds the quote
+    "eval cat \\$\\'\\\\x2fetc/shadow\\'",
 ]
 
 
 @pytest.mark.parametrize("cmd", REPROS)
-def test_a_dollar_quote_hidden_in_another_context_does_not_hide_a_later_escape(tmp_path, cmd):
-    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY
+def test_every_probe_of_the_reviews_is_refused(tmp_path, cmd):
+    assert _needs_parser(claude.bash_reads_denied(cmd, DENY, str(tmp_path))), repr(cmd)
 
 
-# Harmless commands the context-free rule also refuses. Pinned so the change that decodes escapes can flip them.
+# Harmless commands the coarse rule refuses on purpose. Pinned so the full shell parser can flip them.
 ACCEPTED_FALSE_REFUSALS = [
     "IFS=$'\\n'",
     "printf $'a\\tb'",
     "git log --format=$'%h\\t%s'",
     "echo $'x'; grep 'a\\.b' f",
+    "awk '{print $1}' f | grep 'a\\.b'",                # `$` + `'` + `\` in two unrelated commands
+    "sed 's/\\$x/y/' f",
+    "grep -E '^\\s+$' f",
+    "find . -name '*.py' -exec grep '\\bfoo' {} +",
+    "echo \"$HOME\" | xargs -I{} printf '%s\\n' {}",    # a re-parse with a dollar sign
+    "sh -c 'echo $0'",
+    "bash -lc 'ls $PWD'",
+    "source ./env.sh \\\n  && echo done",               # a re-parse with a backslash
 ]
 
 
 @pytest.mark.parametrize("cmd", ACCEPTED_FALSE_REFUSALS)
-def test_known_false_refusals_of_the_dollar_quote_rule_stay_refused_until_209(tmp_path, cmd):
-    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY
+def test_known_false_refusals_of_the_coarse_rule_stay_refused_until_the_full_parser(tmp_path, cmd):
+    assert _needs_parser(claude.bash_reads_denied(cmd, DENY, str(tmp_path))), repr(cmd)
 
 
 _FILLER = "abc /.-_=*~#\"'\\$(){}|;&<>\t\n"
 _WRAPS = [
     "echo '{}'", 'echo "{}"', "echo x # {}", "cat <<E\n{}\nE", "echo $({})", "echo `{}`", "{}", "echo ${x:-{}}",
+]
+# Ingredients that join or rebuild a `$'` at run time: line continuations, eval, sh -c, variable-built quotes.
+_INGREDIENTS = [
+    "cat $\\\n'\\x2fetc/shadow'",
+    "cat $\\\n\\\n'x'",
+    "cat $\\\n\\\n\\\n'x'",
+    "eval \"cat \\$\"\"'\\\\x2f'\"",
+    "eval cat \\$\\'\\\\x2f\\'",
+    "eval \"$cmd\"",
+    "eval 'cat \\x2f'",
+    "sh -c 'cat $x'",
+    "sh -c \"cat \\$x\"",
+    "bash -c \"echo $q\"",
+    "zsh -c 'echo $q'",
+    "dash -c 'echo $q'",
+    "bash -lc 'echo $q'",
+    "q=$(printf '\\047'); eval cat \\$q x \\$q",
+    "q=$(printf \\\\047); eval \"cat $q\"",
+    "q=\"'\"; cat $\\\n$q\\\\x2f$q",
+    "source \"$f\"",
+    "source ./a\\ b",
+    ". \"$f\"",
+    ". ./a\\ b",
+    "echo x | xargs sh -c 'cat $1' _",
+    "echo x | xargs -I{} echo \\{}",
+    "find . -exec sh -c 'cat $0' {} \\;",
+    "find . -exec cat {} \\;",
 ]
 
 
@@ -125,34 +165,36 @@ def _filler(rng, n):
     return "".join(rng.choice(_FILLER) for _ in range(rng.randint(0, n)))
 
 
-def _drop(text, bad):
-    while bad in text:
-        text = text.replace(bad, bad[0] + " " + bad[1:])
-    return text
-
-
-def test_any_dollar_quote_followed_by_any_backslash_is_refused(tmp_path):
+def test_any_dollar_quote_backslash_or_reparse_with_dollar_or_backslash_is_refused(tmp_path):
     import random
     rng = random.Random(189)
-    for _ in range(3000):
-        inner = _filler(rng, 12) + "$'" + _filler(rng, 12) + "\\" + _filler(rng, 12)
+    for i in range(3000):
+        if i % 3:  # the three characters, in any order and any distance
+            parts = ["$", "'", "\\"]
+            rng.shuffle(parts)
+            inner = _filler(rng, 12) + parts[0] + _filler(rng, 12) + parts[1] + _filler(rng, 12) + parts[2] + _filler(rng, 12)
+        else:  # a joining or rebuilding ingredient
+            inner = _filler(rng, 6) + rng.choice(_INGREDIENTS) + _filler(rng, 6)
         cmd = rng.choice(_WRAPS).replace("{}", inner)
         cmd = _filler(rng, 8) + "\n" + cmd + "\n" + _filler(rng, 8)
         if any(c < " " and c not in "\t\n" for c in cmd):
             continue
-        assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == claude.ANSI_C_DENY, repr(cmd)
+        assert _needs_parser(claude.bash_reads_denied(cmd, DENY, str(tmp_path))), repr(cmd)
 
 
-def test_without_a_dollar_quote_and_a_later_backslash_the_rule_does_not_refuse(tmp_path):
+def test_every_ingredient_alone_is_refused(tmp_path):
+    for cmd in _INGREDIENTS:
+        assert _needs_parser(claude.bash_reads_denied(cmd, DENY, str(tmp_path))), repr(cmd)
+
+
+def test_a_command_with_no_dollar_quote_capable_combination_is_not_refused(tmp_path):
     import random
     rng = random.Random(1890)
     for i in range(3000):
-        if i % 2:
-            cmd = _drop(_filler(rng, 40), "$'")  # no `$'` at all, backslashes anywhere
-        else:
-            cmd = _drop(_filler(rng, 20).replace("\\", "/"), "$'") + "$'" + _filler(rng, 20).replace("\\", "/")
-        got = claude.bash_reads_denied(cmd, DENY, str(tmp_path))
-        assert got != claude.ANSI_C_DENY, repr(cmd)
+        omit = "$'\\"[i % 3]  # leave one of the three characters out: no `$'` can be built from the rest
+        text = _filler(rng, 60).replace(omit, "/").replace(".", "/")  # no `. file` either
+        got = claude.bash_reads_denied(text, DENY, str(tmp_path))
+        assert not _needs_parser(got), repr(text)
 
 
 def test_tab_and_newline_are_not_control_characters_for_the_guard(tmp_path):
