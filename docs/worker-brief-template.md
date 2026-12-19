@@ -78,7 +78,7 @@ Review workers do only step 5: no commit, no push. Build and fix workers do step
 
 For build and fix workers. Review workers skip this section.
 
-First step, before any code: the split analysis. Write 5 to 10 lines in the PR body or the issue (or in the [question] for a worker that cannot open a PR): the concerns the work touches, the estimated diff size (src plus tests), the security surfaces, and the decision (split or not) with the PR list. Split when any of these is true: more than one concern; a new security mechanism; an estimated diff over about 400 lines of src plus tests; more than 3 modules. The default answer is split. For a big PR that is already open: at a design stop, consider a split first. See [the plan-and-split skill](../.claude/skills/plan-and-split/SKILL.md).
+First step, before any code: the split analysis. Write 5 to 10 lines in the PR body or the issue (or in the [question] for a worker that cannot open a PR): the concerns the work touches, the estimated diff size (src plus tests), the security surfaces, and the decision (split or not) with the PR list. Split when any of these is true: more than one concern; a new security mechanism; an estimated diff over about 400 lines of src plus tests; more than 3 modules. For a big PR that is already open: at a design stop, consider a split first. See [the plan-and-split skill](../.claude/skills/plan-and-split/SKILL.md).
 
 ```
 Split analysis
