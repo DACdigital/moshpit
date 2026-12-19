@@ -24,6 +24,14 @@ def _no_user_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
 
 
+@pytest.fixture
+def real_home(monkeypatch):
+    """The git isolation points HOME at a scratch dir. A test that runs the real sandbox needs the real one: the runner
+    binds the uv python builds under it (a venv's python links into them). Such a test runs no git."""
+    import pwd
+    monkeypatch.setenv("HOME", pwd.getpwuid(os.getuid()).pw_dir)
+
+
 TEST_BASE = "http://127.0.0.1:8765"
 
 
