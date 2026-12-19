@@ -59,7 +59,7 @@ def shell_with(word):
 
 def test_git_env_drops_forge_variables_and_identity_ones():
     env = privacy.git_env({"PATH": "/bin", VAR: SECRET, "MOSHPIT_FORGE_OTHER": "FAKE", "GIT_AUTHOR_NAME": "n"})
-    assert env == {"PATH": "/bin"}
+    assert env == {"PATH": "/bin", "GIT_NO_REPLACE_OBJECTS": "1"}
     assert VAR not in privacy.git_env()
 
 
@@ -81,7 +81,7 @@ def test_the_autonomy_commit_and_rev_parse_get_a_clean_env(tmp_path, monkeypatch
     (repo / ".moshpit").mkdir()
     (repo / ".moshpit" / "gates.yaml").write_text("autonomy: manual\n")
     spy = Spy(monkeypatch)
-    assert autonomy._commit_gates_file(repo, "lead")
+    assert autonomy._commit_gates_file(repo, "main", "lead")
     rev = spy.seen(lambda a: is_git(a) and "rev-parse" in a)
     assert rev
     spy.assert_clean(is_git)

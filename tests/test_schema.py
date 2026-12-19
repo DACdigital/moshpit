@@ -218,7 +218,7 @@ def test_v21_database_gets_the_gates_uncommitted_column(tmp_path):
     conn.close()
     db.init_db(path)
     c = db.connect(path)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 22 == db.SCHEMA_VERSION
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert "gates_uncommitted" in {r["name"] for r in c.execute("PRAGMA table_info(project)")}
     c.close()
 
