@@ -46,8 +46,8 @@ step() {
   "$@" || fail "$name"
 }
 
-# Static: the same commands and arguments as .github/workflows/tests.yml, in the same order.
-# Every scripts/check-*.sh runs, in sorted order, so a check added for CI runs here too.
+# Static: the same commands and arguments as .github/workflows/tests.yml. The checks run in sorted order, not in CI's
+# order. Every scripts/check-*.sh runs, so a check added for CI runs here too.
 # Not run here: the UI build, Playwright, the lint-imports check (not on main) and audit.yml.
 step "uv sync --locked" uv sync --locked
 step "deptry" uv run deptry src tools
