@@ -3,6 +3,7 @@ comes only from a path that moshpit's own code names."""
 
 import contextlib
 import http.server
+import os
 import socket
 import struct
 import threading
@@ -184,7 +185,7 @@ def test_chrome_maps_one_name_to_the_server_and_everything_else_to_nothing(tmp_p
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f'printf "%s\\n" "$@" > {args}\n')))
     repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError):  # the fake draws no picture
-        render.render_png(repo, FOLDER, "a.html", tmp_path / "a.png")
+        render.render_png(repo, FOLDER, "a.html", "a.png")
     lines = args.read_text().splitlines()
     rules = next(x for x in lines if x.startswith("--host-resolver-rules="))
     assert rules.startswith(f"--host-resolver-rules=MAP {MOCKUP_HOST} 127.0.0.1:")
@@ -197,7 +198,7 @@ def test_the_render_refuses_a_file_name_that_is_not_plain(tmp_path, monkeypatch,
     monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
     repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError, match="plain name"):
-        render.render_png(repo, FOLDER, name, tmp_path / "a.png")
+        render.render_png(repo, FOLDER, name, "a.png")
 
 
 def test_the_render_refuses_a_folder_part_that_is_not_a_name(tmp_path, monkeypatch):
@@ -205,7 +206,7 @@ def test_the_render_refuses_a_folder_part_that_is_not_a_name(tmp_path, monkeypat
     repo = make_mockup(tmp_path)
     for folder in ((".moshpit", "..", "design"), ("a/b",), ("",)):
         with pytest.raises(render.RenderError, match="plain name"):
-            render.render_png(repo, folder, "a.html", tmp_path / "a.png")
+            render.render_png(repo, folder, "a.html", "a.png")
 
 
 def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_path, monkeypatch):
@@ -216,7 +217,7 @@ def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_pat
     monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
     repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError) as err:
-        render.render_png(repo, FOLDER, "a.html", tmp_path / "a.png")
+        render.render_png(repo, FOLDER, "a.html", "a.png")
     assert str(tmp_path) not in str(err.value) and "could not start" in str(err.value)
 
 
@@ -227,7 +228,7 @@ def test_the_render_stops_the_server_when_chrome_times_out(tmp_path, monkeypatch
     monkeypatch.setattr(render, "TIMEOUT_S", 1)
     repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError, match="timed out"):
-        render.render_png(repo, FOLDER, "a.html", tmp_path / "a.png")
+        render.render_png(repo, FOLDER, "a.html", "a.png")
     port = int(seen.read_text().split("127.0.0.1:")[1].split(",")[0])
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
@@ -274,9 +275,8 @@ def pixels(png: Path) -> set[tuple[int, int, int]]:
 def png_of(tmp_path: Path, html: str, size=(400, 300)) -> Path:
     """Render `html` as a plain mockup of a fresh repo and return the picture."""
     repo = make_mockup(tmp_path, html)
-    out = tmp_path / "out.png"
-    render.render_png(repo, FOLDER, "a.html", out, size)
-    return out
+    render.render_png(repo, FOLDER, "a.html", "out.png", size)
+    return repo.joinpath(*FOLDER) / "out.png"
 
 
 @NEEDS_CHROME
@@ -438,9 +438,9 @@ def no_canary_and_no_path(png: Path, message: str, tmp_path: Path) -> None:
 def test_render_never_reads_the_mockup_through_a_link(layout, tmp_path, kind):
     repo, outside = layout
     link_layout(repo, outside, kind)
-    png, message = tmp_path / "out.png", ""
+    png, message = repo / ".moshpit" / "design" / "v1" / "out.png", ""
     try:
-        render.render_png(repo, FOLDER, "a.html", png, (400, 300))
+        render.render_png(repo, FOLDER, "a.html", "out.png", (400, 300))
     except render.RenderError as e:
         message = str(e)
     assert not png.exists() or CANARY not in pixels(png)
@@ -453,9 +453,9 @@ def test_render_never_reads_the_mockup_through_a_link(layout, tmp_path, kind):
 def test_render_refuses_a_file_name_that_climbs_out(layout, tmp_path, file):
     repo, outside = layout
     link_layout(repo, outside, "plain")
-    png = tmp_path / "out.png"
+    png = repo / ".moshpit" / "design" / "v1" / "out.png"
     with pytest.raises(render.RenderError) as err:
-        render.render_png(repo, FOLDER, file, png, (400, 300))
+        render.render_png(repo, FOLDER, file, "out.png", (400, 300))
     assert not png.exists()
     no_canary_and_no_path(png, str(err.value), tmp_path)
 
@@ -514,7 +514,7 @@ def test_rerender_refuses_a_screens_yaml_name_that_is_not_plain(layout, tmp_path
     screens_yaml(repo, file, png, phone)
     out = design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
     assert out["rendered"] == 0 and len(out["errors"]) == 1
-    assert "plain name" in out["errors"][0] and str(tmp_path) not in out["errors"][0]
+    assert "plain file names" in out["errors"][0] and str(tmp_path) not in out["errors"][0]
     assert not (outside / "x.png").exists() and not (outside / "y.png").exists()
     assert not (repo / ".moshpit" / "design" / "v1" / "a.png").exists()
 
@@ -553,12 +553,182 @@ def test_write_mockup_never_writes_through_a_link(layout, tmp_path, conn_of, mon
         (outside / "canary.html").write_text("OUTSIDE")
     before = {p: p.read_bytes() for p in outside.rglob("*.html")}
     project = {"id": "p1", "repo_path": str(repo)}
-    if kind == "plain":
+    if kind in ("plain", "mockup link"):  # a link at the file name is replaced as a name, never written through
         out = design.write_mockup(conn_of, None, project, "a", "<p>new</p>", actor_type="agent", actor_id="t")
         assert out["screen"] == "a"
-        assert (repo / ".moshpit" / "design" / "v1" / "a.html").read_text() == "<p>new</p>"
+        page = repo / ".moshpit" / "design" / "v1" / "a.html"
+        assert page.read_text() == "<p>new</p>" and not page.is_symlink()
+        assert {p: p.read_bytes() for p in outside.rglob("*.html")} == before
         return
     with pytest.raises(GateError) as err:
         design.write_mockup(conn_of, None, project, "a", "<p>new</p>", actor_type="agent", actor_id="t")
     assert err.value.status == 422 and str(tmp_path) not in str(err.value)
     assert {p: p.read_bytes() for p in outside.rglob("*.html")} == before  # nothing outside was written
+
+
+# One writer: every write under the design folder, raced by a link or a folder swap ---------------------------
+
+PNG_CHROME = ('for a in "$@"; do case "$a" in --screenshot=*) printf PNGDATA > "${a#--screenshot=}";; esac; done\n')
+
+
+class Racer:
+    """A thread that keeps trying to make a write land outside: `link` puts a symlink to a victim file at each name
+    (renamed over it, so there is no gap), `swap` keeps turning the folder into a link to a folder of victims."""
+
+    def __init__(self, folder: Path, names: list[str], victims: Path, mode: str):
+        self.folder, self.names, self.victims, self.mode = folder, names, victims, mode
+        self.stop, self.rounds = threading.Event(), 0
+        self.t = threading.Thread(target=self.run)
+
+    def run(self) -> None:
+        n = 0
+        while not self.stop.is_set():
+            n += 1
+            with contextlib.suppress(OSError):
+                if self.mode == "link":
+                    for name in self.names:
+                        tmp = self.folder / f".racer{n}"
+                        os.symlink(self.victims / name, tmp)
+                        os.replace(tmp, self.folder / name)
+                else:
+                    real = self.folder.with_name(self.folder.name + ".real")
+                    os.rename(self.folder, real)
+                    os.symlink(self.victims, self.folder)
+                    os.unlink(self.folder)
+                    os.rename(real, self.folder)
+            self.rounds = n
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.stop.set()
+        self.t.join()
+
+
+@pytest.fixture
+def raced(layout, conn_of, monkeypatch, tmp_path):
+    """A repo whose design folder holds a plain screen `a`, victim files outside it, and a fake Chrome that draws."""
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, PNG_CHROME)))
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    victims = tmp_path / "victims"
+    victims.mkdir()
+    for name in ("a.html", "a.png", "a.phone.png", "screens.yaml", "accepted"):
+        (victims / name).write_bytes(b"KEEP")
+    conn_of.execute("INSERT INTO design_version (project_id, version, accepted, created_at) VALUES ('p1', 1, 1, 'x')")
+    conn_of.commit()
+    return repo, victims, {"id": "p1", "repo_path": str(repo)}
+
+
+def victims_kept(victims: Path) -> bool:
+    return all(p.read_bytes() == b"KEEP" for p in victims.iterdir())
+
+
+WRITERS = ["render_png", "write_mockup", "write_accepted", "rerender"]
+RACES = ["link", "swap"]
+
+
+@pytest.mark.parametrize("race", RACES)
+@pytest.mark.parametrize("writer", WRITERS)
+def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, writer, race):
+    """Each writer runs while a racer keeps a link at its names, or keeps swapping the folder for a link. The
+    victims outside the repo must keep their bytes. A write may fail (the folder was a link at that moment): the
+    victims are the assertion."""
+    repo, victims, project = raced
+    design_root = repo / ".moshpit" / "design"
+    folder = design_root / "v1" if writer != "write_accepted" else design_root
+    names = {"render_png": ["a.png", "a.phone.png"], "write_mockup": ["a.html", "a.png", "a.phone.png", "screens.yaml"],
+             "rerender": ["a.png", "a.phone.png"], "write_accepted": ["accepted"]}[writer]
+    calls = {
+        "render_png": lambda: render.render_png(repo, FOLDER, "a.html", "a.png", (400, 300)),
+        "write_mockup": lambda: design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t"),
+        "rerender": lambda: design.rerender(conn_of, None, project, 1, actor_id="t"),
+        "write_accepted": lambda: design.write_accepted(conn_of, project),
+    }
+    with Racer(folder, names, victims, race) as racer:
+        for _ in range(8):
+            with contextlib.suppress(Exception):
+                calls[writer]()
+            # the racer must have run alongside: wait for it to have gone round at least once per call
+            until(lambda n=racer.rounds: racer.rounds > n, "the racer ran", wait_s=10)
+    assert victims_kept(victims)
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.phone.png"])
+def test_a_picture_is_never_made_at_the_path_chrome_was_given(tmp_path, monkeypatch, name):
+    """Chrome draws into a private folder: the path it gets is not under the design folder."""
+    args = tmp_path / "args.txt"
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f'printf "%s\\n" "$@" > {args}\n' + PNG_CHROME)))
+    repo = make_mockup(tmp_path)
+    render.render_png(repo, FOLDER, "a.html", name)
+    shot = next(x for x in args.read_text().splitlines() if x.startswith("--screenshot="))
+    assert str(repo) not in shot and "moshpit-chrome-" in shot
+    assert (repo.joinpath(*FOLDER) / name).read_bytes() == b"PNGDATA"
+
+
+# screens.yaml written by an agent: an entry of any shape ------------------------------------------------------
+
+def yaml_with(repo: Path, body: str) -> None:
+    (repo / ".moshpit" / "design" / "v1" / "screens.yaml").write_text(body)
+
+
+GOOD = "- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png}\n"
+BAD_ENTRIES = {
+    "no id": "- {title: x, file: x.html, png: x.png, phone_png: x.phone.png}\n",
+    "a string": "- just a string\n", "a number": "- 7\n", "null": "- null\n", "a list": "- [a, b]\n",
+    "id is a number": "- {id: 5, file: 5.html, png: 5.png, phone_png: 5.phone.png}\n",
+    "id is a list": "- {id: [a], file: a.html}\n",
+    "huge id": "- {id: '" + "x" * 20_000 + "', file: x.html, png: x.png, phone_png: x.phone.png}\n",
+    "id with a newline": "- {id: \"a\\n\", file: \"a\\n.html\", png: \"a\\n.png\", phone_png: \"a\\n.phone.png\"}\n",
+    "id with a slash": "- {id: a/b, file: a/b.html, png: a/b.png, phone_png: a/b.phone.png}\n",
+    "missing png": "- {id: b, file: b.html}\n",
+}
+
+
+@pytest.mark.parametrize("bad", list(BAD_ENTRIES))
+def test_rerender_answers_for_an_entry_of_any_shape_and_still_renders_the_good_one(raced, conn_of, bad):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + BAD_ENTRIES[bad] + GOOD)
+    out = design.rerender(conn_of, None, project, 1, actor_id="t")
+    assert out["rendered"] == 1 and len(out["errors"]) == 1  # the good screen is done, the bad one is named
+    assert out["errors"][0].startswith("screen 1: ") and len(out["errors"][0]) < 200  # never the agent's id
+    assert (repo / ".moshpit" / "design" / "v1" / "a.png").read_bytes() == b"PNGDATA"
+
+
+@pytest.mark.parametrize("body", ["- a\n- b\n", "screens: 5\n", "screens: {a: 1}\n", "5\n", "screens:\n"])
+def test_rerender_of_a_screens_yaml_without_a_list_of_screens_is_a_404(raced, conn_of, body):
+    repo, _, project = raced
+    yaml_with(repo, body)
+    with pytest.raises(GateError) as err:
+        design.rerender(conn_of, None, project, 1, actor_id="t")
+    assert err.value.status == 404
+
+
+@pytest.mark.parametrize("bad", ["no id", "a string", "id with a newline", "huge id"])
+def test_a_screen_written_after_a_bad_entry_drops_the_entry_and_the_other_readers_cope(raced, conn_of, bad):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + BAD_ENTRIES[bad] + GOOD)
+    assert [s["id"] for s in design.read_screens(repo, 1)] == ["a"]
+    design.write_mockup(conn_of, None, project, "b", "<p>b</p>", actor_type="agent", actor_id="t")
+    assert [s["id"] for s in design.read_screens(repo, 1)] == ["a", "b"]
+
+
+@pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])
+def test_write_mockup_answers_422_when_screens_yaml_is_not_a_plain_file(raced, conn_of, tmp_path, shape):
+    repo, victims, project = raced
+    target = repo / ".moshpit" / "design" / "v1" / "screens.yaml"
+    target.unlink()
+    if shape.endswith("link"):
+        target.symlink_to(victims / "screens.yaml")
+    else:
+        os.mkfifo(target)
+    before = (repo / ".moshpit" / "design" / "v1" / "a.html").read_bytes()
+    with pytest.raises(GateError) as err:
+        design.write_mockup(conn_of, None, project, "b", "<p>b</p>", actor_type="agent", actor_id="t")
+    assert err.value.status == 422 and err.value.code == "UNSAFE_DESIGN_PATH" and str(tmp_path) not in str(err.value)
+    assert (repo / ".moshpit" / "design" / "v1" / "a.html").read_bytes() == before
+    assert not (repo / ".moshpit" / "design" / "v1" / "b.html").exists()  # nothing was written before the refusal
+    assert victims_kept(victims)

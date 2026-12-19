@@ -17,7 +17,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_bytes_under, read_text_safe, write_bytes_under  # noqa: E501
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -781,17 +781,46 @@ def test_read_bytes_under_follows_the_root_only(tmp_path):
     assert read_bytes_under(alias, ("d", "e"), "f.txt") == b"INSIDE"
 
 
-@pytest.mark.parametrize(("parts", "name"), [
-    (("d",), "link.txt"), (("d", "linkdir"), "secret.txt"), (("linkd",), "new.txt"), (("d",), "dir.txt"), (("d",), "pipe.txt"),
-])
-def test_write_bytes_under_never_writes_through_a_link(tmp_path, parts, name):
+def outside_state(out):
+    return {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("name", ["link.txt", "pipe.txt", "hard.txt", "new.txt"])
+def test_write_bytes_under_replaces_the_name_and_never_writes_through_it(tmp_path, name):
+    """A link, a FIFO or a hard link at the name is replaced as a name: the file behind it keeps its bytes."""
     root, out = under_tree(tmp_path)
-    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    os.link(out / "secret.txt", root / "d" / "hard.txt")
+    before = outside_state(out)
+    write_bytes_under(root, ("d",), name, b"NEW")
+    target = root / "d" / name
+    assert stat.S_ISREG(target.lstat().st_mode) and target.read_bytes() == b"NEW"
+    assert outside_state(out) == before
+    assert [p.name for p in (root / "d").iterdir() if p.name.endswith(".tmp")] == []
+
+
+@pytest.mark.parametrize(("parts", "name"), [
+    (("d", "linkdir"), "secret.txt"), (("linkd",), "new.txt"), (("d",), "dir.txt"), (("d", "link.txt"), "x.txt"),
+])
+def test_write_bytes_under_refuses_a_link_in_the_folder_chain_and_a_folder_at_the_name(tmp_path, parts, name):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
     with pytest.raises(ReadError) as err:
         write_bytes_under(root, parts, name, b"NEW")
     assert str(tmp_path) not in str(err.value)
-    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+    assert outside_state(out) == before
     assert not (root / "d" / "new.txt").exists()
+    assert [p.name for p in (root / "d").iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_unlink_under_removes_the_name_and_not_what_a_link_points_at(tmp_path):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    unlink_under(root, ("d",), "link.txt")
+    unlink_under(root, ("d",), "missing.txt")  # missing is fine
+    assert not (root / "d" / "link.txt").is_symlink() and outside_state(out) == before
+    with pytest.raises(ReadError):
+        unlink_under(root, ("d", "linkdir"), "secret.txt")
+    assert outside_state(out) == before
 
 
 def test_write_bytes_under_makes_folders_and_replaces_a_file(tmp_path):

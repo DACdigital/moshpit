@@ -224,7 +224,7 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     html.write_text("<html></html>")
     # before the fix: RenderError "Chrome timed out after 4s". The helper sleeps 20 s, so a render that waited for it
     # would raise here; no clock needed.
-    render.render_png(html.parent, (), html.name, tmp_path / "a.png")
+    render.render_png(html.parent, (), html.name, "a.png")
     assert (tmp_path / "a.png").stat().st_size > 0
 
 
@@ -240,7 +240,7 @@ def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_KEEP_ME", "kept")
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
-    render.render_png(html.parent, (), html.name, tmp_path / "a.png")
+    render.render_png(html.parent, (), html.name, "a.png")
     text = seen.read_text()
     assert "PATH=" in text and "MOSHPIT_KEEP_ME" not in text  # the fake saw the allow-listed env, not the process one
     assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
@@ -260,7 +260,7 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
-        render.render_png(html.parent, (), html.name, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
 
 
@@ -279,7 +279,7 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
-        render.render_png(html.parent, (), html.name, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     pid = int(pidfile.read_text())
 
     def alive() -> bool:
@@ -309,7 +309,7 @@ def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatc
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
     with pytest.raises(render.RenderError) as err:
-        render.render_png(html.parent, (), html.name, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     msg = str(err.value)
     assert "moshpit-chrome-" not in msg  # before the fix: the profile dir is in the warning
     assert str(html_dir) not in msg
@@ -329,7 +329,7 @@ def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError) as err:
-        render.render_png(html.parent, (), html.name, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     assert secret not in str(err.value)  # before the fix: the log tail goes into the warning verbatim
     assert "~" in str(err.value)  # the path was replaced, the tail was not dropped
 
