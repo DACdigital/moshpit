@@ -146,6 +146,8 @@ export default function Discovery() {
   const closed = signed || disc?.next.actor === 'nobody'  // the phase is past Discovery: read-only, nothing to send or sign
   const phaseId = detail?.current_phase ?? ''
   const phaseName = detail?.phases.find((p) => p.id === phaseId)?.name ?? (phaseId || 'the next phase')
+  const ordered = [...(detail?.phases ?? [])].sort((a, b) => a.position - b.position)
+  const afterDiscovery = ordered[ordered.findIndex((p) => p.id === 'discovery') + 1]?.name ?? 'the next phase'  // the template decides
   const phaseScreen: Record<string, string> = { design: 'design', build: 'roadmap' }  // where each later phase is worked on
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
   const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) nav(`/p/${pid}/approvals`) }
@@ -257,7 +259,7 @@ export default function Discovery() {
               {notBest && <div className="note" style={{ marginTop: 8 }}>The verdict says this is not the best we can ship yet. Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
-              <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to Design.</div>
+              <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to {afterDiscovery}.</div>
             </section>}
           </div>
         </div>

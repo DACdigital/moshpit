@@ -116,6 +116,24 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
         page.close()
 
 
+@pytest.mark.parametrize("order, follows", [(("design", "build"), "Design"), (("build", "design"), "Build")])
+def test_the_sign_card_names_the_phase_that_follows_discovery_in_the_template(browser, app_url, tmp_path, order, follows):
+    base_url, _ = app_url
+    conn = db.connect(tmp_path / "m.db")
+    for position, phase in enumerate(order, start=2):  # discovery is first; the template decides what comes next
+        conn.execute("UPDATE phase SET position = ? WHERE project_id = ? AND id = ?", (position, DEMO_ID, phase))
+    conn.commit()
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_text(f"Approving it moves the project to {follows}.").wait_for()
+        other = "Build" if follows == "Design" else "Design"
+        assert page.get_by_text(f"moves the project to {other}.").count() == 0
+    finally:
+        page.close()
+
+
 def test_a_project_past_discovery_without_a_signature_is_closed_and_never_says_signed_by(browser, app_url, tmp_path):
     base_url, _ = app_url
     conn = db.connect(tmp_path / "m.db")
