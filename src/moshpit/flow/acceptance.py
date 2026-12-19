@@ -40,6 +40,7 @@ from moshpit import audit, db
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import git_env, project_env
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
 
 DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"

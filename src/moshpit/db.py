@@ -152,7 +152,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v5 adds project.mcp_can_decide and approval.draft_answer. v7 adds after_items to milestone and roadmap_item.
     v8 adds project.sandbox_hosts. v9 adds task.owns. v10 adds roadmap_item.human_done and item_mark.
     v11 adds dispatch_state and dispatch_hold (new tables only). v12 adds run.model and the local run
-    metering columns. v20 adds the run context token and window columns. v23 adds the task forge columns."""
+    metering columns. v20 adds the run context token and window columns. v22 adds project.gates_uncommitted.
+    v23 adds the task forge columns."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -173,6 +174,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
                                 ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER"),
                                 ("run", "context_peak_window", "INTEGER"),
+                                ("project", "gates_uncommitted", "INTEGER NOT NULL DEFAULT 0"),  # v22
                                 ("task", "pr_number", "INTEGER"),  # v23: the pull request of the forge flow
                                 ("task", "pr_url", "TEXT"), ("task", "forge_state", "TEXT"),
                                 ("task", "forge_error", "TEXT"), ("task", "forge_claimed_at", "TEXT")):

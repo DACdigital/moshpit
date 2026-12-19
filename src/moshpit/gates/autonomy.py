@@ -1,36 +1,120 @@
 """Autonomy switch: supervised or autonomous, audited, written to gates.yaml and committed."""
 
+import os
 import re
+import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 from moshpit import audit
 from moshpit.gates import approvals
-from moshpit.flow.gitio import identity_args
+from moshpit.flow.gitio import REPO_LOCK, identity_args
 from moshpit.gates.errors import GateError
+from moshpit.loader import LoadError
 from moshpit.privacy import git_env
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.sync import committed_gates
 
 MODES = ("supervised", "autonomous")
 
 
-def _commit_gates_file(repo: Path, autonomy: str) -> str | None:
-    """Set `autonomy:` in .moshpit/gates.yaml and commit it. Returns the new commit, or None on failure."""
-    f = repo / ".moshpit" / "gates.yaml"
+def _run(repo: Path, *args: str, env: dict | None = None, stdin: str | None = None) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                          input=stdin, env=env or git_env()).stdout.strip()
+
+
+MAX_GATES_BYTES = 1 << 20
+
+
+def _follow_in_working_tree(repo: Path, rel: str, old_blob: str, new: str) -> None:
+    """Write `new` over the checkout's gates.yaml, only when the file there is byte-equal to the old committed
+    blob (nobody edited it). The file is opened without following a symlink and must be a regular file under the
+    size cap. The write is a temp file in the same directory and a rename, so it is whole or absent. Any other
+    state, or any error, leaves the file as it is: sync then reports it honestly."""
+    path = Path(rel)
+    tmp_name = f".{path.name}.{os.getpid()}.tmp"
+    dir_fd = None
     try:
-        text = read_text_safe(f)
-        new, n = re.subn(r"^autonomy:.*$", f"autonomy: {autonomy}", text, count=1, flags=re.M)
-        if not n:
-            new = f"autonomy: {autonomy}\n{text}"
-        if new != text:
-            f.write_text(new)
-        git = ["git", "-C", str(repo), *identity_args(repo)]
-        subprocess.run([*git, "add", ".moshpit/gates.yaml"], check=True, capture_output=True, env=git_env())
-        subprocess.run([*git, "commit", "-q", "-m", f"moshpit: set autonomy to {autonomy}",
-                        "--", ".moshpit/gates.yaml"], check=True, capture_output=True, env=git_env())
-        return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
-                              text=True, env=git_env()).stdout.strip()
-    except (OSError, ReadError, subprocess.CalledProcessError):
+        r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", old_blob], capture_output=True,
+                           env=git_env())
+        if r.returncode != 0:
+            return
+        dir_fd = os.open(repo / path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_GATES_BYTES:
+                return
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                current = f.read(MAX_GATES_BYTES + 1)
+        finally:
+            os.close(fd)
+        if current != r.stdout:
+            return
+        out = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(st.st_mode),
+                      dir_fd=dir_fd)
+        try:
+            with os.fdopen(out, "wb") as f:
+                f.write(new.encode())
+            os.rename(tmp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        return
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _commit_gates_file(repo: Path, main_branch: str, autonomy: str) -> str | None:
+    """Commit a gates.yaml that differs from the one on main in the `autonomy:` line only. Returns the new
+    commit, or None when it could not be made.
+
+    The new text is built from the file committed on main, or from an empty file when main has none. The working
+    tree is never a source of the new text: the agent writes there, and what it wrote must not become a rule
+    because the human flipped autonomy. The commit is made with a temporary index (blob, tree, commit, then a guarded ref update),
+    so no edit or staged file of the agent can enter it. When HEAD is main, the checkout follows the flip: its index
+    entry moves to the new blob only when it still matched main, and the working-tree file is rewritten only when it
+    is byte-equal to the old committed blob (see _follow_in_working_tree). An edited, staged, symlinked or unreadable
+    file stays as it is: sync reports it as uncommitted and does not use it."""
+    rel = ".moshpit/gates.yaml"
+    ref = f"refs/heads/{main_branch}"
+    try:
+        with REPO_LOCK:
+            if not main_branch or main_branch.startswith("-"):
+                return None
+            parent = _run(repo, "show-ref", "--verify", "--hash", ref)
+            text = committed_gates(repo, main_branch) or ""
+            new, n = re.subn(r"^autonomy:.*$", f"autonomy: {autonomy}", text, count=1, flags=re.M)
+            if not n:
+                new = f"autonomy: {autonomy}\n{text}"
+            blob = _run(repo, "hash-object", "-w", "--stdin", stdin=new)
+            with tempfile.TemporaryDirectory() as tmp:
+                env = git_env() | {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+                _run(repo, "read-tree", parent, env=env)
+                _run(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}", env=env)
+                tree = _run(repo, "write-tree", env=env)
+            commit = _run(repo, *identity_args(repo), "commit-tree", tree, "-p", parent,
+                          "-m", f"moshpit: set autonomy to {autonomy}")
+            _run(repo, "update-ref", ref, commit, parent)  # fails if main moved meanwhile
+            try:
+                on_main = _run(repo, "symbolic-ref", "-q", "HEAD") == ref
+            except subprocess.CalledProcessError:
+                on_main = False
+            if on_main:
+                old = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{parent}:{rel}"],
+                                     capture_output=True, text=True, env=git_env()).stdout.strip()
+                staged = _run(repo, "ls-files", "-s", "--", rel).split()
+                if (staged[1] if staged else "") == old:  # not staged by anyone else
+                    _run(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}")
+                if old:
+                    _follow_in_working_tree(repo, rel, old, new)
+            return commit
+    except (OSError, LoadError, subprocess.CalledProcessError):
         return None
 
 
@@ -49,7 +133,7 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
     if previous == autonomy:
         return {"autonomy": autonomy, "changed": False, "committed": False, "returned_to_human": [],
                 "moved_to_lead": []}
-    commit = _commit_gates_file(Path(p["repo_path"]), autonomy)
+    commit = _commit_gates_file(Path(p["repo_path"]), p["main_branch"], autonomy)
     conn.execute("UPDATE project SET autonomy = ?, synced_commit = COALESCE(?, synced_commit) WHERE id = ?",
                  (autonomy, commit, project_id))
     returned: list[str] = []
