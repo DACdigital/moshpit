@@ -184,7 +184,7 @@ def test_a_denied_path_past_the_word_or_step_cap_is_refused_not_skipped(tmp_path
     (tmp_path / "secret").mkdir()
     deny = (str(tmp_path / "secret"),)
     too_many_words = "cat " + "x " * 600 + "../secret/k"
-    too_many_steps = "cat " + " ".join(["a/" * 62] * 65) + " ../secret/k"
+    too_many_steps = "cat " + " ".join(f"d{i}/" + "a/" * 60 for i in range(70)) + " ../secret/k"
     for cmd in (too_many_words, too_many_steps):
         assert bash_reads_denied(cmd, deny, str(root)), cmd[:20]
         for mode, rules in (("plan", ["Read", "Bash(cat*)"]), ("build", ["Read", "Bash(cat*)"])):
