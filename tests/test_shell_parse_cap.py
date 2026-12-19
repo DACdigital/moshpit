@@ -232,14 +232,14 @@ def test_a_quoted_denied_path_is_still_denied_after_many_home_words_grow_the_tex
     monkeypatch.setenv("HOME", "/home/marek")
     cmd = "cat " + "~/x " * 2000 + tail
     assert len(cmd) < CAP < len(cmd.replace("~/", "/home/marek/"))
-    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == "/etc/shadow"
+    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == readonly.OUTSIDE_DENY
 
 
 def test_a_quoted_home_path_is_still_denied_after_many_home_words_grow_the_text_past_the_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", "/home/marek")
     cmd = "ls " + "~/x " * 1900 + 'cat "$HOME/../../etc/shadow"'
     assert len(cmd) < CAP < len(cmd.replace("~/", "/home/marek/"))
-    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == "/etc/shadow"
+    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == readonly.OUTSIDE_DENY
 
 
 def test_a_shell_view_past_the_cap_is_a_refusal_never_an_empty_view(tmp_path):

@@ -36,7 +36,7 @@ def short_home(monkeypatch):
 @pytest.mark.parametrize("path,poison,before", list(itertools.product(PATHS, POISON, [True, False])))
 def test_an_obfuscated_denied_path_is_denied_next_to_any_poison(tmp_path, path, poison, before):
     cmd = f"cat {poison} {path}" if before else f"cat {path} {poison}"
-    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == "/etc/shadow", cmd
+    assert claude.bash_reads_denied(cmd, DENY, str(tmp_path)) == readonly.OUTSIDE_DENY, cmd
 
 
 @pytest.mark.parametrize("cmd", [
@@ -58,8 +58,8 @@ def test_a_home_path_inside_the_workdir_is_not_refused(tmp_path, monkeypatch):
 
 
 def test_a_leading_tilde_in_a_shell_word_expands_to_home(tmp_path):
-    assert readonly.resolved_denied("cat ~/secret", ("/h/u/secret",), str(tmp_path)) == "/h/u/secret"
-    assert readonly.resolved_denied("cat ~", ("/h/u",), str(tmp_path)) == "/h/u"
+    assert readonly.resolved_denied("cat ~/secret", ("/h/u/secret",), str(tmp_path)) == readonly.OUTSIDE_DENY
+    assert readonly.resolved_denied("cat ~", ("/h/u",), str(tmp_path)) == readonly.OUTSIDE_DENY
 
 
 @pytest.mark.parametrize("ch", ["\x01", "\x07", "\r", "\x7f", "\x1b"])
@@ -204,5 +204,5 @@ def test_tab_and_newline_are_not_control_characters_for_the_guard(tmp_path):
 def test_home_is_replaced_only_as_a_whole_name(tmp_path):
     assert claude.bash_reads_denied("cat $HOMEX", ("/h/uX",), str(tmp_path)) is None
     assert claude.bash_reads_denied("cat $HOME_DIR/x", ("/h/u_DIR",), str(tmp_path)) is None
-    assert claude.bash_reads_denied("cat $HOME", ("/h/u",), str(tmp_path)) == "/h/u"
-    assert claude.bash_reads_denied("cat ${HOME}X", ("/h/uX",), str(tmp_path)) == "/h/uX"
+    assert claude.bash_reads_denied("cat $HOME", ("/h/u",), str(tmp_path)) == readonly.OUTSIDE_DENY
+    assert claude.bash_reads_denied("cat ${HOME}X", ("/h/uX",), str(tmp_path)) == readonly.OUTSIDE_DENY

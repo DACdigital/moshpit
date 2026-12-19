@@ -58,12 +58,15 @@ check does not try to model bash. It fails closed: anything bash could expand or
 
 import fnmatch
 import json
+import logging
 import os
 import re
 import stat
 from html.parser import HTMLParser
 
 from moshpit import shellwords as _shellwords
+
+log = logging.getLogger(__name__)
 
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
                  "sort", "uniq", "diff", "stat", "file", "tree", "basename", "dirname", "true", "nl", "cut", "tr"}
@@ -79,7 +82,12 @@ MAX_LINKS = 40  # symlink expansions per path, like ELOOP
 MAX_STEPS = 4096  # path components walked per command
 # Every scan loop in this module must add to WORK, or the linear-work tests cannot see it.
 WORK = [0]  # characters and path components looked at so far; tests read it to prove a bound, nothing else does
-TOO_MANY_PATHS = "the command has too many paths to check"
+# The reasons the read guard gives. The guard returns one of these, never a word or a path of the command.
+OUTSIDE_DENY = "Outside your workdir: read only files of this project."
+TOO_MANY_PATHS = ("The command has too many paths to check. Split it into smaller commands, "
+                  "each naming fewer files.")
+PATH_UNCHECKABLE = ("A path in the command cannot be checked (a symlink loop, a path with too many parts, or an "
+                    "unknown ~user). Use a plain path inside your workdir.")
 MAX_FIRST_WORD = 32  # characters of the first word kept in an audit row
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}
 PLAIN = set("-_./=:,@+%")
@@ -768,9 +776,10 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, 
                     shell_text: str | None = None) -> str | None:
     """A denied path that a word of `text` reaches once resolved: `~` as the home directory, `.`, `..` and `//`
     collapsed, symlinks followed (a path that does not exist yet resolves through its existing parent), relative
-    words against the real workdir. Returns the denied path, or the word when it cannot be resolved (a symlink loop,
-    too many links or components: refused). A `~user` word is expanded, then checked; one that stays unexpanded
-    (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
+    words against the real workdir. Returns a fixed reason (OUTSIDE_DENY for a denied path, PATH_UNCHECKABLE for a
+    word that cannot be resolved: a symlink loop, too many links or components, TOO_MANY_PATHS past the limits),
+    never a word or a path: the word goes to the server log. A `~user` word is expanded, then checked; one that
+    stays unexpanded (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
     backslashes removed). Past MAX_PATHS words or MAX_STEPS components the command is refused too: a path that is
     not checked is not let through. A text past `limit` (MAX_COMMAND unless the caller expanded the command and sized
     the bound for that) is refused before any walk. The shell words come from `shell_text` (default `text`): the
@@ -803,19 +812,25 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, 
         if w.startswith("~"):
             w = os.path.expanduser(w)
             if w.startswith("~"):
-                return w
+                log.warning("read guard: unknown ~user word %r", w)
+                return PATH_UNCHECKABLE
         if not w:
             continue
         if not w.startswith("/") and root is None:
             continue
         if w.count("/") >= MAX_COMPONENTS:
-            return w
+            log.warning("read guard: path with too many components %r", w)
+            return PATH_UNCHECKABLE
         real = _resolve("/", w[1:], budget) if w.startswith("/") else _resolve(root or "/", w, budget)
         if real is None:
-            return TOO_MANY_PATHS if budget[0] < 0 else w
+            if budget[0] < 0:
+                return TOO_MANY_PATHS
+            log.warning("read guard: path cannot be resolved %r", w)
+            return PATH_UNCHECKABLE
         for d in deny:
             if real == d or real.startswith(d + os.sep):
-                return d
+                log.warning("read guard: denied path %r", d)
+                return OUTSIDE_DENY
     return None
 
 

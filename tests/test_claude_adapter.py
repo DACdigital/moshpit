@@ -423,8 +423,9 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")
-    assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == data
-    assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == data
+    from moshpit.workers.claude import OUTSIDE_DENY
+    assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == OUTSIDE_DENY
+    assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls ~/work", (data,)) is None
     monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
     from moshpit.workers.claude import sandbox_settings

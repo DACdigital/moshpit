@@ -10,6 +10,7 @@ import errno
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -42,8 +43,9 @@ from moshpit.privacy import minimal_env, short_reason
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import (HOME_MARK, build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
-                                      rule_allows, rule_pattern_match, uses_cd)
+from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
+                                      command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
+                                      rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -55,6 +57,8 @@ from moshpit.workers.base import (
     UnknownRequest,
     WorkerEvent,
 )
+
+log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")  # held to the workdir by the permission callback
@@ -363,7 +367,8 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
     text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
-            return p
+            log.warning("read guard: denied path %r", p)
+            return OUTSIDE_DENY
     shell_text = _HOME_VAR.sub(HOME_MARK, command)  # as sent: parsed within the cap
     return resolved_denied(text, deny_read, workdir, limit=expanded_limit, shell_text=shell_text)
 
@@ -397,6 +402,9 @@ def _remote_git_args(args: list[str]) -> bool:
 
 COMMAND_TOO_LONG_DENY = (f"Command is longer than {MAX_COMMAND} characters (the limit). "
                          "Write the script to a file and run the file.")
+# Every reason `bash_reads_denied` can return. The hook passes it to the agent unchanged.
+READ_DENY_REASONS = (OUTSIDE_DENY, TOO_MANY_PATHS, PATH_UNCHECKABLE, CONTROL_CHAR_DENY, NEEDS_PARSER_DENY,
+                     COMMAND_TOO_LONG_DENY)
 
 
 def bash_uses_remote(command: str) -> bool:
@@ -612,10 +620,8 @@ class ClaudeAdapter:
                                                        "permissionDecisionReason": NO_CD_DENY if cd else NO_BUILD_DENY}}
                 hit = bash_reads_denied(command, spec.deny_read, spec.workdir)
                 if hit:
-                    why = hit if hit in (CONTROL_CHAR_DENY, NEEDS_PARSER_DENY, COMMAND_TOO_LONG_DENY) else (
-                        "Outside your workdir: read only files of this project.")
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": why}}
+                                                   "permissionDecisionReason": hit}}
             return {"continue_": True}
 
         cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
