@@ -78,14 +78,27 @@ def test_the_exact_keys_git_writes_itself_pass(fresh, key, value):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_a_dangerous_key_in_config_worktree_fails(tmp_path, fresh):
+@pytest.mark.parametrize("key,value", [
+    ("core.hooksPath", "/tmp/hooks"), ("core.fsmonitor", "FAKE-value"),
+    ("core.sshCommand", "FAKE-value"), ("include.path", "FAKE-value"),
+])
+def test_a_dangerous_key_in_config_worktree_fails(tmp_path, fresh, key, value):
     git(fresh, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m")
     git(fresh, "config", "extensions.worktreeConfig", "true")
     wt = tmp_path / "wt"
     git(fresh, "worktree", "add", "-q", "-b", "task", str(wt))
-    git(wt, "config", "--worktree", "core.hooksPath", "/tmp/hooks")
+    git(wt, "config", "--worktree", key, value)
     r = run(fresh)
-    assert r.returncode == 1 and "core.hookspath" in r.stdout.lower()
+    assert r.returncode == 1 and key.lower() in r.stdout.lower()
+
+
+@pytest.mark.parametrize("key", ["core.hooksPath", "core.fsmonitor", "core.sshCommand", "include.path"])
+def test_a_dangerous_key_in_the_main_worktrees_config_worktree_fails(fresh, key):
+    git(fresh, "config", "extensions.worktreeConfig", "true")
+    git(fresh, "config", "--worktree", key, "FAKE-value")
+    r = run(fresh)
+    assert r.returncode == 1, r.stdout
+    assert key.lower() in r.stdout.lower()
 
 
 def test_sparse_checkout_keys_in_config_worktree_pass(fresh):

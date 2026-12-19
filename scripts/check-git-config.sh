@@ -23,6 +23,7 @@ allowed=(
   "branch.*.remote" "branch.*.merge" "branch.*.rebase" # upstream tracking
 )
 # config.worktree may also hold a per-worktree identity, and the sparse checkout keys actions/checkout writes.
+# Any user.* value is allowed there because it only applies to that one worktree and cannot reach the shared config.
 allowed_worktree=("${allowed[@]}" user.name user.email core.sparsecheckout core.sparsecheckoutcone index.sparse)
 
 bad=()
