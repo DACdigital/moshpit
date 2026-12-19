@@ -6,7 +6,9 @@ it turns can_use_tool calls into events and waits for answer(). See worker-adapt
 
 import asyncio
 import contextlib
+import errno
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -34,7 +36,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit.db import now
+from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
@@ -86,7 +88,9 @@ def extra_path() -> str:
     return os.environ.get("MOSHPIT_EXTRA_PATH", "").strip(os.pathsep)
 
 
-WRAPPER = Path(__file__).with_name("cli_env.sh")
+PACKAGE_DIR = Path(__file__).resolve().parent
+WRAPPER = PACKAGE_DIR / "cli_env.sh"
+_staged: dict[str, str] | None = None  # {"path", "sha256"} of the staged copy, set by stage_wrapper
 # Names the SDK itself sets for the CLI (subprocess_cli.py connect()); their values come from the SDK, not from us.
 SDK_NAMES = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE",
              "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "CLAUDE_AGENT_SDK_CLIENT_APP",
@@ -109,13 +113,98 @@ def resolve_cli() -> str:
     return _cli_path
 
 
+def _uid() -> int:
+    return os.getuid()
+
+
+def _stage_dir_ok(d: Path) -> None:
+    """The staging dir is a real dir (not a symlink) of this user with mode 0700, or this raises, naming the condition."""
+    try:
+        st = d.lstat()
+    except FileNotFoundError:
+        raise RuntimeError("the CLI wrapper dir is missing") from None
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError("the CLI wrapper dir is a symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError("the CLI wrapper dir is not a directory")
+    if st.st_uid != _uid():
+        raise RuntimeError("the CLI wrapper dir is not owned by this user")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        raise RuntimeError(f"the CLI wrapper dir has mode {stat.S_IMODE(st.st_mode):04o}, not 0700")
+
+
+def stage_wrapper(data_dir: Path | str | None = None) -> str:
+    """Copy the packaged cli_env.sh to <data dir>/cli/cli_env.sh (mode 0500, dir 0700, both this user's) and record the
+    SHA-256 of what was installed. The SDK executes this copy, never the packaged file: git checks the package file out
+    group-writable under umask 002, so its own mode proves nothing. The source must be the real file of this package
+    (no symlink, not elsewhere). Refuses a dir that exists with another owner or mode, or that is a symlink."""
+    global _staged
+    try:
+        src_st = WRAPPER.lstat()
+    except OSError:
+        raise RuntimeError("the packaged CLI wrapper is missing") from None
+    if stat.S_ISLNK(src_st.st_mode):
+        raise RuntimeError("the packaged CLI wrapper is a symlink")
+    if not stat.S_ISREG(src_st.st_mode) or WRAPPER.resolve() != PACKAGE_DIR.resolve() / "cli_env.sh":
+        raise RuntimeError("the packaged CLI wrapper is not the file of the moshpit package")
+    body = WRAPPER.read_bytes()
+    base = Path(data_dir) if data_dir is not None else default_db_path().parent
+    base.mkdir(parents=True, exist_ok=True)
+    d = base / "cli"
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    _stage_dir_ok(d)
+    target = d / WRAPPER.name
+    try:
+        if not stat.S_ISDIR(target.lstat().st_mode):
+            target.unlink()  # an older copy (or a link in its place): replaced, never followed
+    except FileNotFoundError:
+        pass
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+    try:
+        os.write(fd, body)
+        os.fchmod(fd, 0o500)
+    finally:
+        os.close(fd)
+    _staged = {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
+    cli_wrapper()
+    return str(target)
+
+
 def cli_wrapper() -> str:
-    """The wrapper that starts the CLI with an allow-listed env. It lives in the installed package; a wrapper that
-    is not a regular executable file of this user, or that group or others can write, is refused."""
-    st = WRAPPER.stat() if WRAPPER.is_file() else None
-    if st is None or not st.st_mode & stat.S_IXUSR or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or st.st_uid != os.getuid():
-        raise RuntimeError("the CLI wrapper is missing, not executable, not owned by this user or writable by others")
-    return str(WRAPPER)
+    """The staged wrapper, after the checks that run before EVERY exec; it stages first if nothing was staged yet.
+    Fails closed, and the message names the condition: dir (symlink, owner, mode), copy (missing, symlink, not a
+    regular file, owner, mode, hash differing from the installed file)."""
+    if _staged is None:
+        stage_wrapper()
+    assert _staged is not None
+    target = Path(_staged["path"])
+    _stage_dir_ok(target.parent)
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise RuntimeError("the staged CLI wrapper is missing") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise RuntimeError("the staged CLI wrapper is a symlink") from None
+        raise RuntimeError("the staged CLI wrapper cannot be opened") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError("the staged CLI wrapper is not a regular file")
+        if st.st_uid != _uid():
+            raise RuntimeError("the staged CLI wrapper is not owned by this user")
+        if stat.S_IMODE(st.st_mode) != 0o500:
+            raise RuntimeError(f"the staged CLI wrapper has mode {stat.S_IMODE(st.st_mode):04o}, not 0500")
+        with os.fdopen(os.dup(fd), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+    finally:
+        os.close(fd)
+    if digest != _staged["sha256"]:
+        raise RuntimeError("the staged CLI wrapper differs from the installed one (hash mismatch)")
+    return str(target)
 
 
 def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:

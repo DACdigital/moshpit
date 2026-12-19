@@ -39,7 +39,7 @@ from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
-from moshpit.workers.claude import sandbox_status
+from moshpit.workers.claude import sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -233,6 +233,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
     conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
     try:
         startup.refuse_github_token_env(conn0)
