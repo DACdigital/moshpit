@@ -38,7 +38,9 @@ Problem = dict[str, str]
 
 
 def _key(k: Any) -> str:
-    return ascii(k)[:42]
+    """A short, ASCII-only form of agent text for a message. Cut BEFORE it is rendered: a key of 10 MB costs 42
+    characters of work, not 10 MB. (Agent keys are text; only a text key can be long.)"""
+    return ascii(k[:42] if isinstance(k, str) else k)[:42]
 
 
 class _Check:
