@@ -371,11 +371,9 @@ def test_external_resources_are_refused(design_flow):
     from moshpit.flow import design
     from moshpit.gates.errors import GateError
     for html in ('<img src="https://example.com/a.png">', "<style>@import url('//cdn.x/y.css');</style>",
-                 '<div style="background:url(https://x.y/z.png)"></div>', '<script src="http://x/y.js"></script>', "  "):
+                 '<div style="background:url(https://x.y/z.png)"></div>', '<script src="http://x/y.js"></script>', '<a href="https://x.y">a</a>', "  "):
         with pytest.raises(GateError):
             design.check_html(html)
-    with pytest.raises(GateError):  # an anchor is a reference too
-        design.check_html('<a href="https://example.com">link</a>')
     design.check_html('<a href="#top">link</a><img src="data:image/png;base64,AAAA">')
 
 
