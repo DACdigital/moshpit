@@ -131,6 +131,63 @@ def test_the_merge_check_merges_the_extra_branches_by_ref_not_by_a_tag(tmp_path)
     assert out["ok"], out
 
 
+def test_the_merge_check_merges_the_pinned_main_not_the_main_of_now(tmp_path):
+    repo = _merge_check_repo(tmp_path)
+    main = run_git(repo, "rev-parse", "refs/heads/main")
+    _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
+    head = run_git(repo, "rev-parse", "refs/heads/task/T-1")
+    (repo / "later.txt").write_text("main moved after the pin\n")  # main moves on after the gate pinned it
+    run_git(repo, "add", "later.txt")
+    run_git(repo, "commit", "-q", "-m", "later")
+    project = _project(repo) | {"test_command": "test ! -e later.txt"}
+    out = checks.merged_with_main(project, _task(tmp_path, 1), main_sha=main, head_sha=head)
+    assert out["ok"], out
+
+
+def test_the_merge_check_merges_the_pinned_branch_head_not_the_branch_of_now(tmp_path):
+    repo = _merge_check_repo(tmp_path)
+    main = run_git(repo, "rev-parse", "refs/heads/main")
+    _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
+    head = run_git(repo, "rev-parse", "refs/heads/task/T-1")
+    _add(tmp_path / "wt" / "T-1", "after.txt", "the agent kept working\n")  # the branch moves after the pin
+    project = _project(repo) | {"test_command": "test -e a.txt && test ! -e after.txt"}
+    out = checks.merged_with_main(project, _task(tmp_path, 1), main_sha=main, head_sha=head)
+    assert out["ok"], out
+
+
+# a ref that is not a commit is refused at every site that reads a branch id ---------------------
+
+def _bad_branch(repo, kind):
+    """refs/heads/bad pointing at a tree or an annotated tag object (git itself would refuse to write it)."""
+    if kind == "tree":
+        sha = run_git(repo, "rev-parse", "HEAD^{tree}")
+    else:
+        run_git(repo, "tag", "-a", "-m", "t", "annotated", "HEAD")
+        sha = run_git(repo, "rev-parse", "refs/tags/annotated")
+        run_git(repo, "tag", "-d", "annotated")
+    (repo / ".git" / "refs" / "heads" / "bad").write_text(sha + "\n")
+    return "bad"
+
+
+@pytest.mark.parametrize("kind", ["tree", "tag"])
+def test_branch_sha_refuses_a_ref_that_is_not_a_commit(repo, kind):
+    with pytest.raises(GateError):
+        gitio.branch_sha(repo, _bad_branch(repo, kind))
+
+
+@pytest.mark.parametrize("kind", ["tree", "tag"])
+def test_the_committed_gates_read_refuses_a_main_ref_that_is_not_a_commit(repo, kind):
+    with pytest.raises(LoadError):
+        sync.committed_gates(repo, _bad_branch(repo, kind))
+
+
+@pytest.mark.parametrize("kind", ["tree", "tag"])
+def test_a_new_worktree_is_refused_when_the_main_ref_is_not_a_commit(repo, tmp_path, kind):
+    mgr = WorktreeManager(repo, str(tmp_path / "wts"), main_branch=_bad_branch(repo, kind))
+    with pytest.raises(WorktreeError):
+        mgr.create("T-1")
+
+
 # the reviewer prompt and what it quotes use ids -------------------------------------------------
 
 def _reviewer(f, prompts):
