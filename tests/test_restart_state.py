@@ -104,6 +104,13 @@ WINDOWS = {"five_hour": {"utilization": 0.95, "resets_at": 4_000_000_000, "statu
            "seven_day": {"utilization": 0.4, "resets_at": 4_000_000_000, "status": "allowed"}}
 
 
+def rule_on(mgr):
+    """Metering on with the stale rule on, as a polled live app."""
+    mgr.poll_on_start = True
+    mgr.adapter.usage = lambda *a, **k: None  # type: ignore[attr-defined]
+    assert mgr.stale_rule
+
+
 def seed_rate_limit(conn, minutes):
     agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
     conn.run_row(f"{agent}.1", agent, "finished", ended_at=ago(5))
@@ -115,11 +122,12 @@ def seed_rate_limit(conn, minutes):
 def test_meter_reading_survives_a_restart_with_its_age(started):
     seed_rate_limit(started, minutes=20)
     with started.restart() as c:
+        rule_on(c.app.state.runs)
         seats = c.get("/v1/usage/meter").json()["seats"]
         s = next(x for x in seats if x["seat"] == c.seat)
         assert s["five_hour"]["utilization"] == 0.95 and s["seven_day"]["utilization"] == 0.4
         assert 20 * 60 - 5 <= s["age_s"] <= 20 * 60 + 30
-        assert s["restored"] is True  # the stale flag follows the rule: see the two tests below
+        assert s["restored"] is True  # the stale flag follows the rule: see the tests below
 
 
 def test_a_restored_reading_does_not_pause_or_unpause_anything(started):
@@ -136,22 +144,32 @@ def test_a_restored_reading_does_not_pause_or_unpause_anything(started):
         assert s["five_hour"]["utilization"] == 0.1 and not s.get("restored")  # a fresh reading replaces it
 
 
-def test_a_restored_seat_is_not_stale_when_metering_is_off(started):
+def test_a_restored_seat_is_not_listed_when_metering_is_off(started):
     seed_rate_limit(started, minutes=20)
     with started.restart() as c:
-        assert not c.app.state.runs.metering  # no polling in the test app
+        mgr = c.app.state.runs
+        assert not mgr.metering  # no polling in the test app: nothing marks the old reading as old
+        assert all(x["seat"] != c.seat for x in c.get("/v1/usage/meter").json()["seats"])
+        assert mgr.seats[c.seat]["last_seen"]["windows"] == WINDOWS  # kept, only not shown
+
+
+def test_a_restored_seat_is_not_listed_when_metering_is_on_but_the_stale_rule_is_off(started):
+    seed_rate_limit(started, minutes=20)
+    with started.restart() as c:
+        mgr = c.app.state.runs
+        rule_on(mgr)
+        mgr.stale_s = 0
+        assert mgr.metering and not mgr.stale_rule
+        assert all(x["seat"] != c.seat for x in c.get("/v1/usage/meter").json()["seats"])
+        mgr.stale_s = 300  # the rule comes back: the same reading is listed, stale
         s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
-        assert s["restored"] is True and s["five_hour"]["utilization"] == 0.95  # the age is still shown
-        assert s["stale"] is False  # the stale rule is off, as for a live seat
+        assert s["restored"] is True and s["stale"] is True
 
 
 def test_a_restored_seat_is_stale_when_the_rule_is_on(started):
     seed_rate_limit(started, minutes=20)
     with started.restart() as c:
-        mgr = c.app.state.runs
-        mgr.poll_on_start = True
-        mgr.adapter.usage = lambda *a, **k: None  # type: ignore[attr-defined]
-        assert mgr.stale_rule
+        rule_on(c.app.state.runs)
         s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
         assert s["restored"] is True and s["stale"] is True
 
@@ -296,7 +314,7 @@ def raw_rate_limit(conn, rid, seq, text):
                  " VALUES ('demo', ?, ?, ?, ?, 'rate_limit', ?, ?)", (rid, seq, f"raw-{rid}-{seq}", ago(2), text, ago(2)))
 
 
-def test_a_malformed_rate_limit_payload_does_not_stop_startup(started):
+def test_a_malformed_rate_limit_payload_does_not_stop_startup(started, caplog):
     conn = started
     agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
     conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (agent,))
@@ -305,12 +323,14 @@ def test_a_malformed_rate_limit_payload_does_not_stop_startup(started):
     conn.run_row(f"{agent}.2", agent, "finished", started_at=ago(10), ended_at=ago(5))  # newer, with a broken event
     raw_rate_limit(conn, f"{agent}.2", 1, "{not json")
     with conn.restart() as c:  # create_app did not raise
+        rule_on(c.app.state.runs)
         assert agent_of(c, agent)["status"] == "paused"  # the recovered state is kept
         assert c.get(f"{P}/runs/{agent}.1").json()["status"] == "interrupted"
         resp = c.get("/v1/usage/meter")
         assert resp.status_code == 200
         s = next(x for x in resp.json()["seats"] if x["seat"] == c.seat)
         assert s["restored"] is True and s["five_hour"]["utilization"] == 0.95  # the older good run still restored
+        assert any("unreadable" in r.message and "OperationalError" in r.message for r in caplog.records)
 
 
 @pytest.mark.parametrize("windows", ["oops", ["x"], 5, {"five_hour": "oops"}])
@@ -318,14 +338,17 @@ def test_windows_that_are_not_a_dict_of_dicts_are_not_restored(started, windows)
     conn = started
     agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
     conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = ?", (agent,))
-    conn.run_row(f"{agent}.1", agent, "running")
+    conn.run_row(f"{agent}.0", agent, "finished", started_at=ago(90), ended_at=ago(80))  # older run, good reading
+    conn.event(f"{agent}.0", 1, "rate_limit", ago(85), {"status": "allowed", "windows": WINDOWS})
+    conn.run_row(f"{agent}.1", agent, "running", started_at=ago(60))  # newer run, bad windows
     conn.event(f"{agent}.1", 1, "rate_limit", ago(20), {"status": "allowed", "windows": windows})
     with conn.restart() as c:
+        rule_on(c.app.state.runs)
         assert agent_of(c, agent)["status"] == "paused"
         resp = c.get("/v1/usage/meter")  # no AttributeError on the way out
         assert resp.status_code == 200
-        assert all(x["seat"] != c.seat for x in resp.json()["seats"])
-        assert c.app.state.runs.seats.get(c.seat) is None
+        s = next(x for x in resp.json()["seats"] if x["seat"] == c.seat)
+        assert s["restored"] is True and s["five_hour"]["utilization"] == 0.95  # the bad one is skipped, the older good one kept
 
 
 @pytest.mark.parametrize("status", ["starting", "waiting", "running"])
@@ -344,6 +367,7 @@ def test_a_restored_reading_never_replaces_a_fresher_one(started):
     seed_rate_limit(started, minutes=20)
     with started.restart() as c:
         mgr = c.app.state.runs
+        assert mgr.seats[c.seat]["last_seen"]["windows"] == WINDOWS  # control: startup did restore the reading
         fresh = {"five_hour": {"utilization": 0.1, "resets_at": 4_000_000_000, "status": "allowed"}}
         mgr.seats[c.seat] = {"windows": fresh, "read_at": mgr._clock()}
         mgr.recover()
@@ -362,13 +386,49 @@ def test_the_seat_is_looked_up_once_per_project_and_agent_seat(started, monkeypa
         assert len(calls) == 1  # five runs, one agent: project.yaml is read once
 
 
-def test_a_huge_project_yaml_is_not_read_for_the_seat(started):
-    conn = started
+def huge_project_yaml(conn):
     repo = conn.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
     cfg = Path(repo) / ".moshpit" / "project.yaml"
     cfg.parent.mkdir(exist_ok=True)
     cfg.write_text("seat_owner: someone\n")
-    assert seat_rule.owner(conn, "demo")["id"] == "someone"
+    assert seat_rule.owner(conn, "demo")["id"] == "someone"  # under the cap: read
     cfg.write_text("seat_owner: someone\n# " + "x" * 1_200_000 + "\n")
-    assert seat_rule.owner(conn, "demo")["id"] != "someone"  # over the size cap: treated as unset
+
+
+def test_a_huge_project_yaml_is_refused_on_the_live_paths(started):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    huge_project_yaml(conn)
+    with pytest.raises(seat_rule.SeatConfigError, match="^project.yaml is over 1000000 bytes$"):
+        seat_rule.owner(conn, "demo", strict=True)
+    refusal = seat_rule.mismatch(conn, "demo", agent)  # what the dispatcher shows and the start route refuses with
+    assert refusal == "project.yaml is over 1000000 bytes"
+    with conn.restart() as c:
+        task = conn.execute("SELECT id FROM task WHERE project_id = 'demo'").fetchone()[0]
+        resp = c.post(f"{P}/runs", json={"agent_id": agent, "task_id": task})
+        assert resp.status_code == 409 and "project.yaml is over 1000000 bytes" in resp.text
+        assert str(Path(conn.execute("SELECT repo_path FROM project").fetchone()[0])) not in resp.text  # bare name only
+
+
+def test_a_huge_project_yaml_counts_as_unset_for_display_and_restore(started):
+    seed_rate_limit(started, minutes=20)
+    huge_project_yaml(started)
+    assert seat_rule.owner(started, "demo")["id"] != "someone"  # display: unset, no error
+    with started.restart() as c:
+        rule_on(c.app.state.runs)
+        s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
+        assert s["restored"] is True  # restored for the first user's seat, not for "someone"
+        assert all(x["seat"] != "someone" for x in c.get("/v1/usage/meter").json()["seats"])
+
+
+@pytest.mark.parametrize("status", ["starting", "waiting"])
+def test_an_agent_whose_latest_run_is_interrupted_becomes_paused(started, status):
+    conn = started
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE agent SET status = ?, step = 'x' WHERE project_id = 'demo' AND id = ?", (status, agent))
+    conn.run_row(f"{agent}.1", agent, "finished", started_at=ago(90), ended_at=ago(80))
+    conn.run_row(f"{agent}.2", agent, "interrupted", started_at=ago(30), ended_at=ago(20), exit_reason="interrupted")
+    with conn.restart() as c:
+        a = agent_of(c, agent)
+        assert a["status"] == "paused" and a["step"] == "interrupted by restart"
 

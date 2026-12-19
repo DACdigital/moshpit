@@ -1886,8 +1886,9 @@ class RunManager:
                     continue
                 windows = json.loads(ev["payload"])["windows"]
                 at = datetime.fromisoformat(ev["ts"]).timestamp()
-            except (sqlite3.Error, ValueError, TypeError, KeyError):  # a broken event of this run: try the next run
-                log.warning("skipped the rate_limit events of run %s/%s: unreadable", r["project_id"], r["id"])
+            except (sqlite3.Error, ValueError, TypeError, KeyError) as e:  # a broken event of this run: try the next run
+                log.warning("skipped the rate_limit events of run %s/%s: unreadable (%s)",
+                            r["project_id"], r["id"], type(e).__name__)
                 continue
             if not isinstance(windows, dict) or not all(isinstance(w, dict) for w in windows.values()):
                 continue
@@ -1931,6 +1932,8 @@ class RunManager:
         for key, s in sorted(self.seats.items()):
             w = s.get("windows", {})
             seen = s.get("last_seen") if not w else None  # from before the restart: shown with its age, not live
+            if seen and not self.stale_rule:
+                continue  # nothing marks it as old when the stale rule is off: it is kept, not listed
             reading = self._meter_reading(key)
             if seen:
                 w, reading = seen["windows"], {"age_s": max(0.0, self._clock() - seen["at"]), "stale": self.stale_rule}
