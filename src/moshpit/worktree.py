@@ -48,6 +48,8 @@ class WorktreeManager:
         path = self.path_for(task_id)
         if path.exists():
             raise WorktreeError(f"worktree already exists: {path}")
+        if self.setup_command and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+            raise WorktreeError(f"setup command did not run: {refused}")
         self._exclude_root()
         self.root.mkdir(parents=True, exist_ok=True)
         branch = self.branch_for(task_id)

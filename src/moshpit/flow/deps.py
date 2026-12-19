@@ -35,6 +35,8 @@ def is_dep_file(path: str) -> bool:
 async def _run(*cmd: str, cwd: str) -> tuple[int, str]:
     """An install runs agent-chosen code (build and install scripts). The main checkout is read-only to it; only the
     venv is writable."""
+    if refused := sandbox.network_refusal():  # an install needs a registry: refused before the venv is made
+        return 1, f"did not run: {refused}"
     venv = Path(cwd) / ".venv"
     venv.mkdir(exist_ok=True)
     r = await asyncio.to_thread(sandbox.run_project_command, list(cmd), kind="deps", cwd=cwd, timeout=TIMEOUT_S,

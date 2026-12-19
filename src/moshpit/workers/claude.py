@@ -315,7 +315,8 @@ def forge_mode_refusal() -> str | None:
 def sandbox_status() -> dict:
     """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
-    notes = [] if project_sandbox.user_net_tool() else [project_sandbox.NO_USER_NET]
+    refused = project_sandbox.network_refusal()
+    notes = [f"{refused}: setup commands and package installs do not run"] if refused else []
     if not sandbox_enabled():
         return {"ok": False, "enabled": False, "missing": [], "notes": notes,
                 "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "

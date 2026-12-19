@@ -29,20 +29,15 @@ NO_BIND_FD = ("this bubblewrap cannot bind an open fd (--bind-fd, bubblewrap 0.8
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
 NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
-NET_DNS = "10.0.2.3"
-# Host loopback and the gateway-to-host mapping are off; no port is forwarded into or out of the sandbox.
-# `-4`: IPv4 only. The user network has no IPv6 at all, so the host's IPv6 addresses and ::1 are not reachable.
-PASTA_OPTS = ("-4", "--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
-              "--address", "10.0.2.15", "--netmask", "255.255.255.0", "--gateway", "10.0.2.2",
-              "--dns-forward", NET_DNS)
-NO_USER_NET = ("pasta is not installed: setup and package installs do not run without a user-mode network, "
-               "because they must never get the host network (install passt: apt install passt)")
+# There is no sandboxed network yet: a command that asks for one fails closed, and never falls back to the host
+# network or to a sandbox bound by path.
+NO_NETWORK = "sandboxed network not available yet"
 
 
-def user_net_tool() -> tuple[str, str] | None:
-    """(name, path) of the user-mode network tool: pasta (the only one); None when it is not installed."""
-    exe = shutil.which("pasta")
-    return ("pasta", exe) if exe else None
+def network_refusal() -> str | None:
+    """Why a command that needs the sandboxed network cannot run now (None once it can). Callers that would write
+    anything before such a command (a worktree, a venv) ask this first, so a refusal leaves nothing behind."""
+    return NO_NETWORK
 
 
 @dataclass
@@ -73,9 +68,8 @@ def _kill_group(pid: int) -> None:
         pass
 
 
-def _term_descendants(root: int, spare_children: bool = False) -> None:
-    """SIGTERM every process below `root` that is not bubblewrap itself (best effort, Linux /proc).
-    `spare_children`: not the direct children of `root` either (pasta under the watcher)."""
+def _term_descendants(root: int) -> None:
+    """SIGTERM every process below `root` that is not bubblewrap itself (best effort, Linux /proc)."""
     parent: dict[int, int] = {}
     comm: dict[int, str] = {}
     for d in Path("/proc").iterdir():
@@ -93,93 +87,11 @@ def _term_descendants(root: int, spare_children: bool = False) -> None:
         frontier = {p for p, pp in parent.items() if pp in frontier and p not in below}
         below |= frontier
     for pid in below:
-        if comm.get(pid) != "bwrap" and not (spare_children and parent.get(pid) == root):
+        if comm.get(pid) != "bwrap":
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
-
-
-# The watcher: the parent of pasta, and a child subreaper, so every process of the run that loses its parent (bwrap
-# when pasta dies first, anything that double-forks) is reparented to it and never to init. It starts pasta itself, so
-# there is no moment when pasta runs and nothing watches it. It ends the run's whole tree, walking /proc again until
-# nothing is left below it, in two cases: the lifeline pipe gives EOF (moshpit's end closed: moshpit died, however it
-# died, or it ends the run at a limit), or pasta exits (what pasta left behind goes too). Pasta gets no parent-death
-# signal: it would kill pasta first, and the tree must still hang together when the watcher walks it. The watcher
-# exits with pasta's exit status.
-_WATCHER = """\
-import ctypes, os, select, signal, subprocess, sys, time
-if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-    sys.stderr.write('moshpit: the sandbox watcher cannot become a subreaper\\n')
-    sys.exit(126)
-life, me, status, child = int(sys.argv[1]), os.getpid(), None, None
-keep = tuple(int(x) for x in sys.argv[2].split(',') if x)  # the bind fds: pasta and bwrap get them
-
-def below():
-    parent, dead = {}, set()
-    for d in os.listdir('/proc'):
-        if d.isdigit():
-            try:
-                with open('/proc/%s/stat' % d, 'rb') as f:
-                    t = f.read(4096).decode(errors='replace').rpartition(')')[2].split()
-                parent[int(d)] = int(t[1])
-                if t[0] in ('Z', 'X'):
-                    dead.add(int(d))
-            except (OSError, IndexError, ValueError):
-                pass
-    out, frontier = set(), {me}
-    while frontier:
-        frontier = {p for p, pp in parent.items() if pp in frontier and p not in out}
-        out |= frontier
-    return out - dead
-
-def reap():
-    global status
-    while True:
-        try:
-            pid, st = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            return
-        if pid == 0:
-            return
-        if child is not None and pid == child.pid:
-            status = st
-
-def kill_all():
-    end = time.monotonic() + 60
-    while time.monotonic() < end:
-        reap()
-        left = below()
-        if not left:
-            return
-        for p in left:
-            try:
-                os.kill(p, signal.SIGKILL)
-            except OSError:
-                pass
-        time.sleep(0.002)
-
-try:
-    child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, pass_fds=keep)
-    for fd in keep:
-        os.close(fd)
-except OSError as e:
-    sys.stderr.write('moshpit: cannot start %s: %s\\n' % (sys.argv[3], e))
-    sys.exit(127)
-while status is None:
-    if select.select([life], [], [], 0.05)[0] and not os.read(life, 64):
-        kill_all()
-        sys.exit(137)
-    reap()
-kill_all()
-if os.WIFSIGNALED(status):
-    try:
-        signal.signal(os.WTERMSIG(status), signal.SIG_DFL)
-    except (OSError, ValueError):
-        pass
-    os.kill(me, os.WTERMSIG(status))
-sys.exit(os.waitstatus_to_exitcode(status))
-"""
 
 
 class _Capture(threading.Thread):
@@ -207,28 +119,12 @@ class _Capture(threading.Thread):
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
-               term_grace: float = 0, input_devnull: bool = True, die_with_parent: bool = False,
-               pass_fds: Sequence[int] = ()) -> RunResult:
+               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = ()) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
-    `die_with_parent`: `argv` runs under the watcher (see _WATCHER), which ends its whole tree when moshpit dies or
-    the run ends. moshpit holds the write end of the watcher's lifeline pipe and never writes to it. `pass_fds`: the
-    bind fds of build_bwrap, inherited by `argv` (through the watcher and pasta); the caller closes its own."""
-    life_r = life_w = None
-    if die_with_parent:
-        life_r, life_w = os.pipe()  # both ends close-on-exec: no other child of moshpit inherits the write end
-        argv = [sys.executable, "-I", "-c", _WATCHER, str(life_r), ",".join(str(fd) for fd in pass_fds), *argv]
-    try:
-        proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
-                                stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True,
-                                pass_fds=tuple(pass_fds) + (() if life_r is None else (life_r,)))
-    except BaseException:
-        if life_w is not None:
-            os.close(life_w)
-        raise
-    finally:
-        if life_r is not None:
-            os.close(life_r)
+    `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own."""
+    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
+                            stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True, pass_fds=tuple(pass_fds))
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:
@@ -250,16 +146,9 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
             break
     if term_grace:  # SIGTERM first, so a process that can exit cleanly does
         # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
-        # Under the watcher, not to pasta either: it is the network of what runs below it.
-        _term_descendants(proc.pid, spare_children=life_w is not None)
+        _term_descendants(proc.pid)
         try:
             proc.wait(timeout=term_grace)
-        except subprocess.TimeoutExpired:
-            pass
-    if life_w is not None:  # the watcher ends the whole tree, as it would if moshpit died
-        os.close(life_w)
-        try:
-            proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
             pass
     _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
@@ -474,20 +363,18 @@ def _push_keys(data_dir: Path) -> list[Path]:
 
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
                 data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
-                rw: Sequence[Path | str] = (), cwd_rw: bool = True, unshare_net: bool = True,
-                resolver: str | None = None, fds: list[int]) -> list[str]:
+                rw: Sequence[Path | str] = (), cwd_rw: bool = True, fds: list[int]) -> list[str]:
     """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
     nothing else: the hidden paths are masked even when they sit inside a bound tree.
 
     Only the fixed system dirs are bound by path. Every other source (BIND_SOURCES) is opened here with no symlink
     in its path, checked on that open fd, and bound by the fd (--bind-fd, --ro-bind-fd): an agent that swaps a source
     for a symlink after the check still gets the dir that was checked. The fds are appended to `fds`: the caller
-    passes them to bwrap and closes them after the spawn (on an error here they are closed already). `resolver`: the
-    nameserver of the sandbox's own /etc/resolv.conf, given to bwrap as data (--ro-bind-data)."""
+    passes them to bwrap and closes them after the spawn (on an error here they are closed already)."""
     start = len(fds)
     try:
         return _build_bwrap(inner, cwd=cwd, kind=kind, env=env, data_dir=data_dir, hide=hide, ro=ro, rw=rw,
-                            cwd_rw=cwd_rw, unshare_net=unshare_net, resolver=resolver, fds=fds)
+                            cwd_rw=cwd_rw, fds=fds)
     except BaseException:
         for fd in fds[start:]:
             os.close(fd)
@@ -521,17 +408,15 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
-                 rw: Sequence[Path | str], cwd_rw: bool, unshare_net: bool, resolver: str | None,
-                 fds: list[int]) -> list[str]:
+                 rw: Sequence[Path | str], cwd_rw: bool, fds: list[int]) -> list[str]:
     exe = shutil.which("bwrap") or "bwrap"
     home = Path.home()
     secrets = secret_paths(data_dir, hide)
     hidden_home = [home / h for h in HIDDEN_IN_HOME]
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
-         "--new-session", "--cap-drop", "ALL", "--clearenv"]
-    if unshare_net:
-        a.append("--unshare-net")  # a new network namespace: its own loopback, no host network at all
+         "--new-session", "--cap-drop", "ALL", "--clearenv",
+         "--unshare-net"]  # a new network namespace: its own loopback, no host network at all
     roots: list[Path] = []     # every tree bound so far
     ro_roots: list[Path] = []  # the read-only ones: a read-only bind inside one of them adds nothing
 
@@ -584,8 +469,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
             _bind_system(a, d, d)
             roots.append(Path(d))
             ro_roots.append(Path(d))
-    # /etc entry by entry, so that resolv.conf (a symlink into /run on many hosts) can be replaced by the sandbox's own
-    # in a networked run, and is absent in the others: no network, no resolver.
+    # /etc entry by entry, without resolv.conf (a symlink into /run on many hosts): no network, no resolver.
     a.extend(["--tmpfs", "/etc"])
     for name in sorted(os.listdir("/etc")):
         ep = Path("/etc") / name
@@ -656,15 +540,6 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
                 a.extend(["--tmpfs", str(s)])
             else:
                 _bind_system(a, "/dev/null", str(s))
-    if resolver is not None:
-        # A pipe, not a file on disk: bwrap reads it to EOF. The text is far below the pipe buffer, so this never blocks.
-        rfd, wfd = os.pipe()
-        fds.append(rfd)
-        try:
-            os.write(wfd, f"nameserver {resolver}\n".encode())
-        finally:
-            os.close(wfd)
-        a.extend(["--ro-bind-data", str(rfd), "/etc/resolv.conf"])
     a.extend(["--chdir", cwd_s])
     for k, v in project_env(env, str(home), ":".join(visible_path) or DEFAULT_PATH, kind=kind).items():
         a.extend(["--setenv", k, v])
@@ -698,7 +573,7 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
     """Run one project command in the sandbox. `cmd` is a shell string or an argv list; `kind` is one of KINDS.
     `env` holds the site's own variables on top of the default-deny env. `ro` and `rw` name extra trees to bind
     (a toolchain, a cache dir, an output dir); `cwd_rw=False` binds the working dir read-only. `network` is "none"
-    (a private network namespace) or "user" (a user-mode stack, see the network part). Blocking: call it from a
+    (a private network namespace) or "user" (refused for now: see NO_NETWORK). Blocking: call it from a
     thread. The result carries the exit code (None when moshpit killed it or refused to start it), both streams, and
     which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
     if kind not in KINDS:
@@ -707,38 +582,24 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         raise ValueError(f"unknown network mode: {network}")
     if network == "user" and kind not in NETWORK_KINDS:
         raise ValueError(f"a {kind} command never gets a network: only {', '.join(NETWORK_KINDS)} do")
+    if network == "user":  # no sandboxed network exists yet: refused before anything is probed or spawned
+        return RunResult(None, limit="unavailable", reason=NO_NETWORK)
     ok, why = available()
     if not ok:
         return RunResult(None, limit="unavailable", reason=why)
-    tool = user_net_tool() if network == "user" else None
-    if network == "user" and not tool:
-        return RunResult(None, limit="unavailable", reason=NO_USER_NET)
     inner = ["/bin/sh", "-c", cmd] if isinstance(cmd, str) else list(cmd)
     host_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
-    common: dict = dict(cwd=Path(cwd), kind=kind, env=env, data_dir=Path(data_dir) if data_dir else None, hide=hide,
-                        ro=ro, rw=rw, cwd_rw=cwd_rw)
     fds: list[int] = []  # the bind fds: bwrap gets them, and moshpit closes its own once the run is over
     try:
-        if not tool:
-            try:
-                plain = build_bwrap(inner, fds=fds, **common)
-            except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
-                log.warning("a bind source was refused: %s", e)
-                return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
-            return _run_group(plain, cwd=cwd, env=host_env, timeout=timeout,
-                              max_output=max_output, term_grace=term_grace, pass_fds=fds)
-        # pasta makes the user and network namespaces and runs bwrap in them: no `--unshare-net` for bwrap.
-        # No --map-host-loopback, --no-map-gw: the gateway address is not mapped to the host either.
         try:
-            bw = build_bwrap(inner, unshare_net=False, resolver=NET_DNS, fds=fds, **common)
-        except BindRefused as e:
+            plain = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env,
+                                data_dir=Path(data_dir) if data_dir else None, hide=hide, ro=ro, rw=rw,
+                                cwd_rw=cwd_rw, fds=fds)
+        except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
-        argv = [tool[1], *PASTA_OPTS, "--", *bw]
-        # bwrap's parent is pasta here, so bwrap's own --die-with-parent only ties the sandbox to pasta. The watcher
-        # (pasta's parent and subreaper) ends pasta, bwrap and all below them when moshpit dies.
-        return _run_group(argv, cwd=cwd, env=host_env, timeout=timeout, max_output=max_output,
-                          term_grace=term_grace, die_with_parent=True, pass_fds=fds)
+        return _run_group(plain, cwd=cwd, env=host_env, timeout=timeout,
+                          max_output=max_output, term_grace=term_grace, pass_fds=fds)
     finally:
         for fd in fds:
             os.close(fd)
