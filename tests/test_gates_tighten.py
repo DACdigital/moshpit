@@ -58,20 +58,20 @@ def test_a_lower_cap_is_applied_and_a_higher_one_is_ignored():
     base = GatesFile(gates={"budget": GateDef(mode="human", cap={"usd_per_task": 20})})
     out, applied = merged(base, GatesFile(gates={"budget": GateDef(cap={"usd_per_task": 5})}))
     assert out.gates["budget"].cap == {"usd_per_task": 5}
-    assert applied == ["gates.budget.cap.usd_per_task=5"]
+    assert applied == ["budget: 1 cap"]
     out, applied = merged(base, GatesFile(gates={"budget": GateDef(cap={"usd_per_task": 50})}))
     assert out.gates["budget"].cap == {"usd_per_task": 20}
     assert applied == []  # a higher cap is looser: the default stands
     out, applied = merged(base, GatesFile(gates={"budget": GateDef(cap={"gpu_hours_per_task": 8})}))
     assert out.gates["budget"].cap == {"usd_per_task": 20, "gpu_hours_per_task": 8}
-    assert applied == ["gates.budget.cap.gpu_hours_per_task=8"]
+    assert applied == ["budget: 1 cap"]
 
 
 def test_a_cap_key_the_default_does_not_have_is_applied():
     out, applied = merged(GatesFile(), GatesFile(gates={"budget": GateDef(cap={"usd_per_task": 5})}))
     assert out.gates["budget"].cap == {"usd_per_task": 5}
     assert out.gates["budget"].mode is None
-    assert applied == ["gates.budget.cap.usd_per_task=5"]
+    assert applied == ["budget: 1 cap"]
 
 
 # allowed deciders ----------------------------------------------------------------------------------
@@ -81,7 +81,7 @@ def test_a_stricter_decider_is_applied_and_a_looser_one_is_ignored():
     base = GatesFile(gates={"merge": GateDef(mode="auto")})
     out, applied = merged(base, GatesFile(gates={"merge": GateDef(mode="human")}))
     assert out.gates["merge"].mode == "human"
-    assert applied == ["gates.merge.mode=human"]
+    assert applied == ["merge: mode"]
     out, applied = merged(base, GatesFile(gates={"merge": GateDef(mode="auto")}))
     assert out.gates["merge"].mode == "auto"
     assert applied == []  # a tie keeps the base
@@ -98,7 +98,7 @@ def test_deny_outside_risky_and_reviewer_without_a_role_are_never_taken():
     assert out.gates["merge"].mode == "auto" and applied == []
     out, applied = merged(base, GatesFile(gates={"merge": GateDef(mode="reviewer", reviewer_role="qa")}))
     assert out.gates["merge"].mode == "reviewer" and out.gates["merge"].reviewer_role == "qa"
-    assert applied == ["gates.merge.mode=reviewer"]
+    assert applied == ["merge: mode"]
 
 
 # human-needed action patterns and never-delegable ones ---------------------------------------------
@@ -109,7 +109,7 @@ def test_a_human_needed_action_is_applied_and_an_auto_one_is_ignored():
     out, applied = merged(base, GatesFile(gates={"risky": GateDef(
         default="auto", actions={"Bash(x*)": "human"})}))
     assert out.gates["risky"].actions == {"Bash(x*)": "human"}
-    assert applied == ["gates.risky.actions[Bash(x*)]=human"]
+    assert applied == ["risky: 1 action rule"]
     base = GatesFile(gates={"risky": GateDef(default="human")})
     out, applied = merged(base, GatesFile(gates={"risky": GateDef(
         default="human", actions={"Bash(y*)": "auto", "Bash(z*)": "human", "WebFetch": "reviewer"})}))
@@ -122,12 +122,12 @@ def test_deny_patterns_accumulate_as_a_superset():
     out, applied = merged(base, GatesFile(gates={"risky": GateDef(default="human", actions={
         "Bash(a*)": "deny", "Bash(b*)": "deny"})}))
     assert out.gates["risky"].actions == {"Bash(a*)": "deny", "Bash(b*)": "deny"}
-    assert applied == ["gates.risky.actions[Bash(b*)]=deny"]  # only the new pattern is applied
+    assert applied == ["risky: 1 deny pattern"]  # only the new pattern is counted
     out, applied = merged(GatesFile(), GatesFile(
         gates={"risky": GateDef(actions={"Bash(rm -rf*)": "deny"})}))
     assert out.gates["risky"].actions == {"Bash(rm -rf*)": "deny"}
     assert out.gates["risky"].default is None
-    assert applied == ["gates.risky.actions[Bash(rm -rf*)]=deny"]
+    assert applied == ["risky: 1 deny pattern"]
 
 
 # no clear order: the default wins --------------------------------------------------------------------
@@ -140,16 +140,16 @@ def test_ties_and_unordered_fields_keep_the_default():
     assert (out.autonomy, out.lead_role, out.default) == ("supervised", "lead", "human")
     assert applied == [] and "merge" not in out.gates  # lead_role is not a strictness field either
     out, applied = merged(GatesFile(autonomy="autonomous"), GatesFile(autonomy="supervised"))
-    assert out.autonomy == "supervised" and applied == ["autonomy=supervised"]
+    assert out.autonomy == "supervised" and applied == ["project: autonomy"]
     out, applied = merged(GatesFile(default="auto"), GatesFile(default="human"))
-    assert out.default == "human" and applied == ["default=human"]
+    assert out.default == "human" and applied == ["project: default"]
 
 
 def test_role_overrides_are_judged_against_the_rule_that_applies_without_them():
     base = GatesFile(roles={"lead": {"spec": GateDef(mode="auto")}})
     out, applied = merged(base, GatesFile(roles={"lead": {"spec": GateDef(mode="human")}}))
     assert out.roles["lead"]["spec"].mode == "human"
-    assert applied == ["roles.lead.spec.mode=human"]
+    assert applied == ["role lead spec: mode"]
     out, _ = merged(base, GatesFile(roles={"lead": {"spec": GateDef(mode="reviewer", reviewer_role="qa")}}))
     assert out.roles["lead"]["spec"].mode == "reviewer"  # reviewer is stricter than auto
     out, applied = merged(GatesFile(roles={"lead": {"spec": GateDef(mode="human")}}),
@@ -161,12 +161,15 @@ def test_role_overrides_are_judged_against_the_rule_that_applies_without_them():
     assert out.roles == {} and applied == []
 
 
-def test_the_applied_list_is_capped_and_each_entry_is_short():
-    actions = {f"Bash(cmd{i:02d}" + "x" * 90 + "*)": "deny" for i in range(25)}
+def test_the_applied_list_is_capped_and_counts_patterns_instead_of_listing_them():
+    actions = {f"Bash(cmd{i:02d}*)": "deny" for i in range(25)}
     out, applied = merged(GatesFile(), GatesFile(gates={"risky": GateDef(actions=actions)}))
-    assert len(out.gates["risky"].actions) == 25  # every one is taken; the list is what is capped
-    assert len(applied) == 21 and applied[-1] == "+5 more"
-    assert all(len(a) <= 80 for a in applied)
+    assert len(out.gates["risky"].actions) == 25  # every one is taken
+    assert applied == ["risky: 25 deny patterns"]  # the note counts them, it does not list them
+    roles = [f"r{i:02d}" for i in range(30)]
+    over = GatesFile(roles={r: {"merge": GateDef(mode="human")} for r in roles})
+    _, applied = merge_tighter(GatesFile(gates={"merge": GateDef(mode="auto")}), over, set(roles))
+    assert len(applied) == 21 and applied[-1] == "+10 more"
 
 
 # the never-committed state end to end ----------------------------------------------------------------
@@ -184,8 +187,9 @@ def test_never_committed_stricter_rules_are_applied_and_the_note_lists_them(conn
     assert rules == [("risky", None, "Bash(git push*)", "deny", 2)]
     note = detail(conn)["gates_uncommitted"]
     assert note.startswith("gates.yaml is not committed on main")
-    assert "gates.budget.cap.usd_per_task=5" in note
-    assert "risky.actions[Bash(git push*)]=deny" in note
+    assert "budget: 1 cap" in note
+    assert "risky: 1 deny pattern" in note
+    assert "git push" not in note  # the pattern itself is file text: never shown
     assert "WebFetch" not in note  # the ignored rule is not listed
     audit = json.loads(conn.execute(
         "SELECT detail FROM audit_event WHERE action = 'gates not committed'").fetchone()["detail"])

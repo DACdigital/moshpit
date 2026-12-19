@@ -232,8 +232,8 @@ def test_a_repo_without_a_commit_of_gates_yaml_gets_the_defaults_plus_its_strict
     assert conn.execute("SELECT lead_role, autonomy FROM project").fetchone()[:] == ("lead", "supervised")
     note = project_detail(conn, "demo")["gates_uncommitted"]
     assert note.startswith("gates.yaml is not committed on main")
-    assert "gates.budget.cap.usd_per_task=20" in note  # the template's stricter rules are applied and listed
-    assert "risky.actions[Bash(rm -rf*)]=deny" in note
+    assert "budget: 2 caps" in note  # the template's stricter rules are applied and counted
+    assert "risky: 1 deny pattern" in note
 
 
 def test_an_uncommitted_file_that_loosens_gates_keeps_the_defaults_and_applies_only_its_stricter_rules(conn, repo):
