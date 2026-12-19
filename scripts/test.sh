@@ -13,16 +13,23 @@ if command -v timeout >/dev/null 2>&1; then
   cmd=(timeout "$limit" "${cmd[@]}")
 fi
 
-# Already inside a systemd transient scope under the user manager (for example a caller's own `systemd-run --scope`)?
-# Then do not nest a second one. TEST_SH_CGROUP_FILE only exists so a test can fake /proc/self/cgroup.
+# Already capped? Then do not nest a second scope. Yes when the caller says so (TEST_SH_IN_SCOPE=1), or when the
+# leaf cgroup of this process has a numeric memory.max of 6G or less. A tmux, VS Code or terminal scope has
+# memory.max "max" (no cap), so it does not count. TEST_SH_CGROUP_FILE and TEST_SH_CGROUP_ROOT only exist so a
+# test can fake /proc/self/cgroup and /sys/fs/cgroup.
 in_scope() {
   [ -n "${TEST_SH_IN_SCOPE:-}" ] && return 0
-  local line
+  local line path max
   line="$(head -n 1 "${TEST_SH_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null || true)"
   case "$line" in
-    */user@*.service/*.scope) return 0 ;;
+    0::/*) path="${line#0::}" ;;
+    *) return 1 ;;
   esac
-  return 1
+  max="$(head -n 1 "${TEST_SH_CGROUP_ROOT:-/sys/fs/cgroup}${path}/memory.max" 2>/dev/null || true)"
+  case "$max" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$max" -le 6442450944 ]
 }
 
 if ! in_scope && command -v systemd-run >/dev/null 2>&1 \
