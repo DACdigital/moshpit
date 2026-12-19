@@ -214,11 +214,56 @@ def test_a_committed_change_is_loaded(conn, repo):
     assert _audit_rows(conn) == []
 
 
-def test_a_repo_without_a_commit_of_gates_yaml_behaves_as_before(conn, repo):
+NOT_COMMITTED = "gates.yaml is not committed on main; the default rules apply. Commit it to make it active."
+
+
+def _not_committed_rows(conn):
+    return conn.execute("SELECT detail FROM audit_event WHERE action = 'gates not committed'").fetchall()
+
+
+def _loosen(repo):
+    f = repo / GATES
+    f.write_text("autonomy: autonomous\n" + f.read_text().replace("lead_role: lead", "lead_role: reviewer"))
+    return f
+
+
+def test_a_repo_without_a_commit_of_gates_yaml_gets_the_default_rules_and_a_note(conn, repo):
     write_template(repo, "Demo", commit=False)
     sync_project(conn, repo)
-    assert conn.execute("SELECT lead_role FROM project").fetchone()[0] == "lead"
-    assert _audit_rows(conn) == []
+    assert conn.execute("SELECT lead_role, autonomy FROM project").fetchone()[:] == ("lead", "supervised")
+    assert project_detail(conn, "demo")["gates_uncommitted"] == NOT_COMMITTED
+
+
+def test_an_uncommitted_file_that_loosens_a_gate_is_ignored_and_the_defaults_apply(conn, repo):
+    write_template(repo, "Demo", commit=False)
+    _loosen(repo)
+    assert "autonomy: autonomous" in (repo / GATES).read_text()  # the edit is on disk
+    sync_project(conn, repo)
+    row = conn.execute("SELECT lead_role, autonomy, default_gate_mode FROM project").fetchone()
+    assert tuple(row) == ("lead", "supervised", "human")
+    assert conn.execute("SELECT COUNT(*) FROM gate_rule").fetchone()[0] == 0
+
+
+def test_one_audit_row_per_change_of_the_uncommitted_file_and_none_on_a_second_sync(conn, repo):
+    write_template(repo, "Demo", commit=False)
+    sync_project(conn, repo)
+    assert len(_not_committed_rows(conn)) == 1
+    sync_project(conn, repo)
+    sync_project(conn, repo)
+    assert len(_not_committed_rows(conn)) == 1  # same file, no new row
+    _loosen(repo)
+    sync_project(conn, repo)
+    sync_project(conn, repo)
+    assert len(_not_committed_rows(conn)) == 2  # the file changed
+
+
+def test_committing_the_file_makes_it_fully_active_and_clears_the_note(conn, repo):
+    write_template(repo, "Demo", commit=False)
+    _loosen(repo)
+    sync_project(conn, repo)
+    _commit_all(repo, "the rules")
+    sync_project(conn, repo)
+    assert conn.execute("SELECT lead_role FROM project").fetchone()[0] == "reviewer"
     assert project_detail(conn, "demo")["gates_uncommitted"] is None
 
 
