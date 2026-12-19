@@ -637,8 +637,9 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     for tree in toolchain_ro():  # moshpit's own list; uv may link its pythons: judged by where they lead
         bind_fd(str(Path(tree).resolve()), source="toolchain", writable=False, refuse=False, holds_secret=True,
                 inside_secret=True)
-    for ro_tree in ro:  # a read-only tree that is HOME, holds or is inside a secret is skipped; a symlink is refused
-        bind_fd(agent_path(ro_tree), source="ro", writable=False, refuse=False, holds_secret=True, inside_secret=True)
+    for ro_tree in ro:  # a read-only tree that is HOME, a secret, holds one or is inside a HOME secret is skipped; a
+        # symlink in its path is refused. A tree the operator keeps under the data dir (a repo there) is bound.
+        bind_fd(agent_path(ro_tree), source="ro", writable=False, refuse=False, holds_secret=True)
     if git:  # from the `.git` file, which an agent wrote: HOME, the root, a secret or the data dir itself, and a tree
         # inside a HOME secret, are refused. A repo the operator keeps under the data dir is bound, as its worktree is.
         bind_fd(git[1], source="git common dir", writable=False, refuse=True)
