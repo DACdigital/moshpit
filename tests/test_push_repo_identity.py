@@ -3,6 +3,7 @@ that lists nothing. A repo git ignores (a v0 repo with extensions.refstorage on 
 enclosing repo is found when the task repo has lost its .git."""
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -29,6 +30,14 @@ NOT_ALLOWED = "the repo config has a key or value that is not allowed"
 MISMATCH = "git does not resolve the repo to its own git directory"
 
 
+def git_version():
+    """The (major, minor) of the git on PATH, read from `git --version`."""
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    match = re.search(r"git version (\d+)\.(\d+)", out)
+    assert match, out
+    return int(match.group(1)), int(match.group(2))
+
+
 def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
     """On every git the gate refuses this repo. Git 2.45+ ignores a version-0 repo whose config has
     extensions.refstorage: `git config --list` then lists nothing, and the gate refuses it as unreadable. Before
@@ -38,7 +47,10 @@ def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
     with open(sx.repo / ".git" / "config", "a") as f:
         f.write("[extensions]\n\trefstorage = files\n[core]\n\tfsmonitor = /tmp/FAKE-hook\n")
     problem = push._config_problem(sx.repo, push._env(KEY))
-    assert problem == UNREADABLE or (problem or "").startswith(NOT_ALLOWED)
+    if git_version() >= (2, 45):
+        assert problem == UNREADABLE
+    else:
+        assert (problem or "").startswith(NOT_ALLOWED)
     out = go(sx)
     contained(sx, out)
     assert rows(sx)
