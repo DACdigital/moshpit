@@ -540,14 +540,20 @@ def test_step3_decide_leaves_nothing_behind_when_the_accepted_commit_fails(desig
     assert f.decide(a["id"]).status_code == 409
 
 
-def test_step3_a_committed_accepted_file_is_never_restored(design_flow):
-    """The accepted commit worked; a later step failing must leave the file as committed."""
+@pytest.mark.parametrize("fail", [counter_insert_fails, audit_of_decision_fails, db_commit_fails],
+                         ids=["counter", "audit-row", "db-commit"])
+def test_step3_an_accepted_file_that_git_committed_stays_when_a_later_step_fails(design_flow, fail):
+    """The accepted commit lands in HEAD; the signing note then fails for a real database cause. The accepted file is
+    not restored, not deleted and not staged."""
     f = design_flow
     a = _design_gate(f)
-    refuse_commit_of(f.repo, DECISIONS)
+    fail(f)
     done = f.ok(f.decide(a["id"], note=NOTE))
-    assert (f.repo / ACCEPTED).read_text().strip() == "1" and committed(f, ACCEPTED) == b"1\n"
-    assert "accepted_error" not in done["effects"]
+    assert "accepted_error" not in done["effects"] and done["effects"]["decision_error"]
+    assert committed(f, ACCEPTED) == b"1\n" and (f.repo / ACCEPTED).read_bytes() == b"1\n"
+    assert "Accept design v1" in f.git("log", "--format=%s")
+    assert f.git("status", "--porcelain").strip() == ""
+    assert [r for r in failure_rows(f) if "accepted" in r["detail"]] == []
 
 
 # Step 4: the counter UPDATE. Step 5: decisions.md is written. Step 6: the note is committed.
