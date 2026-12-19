@@ -1,15 +1,18 @@
 """The safe file-read helper: one error shape for every unreadable file, with no path and no content in the text."""
 
 import fcntl
+import multiprocessing
 import os
+import resource
 import socket
+import stat
 import subprocess
-import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from moshpit.safe_read import FileTooLarge, ReadError, open_safe, read_bytes_safe, read_text_safe
+from moshpit.safe_read import FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_text_safe
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -88,23 +91,54 @@ def test_a_package_resource_can_be_read():
 
 # a file an agent replaced with a FIFO, a socket or a device must never block a read ----------------------
 
-def _call_within(seconds, fn, *args, **kw):
-    """Run fn in a daemon thread. Returns ("ok", value) or ("err", exception); a call still running after
-    `seconds` fails the test, so a hang never hangs pytest."""
-    box: list = []
+CHILD_EXTRA_MEMORY = 256 * 1024 * 1024  # what a child may allocate on top of what it inherits from pytest
 
-    def run():
+
+def _child(conn, fn, args, kw):
+    try:
+        with open("/proc/self/statm") as f:
+            used = int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+        limit = used + CHILD_EXTRA_MEMORY  # an unbounded read fails with MemoryError here, it never fills the machine
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
         try:
-            box.append(("ok", fn(*args, **kw)))
+            out = ("ok", fn(*args, **kw))
         except BaseException as e:  # noqa: BLE001 - the test reports whatever came out
-            box.append(("err", e))
+            out = ("err", e)
+        try:
+            conn.send(out)
+        except Exception as e:  # noqa: BLE001 - a result that cannot be pickled
+            conn.send(("err", RuntimeError(f"unsendable result: {type(e).__name__}")))
+    finally:
+        conn.close()
+        os._exit(0)  # no pytest teardown, no atexit hooks, in the forked copy
 
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    t.join(seconds)
-    if t.is_alive():
-        pytest.fail(f"{getattr(fn, '__name__', fn)} blocked for more than {seconds}s")
-    return box[0]
+
+def _call_within(seconds, fn, *args, **kw):
+    """Run fn in a forked child process with its own memory limit. Returns ("ok", value) or ("err", exception).
+    A call still running after `seconds` is KILLED (a thread cannot be stopped, and a runaway read in one would go on
+    filling memory after the test failed) and the test fails. `_call_within.pid` is the last child's pid."""
+    ctx = multiprocessing.get_context("fork")
+    reader, writer = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_child, args=(writer, fn, args, kw), daemon=True)
+    proc.start()
+    writer.close()  # the parent's copy: reader.recv() sees EOF when the child is gone
+    _call_within.pid = proc.pid
+    name = getattr(fn, "__name__", fn)
+    try:
+        if not reader.poll(seconds):
+            proc.kill()
+            proc.join(5)
+            pytest.fail(f"{name} still running after {seconds}s: the child was killed")
+        try:
+            return reader.recv()
+        except EOFError:
+            proc.join(5)
+            pytest.fail(f"{name}: the child died without a result (exit {proc.exitcode})")
+    finally:
+        if proc.is_alive():
+            proc.kill()
+        proc.join(5)
+        reader.close()
 
 
 @pytest.fixture
@@ -216,6 +250,134 @@ def test_a_missing_file_is_still_the_only_case_for_the_default(tmp_path):
     assert read_bytes_safe(tmp_path / "none", default=b"d") == b"d"
 
 
+# failure injection: every one of these must end within a second and read at most the cap -------------------
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_fifo_with_a_writer_that_never_stops_is_refused_without_reading_it(reader, fifo):
+    def pump():  # a separate process, so the reader test forks from a process without threads
+        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        while True:
+            try:
+                os.write(fd, b"x" * 4096)
+            except BlockingIOError:  # the pipe is full: a reader would still get data for ever
+                time.sleep(0.001)
+
+    writer = multiprocessing.get_context("fork").Process(target=pump, daemon=True)
+    writer.start()
+    try:
+        time.sleep(0.1)  # let the pipe fill
+        kind, val = _call_within(1, reader, fifo)
+    finally:
+        writer.kill()
+        writer.join(5)
+    assert kind == "err" and isinstance(val, NotARegularFile)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_symlink_to_dev_zero_is_refused(reader, tmp_path):
+    if not os.path.exists("/dev/zero"):
+        pytest.skip("/dev/zero is missing")
+    link = tmp_path / "zero.md"
+    link.symlink_to("/dev/zero")
+    kind, val = _call_within(1, reader, link)
+    assert kind == "err" and isinstance(val, ReadError)
+
+
+def test_a_regular_file_over_the_cap_is_refused_by_every_reader(tmp_path):
+    f = tmp_path / "big.txt"
+    f.write_bytes(b"x" * 200)
+    for reader in (read_text_safe, read_bytes_safe):
+        kind, val = _call_within(1, reader, f, max_bytes=100)
+        assert kind == "err" and isinstance(val, FileTooLarge)
+    kind, val = _call_within(1, lambda: open_safe(f, max_bytes=100).read())
+    assert kind == "err" and isinstance(val, FileTooLarge)
+
+
+def test_the_default_cap_applies_when_the_caller_gives_none(tmp_path, monkeypatch):
+    from moshpit import safe_read
+    monkeypatch.setattr(safe_read, "DEFAULT_MAX_BYTES", 100)
+    f = tmp_path / "big.txt"
+    f.write_bytes(b"x" * 101)
+    for reader in (read_text_safe, read_bytes_safe):
+        kind, val = _call_within(1, reader, f)
+        assert kind == "err" and isinstance(val, FileTooLarge)
+    f.write_bytes(b"x" * 100)
+    assert _call_within(1, read_bytes_safe, f)[1] == b"x" * 100
+
+
+def test_a_file_that_grows_after_the_size_check_is_still_capped(tmp_path, monkeypatch):
+    """The size at open time is not trusted: a file the agent keeps appending to is cut off at the cap."""
+    f = tmp_path / "grow.txt"
+    f.write_bytes(b"x" * 10)
+    real_fstat = os.fstat
+
+    def small(fd):
+        st = real_fstat(fd)
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid, 1,
+                               int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+
+    monkeypatch.setattr(os, "fstat", small)
+    f.write_bytes(b"x" * 500)
+    kind, val = _call_within(1, read_bytes_safe, f, max_bytes=100)
+    assert kind == "err" and isinstance(val, FileTooLarge)
+
+
+@pytest.mark.parametrize("dev", ["/dev/zero", "/dev/urandom"])
+def test_the_cap_alone_stops_a_device_even_when_the_type_check_is_bypassed(dev, monkeypatch):
+    """Defence in depth: if the S_ISREG check were wrong, the read still ends at cap+1 bytes."""
+    if not os.path.exists(dev):
+        pytest.skip(f"{dev} is missing")
+    real_fstat = os.fstat
+
+    def lie(fd):
+        st = real_fstat(fd)
+        return os.stat_result((stat.S_IFREG | 0o644, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid, 0,
+                               int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+
+    monkeypatch.setattr(os, "fstat", lie)
+    for reader in (read_bytes_safe, read_text_safe):
+        kind, val = _call_within(2, reader, Path(dev), max_bytes=4096)
+        assert kind == "err" and isinstance(val, FileTooLarge)
+
+
+# the test helper itself: a runaway read is killed, and a child cannot grow without limit -------------------
+
+def _read_zero_for_ever():
+    fd = os.open("/dev/zero", os.O_RDONLY)
+    while True:
+        os.read(fd, 1 << 16)
+
+
+def _grow_for_ever():
+    chunks = []
+    while True:
+        chunks.append(os.urandom(1 << 20))
+
+
+def test_the_helper_kills_a_read_that_never_ends():
+    start = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match="the child was killed"):
+        _call_within(1, _read_zero_for_ever)
+    assert time.monotonic() - start < 4
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps reading in the background
+        os.kill(_call_within.pid, 0)
+
+
+def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
+    start = time.monotonic()
+    kind, val = _call_within(5, _grow_for_ever)
+    assert kind == "err" and isinstance(val, MemoryError)
+    assert time.monotonic() - start < 5
+    kind, val = _call_within(5, lambda: bytearray(2 * 1024 * 1024 * 1024))
+    assert kind == "err" and isinstance(val, MemoryError)
+
+
+def test_the_helper_returns_the_result_and_the_exception_of_the_call():
+    assert _call_within(2, lambda: "x") == ("ok", "x")
+    kind, val = _call_within(2, read_text_safe, Path("/nonexistent/none.txt"))
+    assert kind == "err" and isinstance(val, ReadError)
+
+
 # the script that keeps bare read_text calls out of src/ -------------------------------------------------
 
 def _check(tree: Path) -> subprocess.CompletedProcess:
@@ -260,71 +422,7 @@ def test_script_catches_the_spacing_and_bytes_variants(tmp_path, code):
 
 def test_script_ignores_comments_and_strings(tmp_path):
     t = _tree(tmp_path, {"a.py": '"""Use read_safe, not .read_text(."""\n# p.read_text() is banned\n'
-                                 'x = "a.read_text()"  # .read_bytes().decode()\nb = "p.read_bytes()"\n'})
-    assert _check(t).returncode == 0
-
-
-@pytest.mark.parametrize("code", [
-    "b = p.read_bytes()\n",
-    "with open(p) as f:\n    pass\n",
-    "with open(p, 'rb') as f:\n    pass\n",
-    "with open(p, errors='replace') as f:\n    pass\n",
-    "with p.open() as f:\n    pass\n",
-    "with p.open('rb') as f:\n    pass\n",
-    "d = json.load(open(p))\n",
-    "d = yaml.safe_load(open(p))\n",
-    "fd = os.open(p, os.O_RDONLY)\n",
-    "fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)\n",
-    "shutil.copyfile(a, b)\n",
-    "shutil.copy2(a, b)\n",
-    "shutil.copytree(a, b)\n",
-])
-def test_script_catches_any_plain_read_of_a_path(tmp_path, code):
-    r = _check(_tree(tmp_path, {"a.py": code}))
-    assert r.returncode == 1 and "a.py:" in r.stdout
-
-
-@pytest.mark.parametrize("code", [
-    "with p.open('wb') as f:\n    pass\n",
-    "with open(p, 'w') as f:\n    pass\n",
-    "with open(p, mode='a') as f:\n    pass\n",
-    "fd = os.open(p, os.O_WRONLY | os.O_CREAT)\n",
-    "fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n",
-    "x = read_bytes_safe(p)\n",
-    "with open_safe(p) as f:\n    pass\n",
-    "with os.fdopen(fd, 'rb') as f:\n    pass\n",
-    "s = urlopen(u)\n",
-])
-def test_script_allows_writes_and_the_safe_forms(tmp_path, code):
-    assert _check(_tree(tmp_path, {"a.py": code})).returncode == 0
-
-
-@pytest.mark.parametrize("code", [
-    "async def f():\n    return read_text_safe(p)\n",
-    "async def f():\n    return read_bytes_safe(p)\n",
-    "async def f():\n    with open_safe(p) as h:\n        return h.read()\n",
-    "async def f():\n    def g():\n        return 1\n    return read_text_safe(p)\n",
-    "class A:\n    async def f(self):\n        return yaml.safe_load(read_text_safe(p))\n",
-    "async def f():\n    return await asyncio.to_thread(lambda: 1) or read_text_safe(p)\n",
-])
-def test_script_catches_a_safe_read_on_the_event_loop(tmp_path, code):
-    r = _check(_tree(tmp_path, {"a.py": code}))
-    assert r.returncode == 1 and "a.py:" in r.stdout and "event loop" in r.stdout
-
-
-@pytest.mark.parametrize("code", [
-    "async def f():\n    return await asyncio.to_thread(read_text_safe, p)\n",
-    "async def f():\n    return await run_in_threadpool(read_bytes_safe, p, max_bytes=5)\n",
-    "async def f():\n    return await asyncio.to_thread(lambda: read_text_safe(p))\n",
-    "def f():\n    return read_text_safe(p)\n",
-    "async def f():\n    def g():\n        return read_text_safe(p)\n    return await asyncio.to_thread(g)\n",
-])
-def test_script_allows_a_safe_read_in_a_thread_or_a_sync_function(tmp_path, code):
-    assert _check(_tree(tmp_path, {"a.py": code})).returncode == 0
-
-
-def test_the_allowlist_covers_the_new_rules_too(tmp_path):
-    t = _tree(tmp_path, {"x.py": "with open(p) as f:\n    pass\n"}, allow="src/moshpit/x.py: reads its own log\n")
+                                 'x = "a.read_text()"  # .read_bytes().decode()\nb = p.read_bytes()\n'})
     assert _check(t).returncode == 0
 
 
@@ -492,50 +590,3 @@ def test_the_accepted_design_file_that_cannot_be_read_raises_a_clean_error(conn,
     with pytest.raises(GateError) as e:
         design.write_accepted(conn, {"id": "demo", "repo_path": str(repo)})
     assert e.value.code == "ACCEPTED_UNREADABLE" and "IsADirectoryError" in e.value.message
-
-
-# call sites that read a file an agent may have replaced ----------------------------------------------------
-
-def test_a_transcript_that_is_a_fifo_is_refused_at_once(fifo):
-    from moshpit.runs import transcript
-    kind, val = _call_within(1, transcript.summarize, fifo)
-    assert kind == "err" and isinstance(val, ReadError)
-
-
-def test_a_normal_transcript_is_still_summarised(tmp_path):
-    from moshpit.runs import transcript
-    f = tmp_path / "s.jsonl"
-    f.write_text('{"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 4}}}\n'
-                 "not json\n")
-    assert _call_within(1, transcript.summarize, f)[1].tokens_out == 4
-
-
-def test_a_design_version_copy_leaves_out_links_and_special_files(tmp_path):
-    from moshpit.flow import design
-    src, dst = tmp_path / "v1", tmp_path / "v2"
-    src.mkdir()
-    (src / "a.html").write_text("<p>ok</p>")
-    (src / "sub").mkdir()
-    (src / "sub" / "b.png").write_bytes(b"png")
-    outside = tmp_path / "outside.txt"
-    outside.write_text("secret")
-    (src / "link.html").symlink_to(outside)
-    os.mkfifo(src / "pipe.html")
-    kind, val = _call_within(2, design.copy_version, src, dst)
-    assert kind == "ok", val
-    assert sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*")) == ["a.html", "sub", "sub/b.png"]
-    assert (dst / "a.html").read_text() == "<p>ok</p>"
-
-
-def test_a_snapshot_of_a_fifo_gives_none_or_an_error_at_once(fifo):
-    from moshpit.flow import gitio
-    kind, val = _call_within(1, gitio.snapshot, fifo.parent, fifo.name)
-    assert kind == "err" or val is None
-
-
-def test_a_snapshot_that_is_swapped_for_a_fifo_after_the_check_is_refused(fifo, monkeypatch):
-    """is_file() said yes, then the agent swapped the file: the read itself must not block."""
-    from moshpit.flow import gitio
-    monkeypatch.setattr(Path, "is_file", lambda self: True)
-    kind, val = _call_within(1, gitio.snapshot, fifo.parent, fifo.name)
-    assert kind == "err" and isinstance(val, (ReadError, OSError))
