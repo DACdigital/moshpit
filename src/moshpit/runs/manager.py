@@ -1624,11 +1624,11 @@ class RunManager:
         await self._drain()
 
     def _fresh_owns_row(self, live: _Live) -> bool:
-        """True when `live` ends (not by a human stop) while a switch from it has a fresh run that is already live:
-        the row is the fresh run's. If the switch fails later, the reset writes what the end of `live` was."""
-        if live.exit_reason == "stopped" or self.switching.get(live.project_id) != live.run_id:
+        """True when `live` ends while a switch from it has a fresh run that is already live: the row is the fresh
+        run's. If the switch fails later, the reset writes what the end of `live` was."""
+        if self.switching.get(live.project_id) != live.run_id:
             return False
-        return any(lv.entry.predecessor == live.run_id and not lv.shadow and not lv.exit_reason
+        return any(lv.entry.predecessor == live.run_id and not lv.shadow
                    for lv in self.live.values() if lv.project_id == live.project_id)
 
     def _old_is_stopping(self, live: _Live) -> bool:
