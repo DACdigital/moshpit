@@ -31,6 +31,22 @@ def _reason(e: Exception) -> str:
     return name
 
 
+def open_safe(path: Any) -> Any:
+    p = Path(path) if isinstance(path, str) else path
+    return p.open("rb")
+
+
+def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None) -> Any:
+    p = Path(path) if isinstance(path, str) else path
+    try:
+        with p.open("rb") as f:
+            return f.read(1 << 20) if max_bytes is None else f.read(max_bytes + 1)
+    except FileNotFoundError:
+        if default is not _UNSET:
+            return default
+        raise
+
+
 def read_text_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None, errors: str = "strict") -> Any:
     """The text of `path` (a Path, a str or a package resource). `default` is returned only when the file is
     missing. `max_bytes` refuses a bigger file. `errors="replace"` turns bytes that are not UTF-8 into U+FFFD. Line ends are
@@ -39,7 +55,7 @@ def read_text_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = 
     name = getattr(p, "name", "") or "file"
     try:
         with p.open("rb") as f:
-            raw = f.read() if max_bytes is None else f.read(max_bytes + 1)
+            raw = f.read(1 << 20) if max_bytes is None else f.read(max_bytes + 1)
         if max_bytes is not None and len(raw) > max_bytes:
             raise FileTooLarge(f"{name} cannot be read: FileTooLarge: more than {max_bytes} bytes")
         return raw.decode("utf-8", errors=errors).replace("\r\n", "\n").replace("\r", "\n")

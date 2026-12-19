@@ -1,12 +1,15 @@
 """The safe file-read helper: one error shape for every unreadable file, with no path and no content in the text."""
 
+import fcntl
 import os
+import socket
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
 
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import FileTooLarge, ReadError, open_safe, read_bytes_safe, read_text_safe
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -83,6 +86,136 @@ def test_a_package_resource_can_be_read():
     assert "CREATE TABLE" in read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
 
 
+# a file an agent replaced with a FIFO, a socket or a device must never block a read ----------------------
+
+def _call_within(seconds, fn, *args, **kw):
+    """Run fn in a daemon thread. Returns ("ok", value) or ("err", exception); a call still running after
+    `seconds` fails the test, so a hang never hangs pytest."""
+    box: list = []
+
+    def run():
+        try:
+            box.append(("ok", fn(*args, **kw)))
+        except BaseException as e:  # noqa: BLE001 - the test reports whatever came out
+            box.append(("err", e))
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        pytest.fail(f"{getattr(fn, '__name__', fn)} blocked for more than {seconds}s")
+    return box[0]
+
+
+@pytest.fixture
+def fifo(tmp_path):
+    p = tmp_path / "report.md"
+    os.mkfifo(p)
+    yield p
+    try:  # free a reader that a failing test left blocked in open()
+        os.close(os.open(p, os.O_RDWR | os.O_NONBLOCK))
+    except OSError:
+        pass
+
+
+def _read_bytes(p, **kw):
+    with open_safe(p) as f:
+        return f.read(1 << 20)  # never an unbounded read in a test: /dev/zero would fill memory
+
+
+READERS = [read_text_safe, read_bytes_safe, _read_bytes]
+IDS = ["read_text_safe", "read_bytes_safe", "open_safe"]
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_fifo_is_refused_at_once(reader, fifo):
+    kind, val = _call_within(1, reader, fifo)
+    assert kind == "err" and isinstance(val, ReadError)
+    assert str(val) == "report.md cannot be read: NotARegularFile: not a regular file"
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_fifo_is_refused_even_with_a_default_and_a_writer_attached(reader, fifo):
+    fd = os.open(fifo, os.O_RDWR)  # a writer that never writes: a blocking read would wait for ever
+    try:
+        kind, val = _call_within(1, reader, fifo) if reader is not read_text_safe else _call_within(
+            1, read_text_safe, fifo, default="")
+    finally:
+        os.close(fd)
+    assert kind == "err" and isinstance(val, ReadError)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_symlink_is_refused(reader, tmp_path):
+    real = tmp_path / "real.txt"
+    real.write_text("secret")
+    link = tmp_path / "link.txt"
+    link.symlink_to(real)
+    kind, val = _call_within(1, reader, link)
+    assert kind == "err" and isinstance(val, ReadError)
+    assert "secret" not in str(val) and str(tmp_path) not in str(val)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_symlink_to_a_fifo_is_refused_at_once(reader, fifo, tmp_path):
+    link = tmp_path / "link.md"
+    link.symlink_to(fifo)
+    kind, val = _call_within(1, reader, link)
+    assert kind == "err" and isinstance(val, ReadError)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_socket_is_refused(reader, tmp_path):
+    p = tmp_path / "s.sock"
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.bind(str(p))
+        kind, val = _call_within(1, reader, p)
+    finally:
+        s.close()
+    assert kind == "err" and isinstance(val, ReadError)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+@pytest.mark.parametrize("dev", ["/dev/null", "/dev/zero", "/dev/urandom"])
+def test_a_device_node_is_refused(reader, dev):
+    if not os.path.exists(dev):
+        pytest.skip(f"{dev} is missing")
+    kind, val = _call_within(1, reader, Path(dev))
+    assert kind == "err" and isinstance(val, ReadError)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=IDS)
+def test_a_regular_file_still_reads(reader, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"hello\nworld\n")
+    kind, val = _call_within(1, reader, f)
+    assert kind == "ok"
+    assert val in ("hello\nworld\n", b"hello\nworld\n")
+
+
+def test_open_safe_does_not_leave_the_file_non_blocking(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    with open_safe(f) as h:
+        assert os.get_blocking(h.fileno())
+        assert fcntl.fcntl(h.fileno(), fcntl.F_GETFD) & fcntl.FD_CLOEXEC
+
+
+def test_the_size_cap_holds_for_the_bytes_reader(tmp_path):
+    f = tmp_path / "big.bin"
+    f.write_bytes(b"x" * 100)
+    assert read_bytes_safe(f, max_bytes=100) == b"x" * 100
+    with pytest.raises(FileTooLarge) as e:
+        read_bytes_safe(f, max_bytes=99)
+    assert str(e.value) == "big.bin cannot be read: FileTooLarge: more than 99 bytes"
+
+
+def test_a_missing_file_is_still_the_only_case_for_the_default(tmp_path):
+    assert read_text_safe(tmp_path / "none", default="d") == "d"
+    assert read_bytes_safe(tmp_path / "none", default=b"d") == b"d"
+
+
 # the script that keeps bare read_text calls out of src/ -------------------------------------------------
 
 def _check(tree: Path) -> subprocess.CompletedProcess:
@@ -127,7 +260,71 @@ def test_script_catches_the_spacing_and_bytes_variants(tmp_path, code):
 
 def test_script_ignores_comments_and_strings(tmp_path):
     t = _tree(tmp_path, {"a.py": '"""Use read_safe, not .read_text(."""\n# p.read_text() is banned\n'
-                                 'x = "a.read_text()"  # .read_bytes().decode()\nb = p.read_bytes()\n'})
+                                 'x = "a.read_text()"  # .read_bytes().decode()\nb = "p.read_bytes()"\n'})
+    assert _check(t).returncode == 0
+
+
+@pytest.mark.parametrize("code", [
+    "b = p.read_bytes()\n",
+    "with open(p) as f:\n    pass\n",
+    "with open(p, 'rb') as f:\n    pass\n",
+    "with open(p, errors='replace') as f:\n    pass\n",
+    "with p.open() as f:\n    pass\n",
+    "with p.open('rb') as f:\n    pass\n",
+    "d = json.load(open(p))\n",
+    "d = yaml.safe_load(open(p))\n",
+    "fd = os.open(p, os.O_RDONLY)\n",
+    "fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)\n",
+    "shutil.copyfile(a, b)\n",
+    "shutil.copy2(a, b)\n",
+    "shutil.copytree(a, b)\n",
+])
+def test_script_catches_any_plain_read_of_a_path(tmp_path, code):
+    r = _check(_tree(tmp_path, {"a.py": code}))
+    assert r.returncode == 1 and "a.py:" in r.stdout
+
+
+@pytest.mark.parametrize("code", [
+    "with p.open('wb') as f:\n    pass\n",
+    "with open(p, 'w') as f:\n    pass\n",
+    "with open(p, mode='a') as f:\n    pass\n",
+    "fd = os.open(p, os.O_WRONLY | os.O_CREAT)\n",
+    "fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n",
+    "x = read_bytes_safe(p)\n",
+    "with open_safe(p) as f:\n    pass\n",
+    "with os.fdopen(fd, 'rb') as f:\n    pass\n",
+    "s = urlopen(u)\n",
+])
+def test_script_allows_writes_and_the_safe_forms(tmp_path, code):
+    assert _check(_tree(tmp_path, {"a.py": code})).returncode == 0
+
+
+@pytest.mark.parametrize("code", [
+    "async def f():\n    return read_text_safe(p)\n",
+    "async def f():\n    return read_bytes_safe(p)\n",
+    "async def f():\n    with open_safe(p) as h:\n        return h.read()\n",
+    "async def f():\n    def g():\n        return 1\n    return read_text_safe(p)\n",
+    "class A:\n    async def f(self):\n        return yaml.safe_load(read_text_safe(p))\n",
+    "async def f():\n    return await asyncio.to_thread(lambda: 1) or read_text_safe(p)\n",
+])
+def test_script_catches_a_safe_read_on_the_event_loop(tmp_path, code):
+    r = _check(_tree(tmp_path, {"a.py": code}))
+    assert r.returncode == 1 and "a.py:" in r.stdout and "event loop" in r.stdout
+
+
+@pytest.mark.parametrize("code", [
+    "async def f():\n    return await asyncio.to_thread(read_text_safe, p)\n",
+    "async def f():\n    return await run_in_threadpool(read_bytes_safe, p, max_bytes=5)\n",
+    "async def f():\n    return await asyncio.to_thread(lambda: read_text_safe(p))\n",
+    "def f():\n    return read_text_safe(p)\n",
+    "async def f():\n    def g():\n        return read_text_safe(p)\n    return await asyncio.to_thread(g)\n",
+])
+def test_script_allows_a_safe_read_in_a_thread_or_a_sync_function(tmp_path, code):
+    assert _check(_tree(tmp_path, {"a.py": code})).returncode == 0
+
+
+def test_the_allowlist_covers_the_new_rules_too(tmp_path):
+    t = _tree(tmp_path, {"x.py": "with open(p) as f:\n    pass\n"}, allow="src/moshpit/x.py: reads its own log\n")
     assert _check(t).returncode == 0
 
 
@@ -295,3 +492,50 @@ def test_the_accepted_design_file_that_cannot_be_read_raises_a_clean_error(conn,
     with pytest.raises(GateError) as e:
         design.write_accepted(conn, {"id": "demo", "repo_path": str(repo)})
     assert e.value.code == "ACCEPTED_UNREADABLE" and "IsADirectoryError" in e.value.message
+
+
+# call sites that read a file an agent may have replaced ----------------------------------------------------
+
+def test_a_transcript_that_is_a_fifo_is_refused_at_once(fifo):
+    from moshpit.runs import transcript
+    kind, val = _call_within(1, transcript.summarize, fifo)
+    assert kind == "err" and isinstance(val, ReadError)
+
+
+def test_a_normal_transcript_is_still_summarised(tmp_path):
+    from moshpit.runs import transcript
+    f = tmp_path / "s.jsonl"
+    f.write_text('{"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 4}}}\n'
+                 "not json\n")
+    assert _call_within(1, transcript.summarize, f)[1].tokens_out == 4
+
+
+def test_a_design_version_copy_leaves_out_links_and_special_files(tmp_path):
+    from moshpit.flow import design
+    src, dst = tmp_path / "v1", tmp_path / "v2"
+    src.mkdir()
+    (src / "a.html").write_text("<p>ok</p>")
+    (src / "sub").mkdir()
+    (src / "sub" / "b.png").write_bytes(b"png")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (src / "link.html").symlink_to(outside)
+    os.mkfifo(src / "pipe.html")
+    kind, val = _call_within(2, design.copy_version, src, dst)
+    assert kind == "ok", val
+    assert sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*")) == ["a.html", "sub", "sub/b.png"]
+    assert (dst / "a.html").read_text() == "<p>ok</p>"
+
+
+def test_a_snapshot_of_a_fifo_gives_none_or_an_error_at_once(fifo):
+    from moshpit.flow import gitio
+    kind, val = _call_within(1, gitio.snapshot, fifo.parent, fifo.name)
+    assert kind == "err" or val is None
+
+
+def test_a_snapshot_that_is_swapped_for_a_fifo_after_the_check_is_refused(fifo, monkeypatch):
+    """is_file() said yes, then the agent swapped the file: the read itself must not block."""
+    from moshpit.flow import gitio
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    kind, val = _call_within(1, gitio.snapshot, fifo.parent, fifo.name)
+    assert kind == "err" and isinstance(val, (ReadError, OSError))
