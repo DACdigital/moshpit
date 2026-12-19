@@ -504,7 +504,9 @@ def test_rerender_never_reads_the_mockup_through_a_link(layout, tmp_path, conn_o
     ("../../../../outside/canary.html", "a.png", "a.phone.png"), ("/etc/hostname", "a.png", "a.phone.png"),
     ("../v1/a.html", "a.png", "a.phone.png"), ("a.html", "../../../../outside/x.png", "a.phone.png"),
     ("a.html", "a.png", "../../../../outside/y.png"), ("a.html", "/tmp/moshpit-x.png", "a.phone.png"),
-    ("", "a.png", "a.phone.png"), (".env", "a.png", "a.phone.png"),
+    ("", "a.png", "a.phone.png"), (".env", "a.png", "a.phone.png"), ("a.html", "a.png", "/tmp/moshpit-y.png"),
+    ("b.html", "a.png", "a.phone.png"), ("a.html", "b.png", "a.phone.png"), ("a.html", "a.png", "b.phone.png"),
+    ("a.html", "a.png", "a.png"), ("a.htm", "a.png", "a.phone.png"),
 ])
 def test_rerender_refuses_a_screens_yaml_name_that_is_not_plain(layout, tmp_path, conn_of, file, png, phone):
     repo, outside = layout
@@ -515,6 +517,20 @@ def test_rerender_refuses_a_screens_yaml_name_that_is_not_plain(layout, tmp_path
     assert "plain name" in out["errors"][0] and str(tmp_path) not in out["errors"][0]
     assert not (outside / "x.png").exists() and not (outside / "y.png").exists()
     assert not (repo / ".moshpit" / "design" / "v1" / "a.png").exists()
+
+
+@NEEDS_CHROME
+@pytest.mark.parametrize("which", ["a.png", "a.phone.png"])
+def test_rerender_does_not_write_a_picture_through_a_link(layout, conn_of, which):
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    target = outside / "target.png"
+    target.write_bytes(b"KEEP")
+    (repo / ".moshpit" / "design" / "v1" / which).symlink_to(target)
+    out = design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
+    assert out["rendered"] == 1 and target.read_bytes() == b"KEEP"
+    assert not (repo / ".moshpit" / "design" / "v1" / which).is_symlink()
 
 
 @NEEDS_CHROME
