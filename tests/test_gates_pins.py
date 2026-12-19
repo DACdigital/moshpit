@@ -4,7 +4,13 @@ reviewer prompt all use commit ids (or refs/heads/...)."""
 import re
 import subprocess
 
-from moshpit.flow import checks
+import pytest
+
+from moshpit import sync
+from moshpit.flow import checks, gitio
+from moshpit.gates.errors import GateError
+from moshpit.loader import LoadError
+from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import init_repo, run_git
 from tests.flow_env import GOOD_ADD, commit_in
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixture)
@@ -173,3 +179,30 @@ def test_the_attribution_log_command_in_the_reviewer_prompt_names_commit_ids(bui
     f.until(lambda: prompts, "review")
     logs = re.findall(r"git log (\S+)", prompts[0])
     assert logs and all(re.fullmatch(rf"{SHA}\.\.{SHA}", c) for c in logs), logs
+
+
+# a deleted branch is not replaced by the tag refs/tags/refs/heads/<name> ----------------------
+
+def _main_deleted_and_shadowed(repo):
+    run_git(repo, "checkout", "-q", "-b", "other")
+    run_git(repo, "tag", "refs/heads/main")  # refs/tags/refs/heads/main: `refs/heads/main` resolves to it
+    run_git(repo, "branch", "-D", "main")
+    assert run_git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/main")  # plain rev-parse is fooled
+
+
+def test_branch_sha_does_not_fall_back_to_a_tag_when_the_branch_is_gone(repo):
+    _main_deleted_and_shadowed(repo)
+    with pytest.raises(GateError):
+        gitio.branch_sha(repo, "main")
+
+
+def test_committed_gates_does_not_fall_back_to_a_tag_when_main_is_gone(repo):
+    _main_deleted_and_shadowed(repo)
+    with pytest.raises(LoadError):
+        sync.committed_gates(repo, "main")
+
+
+def test_a_new_worktree_does_not_start_from_a_tag_when_main_is_gone(repo, tmp_path):
+    _main_deleted_and_shadowed(repo)
+    with pytest.raises(WorktreeError):
+        WorktreeManager(str(repo), str(tmp_path / "wt"), "main").create("T-9")
