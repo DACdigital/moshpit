@@ -13,11 +13,21 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "moshpit"
 RUNNER = "sandbox.py"
-FORBIDDEN = {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing", "pydoc", "webbrowser"}
+FORBIDDEN = {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing", "pydoc", "webbrowser", "posix",
+             "runpy", "cffi", "builtins"}
+# Not modules the import-linter contract can name: builtins is compiled into the interpreter. The AST check covers it.
+NOT_IN_CONTRACT = {"builtins"}
+OS_LIKE = {"os", "posix"}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
-# file -> (the modules it may import, why). Each is a file that starts only a fixed tool of moshpit's own or names a
-# subprocess type; the old call guard (test_project_command_guard.py) still checks what each one starts.
+# Starters that sit in modules nobody can forbid (asyncio, concurrent.futures): flagged by name, however reached.
+STARTER = re.compile(r"(create_subprocess_\w+|subprocess_exec|subprocess_shell|ProcessPoolExecutor)$")
+CODE_RUNNERS = ("exec", "eval", "__import__", "compile")
+# file -> (the modules it may import, or the dotted starter calls it may make; why). Each is a file that starts only a
+# fixed tool of moshpit's own or names a subprocess type; the old call guard (test_project_command_guard.py) still
+# checks what each one starts.
 EXCEPTIONS = {
+    "workers/claude.py": ({"asyncio.create_subprocess_exec"},
+                          "`claude auth status`: the CLI from shutil.which and a fixed argv, before any agent runs"),
     "gitsafe.py": ({"subprocess"}, "pinned git calls"),
     "flow/gitio.py": ({"subprocess"}, "git on the main repo"),
     "flow/hygiene.py": ({"subprocess"}, "git reads"),
@@ -43,12 +53,12 @@ def violations(source: str, rel: str) -> list[str]:
         return []
     allowed = EXCEPTIONS.get(rel, (set(), ""))[0]
     tree = ast.parse(source)
-    os_names = {"os"}
+    os_names = set(OS_LIKE)
     bad = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             for a in n.names:
-                if a.name == "os" and a.asname:
+                if a.name in OS_LIKE and a.asname:
                     os_names.add(a.asname)
                 if _root(a.name) in FORBIDDEN and _root(a.name) not in allowed:
                     bad.append(f"{rel}:{n.lineno} import {a.name}")
@@ -59,24 +69,40 @@ def violations(source: str, rel: str) -> list[str]:
             for a in n.names:
                 if _root(a.name) in FORBIDDEN and _root(a.name) not in allowed:  # `from moshpit.gitsafe import subprocess`
                     bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
-                if mod == "os" and OS_START.match(a.name):
-                    bad.append(f"{rel}:{n.lineno} from os import {a.name}")
+                if mod in OS_LIKE and (a.name == "*" or OS_START.match(a.name)):
+                    bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
+                if STARTER.match(a.name) and f"{mod}.{a.name}" not in allowed:
+                    bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
+                if a.name in CODE_RUNNERS or a.name == "import_module":
+                    bad.append(f"{rel}:{n.lineno} from {mod} import {a.name}")
+    grew = True
+    while grew:  # `o = os`: the new name is os too
+        before = len(os_names)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in os_names:
+                os_names |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+        grew = len(os_names) > before
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute):
-            if isinstance(n.value, ast.Name) and n.value.id in os_names and OS_START.match(n.attr):
+            on_os = isinstance(n.value, ast.Name) and n.value.id in os_names
+            if on_os and (OS_START.match(n.attr) or n.attr == "__dict__"):
                 bad.append(f"{rel}:{n.lineno} os.{n.attr}")
+            elif STARTER.match(n.attr) and ast.unparse(n) not in allowed:
+                bad.append(f"{rel}:{n.lineno} {ast.unparse(n)}")  # asyncio.create_subprocess_*, loop.subprocess_*
             elif n.attr in FORBIDDEN and not (isinstance(n.value, ast.Name) and n.value.id == "asyncio"):
                 bad.append(f"{rel}:{n.lineno} .{n.attr} reached through another object")  # `sandbox.subprocess.run`
+        elif isinstance(n, ast.Name) and n.id == "__builtins__":
+            bad.append(f"{rel}:{n.lineno} __builtins__")
         elif isinstance(n, ast.Subscript) and ast.unparse(n.value) == "sys.modules":
             bad.append(f"{rel}:{n.lineno} sys.modules[...]")
         elif isinstance(n, ast.Call):
             f = ast.unparse(n.func)
+            last = f.rpartition(".")[2]
             first = n.args[0] if n.args else None
             literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
-            if f in ("exec", "eval", "__import__", "compile"):
+            if f in CODE_RUNNERS or last == "__import__":
                 bad.append(f"{rel}:{n.lineno} {f}()")
-            elif f in ("importlib.import_module", "importlib.__import__") and (
-                    not literal or _root(first.value) in FORBIDDEN):  # type: ignore[union-attr]
+            elif last == "import_module" and (not literal or _root(first.value) in FORBIDDEN):  # type: ignore[union-attr]
                 bad.append(f"{rel}:{n.lineno} {f} of a name that is not a safe literal")
             elif f in ("getattr", "vars") and first is not None and ast.unparse(first) in os_names:
                 second = n.args[1] if len(n.args) > 1 else None
@@ -102,17 +128,20 @@ def test_the_exceptions_are_real_and_still_needed():
         tree = ast.parse((SRC / rel).read_text())
         imported = {_root(a.name) for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         imported |= {_root(n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        assert mods <= imported, f"{rel} no longer imports {mods}: drop the exception"
+        calls = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        assert {m for m in mods if "." not in m} <= imported, f"{rel} no longer imports {mods}: drop the exception"
+        assert {m for m in mods if "." in m} <= calls, f"{rel} no longer calls {mods}: drop the exception"
 
 
 def test_the_import_linter_contract_lists_the_same_exceptions():
     cfg = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["importlinter"]
     contract = cfg["contracts"][0]
     assert contract["type"] == "forbidden" and contract["source_modules"] == ["moshpit"]
-    assert {"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing"} <= set(contract["forbidden_modules"])
+    assert set(contract["forbidden_modules"]) == FORBIDDEN - NOT_IN_CONTRACT
     listed = {tuple(s.strip() for s in e.split("->")) for e in contract["ignored_imports"]}
-    runner = {("moshpit.sandbox", "subprocess"), ("moshpit.sandbox", "ctypes")}
-    mine = {("moshpit." + rel[:-3].replace("/", "."), m) for rel, (mods, _) in EXCEPTIONS.items() for m in mods}
+    runner = {("moshpit.sandbox", "subprocess")}
+    mine = {("moshpit." + rel[:-3].replace("/", "."), m) for rel, (mods, _) in EXCEPTIONS.items() for m in mods
+            if m in FORBIDDEN}  # a listed call (asyncio.create_subprocess_exec) is not an import
     assert listed - runner == mine
 
 
