@@ -892,6 +892,85 @@ def test_review_with_changes_sends_task_back(build_flow):
     assert len(f.get(f"/tasks/{ids[0]}/checks").json()["results"]) == 2    # tests ran after each round
 
 
+REVIEW_VERDICTS = [
+    ("approve", [], "approve", []),
+    ("approve", ["nit"], "approve", ["nit"]),
+    ("approve", ["advisory"], "approve", ["advisory"]),
+    ("approve", ["should-fix"], "changes", ["should-fix"]),
+    ("changes", ["should-fix"], "changes", ["should-fix"]),
+    ("approve", ["nit", "should-fix"], "changes", ["nit", "should-fix"]),
+    ("changes", ["blocking"], "changes", ["blocking"]),
+    ("approve", ["should fix"], "changes", ["should-fix"]),
+    ("approve", ["Should-fix"], "changes", ["should-fix"]),
+    ("approve", ["SHOULD_FIX"], "changes", ["should-fix"]),
+    ("approve", [" Nit "], "approve", ["nit"]),
+    ("changes", ["wibble"], "changes", ["blocking"]),  # an unknown severity fails closed: it counts as blocking
+]
+
+
+@pytest.mark.parametrize("stated,severities,verdict,stored", REVIEW_VERDICTS)
+def test_review_verdict_follows_the_severities(build_flow, stated, severities, verdict, stored):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report(stated, "summary", [{"severity": s, "file": "add.py", "line": 1, "text": f"finding {i}"}
+                                                      for i, s in enumerate(severities)])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    reviews = f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "a review")
+    assert reviews[0]["verdict"] == verdict
+    assert [x["severity"] for x in reviews[0]["findings"]] == stored
+
+
+def test_stated_approve_with_blocking_is_still_refused(build_flow):
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        for sev in ("blocking", "wibble"):
+            try:
+                await tools.review_report("approve", "x", [{"severity": sev, "text": "no"}])
+            except ValueError as e:
+                refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    build_one(f)
+    f.until(lambda: len(refused) == 2, "both refused")
+
+
+def test_should_fix_review_goes_back_to_the_builder(build_flow):
+    f = build_flow
+    tries = []
+
+    async def reviewer(client, text, tools):
+        if len(tries) == 1:
+            await tools.review_report("approve", "one small thing",
+                                      [{"severity": "should-fix", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        else:
+            await tools.review_report("approve", "good", [])
+
+    async def backend(client, text, tools):
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\n# second try\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tries) == 2, "builder got the task back")
+    assert "missing docstring" in tries[1] and "should-fix" in tries[1]
+    reviews = f.until(lambda: (x := f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]) and len(x) == 2 and x, "two reviews")
+    assert [r["verdict"] for r in reviews] == ["changes", "approve"]
+
+
 def test_merge_gate_then_local_merge(build_flow):
     f = build_flow
 
