@@ -122,10 +122,53 @@ def test_a_project_yaml_that_grows_over_the_cap_after_the_check_stops_the_launch
         return out
 
     env.mgr._load = grow
-    with pytest.raises(seat.SeatConfigError, match="^project.yaml is over 1000000 bytes$"):
+    with pytest.raises(RunError) as e:
         asyncio.run(env.mgr._launch(entry))
+    assert (e.value.status, e.value.code, e.value.message) == (409, "SEAT_CONFIG", "project.yaml is over 1000000 bytes")
     assert env.sdk.clients == [] and not env.mgr.live  # nothing started, least of all on Bob's account
     assert env.q("SELECT id FROM run WHERE id = 'A-02.1'") == []
+
+
+def grow_after_launch_load(env):
+    """The project.yaml passes every check, then grows over the cap just after the launch read the agent."""
+    add_user(env, "bob", "Bob Other", "/seats/bob")
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    set_owner(env, "ada")
+    set_seat(env, None)
+    real_load, cfg, calls = env.mgr._load, env.repo / ".moshpit" / "project.yaml", []
+
+    def grow(*a, **k):
+        out = real_load(*a, **k)
+        calls.append(1)
+        if len(calls) == 2:  # 1: start_run, 2: the launch
+            cfg.write_text("seat_owner: ada\n# " + "x" * (seat.MAX_BYTES + 10) + "\n")
+        return out
+
+    env.mgr._load = grow
+
+
+def test_a_direct_start_refused_at_launch_is_a_409_and_gives_the_task_back(env):
+    grow_after_launch_load(env)
+    tid = env.task()
+    before = env.agent("A-05")
+    with pytest.raises(RunError) as e:
+        asyncio.run(env.mgr.start_run("demo", "A-05", tid))
+    assert (e.value.status, e.value.code, e.value.message) == (409, "SEAT_CONFIG", "project.yaml is over 1000000 bytes")
+    assert env.q("SELECT id FROM run") == [] and env.sdk.clients == [] and not env.mgr.live
+    task = env.q("SELECT status, agent_id FROM task WHERE id = ?", tid)[0]
+    assert task == {"status": "ready", "agent_id": None}  # not building without a run
+    assert env.agent("A-05")["task_id"] == before["task_id"] and env.agent("A-05")["status"] == before["status"]
+
+
+def test_a_queued_start_refused_at_launch_fails_the_agent_with_the_reason(env):
+    grow_after_launch_load(env)
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    env.mgr._load(env.conn, "demo", "A-02", None)  # the first read; the next one is the launch
+    env.mgr.queue.append(entry)
+    asyncio.run(env.mgr._drain())
+    a = env.agent("A-02")
+    assert a["status"] == "failed" and a["step"] == "project.yaml is over 1000000 bytes"
+    assert env.sdk.clients == [] and not env.mgr.live and not env.mgr.queue  # no run started
 
 
 def test_the_owners_own_agents_start(env):
