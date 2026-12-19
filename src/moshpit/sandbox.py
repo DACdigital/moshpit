@@ -114,17 +114,35 @@ def _starttime(pid: int) -> str | None:
 
 
 # What the watcher runs: wait for the end of stdin (moshpit's end of the pipe closes when moshpit dies, however it
-# dies), then SIGKILL the one process it was given, if it is still that very process.
+# dies), then SIGKILL the process it was given, if it is still that very process, and everything below it. (The death
+# of pasta alone does not take bwrap and the command with it on every host.)
 _WATCHER = ("import os, sys\n"
             "sys.stdin.buffer.read()\n"
             "pid, start = int(sys.argv[1]), sys.argv[2]\n"
+            "def stat(p):\n"
+            "    with open('/proc/%s/stat' % p, 'rb') as f:\n"
+            "        return f.read(4096).decode(errors='replace').rpartition(')')[2].split()\n"
             "try:\n"
-            "    with open('/proc/%d/stat' % pid, 'rb') as f:\n"
-            "        t = f.read(4096).decode(errors='replace').rpartition(')')[2].split()\n"
-            "    if t[19] == start:\n"
-            "        os.kill(pid, 9)\n"
+            "    if stat(pid)[19] != start:\n"
+            "        sys.exit(0)\n"
             "except (OSError, IndexError):\n"
-            "    pass\n")
+            "    sys.exit(0)\n"
+            "parent = {}\n"
+            "for d in os.listdir('/proc'):\n"
+            "    if d.isdigit():\n"
+            "        try:\n"
+            "            parent[int(d)] = int(stat(d)[1])\n"
+            "        except (OSError, IndexError, ValueError):\n"
+            "            pass\n"
+            "below, frontier = {pid}, {pid}\n"
+            "while frontier:\n"
+            "    frontier = {p for p, pp in parent.items() if pp in frontier and p not in below}\n"
+            "    below |= frontier\n"
+            "for p in below:\n"
+            "    try:\n"
+            "        os.kill(p, 9)\n"
+            "    except OSError:\n"
+            "        pass\n")
 
 
 def _watch_parent(proc: subprocess.Popen) -> subprocess.Popen | None:
