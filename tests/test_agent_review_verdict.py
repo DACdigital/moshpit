@@ -224,7 +224,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("verdict", "untrusted_text_outside_env"): [],
     ("verdict", "head_lookup_in_run"): False,
     ("verdict", "concurrency"): {
-        "group": "agent-review-${{ github.event.pull_request.number }}",
+        "group": "agent-review-${{ github.event.review.commit_id }}",
         "cancel-in-progress": False,
     },
 }
