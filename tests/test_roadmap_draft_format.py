@@ -404,6 +404,23 @@ def test_read_of_a_bad_file_is_none(project, name):
     assert rd.read(project) is None
 
 
+@pytest.mark.parametrize("body, secret", [
+    (b"phases: !!bool maybe\n", "maybe"),  # KeyError('maybe'): its text is the agent's
+    (b"phases: !!int " + b"zq" * 200 + b"\n", "zqzq"),  # ValueError: its text holds the agent's string
+])
+def test_read_logs_the_exception_type_and_never_agent_text(project, caplog, body, secret):
+    put(project, body)
+    with caplog.at_level("DEBUG"):
+        assert rd.read(project) is None
+    assert caplog.records, "a refused file is logged"
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    for r in caplog.records:
+        assert secret not in r.getMessage() and secret not in str(r.args)
+        assert r.exc_info is None and r.exc_text is None  # no traceback either: it would repeat the text
+    assert secret not in caplog.text and project["repo_path"] not in caplog.text
+    assert any(name in caplog.text for name in ("KeyError", "ValueError"))
+
+
 def test_read_checks_the_content_again_even_if_the_file_was_not_written_by_write(project):
     ok = yaml.safe_dump(rd.validate(good())[0]).encode()
     put(project, ok)
