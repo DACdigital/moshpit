@@ -63,7 +63,7 @@ DOC = {"docs/x.md": "# x\n"}
     dict(base=DOC, write={"docs/x.md": "# changed\n"}),
     dict(base={"docs/img.txt": "a\n"}, write={"docs/img.txt": "b\n"}),
     dict(base={"README.md": "a\n"}, write={"README.md": "b\n"}),
-    dict(write={"src/notes.md": "a\n"}),
+    dict(write={"src/notes.md": "a\n"}, expected=SEC),
     dict(write={".claude/skills/x.md": "a\n"}, expected=SEC),
     dict(write={".claude/settings.json": "{}\n"}, expected=SEC),
     dict(write={"pkg/.claude/x.md": "a\n"}, expected=SEC),
@@ -158,6 +158,24 @@ DOC = {"docs/x.md": "# x\n"}
     dict(base={"src/app.py": "x = 1\n"}, chmod=["src/app.py"], expected=SEC),
     dict(write={"src/run.sh": "echo hi\n"}, chmod=["src/run.sh"], expected=SEC),
     dict(write={"docs/x.sh": "echo hi\n"}, chmod=["docs/x.sh"]),
+    # *.md is allowed only under a top-level docs/ and as the four root files; the match is exact
+    dict(write={"CHANGELOG.md": "a\n"}),
+    dict(write={"CONTRIBUTING.md": "a\n"}),
+    dict(write={"LICENSE.md": "a\n"}),
+    dict(write={"pkg/README.md": "a\n"}, expected=SEC),
+    dict(write={"src/x.md": "a\n"}, expected=SEC),
+    dict(write={"CLAUDE.local.md": "a\n"}, expected=SEC),
+    dict(write={"AGENTS.override.md": "a\n"}, expected=SEC),
+    dict(write={"AGENT.md": "a\n"}, expected=SEC),
+    dict(write={"QWEN.md": "a\n"}, expected=SEC),
+    dict(write={"CONVENTIONS.md": "a\n"}, expected=SEC),
+    dict(write={"a/b/docs/x.md": "a\n"}, expected=SEC),
+    dict(write={"DOCS/x.md": "a\n"}, expected=SEC),
+    dict(write={"readme.md": "a\n"}, expected=SEC),
+    # a data part under tests/ beats the *.md and docs rules
+    dict(write={"tests/data/x.md": "a\n"}, expected=SEC),
+    dict(write={"tests/Data/x.md": "a\n"}, expected=SEC),
+    dict(write={"tests/fixtures/data/x.md": "a\n"}, expected=SEC),
     # an empty diff touches nothing
     dict(),
 ])
@@ -179,6 +197,96 @@ def test_a_new_symlink_is_never_allowlisted(tmp_path):
 
 
 # keyword tags are hints: they print whatever the allowlist says. The file is docs/x.md, so only hints show.
+def test_a_bumped_submodule_is_security_even_when_git_is_told_to_ignore_it(tmp_path):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    _git(sub, "init", "-q", "-b", "main")
+    (sub / "a.txt").write_text("1\n")
+    _commit(sub, "one")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
+    _git(repo, "config", "submodule.mod.ignore", "all")
+    first = _commit(repo, "base")
+    (sub / "a.txt").write_text("2\n")
+    _commit(sub, "two")
+    _git(repo / "mod", "-c", "protocol.file.allow=always", "pull", "-q")
+    _git(repo, "add", "mod")
+    second = _commit(repo, "bump")
+    assert surface_tags.tags_of(first, second, repo) == SEC
+
+
+ALLOW_SHAPES = ["docs/x.md", "docs/x.sh", "README.md", "ui/a.css", "tests/test_x.py"]
+_PLAIN = ("100644", "100644")
+_NEW = ("000000", "100644")
+
+
+def _deny_paths(shape: str) -> list[str]:
+    """Every deny rule applied to one allow shape: the rule's feature put into the shape's path, in several letter
+    cases and at several depths."""
+    parts = shape.split("/")
+    dirs, name = parts[:-1], parts[-1]
+    out = []
+    for d in (".claude", ".hidden", ".cursor", ".github", "scripts", "hooks"):
+        for variant in (d, d.upper(), d.title()):
+            for i in range(len(dirs) + 1):  # the dir at every position among the shape's own dirs
+                out.append("/".join(dirs[:i] + [variant] + dirs[i:] + [name]))
+    out.append("/".join(dirs + ["." + name]))  # a dot-led file name
+    for agent in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "copilot-instructions.md", ".cursorrules"):
+        for variant in (agent, agent.upper(), agent.lower(), agent.title()):
+            out.append("/".join(dirs + [variant]))
+    for variant in ("conftest.py", "Conftest.py", "CONFTEST.PY"):
+        out.append("/".join(dirs + [variant]))
+    for data in ("data", "Data", "DATA"):  # a data part under tests/, whatever the shape
+        out += [f"tests/{data}/{name}", f"tests/{data}/sub/{name}", f"tests/sub/{data}/{name}"]
+        if dirs[:1] == ["tests"]:
+            out.append("/".join(["tests", data] + dirs[1:] + [name]))
+    return out + ["a/b/" + p for p in out]  # the same, one level deeper
+
+
+def _deny_changes(shape: str) -> list[tuple[str, surface_tags.Change]]:
+    """Every deny rule on the change itself (type and mode), applied to one allow shape."""
+    ch = surface_tags.Change
+    out = [
+        ("symlink", ch("A", [shape], ("000000", "120000"))),
+        ("symlink edit", ch("M", [shape], ("120000", "120000"))),
+        ("submodule", ch("A", [shape], ("000000", "160000"))),
+        ("submodule bump", ch("M", [shape], ("160000", "160000"))),
+        ("type change", ch("T", [shape], ("100644", "100755"))),
+        ("type change to symlink", ch("T", [shape], ("100644", "120000"))),
+    ]
+    if shape.split("/")[0] != "docs":  # inside docs/ a plain mode change is allowed
+        out += [
+            ("chmod +x", ch("M", [shape], ("100644", "100755"))),
+            ("chmod -x", ch("M", [shape], ("100755", "100644"))),
+            ("new executable", ch("A", [shape], ("000000", "100755"))),
+        ]
+    return out
+
+
+def test_no_deny_rule_is_beaten_by_an_allow_shape():
+    """One property: every deny rule x every allow shape is `security`. Each allow shape alone is allowed, so a
+    failure here is a deny rule that an allow branch returns ahead of. Deny rules judge the old and the new path."""
+    ch = surface_tags.Change
+    for shape in ALLOW_SHAPES:  # the controls: the shapes themselves pass
+        assert surface_tags.tags_in([ch("A", [shape], _NEW)], []) == [], shape
+    missed = []
+    for shape in ALLOW_SHAPES:
+        for path in _deny_paths(shape):
+            for c in (ch("A", [path], _NEW), ch("R", [path, shape], _PLAIN), ch("R", [shape, path], _PLAIN),
+                      ch("D", [path], ("100644", "000000"))):
+                if surface_tags.tags_in([c], []) != SEC:
+                    missed.append(c)
+            # one denied path among allowed ones still taints the whole diff
+            if surface_tags.tags_in([ch("A", [shape], _NEW), ch("A", [path], _NEW)], []) != SEC:
+                missed.append(path)
+        for label, c in _deny_changes(shape):
+            if surface_tags.tags_in([c], []) != SEC:
+                missed.append((label, c))
+    assert not missed, f"{len(missed)} allowed, first: {missed[:5]}"
+
+
 @pytest.mark.parametrize("line,tags", [
     ("handle = subprocess.Popen(['ls', '-la'])", ["subprocess"]),
     ("text = Path('notes.txt').read_text()", ["files"]),
