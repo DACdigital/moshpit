@@ -753,15 +753,16 @@ def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[s
         return False
 
 
-def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) -> str | None:
+def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None, limit: int = MAX_COMMAND) -> str | None:
     """A denied path that a word of `text` reaches once resolved: `~` as the home directory, `.`, `..` and `//`
     collapsed, symlinks followed (a path that does not exist yet resolves through its existing parent), relative
     words against the real workdir. Returns the denied path, or the word when it cannot be resolved (a symlink loop,
     too many links or components: refused). A `~user` word is expanded, then checked; one that stays unexpanded
     (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
     backslashes removed). Past MAX_PATHS words or MAX_STEPS components the command is refused too: a path that is
-    not checked is not let through. A text past MAX_COMMAND is refused before any walk."""
-    if len(text) > MAX_COMMAND:
+    not checked is not let through. A text past `limit` (MAX_COMMAND unless the caller expanded the command and sized
+    the bound for that) is refused before any walk."""
+    if len(text) > limit:
         return TOO_MANY_PATHS
     deny = {p.rstrip("/") for p in deny_read if p} | {os.path.realpath(p).rstrip("/") for p in deny_read if p}
     root = os.path.realpath(workdir) if workdir else None

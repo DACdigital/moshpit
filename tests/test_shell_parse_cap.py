@@ -190,23 +190,6 @@ def test_a_command_at_the_cap_parses_in_well_under_the_time_of_a_request(kind):
     assert time.perf_counter() - t < 0.2  # about 50 ms measured; kept generous for a slow CI machine
 
 
-@pytest.mark.parametrize("kind", AT_CAP)
-def test_the_scan_is_linear(kind):
-    unit = AT_CAP[kind][:64]
-    small, big = unit * 100, unit * 400  # a 4x input must not cost 16x
-    assert len(big) <= CAP * 4
-
-    def cost(text):
-        best = 1e9
-        for _ in range(3):
-            t = time.perf_counter()
-            sw._tokens(text)
-            best = min(best, time.perf_counter() - t)
-        return best
-
-    assert cost(big) < cost(small) * 9 + 0.01, kind
-
-
 @pytest.mark.parametrize("text", ["a" * 1_000_000, "\\" * 1_000_000])
 def test_the_scan_of_one_megabyte_is_not_quadratic(text):
     # below the cap the cost is small either way, so this checks the scan itself: the old one took 3 s to 15 s

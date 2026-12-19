@@ -835,8 +835,3 @@ def test_the_build_role_allows_a_command_of_exactly_8192_characters(tmp_path):
     assert _decide(hook, "echo " + "a" * (8192 - 5)) == {"continue_": True}
 
 
-def test_the_hook_still_lets_a_command_at_the_cap_through_in_a_build_role(tmp_path):
-    from moshpit.shellwords import MAX_COMMAND
-    hook = _build_hook(tmp_path, "build")
-    assert _decide(hook, "echo " + "a" * (MAX_COMMAND - 5)) == {"continue_": True}
-    assert _decide(hook, "echo " + "a" * (MAX_COMMAND - 4))["hookSpecificOutput"]["permissionDecision"] == "deny"

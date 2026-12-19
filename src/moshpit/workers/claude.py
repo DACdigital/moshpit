@@ -182,14 +182,19 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
     denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
     `resolved_denied`). Only a first check: the sandbox is what really holds Bash to the workdir, since a command
     can build a path the text does not show."""
+    if len(command) > MAX_COMMAND:  # the cap is on what the agent sent, before any expansion
+        return COMMAND_TOO_LONG_DENY
     home = str(Path.home())
+    # Expansion grows the text: `~/` (2 characters) becomes the home path plus `/`. Bound the expanded text for the
+    # worst case, so a command within the cap is never refused for its expanded size.
+    expanded_limit = MAX_COMMAND * max(1, (len(home) + 2) // 2)
     text = command.replace("${HOME}", home).replace("$HOME", home)
     text = text.replace("~/", home + "/").replace("~ ", home + " ")
     text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
             return p
-    return resolved_denied(text, deny_read, workdir)
+    return resolved_denied(text, deny_read, workdir, limit=expanded_limit)
 
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
