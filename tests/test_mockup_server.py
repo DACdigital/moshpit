@@ -1,154 +1,203 @@
-"""The loopback server for one render: it serves one folder, with the mockup CSP, and nothing outside it."""
+"""One render: the server answers one request and nothing else, Chrome reaches no other server, and the mockup
+comes only from a path that moshpit's own code names."""
 
-import os
+import contextlib
+import http.server
 import socket
 import struct
 import threading
 import zlib
 from pathlib import Path
-from urllib.request import urlopen
 
 import pytest
 
-from moshpit.flow import render
-from moshpit.flow.mockup_server import MOCKUP_CSP, ServerError, resolve_request, serve_folder
+from moshpit import db
+from moshpit.flow import design, render
+from moshpit.flow.mockup_server import LISTENER_NAME, MOCKUP_CSP, MOCKUP_HOST, ServerError, serve_one
+from moshpit.gates.errors import GateError
+from tests.conftest import init_repo
+
+NEEDS_CHROME = pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
+FOLDER = (".moshpit", "design", "v1")
+CANARY = (255, 0, 255)  # magenta: no other colour on these pages
+MAGENTA_PAGE = '<body style="margin:0;background:#ff00ff"><div style="height:100vh;background:#ff00ff"></div>'
 
 
-@pytest.fixture
-def folder(tmp_path):
-    root = tmp_path / "design"
-    (root / "sub").mkdir(parents=True)
-    (root / "a.html").write_text("<p>ok</p>")
-    (root / "sub" / "b.css").write_text("p{}")
-    (tmp_path / "secret.txt").write_text("OUTSIDE")
-    (root / "link.txt").symlink_to(tmp_path / "secret.txt")
-    (root / "linkdir").symlink_to(tmp_path)
-    os.mkfifo(root / "pipe.txt")
-    return root
+# The server ---------------------------------------------------------------------------------
 
-
-def raw_get(base: str, target: str, method: str = "GET") -> tuple[int, bytes, str]:
-    """A request with the target exactly as given: urllib and Chrome would tidy a `..` away first."""
-    host, port = base.removeprefix("http://").split(":")
-    with socket.create_connection((host, int(port)), timeout=5) as s:
-        s.sendall(f"{method} {target} HTTP/1.0\r\nHost: x\r\n\r\n".encode())
-        data = b""
-        while chunk := s.recv(65536):
-            data += chunk
+def raw(port: int, request: bytes) -> tuple[int, bytes, str]:
+    """A request exactly as given (urllib and Chrome would tidy a `..` or a long line away). A server may close
+    while the client still sends, so a reset after some bytes is not an error here."""
+    data = b""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        with contextlib.suppress(ConnectionError):
+            s.sendall(request)
+        with contextlib.suppress(ConnectionError):
+            while chunk := s.recv(65536):
+                data += chunk
     head, _, body = data.partition(b"\r\n\r\n")
     return int(head.split()[1]), body, head.decode("latin-1")
 
 
-@pytest.mark.parametrize("target", [
-    "/../secret.txt", "/sub/../../secret.txt", "/%2e%2e/secret.txt", "/%2E%2E/secret.txt", "/sub/%2e%2e/%2e%2e/secret.txt",
-    "/..%2fsecret.txt", "/%252e%252e/secret.txt", "/..%5csecret.txt", "/sub/..\\..\\secret.txt", "//etc/hostname",
-    "/etc/../etc/hostname", "/%2fetc/hostname", "/a.html%00.png", "/link.txt", "/linkdir/secret.txt", "/pipe.txt",
-    "/sub", "/sub/", "/", "/missing.html", "/.env", "/./a.html", "/sub//b.css", "file:///etc/hostname",
-    "http://evil.example/a.html", "a.html",
+def request(method: str, target: str, host: str | None, port: int) -> bytes:
+    lines = [f"{method} {target} HTTP/1.0"]
+    if host is not None:
+        lines.append(f"Host: {host.format(port=port)}")
+    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+
+
+OK = MOCKUP_HOST
+
+
+@pytest.mark.parametrize(("method", "target", "host", "status"), [
+    # another path, or the same one written another way: 404 (the target is compared as it came, never decoded)
+    ("GET", "/", OK, 404), ("GET", "/other.html", OK, 404), ("GET", "/m.html/", OK, 404), 
+    ("GET", "/m.html?x=1", OK, 404), ("GET", "/m.html#f", OK, 404), ("GET", "/%6d.html", OK, 404),
+    ("GET", "/../m.html", OK, 404), ("GET", "/%2e%2e/m.html", OK, 404), ("GET", "/..%2fm.html", OK, 404),
+    ("GET", "/%252e%252e/m.html", OK, 404), ("GET", "/m.html%00.png", OK, 404), ("GET", "/etc/hostname", OK, 404),
+    ("GET", "/sub/b.css", OK, 404), ("GET", "file:///etc/hostname", OK, 404), ("GET", "m.html", OK, 404),
+    ("GET", "http://mockup.invalid/m.html", OK, 404),
+    # bytes that do not decode: still a plain 404, no traceback
+    ("GET", "/%FF.html", OK, 404), ("GET", "/%C0%AE%C0%AE/m.html", OK, 404), ("GET", "/%FF%FE", OK, 404),
+    ("GET", "/\xff.html", OK, 404),
+    # another Host: the page asked for another server
+    ("GET", "/m.html", "127.0.0.1:{port}", 404), ("GET", "/m.html", "mockup.invalid:{port}", 404),
+    ("GET", "/m.html", "localhost:{port}", 404), ("GET", "/m.html", "evil.example", 404), ("GET", "/m.html", "", 404),
+    ("GET", "/m.html", None, 404), ("HEAD", "/m.html", "evil.example", 404),
+    # methods and malformed requests: the base class answers them, and the answer carries the policy
+    ("TRACE", "/m.html", OK, 501), ("CONNECT", "mockup.invalid:80", OK, 501), ("PROPFIND", "/m.html", OK, 501),
+    ("POST", "/m.html", OK, 405), ("PUT", "/m.html", OK, 405), ("DELETE", "/m.html", OK, 405),
+    ("GET", "/" + "a" * 70_000, OK, 414), ("GET", "/m.html HTTP/1.0 extra", OK, 400),
 ])
-def test_a_request_outside_the_folder_gets_404_and_no_content(folder, target):
-    with serve_folder(folder) as base:
-        status, body, head = raw_get(base, target)
-    assert status == 404 and b"OUTSIDE" not in body and b"root:" not in body
-    assert MOCKUP_CSP in head  # the error answer carries the policy too
-
-
-@pytest.mark.parametrize("target", ["/a.html", "/sub/b.css", "/a.html?x=1", "/%61.html"])
-def test_a_plain_request_inside_the_folder_is_served_with_the_csp(folder, target):
-    with serve_folder(folder) as base:
-        status, body, head = raw_get(base, target)
-    assert status == 200 and body
+def test_every_answer_but_the_one_page_is_an_error_with_the_policy_and_no_traceback(method, target, host, status, capfd):
+    with serve_one("m.html", b"<p>mockup</p>") as port:
+        code, body, head = raw(port, request(method, target, host, port))
+    assert code == status and b"mockup" not in body
     assert f"Content-Security-Policy: {MOCKUP_CSP}" in head and "nosniff" in head
+    assert capfd.readouterr().err == ""  # no traceback, no log line
 
 
-def test_head_has_no_body_and_other_methods_are_refused(folder):
-    with serve_folder(folder) as base:
-        status, body, _ = raw_get(base, "/a.html", "HEAD")
-        assert status == 200 and body == b""
-        for m in ("POST", "PUT", "DELETE"):
-            assert raw_get(base, "/a.html", m)[0] == 405
+@pytest.mark.parametrize(("line", "status"), [
+    (b"GET /m.html HTTP/9.9\r\nHost: mockup.invalid\r\n\r\n", 505), (b"\x00\xff\r\n\r\n", 400),
+    (b"GET\r\n\r\n", 400), (b"GET a b c d\r\n\r\n", 400),
+    (b"GET /m.html HTTP/1.0\r\n" + b"X: " + b"a" * 70_000 + b"\r\n\r\n", 431),
+])
+def test_a_line_that_does_not_parse_still_gets_a_status_and_the_policy(line, status, capfd):
+    with serve_one("m.html", b"x") as port:
+        code, body, head = raw(port, line)
+    assert code == status and MOCKUP_CSP in head and b"x" != body
+    assert capfd.readouterr().err == ""
 
 
-def test_resolve_request_keeps_every_answer_inside_the_root(folder):
-    assert resolve_request(folder, "/a.html") == folder / "a.html"
-    assert resolve_request(folder, "/sub/b.css") == folder / "sub" / "b.css"
-    assert resolve_request(folder, "/linkdir/x.txt") is None
+def test_the_one_page_is_served_with_the_policy_and_head_has_no_body():
+    with serve_one("m.html", b"<p>mockup</p>") as port:
+        code, body, head = raw(port, request("GET", "/m.html", OK, port))
+        assert code == 200 and body == b"<p>mockup</p>"
+        assert f"Content-Security-Policy: {MOCKUP_CSP}" in head and "nosniff" in head
+        assert "text/html" in head
+        code, body, _ = raw(port, request("HEAD", "/m.html", "MOCKUP.INVALID", port))  # a host name has no case
+        assert code == 200 and body == b""
 
 
-def test_the_server_binds_loopback_only_and_stops_after_the_block(folder):
-    with serve_folder(folder) as base:
-        assert base.startswith("http://127.0.0.1:") and not base.endswith(":0")
-        assert urlopen(f"{base}/a.html", timeout=5).status == 200
+def test_the_server_binds_loopback_only_and_stops_after_the_block():
+    with serve_one("m.html", b"x") as port:
+        assert port > 0
+        assert raw(port, request("GET", "/m.html", OK, port))[0] == 200
     with pytest.raises(OSError):
-        urlopen(f"{base}/a.html", timeout=2)
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
 
 
-def test_the_server_stops_when_the_block_fails(folder):
-    seen = {}
+def alive_server_threads() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name == LISTENER_NAME or "process_request_thread" in t.name]
+
+
+def test_after_the_block_the_listener_and_every_handler_thread_have_ended():
+    with serve_one("m.html", b"x") as port:
+        for _ in range(3):
+            raw(port, request("GET", "/m.html", OK, port))
+    assert alive_server_threads() == []
+
+
+def test_the_threads_have_ended_when_the_block_fails_too():
     with pytest.raises(RuntimeError):
-        with serve_folder(folder) as base:
-            seen["base"] = base
+        with serve_one("m.html", b"x") as port:
+            raw(port, request("GET", "/m.html", OK, port))
             raise RuntimeError("boom")
-    with pytest.raises(OSError):
-        urlopen(f"{seen['base']}/a.html", timeout=2)
-    assert threading.active_count() < 50
+    assert alive_server_threads() == []
+
+
+# render_png without a browser: what Chrome is told, and what is refused ----------------------------
+
+def fake_chrome(tmp_path: Path, body: str) -> Path:
+    f = tmp_path / "chrome"
+    f.write_text("#!/bin/sh\n" + body)
+    f.chmod(0o755)
+    return f
+
+
+def make_mockup(tmp_path: Path, text: str = "<p>x</p>") -> Path:
+    repo = tmp_path / "repo"
+    (repo / ".moshpit" / "design" / "v1").mkdir(parents=True, exist_ok=True)
+    (repo / ".moshpit" / "design" / "v1" / "a.html").write_text(text)
+    return repo
+
+
+def test_chrome_maps_one_name_to_the_server_and_everything_else_to_nothing(tmp_path, monkeypatch):
+    args = tmp_path / "args.txt"
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f'printf "%s\\n" "$@" > {args}\n')))
+    repo = make_mockup(tmp_path)
+    with pytest.raises(render.RenderError):  # the fake draws no picture
+        render.render_png(repo, FOLDER, "a.html", tmp_path / "a.png")
+    lines = args.read_text().splitlines()
+    rules = next(x for x in lines if x.startswith("--host-resolver-rules="))
+    assert rules.startswith(f"--host-resolver-rules=MAP {MOCKUP_HOST} 127.0.0.1:")
+    assert rules.endswith(", MAP * ~NOTFOUND") and "EXCLUDE" not in rules
+    assert lines[-1] == f"http://{MOCKUP_HOST}/a.html"
+
+
+@pytest.mark.parametrize("name", ["a b#.html", "../a.html", ".env", "a/b.html", "", "..", "a.html\n"])
+def test_the_render_refuses_a_file_name_that_is_not_plain(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
+    repo = make_mockup(tmp_path)
+    with pytest.raises(render.RenderError, match="plain name"):
+        render.render_png(repo, FOLDER, name, tmp_path / "a.png")
+
+
+def test_the_render_refuses_a_folder_part_that_is_not_a_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
+    repo = make_mockup(tmp_path)
+    for folder in ((".moshpit", "..", "design"), ("a/b",), ("",)):
+        with pytest.raises(render.RenderError, match="plain name"):
+            render.render_png(repo, folder, "a.html", tmp_path / "a.png")
 
 
 def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_path, monkeypatch):
-    def broken(root):
+    def broken(name, body):
         raise ServerError("the local render server could not start")
 
-    monkeypatch.setattr(render, "serve_folder", broken)
+    monkeypatch.setattr(render, "serve_one", broken)  # the socket is the boundary: a bind cannot be made to fail
     monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
-    html = tmp_path / "a.html"
-    html.write_text("<p/>")
+    repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError) as err:
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(repo, FOLDER, "a.html", tmp_path / "a.png")
     assert str(tmp_path) not in str(err.value) and "could not start" in str(err.value)
 
 
 def test_the_render_stops_the_server_when_chrome_times_out(tmp_path, monkeypatch):
-    fake = tmp_path / "chrome"
-    fake.write_text("#!/bin/sh\nsleep 30\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    seen = tmp_path / "rules.txt"
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(
+        tmp_path, f'for a in "$@"; do case "$a" in --host-resolver-rules=*) echo "$a" > {seen};; esac; done\nsleep 30\n')))
     monkeypatch.setattr(render, "TIMEOUT_S", 1)
-    urls = []
-    real = render.serve_folder
-
-    def spy(root):
-        cm = real(root)
-
-        class Wrap:
-            def __enter__(self):
-                urls.append(cm.__enter__())
-                return urls[-1]
-
-            def __exit__(self, *a):
-                return cm.__exit__(*a)
-        return Wrap()
-
-    monkeypatch.setattr(render, "serve_folder", spy)
-    html = tmp_path / "a.html"
-    html.write_text("<p/>")
+    repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError, match="timed out"):
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(repo, FOLDER, "a.html", tmp_path / "a.png")
+    port = int(seen.read_text().split("127.0.0.1:")[1].split(",")[0])
     with pytest.raises(OSError):
-        urlopen(f"{urls[0]}/a.html", timeout=2)
-
-
-def test_the_render_refuses_a_file_name_that_is_not_plain(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
-    html = tmp_path / "a b#.html"
-    html.write_text("<p/>")
-    with pytest.raises(render.RenderError, match="plain name"):
-        render.render_png(html, tmp_path / "a.png")
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    assert alive_server_threads() == []
 
 
 # The real Chrome ----------------------------------------------------------------------------
-
-CANARY = (255, 0, 255)  # magenta: no other colour on these pages
-
 
 def pixels(png: Path) -> set[tuple[int, int, int]]:
     """The distinct RGB colours of a PNG (8 bit, RGB or RGBA, as Chrome writes it)."""
@@ -185,36 +234,278 @@ def pixels(png: Path) -> set[tuple[int, int, int]]:
     return colours
 
 
-@pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
-def test_a_mockup_cannot_draw_a_file_from_disk_into_the_picture(tmp_path):
-    """The canary is a page that is solid magenta. The mockup tries every way to show it, or /etc/hostname, from
-    the disk: frames, an image, a script. Before the fix (file:// origin) the frames load it."""
-    canary = tmp_path / "canary.html"
-    canary.write_text('<body style="margin:0;background:#ff00ff"><div style="height:100vh;background:#ff00ff"></div>')
-    (tmp_path / ".env").write_text("CANARY=1")
-    design = tmp_path / "a" / "b" / "design"
-    design.mkdir(parents=True)
-    (design / "ok.html").write_text('<body style="margin:0;background:#ff00ff">')  # the detector sees magenta
-    (design / "evil.html").write_text(f"""<body style="margin:0;background:#fff">
-<iframe src="/etc/hostname" style="width:300px;height:100px"></iframe>
-<iframe src="../../../.env" style="width:300px;height:100px"></iframe>
-<iframe src="../../../canary.html" style="width:300px;height:300px"></iframe>
-<iframe src="/{canary.relative_to('/')}" style="width:300px;height:300px"></iframe>
-<iframe src="file://{canary}" style="width:300px;height:300px"></iframe>
-<img src="file://{canary}" style="width:300px;height:300px">
-<link rel="stylesheet" href="file://{canary}">
-<script>
-for (const u of ["file://{canary}", "../../../canary.html", "/{canary.relative_to('/')}"])
-  fetch(u).then(r => r.text()).then(t => {{ document.body.style.background = "#ff00ff"; }}).catch(() => {{}});
-</script>""")
-    render.render_png(design / "ok.html", tmp_path / "ok.png")
-    render.render_png(design / "evil.html", tmp_path / "evil.png")
-    assert CANARY in pixels(tmp_path / "ok.png")
-    assert CANARY not in pixels(tmp_path / "evil.png")
+def png_of(tmp_path: Path, html: str, size=(400, 300)) -> Path:
+    """Render `html` as a plain mockup of a fresh repo and return the picture."""
+    repo = make_mockup(tmp_path, html)
+    out = tmp_path / "out.png"
+    render.render_png(repo, FOLDER, "a.html", out, size)
+    return out
 
 
-@pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
-def test_a_mockup_still_renders_from_the_loopback_origin(tmp_path):
-    (tmp_path / "m.html").write_text('<body style="margin:0;background:#00ff00">')
-    render.render_png(tmp_path / "m.html", tmp_path / "m.png", (400, 300))
-    assert (0, 255, 0) in pixels(tmp_path / "m.png")
+@NEEDS_CHROME
+def test_the_picture_check_sees_magenta_on_a_plain_mockup(tmp_path):
+    """The positive control for every table below: the detector finds the colour, the render path draws it."""
+    assert CANARY in pixels(png_of(tmp_path, MAGENTA_PAGE))
+    assert (0, 255, 0) in pixels(png_of(tmp_path, '<body style="margin:0;background:#00ff00">'))
+
+
+class Victim:
+    """A second loopback server on its own port. Every path is a solid magenta page, and it counts requests."""
+
+    def __init__(self, address: str, family=socket.AF_INET):
+        outer = self
+        self.hits = 0
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.hits += 1
+                body = MAGENTA_PAGE.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_POST = do_GET
+
+            def log_message(self, *a):
+                pass
+
+        class S(http.server.ThreadingHTTPServer):
+            address_family = family
+            daemon_threads = False
+
+            def handle_error(self, *a):
+                pass
+
+        self.srv = S((address, 0), H)
+        self.port = self.srv.server_address[1]
+        self.t = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.t.start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.t.join(timeout=5)
+
+
+@pytest.fixture
+def victims():
+    made = {}
+    made["v4"] = Victim("127.0.0.1")
+    made["v4b"] = Victim("127.0.0.2")  # the whole 127/8 is loopback on Linux
+    try:
+        made["v6"] = Victim("::1", socket.AF_INET6)
+    except OSError:
+        pass  # no IPv6 here: that row is skipped below
+    yield made
+    for v in made.values():
+        v.close()
+
+
+def target_url(victims, host: str) -> str | None:
+    v = {"127.0.0.1": "v4", "localhost": "v4", "127.0.0.2": "v4b", "[::1]": "v6"}[host]
+    return f"http://{host}:{victims[v].port}/victim" if v in victims else None
+
+
+def vector_page(vector: str, url: str) -> str:
+    base = '<body style="margin:0;background:#fff">'
+    return {
+        "location.href": f'{base}<script>location.href = "{url}";</script>',
+        "meta refresh": f'<meta http-equiv="refresh" content="0;url={url}">{base}',
+        "a.click": f'{base}<a id="a" href="{url}">go</a><script>document.getElementById("a").click();</script>',
+        "window.open": f'{base}<script>window.open("{url}", "_self");</script>',
+        "form": f'{base}<form id="f" action="{url}" method="post"></form><script>f.submit();</script>',
+        "iframe": f'{base}<iframe src="{url}" style="width:400px;height:300px;border:0"></iframe>',
+        "img": f'{base}<img src="{url}" style="width:400px;height:300px">',
+        "fetch": f'{base}<script>fetch("{url}", {{mode: "no-cors"}}).then(() => {{ document.body.style.background = "#ff00ff"; }})'
+                 f'.catch(() => {{}});</script>',
+    }[vector]
+
+
+VECTORS = ["location.href", "meta refresh", "a.click", "window.open", "form", "iframe", "img", "fetch"]
+HOSTS = ["127.0.0.1", "localhost", "[::1]", "127.0.0.2"]
+
+
+@NEEDS_CHROME
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("vector", VECTORS)
+def test_a_mockup_cannot_show_another_local_server_whatever_the_vector(tmp_path, victims, host, vector):
+    """Loopback is open for the render's own server only: a navigation, a frame, an image or a fetch to any other
+    port, name or address renders nothing of the other server. The magenta page is that server's answer."""
+    url = target_url(victims, host)
+    if url is None:
+        pytest.skip("no IPv6 loopback")
+    png = png_of(tmp_path, vector_page(vector, url))
+    assert CANARY not in pixels(png)
+
+
+@NEEDS_CHROME
+def test_the_victim_is_never_asked(tmp_path, victims):
+    """Not only the picture: the other server gets no request at all (no read, no side effect)."""
+    for host in ("127.0.0.1", "127.0.0.2"):
+        for vector in ("location.href", "form"):
+            png_of(tmp_path, vector_page(vector, target_url(victims, host)))
+    assert sum(v.hits for v in victims.values()) == 0
+
+
+# One root: the bytes come from a path moshpit names, with no link below the repo ----------------
+
+@pytest.fixture
+def layout(tmp_path):
+    """A git repo with a design folder, and an `outside` folder that holds a magenta page and the same tree."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    outside = tmp_path / "outside"
+    (outside / "design" / "v1").mkdir(parents=True)
+    (outside / "v1").mkdir()
+    (outside / "moshpit" / "design" / "v1").mkdir(parents=True)
+    for d in (outside, outside / "design" / "v1", outside / "v1", outside / "moshpit" / "design" / "v1"):
+        (d / "a.html").write_text(MAGENTA_PAGE)
+    (outside / "canary.html").write_text(MAGENTA_PAGE)
+    return repo, outside
+
+
+def link_layout(repo: Path, outside: Path, kind: str) -> None:
+    """Build `repo/.moshpit/design/v1/a.html` so that the mockup is a link (or sits behind one) to the magenta page."""
+    moshpit, design_dir = repo / ".moshpit", repo / ".moshpit" / "design"
+    if kind == "mockup link":
+        (design_dir / "v1").mkdir(parents=True)
+        (design_dir / "v1" / "a.html").symlink_to(outside / "canary.html")
+    elif kind == "version link":
+        design_dir.mkdir(parents=True)
+        (design_dir / "v1").symlink_to(outside / "v1")
+    elif kind == "design link":
+        moshpit.mkdir()
+        design_dir.symlink_to(outside / "design")
+    elif kind == "moshpit link":
+        moshpit.symlink_to(outside / "moshpit")
+    elif kind == "plain":
+        (design_dir / "v1").mkdir(parents=True)
+        (design_dir / "v1" / "a.html").write_text(MAGENTA_PAGE)
+    else:
+        raise AssertionError(kind)
+
+
+LINKS = ["mockup link", "version link", "design link", "moshpit link"]
+
+
+def no_canary_and_no_path(png: Path, message: str, tmp_path: Path) -> None:
+    if png.exists():
+        assert CANARY not in pixels(png)
+    assert str(tmp_path) not in message and "/home/" not in message
+
+
+@NEEDS_CHROME
+@pytest.mark.parametrize("kind", LINKS)
+def test_render_never_reads_the_mockup_through_a_link(layout, tmp_path, kind):
+    repo, outside = layout
+    link_layout(repo, outside, kind)
+    png, message = tmp_path / "out.png", ""
+    try:
+        render.render_png(repo, FOLDER, "a.html", png, (400, 300))
+    except render.RenderError as e:
+        message = str(e)
+    assert not png.exists() or CANARY not in pixels(png)
+    assert message, "a link must be refused, not drawn"
+    no_canary_and_no_path(png, message, tmp_path)
+
+
+@NEEDS_CHROME
+@pytest.mark.parametrize("file", ["../../../../outside/canary.html", "../v1/a.html", "/etc/hostname", "a/../a.html", ".env"])
+def test_render_refuses_a_file_name_that_climbs_out(layout, tmp_path, file):
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    png = tmp_path / "out.png"
+    with pytest.raises(render.RenderError) as err:
+        render.render_png(repo, FOLDER, file, png, (400, 300))
+    assert not png.exists()
+    no_canary_and_no_path(png, str(err.value), tmp_path)
+
+
+@pytest.fixture
+def conn_of(tmp_path):
+    db.init_db(tmp_path / "x.db")
+    c = db.connect(tmp_path / "x.db")
+    c.execute("PRAGMA foreign_keys = OFF")  # no project row: these tests are about files
+    yield c
+    c.close()
+
+
+def screens_yaml(repo: Path, file: str, png: str = "a.png", phone: str = "a.phone.png") -> None:
+    (repo / ".moshpit" / "design" / "v1" / "screens.yaml").write_text(
+        f"screens:\n- id: a\n  title: a\n  file: '{file}'\n  png: '{png}'\n  phone_png: '{phone}'\n")
+
+
+def rerender_message(conn, repo: Path) -> str:
+    """The text of what rerender says. A link below the repo may also make git refuse to commit: that is a refusal
+    too, and it carries no picture."""
+    try:
+        out = design.rerender(conn, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
+    except Exception as e:  # noqa: BLE001  (git refusing a path behind a link)
+        return str(e)
+    return " ".join(out["errors"])
+
+
+@NEEDS_CHROME
+@pytest.mark.parametrize("kind", LINKS)
+def test_rerender_never_reads_the_mockup_through_a_link(layout, tmp_path, conn_of, kind):
+    repo, outside = layout
+    link_layout(repo, outside, kind)
+    (repo / ".moshpit" / "design" / "v1" / "screens.yaml").write_text(  # through the link when there is one
+        "screens:\n- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png}\n")
+    message = rerender_message(conn_of, repo)
+    for png in (repo / ".moshpit" / "design" / "v1" / "a.png", repo / ".moshpit" / "design" / "v1" / "a.phone.png",
+                outside / "v1" / "a.png", outside / "design" / "v1" / "a.png", outside / "moshpit" / "design" / "v1" / "a.png"):
+        if png.exists():
+            assert CANARY not in pixels(png)
+    no_canary_and_no_path(tmp_path / "none.png", message, tmp_path)
+
+
+@NEEDS_CHROME
+@pytest.mark.parametrize(("file", "png", "phone"), [
+    ("../../../../outside/canary.html", "a.png", "a.phone.png"), ("/etc/hostname", "a.png", "a.phone.png"),
+    ("../v1/a.html", "a.png", "a.phone.png"), ("a.html", "../../../../outside/x.png", "a.phone.png"),
+    ("a.html", "a.png", "../../../../outside/y.png"), ("a.html", "/tmp/moshpit-x.png", "a.phone.png"),
+    ("", "a.png", "a.phone.png"), (".env", "a.png", "a.phone.png"),
+])
+def test_rerender_refuses_a_screens_yaml_name_that_is_not_plain(layout, tmp_path, conn_of, file, png, phone):
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, file, png, phone)
+    out = design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
+    assert out["rendered"] == 0 and len(out["errors"]) == 1
+    assert "plain name" in out["errors"][0] and str(tmp_path) not in out["errors"][0]
+    assert not (outside / "x.png").exists() and not (outside / "y.png").exists()
+    assert not (repo / ".moshpit" / "design" / "v1" / "a.png").exists()
+
+
+@NEEDS_CHROME
+def test_a_plain_screen_renders_through_rerender(layout, conn_of):
+    """The positive control for the root table: the same layout without a link draws the magenta mockup."""
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    out = design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
+    assert out["rendered"] == 1 and out["errors"] == []
+    assert CANARY in pixels(repo / ".moshpit" / "design" / "v1" / "a.png")
+
+
+@pytest.mark.parametrize("kind", [*LINKS, "plain"])
+def test_write_mockup_never_writes_through_a_link(layout, tmp_path, conn_of, monkeypatch, kind):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
+    repo, outside = layout
+    link_layout(repo, outside, kind)
+    if kind == "mockup link":
+        (outside / "canary.html").write_text("OUTSIDE")
+    before = {p: p.read_bytes() for p in outside.rglob("*.html")}
+    project = {"id": "p1", "repo_path": str(repo)}
+    if kind == "plain":
+        out = design.write_mockup(conn_of, None, project, "a", "<p>new</p>", actor_type="agent", actor_id="t")
+        assert out["screen"] == "a"
+        assert (repo / ".moshpit" / "design" / "v1" / "a.html").read_text() == "<p>new</p>"
+        return
+    with pytest.raises(GateError) as err:
+        design.write_mockup(conn_of, None, project, "a", "<p>new</p>", actor_type="agent", actor_id="t")
+    assert err.value.status == 422 and str(tmp_path) not in str(err.value)
+    assert {p: p.read_bytes() for p in outside.rglob("*.html")} == before  # nothing outside was written

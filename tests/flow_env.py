@@ -239,7 +239,7 @@ async def _designer_script(client, text, tools):
         await tools.design_write("home", MOCKUP, "Home")
 
 
-def _fake_render_png(html: Path, png: Path, size=render.DESKTOP) -> None:
+def _fake_render_png(repo: Path, folder, name: str, png: Path, size=render.DESKTOP) -> None:
     """Same contract as render.render_png: a PNG of the asked size at `png`, an old one removed first."""
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data
