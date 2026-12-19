@@ -69,7 +69,7 @@ def test_attachments_are_safe(flow, monkeypatch):
 
 def test_sections_of_both_documents_and_completeness(flow):
     d = flow.get("/discovery").json()
-    assert d["stage"] == "not_started" and d["project_type"] == "generic" and d["estimate"] is None and d["verdict"] is None
+    assert d["stage"] == "not_started" and d["project_type"] == ["generic"] and d["estimate"] is None and d["verdict"] is None
     assert [s["section"] for s in d["brief"]["sections"]] == [
         "goal", "metric", "owner", "users", "scope", "out_of_scope", "acceptance", "requirements",
         "prework", "assumptions", "open_decisions", "extras", "questions"]

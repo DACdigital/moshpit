@@ -58,6 +58,11 @@ def is_worker(config) -> bool:
     return hasattr(config, "workerinput")
 
 
+def is_controller(config) -> bool:
+    """True in the pytest-xdist controller process (`-n 2` and up, not `-n 0`): it starts the workers, runs no test."""
+    return not is_worker(config) and bool(getattr(config.option, "numprocesses", None))
+
+
 def changed(path: Path, before: bytes | None) -> str | None:
     """A failure message when `path` no longer holds `before` (branch sections aside), else None."""
     now = snapshot(path)
@@ -82,6 +87,12 @@ def pytest_configure(config):
     if _state:
         return
     guarded = None if is_worker(config) else _real_git_config(Path(config.rootpath))
+    if is_controller(config):
+        # The controller runs no test. It must keep the real cwd: the workers start in it, and resolve the test paths
+        # of the command line against it. Each worker sets up its own scratch below. Only the guard runs here.
+        _state.update(scratch=None, guarded=guarded, before=snapshot(guarded) if guarded else None,
+                      cwd=os.getcwd(), saved={})
+        return
     scratch = Path(tempfile.mkdtemp(prefix="moshpit-git-isolation-")).resolve()
     (scratch / "cwd").mkdir()
     # HOME and XDG_CONFIG_HOME too: moshpit's git_env() drops GIT_CONFIG_*, so its git calls find the global
@@ -89,7 +100,10 @@ def pytest_configure(config):
     (scratch / "home").mkdir()
     (scratch / "xdg").mkdir()
     gitconfig = scratch / "home" / ".gitconfig"
-    gitconfig.write_text(f"[user]\n\tname = {FAKE_NAME}\n\temail = {FAKE_EMAIL}\n[init]\n\tdefaultBranch = main\n")
+    # gc.auto and maintenance.auto off: a commit otherwise starts `git maintenance run --auto` detached, which
+    # writes into .git/objects while a test or fixture deletes the repo.
+    gitconfig.write_text(f"[user]\n\tname = {FAKE_NAME}\n\temail = {FAKE_EMAIL}\n[init]\n\tdefaultBranch = main\n"
+                         "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
     _state.update(
         scratch=scratch, guarded=guarded, before=snapshot(guarded) if guarded else None,
         cwd=os.getcwd(), saved={k: os.environ.get(k) for k in _OWN_ENV},
@@ -113,7 +127,8 @@ def pytest_sessionfinish(session, exitstatus):
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
-    shutil.rmtree(_state["scratch"], ignore_errors=True)
+    if _state["scratch"]:
+        shutil.rmtree(_state["scratch"], ignore_errors=True)
     _state.clear()
     if problem:
         banner = "\n" + "!" * 70 + "\n" + problem + "\n" + "!" * 70 + "\n"

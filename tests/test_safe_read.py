@@ -353,7 +353,7 @@ def test_package_files_may_be_links(tmp_path, monkeypatch):
         Path(str(pkg.joinpath("template", "default", "discovery", "sources.yaml"))))
     monkeypatch.setattr(db.resources, "files", lambda name: fake)
     monkeypatch.setattr(sources.resources, "files", lambda name: fake)
-    db.init_db(tmp_path / "x.db")
+    db.init_db(tmp_path / "db" / "x.db")
     assert "kinds" in sources._kinds_file(None) or sources._kinds_file(None)
     linked = tmp_path / "t.txt"
     linked.symlink_to(Path(str(pkg.joinpath("schema.sql"))))
@@ -669,8 +669,9 @@ def test_a_broken_mcp_token_file_raises_a_clean_error(tmp_path, monkeypatch):
     from moshpit import control_mcp
     monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
     (tmp_path / "mcp.token").write_bytes(BAD)
-    with pytest.raises(ReadError) as e:
+    with pytest.raises(RuntimeError) as e:  # load_token maps ReadError to its one fixed message
         control_mcp.load_token(tmp_path)
+    assert not isinstance(e.value, ReadError) and e.value.__suppress_context__ is True
     _clean([str(e.value)], tmp_path)
 
 

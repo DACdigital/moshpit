@@ -13,15 +13,15 @@ TOKEN = "FAKE-forge-token"
 
 
 @pytest.fixture
-def env(tmp_path, conn, monkeypatch):
+def env(tmp_path, conn, monkeypatch, data_dir):
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     conn.commit()
-    write_token(tmp_path, "acme", TOKEN)
+    write_token(data_dir, "acme", TOKEN)
 
     class E:
         pass
     e = E()
-    e.conn, e.project, e.dir = conn, {"id": "p"}, tmp_path
+    e.conn, e.project, e.dir = conn, {"id": "p"}, data_dir
 
     def write(forge="default", push="default"):
         doc = {"push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"} if push == "default" else push}
@@ -29,7 +29,7 @@ def env(tmp_path, conn, monkeypatch):
                 "approved": {"by": "Owner", "at": datetime.date(2026, 12, 18)}}
         if forge is not None:
             doc["forge"] = good if forge == "default" else forge
-        (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": doc}))
+        (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": doc}))
     e.write = write
     e.mode = lambda: forge_config.forge_mode(conn, e.project)
     e.rows = lambda: [x for x in audit.list_events(conn, "p")[0] if x["action"] == "forge config"]
@@ -59,7 +59,10 @@ def test_present_without_approval_is_off_with_the_owner_message(env):
     env.write(forge=f)
     m = env.mode()
     assert (m.on, m.code) == (False, "not_approved")
-    assert "owner has not approved forge mode" in m.reason
+    # the note is plain and short: what happened, then what to do next
+    assert m.reason == ("Forge mode is off: the forge section needs approved: {by, at} in integrations.yaml. "
+                        "Tasks are merged locally.")
+    assert len(m.reason.split()) <= 30
 
 
 def test_present_and_approved_is_on(env):

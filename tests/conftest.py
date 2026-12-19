@@ -50,8 +50,11 @@ def run_git(repo, *args):
 
 @pytest.fixture(autouse=True)
 def _no_user_config(tmp_path, monkeypatch):
-    """Tests never read the real ~/.moshpit/config.yaml."""
-    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
+    """Tests never read the real ~/.moshpit/config.yaml. Projects may live anywhere under the test temp dir."""
+    cfg = tmp_path.parent / f"{tmp_path.name}-user-config" / "config.yaml"  # beside tmp_path: some tests make it a git repo
+    cfg.parent.mkdir(exist_ok=True)
+    cfg.write_text(f"fs:\n  roots: ['{tmp_path.parent}']\n")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
 
 
 @pytest.fixture(autouse=True)
@@ -132,7 +135,7 @@ def init_repo(path):
 @pytest.fixture
 def repo(tmp_path):
     """A temp git repo on branch main with one commit."""
-    return init_repo(tmp_path / "repo")
+    return init_repo(tmp_path.parent / f"{tmp_path.name}-repo")
 
 
 @pytest.fixture(scope="session")
@@ -157,8 +160,18 @@ def build_api(tmp_path, repo, monkeypatch, flow_templates):
 
 
 @pytest.fixture
+def data_dir(conn):
+    """The moshpit data dir: the folder of the test database. Config and token files go here, never into tmp_path."""
+    from moshpit.integrations.config import data_dir_of
+
+    d = data_dir_of(conn)
+    assert d is not None
+    return d
+
+
+@pytest.fixture
 def conn(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     c = db.connect(path)
     yield c
