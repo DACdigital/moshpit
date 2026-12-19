@@ -1,12 +1,18 @@
 """The control MCP server at /mcp: token, tools, deciding rules, audit. Fake SDK, no network."""
 
+import ast
+import errno
+import inspect
 import json
 import os
 import stat
+import textwrap
+from pathlib import Path
 
 import pytest
 
 from moshpit import control_mcp
+from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
 
 HOST = {"Host": "127.0.0.1:8765"}  # the transport only accepts local host names
@@ -321,7 +327,25 @@ def _row_live_link_planted_at_the_race(data, tmp, mp, request):
     return "refused", lambda token, exc: None if target.read_text() == TOKEN + "\n" else pytest.fail("target changed")
 
 
+def _row_eexist_empty(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, lambda f: f.write_text(""))  # the winner's file is empty: never accepted as a token
+    return "refused", lambda token, exc: None
+
+
+def _row_eexist_whitespace(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, lambda f: f.write_text("  \n\t\n"))
+    return "refused", lambda token, exc: None
+
+
+def _row_existing_whitespace_at_start(data, tmp, mp, request):
+    (data / "mcp.token").write_text(" \n")
+    return "made", lambda token, exc: None
+
+
 TOKEN_ROWS = {
+    "eexist-empty": _row_eexist_empty,
+    "eexist-whitespace": _row_eexist_whitespace,
+    "existing-whitespace-at-start": _row_existing_whitespace_at_start,
     "missing": _row_missing,
     "empty": _row_empty,
     "hardlinked-empty": _row_hardlinked_empty,
@@ -361,6 +385,7 @@ def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatc
             assert os.lstat(f).st_mode == before  # the refused thing is still what it was
         text = str(exc.value)  # a fixed message: no host path, no errno text, in every refused row
         assert str(tmp_path) not in text and "Errno" not in text and "Permission denied" not in text
+        assert exc.value.__suppress_context__ is True and exc.value.__cause__ is None  # `from None`: no chained detail
         verify(None, exc)
     else:
         token = control_mcp.load_token(data)
@@ -375,6 +400,202 @@ def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatc
         verify(token, None)
     if os.path.isdir(data):  # every row, success or refused: no temp file left behind
         assert [n for n in os.listdir(data) if n.startswith(".mcp.token.")] == []
+
+
+def test_token_ok_never_accepts_an_empty_expected_token():
+    for expected in ("", " ", "\n", "  \t"):
+        for header in ("Bearer ", "Bearer  ", f"Bearer {expected}", "Bearer x", None, ""):
+            assert not control_mcp.token_ok(header, expected)
+
+
+# Fault injection over every OS entry point load_token uses. The keys are the call names as they appear in the source
+# of load_token and _create_token_file. Each row makes ONE of them raise OSError(EACCES, <fake host path>) and expects
+# the fixed RuntimeError: no path, no errno text, no chained context. The guard test below fails when the source
+# calls anything that is neither in this table nor in PURE_CALLS, so a new OS call needs a row.
+
+FAKE_PATH = "/fake/host/path/mcp.token"
+
+
+def _eacces(*a, **kw):
+    raise PermissionError(errno.EACCES, "Permission denied", FAKE_PATH)
+
+
+def _under(data, path):
+    return os.fspath(path).startswith(os.fspath(data))
+
+
+def _patch_path_method(mp, data, name):
+    real = getattr(Path, name)
+
+    def wrapper(self, *a, **kw):
+        if _under(data, self):
+            _eacces()
+        return real(self, *a, **kw)
+    mp.setattr(Path, name, wrapper)
+
+
+def _patch_os(mp, data, name):
+    real = getattr(os, name)
+
+    def wrapper(path, *a, **kw):
+        if _under(data, path):
+            _eacces()
+        return real(path, *a, **kw)
+    mp.setattr(os, name, wrapper)
+
+
+def _fault_is_file(data, mp):
+    _patch_path_method(mp, data, "is_file")
+
+
+def _fault_read_start(data, mp):
+    (data / "mcp.token").write_text(TOKEN + "\n")
+    mp.setattr(control_mcp, "read_text_safe", _eacces)
+
+
+def _fault_read_start_read_error(data, mp):
+    (data / "mcp.token").write_text(TOKEN + "\n")
+
+    def fail(*a, **kw):
+        raise ReadError(f"{FAKE_PATH}: Errno 13 Permission denied")
+    mp.setattr(control_mcp, "read_text_safe", fail)
+
+
+def _fault_mkdir(data, mp):
+    data.rmdir()
+    _patch_path_method(mp, data, "mkdir")
+
+
+def _fault_lstat(data, mp):
+    _patch_os(mp, data, "lstat")
+
+
+def _fault_unlink_existing(data, mp):
+    (data / "mcp.token").write_text("")
+    _patch_os(mp, data, "unlink")
+
+
+def _fault_unlink_tmp(data, mp):
+    _patch_os(mp, data, "unlink")  # the cleanup of the temp file in `finally`
+
+
+def _fault_os_open(data, mp):
+    _patch_os(mp, data, "open")
+
+
+def _fault_fdopen(data, mp):
+    real = os.fdopen
+
+    def fail(fd, *a, **kw):
+        os.close(fd)
+        _eacces()
+    mp.setattr(os, "fdopen", fail)
+    assert real
+
+
+def _fault_fchmod(data, mp):
+    mp.setattr(os, "fchmod", _eacces)
+
+
+def _fault_write(data, mp):
+    real = os.fdopen
+
+    class Out:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self.inner.__exit__(*a)
+
+        def fileno(self):
+            return self.inner.fileno()
+
+        def write(self, *a):
+            _eacces()
+    mp.setattr(os, "fdopen", lambda *a, **kw: Out(real(*a, **kw)))
+
+
+def _fault_link(data, mp):
+    mp.setattr(os, "link", _eacces)
+
+
+def _fault_eexist_read(data, mp):
+    f = data / "mcp.token"
+    real_link = os.link
+
+    def rival(src, dst, *a, **kw):
+        f.write_text(TOKEN + "\n")
+        return real_link(src, dst, *a, **kw)
+    mp.setattr(os, "link", rival)
+    mp.setattr(control_mcp, "read_text_safe", _eacces)
+
+
+# call name in the source -> list of (row id, setup, leftover temp file allowed)
+FAULTS = {
+    "f.is_file": [("is_file", _fault_is_file, False)],
+    "read_text_safe": [("read-start", _fault_read_start, False),
+                       ("read-start-read-error", _fault_read_start_read_error, False),
+                       ("read-after-eexist", _fault_eexist_read, False)],
+    "f.parent.mkdir": [("mkdir", _fault_mkdir, False)],
+    "os.lstat": [("lstat", _fault_lstat, False)],
+    "os.unlink": [("unlink-existing", _fault_unlink_existing, False), ("unlink-tmp", _fault_unlink_tmp, True)],
+    "os.open": [("open", _fault_os_open, False)],
+    "os.fdopen": [("fdopen", _fault_fdopen, False)],
+    "os.fchmod": [("fchmod", _fault_fchmod, False)],
+    "out.write": [("write", _fault_write, False)],
+    "os.link": [("link", _fault_link, False)],
+}
+# calls with no OS access: allowed without a row
+PURE_CALLS = {"os.environ.get", "?.strip", "Path", "stat.S_ISREG", "contextlib.suppress", "secrets.token_hex",
+              "f.with_name", "out.fileno", "os.fspath", "log.warning", "RuntimeError", "str.encode"}
+
+FAULT_ROWS = [(call, row, setup, leftover) for call, rows in FAULTS.items() for row, setup, leftover in rows]
+
+
+@pytest.mark.parametrize("call,row,setup,leftover", FAULT_ROWS, ids=[r[1] for r in FAULT_ROWS])
+def test_load_token_maps_every_os_failure_to_the_fixed_message(call, row, setup, leftover, tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    setup(data, monkeypatch)
+    with pytest.raises(RuntimeError) as exc:
+        control_mcp.load_token(data)
+    text = str(exc.value) + repr(exc.value)
+    assert "fake" not in text and "Errno" not in text and "Permission denied" not in text and str(tmp_path) not in text
+    assert "13" not in text and "EACCES" not in text
+    assert exc.value.__suppress_context__ is True and exc.value.__cause__ is None
+    monkeypatch.undo()
+    if not leftover and data.is_dir():
+        assert [n for n in os.listdir(data) if n.startswith(".mcp.token.")] == []
+
+
+def _call_names(fn):
+    names = set()
+
+    def dotted(n):
+        if isinstance(n, ast.Name):
+            return n.id
+        if isinstance(n, ast.Attribute):
+            base = dotted(n.value)
+            return f"{base or '?'}.{n.attr}"
+        return None
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            names.add(dotted(node.func) or "?")
+    return names
+
+
+def test_every_call_in_load_token_has_a_fault_row_or_is_pure():
+    calls = _call_names(control_mcp.load_token) | _call_names(control_mcp._create_token_file)
+    unknown = sorted(calls - set(FAULTS) - PURE_CALLS)
+    assert unknown == [], f"load_token calls something with no fault row: {unknown}"
+    assert set(FAULTS) <= calls, "a fault row names a call that is no longer in the source"
 
 
 def test_tool_list(mc):
