@@ -7,7 +7,7 @@ def test_host_is_loopback_only():
 
 
 def test_init_writes_template_and_registers(repo, tmp_path, capsys):
-    dbp = tmp_path / "data" / "c.db"  # not next to the repo: the db's folder is denied, and the repo is under tmp_path
+    dbp = tmp_path / "db" / "c.db"
     assert main(["init", str(repo), "--name", "Demo", "--db", str(dbp)]) == 0
     assert (repo / ".moshpit" / "project.yaml").exists()
     conn = db.connect(dbp)
@@ -16,7 +16,7 @@ def test_init_writes_template_and_registers(repo, tmp_path, capsys):
 
 
 def test_init_rerun_is_idempotent(repo, tmp_path):
-    dbp = tmp_path / "data" / "c.db"
+    dbp = tmp_path / "db" / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 0
     assert main(["init", str(repo), "--db", str(dbp)]) == 0
 
@@ -53,5 +53,5 @@ def test_init_denies_the_folder_the_db_is_in(repo, tmp_path, capsys):
 def test_init_non_git_dir_fails(tmp_path, capsys):
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert main(["init", str(plain), "--db", str(tmp_path / "data" / "c.db")]) == 1
+    assert main(["init", str(plain), "--db", str(tmp_path / "db" / "c.db")]) == 1
     assert "not a git repository" in capsys.readouterr().err

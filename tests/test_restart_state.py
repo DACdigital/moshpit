@@ -21,7 +21,7 @@ def ago(minutes: float) -> str:
 @pytest.fixture
 def started(tmp_path, repo):
     """A project made through one app; `restart(rows)` writes crash leftovers, then starts a fresh app on the same DB."""
-    path = tmp_path / "restart.db"
+    path = tmp_path / "db" / "restart.db"
     first = TestClient(create_app(path))  # no lifespan: only the routes and the startup recovery are under test
     assert first.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
     tid = first.post(f"{P}/tasks", json={"title": "Add add()"}).json()["id"]

@@ -63,11 +63,11 @@ def check(rec, expected, token_name, home_name):
         assert e["HOME"] == e[home_name] and e["HOME"] != "/FAKE/home"
 
 
-def test_the_github_review_calls_get_the_fixed_set(tmp_path, monkeypatch):
+def test_the_github_review_calls_get_the_fixed_set(tmp_path, monkeypatch, data_dir):
     for k, v in POISON.items():
         monkeypatch.setenv(k, v)
     rec = Recorder()
-    host = forge.for_config(cfg(), rec, "/r", token=TOKEN, data_dir=tmp_path)
+    host = forge.for_config(cfg(), rec, "/r", token=TOKEN, data_dir=data_dir)
     attempt(host.find_pr, "b")  # a lookup
     attempt(host.reply, 5, 1, "x")  # a comment
     attempt(host.resolve_threads, 5, [1])  # review threads
@@ -76,11 +76,11 @@ def test_the_github_review_calls_get_the_fixed_set(tmp_path, monkeypatch):
     check(rec, GH_SET, "GH_TOKEN", "GH_CONFIG_DIR")
 
 
-def test_the_gitlab_review_calls_get_the_fixed_set(tmp_path, monkeypatch):
+def test_the_gitlab_review_calls_get_the_fixed_set(tmp_path, monkeypatch, data_dir):
     for k, v in POISON.items():
         monkeypatch.setenv(k, v)
     rec = Recorder()
-    host = forge.for_config(cfg("gitlab", "gitlab.com"), rec, "/r", token=TOKEN, data_dir=tmp_path)
+    host = forge.for_config(cfg("gitlab", "gitlab.com"), rec, "/r", token=TOKEN, data_dir=data_dir)
     assert isinstance(host, gitlab.GitLab)
     attempt(host.find_pr, "b")
     attempt(host.reply, 7, 1, "x")
@@ -90,9 +90,9 @@ def test_the_gitlab_review_calls_get_the_fixed_set(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("kind,host_name", [("github", "github.com"), ("gitlab", "gitlab.com")])
-def test_without_a_token_nothing_runs_and_the_reason_is_named(kind, host_name, tmp_path):
+def test_without_a_token_nothing_runs_and_the_reason_is_named(kind, host_name, tmp_path, data_dir):
     rec = Recorder()
-    host = forge.for_config(cfg(kind, host_name), rec, "/r", token=None, data_dir=tmp_path)
+    host = forge.for_config(cfg(kind, host_name), rec, "/r", token=None, data_dir=data_dir)
     with pytest.raises(forge.ForgeError, match="no forge token configured for this project"):
         host.find_pr("b")
     assert rec.envs == []
@@ -107,13 +107,13 @@ def test_the_default_runner_has_no_env_to_fall_back_on():
     assert r.stdout.strip() == "ONLY=FAKE-1"
 
 
-def test_the_empty_home_is_the_cwd_and_is_removed_after_the_call(tmp_path):
+def test_the_empty_home_is_the_cwd_and_is_removed_after_the_call(tmp_path, data_dir):
     seen = []
 
     def runner(argv, stdin=None, cwd=None, env=None):
         seen.append((env["GH_CONFIG_DIR"], os.listdir(env["GH_CONFIG_DIR"]), cwd))
         return subprocess.CompletedProcess(argv, 0, "[]", "")
-    forge.for_config(cfg(), runner, "/r", token=TOKEN, data_dir=tmp_path).find_pr("b")
+    forge.for_config(cfg(), runner, "/r", token=TOKEN, data_dir=data_dir).find_pr("b")
     home, listing, cwd = seen[0]
     assert listing == [] and not os.path.exists(home) and cwd == home
 
@@ -141,40 +141,40 @@ def notes(conn):
         "SELECT detail FROM audit_event WHERE project_id = 'p' AND action = ? ORDER BY id", (review_post.NOTE_ACTION,))]
 
 
-def test_no_token_means_no_host_and_one_note(conn, proj, tmp_path):
-    configure(tmp_path, with_token=False)  # a forge section whose token file is missing
+def test_no_token_means_no_host_and_one_note(conn, proj, tmp_path, data_dir):
+    configure(data_dir, with_token=False)  # a forge section whose token file is missing
     for _ in range(3):
-        assert review_post.host_for(conn, proj, tmp_path) is None
+        assert review_post.host_for(conn, proj, data_dir) is None
     rows = notes(conn)
     assert len(rows) == 1 and rows[0]["reason"] == "review posting is off: no forge token configured"
 
 
-def test_the_token_of_the_project_makes_a_host_that_uses_it_and_removes_the_note(conn, proj, tmp_path):
-    configure(tmp_path, with_token=False)
-    assert review_post.host_for(conn, proj, tmp_path) is None
-    configure(tmp_path, with_token=True)
+def test_the_token_of_the_project_makes_a_host_that_uses_it_and_removes_the_note(conn, proj, tmp_path, data_dir):
+    configure(data_dir, with_token=False)
+    assert review_post.host_for(conn, proj, data_dir) is None
+    configure(data_dir, with_token=True)
     rec = Recorder()
-    host = review_post.host_for(conn, proj, tmp_path, runner=rec)
+    host = review_post.host_for(conn, proj, data_dir, runner=rec)
     assert host is not None
     attempt(host.find_pr, "b")
     assert rec.envs and rec.envs[0]["GH_TOKEN"] == TOKEN and set(rec.envs[0]) == GH_SET
     assert [n["outcome"] for n in notes(conn)] == ["off", "on"]
-    review_post.host_for(conn, proj, tmp_path, runner=rec)
+    review_post.host_for(conn, proj, data_dir, runner=rec)
     assert len(notes(conn)) == 2  # no third row while the state stays
 
 
-def test_a_project_without_a_forge_section_has_no_host_and_no_note(conn, proj, tmp_path):
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))
-    assert review_post.host_for(conn, proj, tmp_path) is None
+def test_a_project_without_a_forge_section_has_no_host_and_no_note(conn, proj, tmp_path, data_dir):
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))
+    assert review_post.host_for(conn, proj, data_dir) is None
     assert notes(conn) == []
 
 
-def test_removing_the_forge_section_removes_the_note(conn, proj, tmp_path):
-    configure(tmp_path, with_token=False)  # a forge section whose token file is missing
-    assert review_post.host_for(conn, proj, tmp_path) is None
+def test_removing_the_forge_section_removes_the_note(conn, proj, tmp_path, data_dir):
+    configure(data_dir, with_token=False)  # a forge section whose token file is missing
+    assert review_post.host_for(conn, proj, data_dir) is None
     assert review_post.review_note(conn, "p") == review_post.NOTE_OFF
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))  # the section is removed
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {}}))  # the section is removed
+    assert review_post.host_for(conn, proj, data_dir) is None
     assert review_post.review_note(conn, "p") is None  # the note does not survive the section
     assert [n["outcome"] for n in notes(conn)] == ["off", "absent"]
 
@@ -189,88 +189,88 @@ def _readers(conn, tmp_path):
 
 @pytest.mark.parametrize("removed", [{"p": {}}, {}, {"p": {"push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"}}},
                                      {"p": {"forge": None}}])
-def test_every_reader_shows_no_note_once_the_section_is_gone_with_no_host_for_call_between(conn, proj, tmp_path, removed):
-    configure(tmp_path, with_token=False)
-    assert review_post.host_for(conn, proj, tmp_path) is None
-    readers = _readers(conn, tmp_path)
+def test_every_reader_shows_no_note_once_the_section_is_gone_with_no_host_for_call_between(conn, proj, tmp_path, removed, data_dir):
+    configure(data_dir, with_token=False)
+    assert review_post.host_for(conn, proj, data_dir) is None
+    readers = _readers(conn, data_dir)
     assert {n: r() for n, r in readers.items()} == dict.fromkeys(readers, review_post.NOTE_OFF)
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(removed))  # no host_for call after this line
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump(removed))  # no host_for call after this line
     assert {n: r() for n, r in readers.items()} == dict.fromkeys(readers, None)
     assert [n["outcome"] for n in notes(conn)] == ["off"]  # a read wrote nothing
 
 
-def test_a_config_that_cannot_be_read_keeps_the_stored_note(conn, proj, tmp_path):
-    configure(tmp_path, with_token=False)
-    assert review_post.host_for(conn, proj, tmp_path) is None
-    (tmp_path / "integrations.yaml").write_text("- not\n- a mapping\n")
+def test_a_config_that_cannot_be_read_keeps_the_stored_note(conn, proj, tmp_path, data_dir):
+    configure(data_dir, with_token=False)
+    assert review_post.host_for(conn, proj, data_dir) is None
+    (data_dir / "integrations.yaml").write_text("- not\n- a mapping\n")
     assert review_post.review_note(conn, "p") == review_post.NOTE_OFF  # unreadable is not absent
 
 
-def test_the_not_approved_note_says_where_to_approve_and_has_no_capital_in_the_middle_of_a_line(conn, proj, tmp_path):
-    write_token(tmp_path, "acme", TOKEN)
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+def test_the_not_approved_note_says_where_to_approve_and_has_no_capital_in_the_middle_of_a_line(conn, proj, tmp_path, data_dir):
+    write_token(data_dir, "acme", TOKEN)
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "github", "host": "github.com", "token": "acme"}}}))  # no approval
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.host_for(conn, proj, data_dir) is None
     want = ("Forge mode is off: the forge section needs approved: {by, at} in integrations.yaml. "
             "Tasks are merged locally.")
     assert notes(conn)[-1]["reason"] == want == review_post.review_note(conn, "p")
     assert not re.search(r"[^.!?]\s[A-Z]", want[1:].replace("{by, at}", ""))  # a capital only starts a sentence
 
 
-def test_with_no_token_the_round_is_kept_and_no_gh_call_is_made(conn, proj, tmp_path):
-    configure(tmp_path, with_token=False)
+def test_with_no_token_the_round_is_kept_and_no_gh_call_is_made(conn, proj, tmp_path, data_dir):
+    configure(data_dir, with_token=False)
     rec = Recorder()
-    host = review_post.host_for(conn, proj, tmp_path, runner=rec)
+    host = review_post.host_for(conn, proj, data_dir, runner=rec)
     review = {"verdict": "changes", "summary": "Fix.", "findings": []}
-    out = review_post.post_round(conn, tmp_path, "p", "T-1", "u1", review, "feat", host)
+    out = review_post.post_round(conn, data_dir, "p", "T-1", "u1", review, "feat", host)
     assert out["outcome"] == "no_forge" and rec.envs == []
-    assert Path(tmp_path / "reviews" / "p" / "T-1" / "u1.json").is_file()
+    assert Path(data_dir / "reviews" / "p" / "T-1" / "u1.json").is_file()
 
 
-def test_forge_mode_on_but_the_token_unreadable_at_call_time_is_off_with_the_token_reason(conn, proj, tmp_path, monkeypatch):
-    configure(tmp_path, with_token=True)
+def test_forge_mode_on_but_the_token_unreadable_at_call_time_is_off_with_the_token_reason(conn, proj, tmp_path, monkeypatch, data_dir):
+    configure(data_dir, with_token=True)
 
     def refused(self):
         raise forge_config.TokenFileError("the token file is a symlink")
     monkeypatch.setattr(forge_config.ForgeConfig, "token", refused)
     rec = Recorder()
-    assert review_post.host_for(conn, proj, tmp_path, runner=rec) is None
+    assert review_post.host_for(conn, proj, data_dir, runner=rec) is None
     assert rec.envs == []
     assert [n["outcome"] for n in notes(conn)] == ["off"]
     assert notes(conn)[0]["reason"] == review_post.NOTE_OFF and "symlink" not in json.dumps(notes(conn))
 
 
-def test_the_note_names_the_real_reason_when_the_section_is_not_approved_or_invalid(conn, proj, tmp_path):
-    write_token(tmp_path, "acme", TOKEN)
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+def test_the_note_names_the_real_reason_when_the_section_is_not_approved_or_invalid(conn, proj, tmp_path, data_dir):
+    write_token(data_dir, "acme", TOKEN)
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "github", "host": "github.com", "token": "acme"}}}))  # no approval
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.host_for(conn, proj, data_dir) is None
     reason = notes(conn)[-1]["reason"]
     assert "approved" in reason and "no forge token" not in reason
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "nope", "host": "github.com", "token": "acme"}}}))  # invalid kind
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.host_for(conn, proj, data_dir) is None
     reason = notes(conn)[-1]["reason"]
     assert "kind" in reason and "no forge token" not in reason
     assert [n["outcome"] for n in notes(conn)] == ["off", "off"]  # a changed reason is a new row
 
 
-def test_a_call_inside_a_transaction_writes_no_note_and_keeps_it_open_then_the_next_call_writes_it(conn, proj, tmp_path):
-    configure(tmp_path, with_token=False)
+def test_a_call_inside_a_transaction_writes_no_note_and_keeps_it_open_then_the_next_call_writes_it(conn, proj, tmp_path, data_dir):
+    configure(data_dir, with_token=False)
     conn.execute("UPDATE project SET name = 'Q' WHERE id = 'p'")  # the caller's open write
     assert conn.in_transaction
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.host_for(conn, proj, data_dir) is None
     assert conn.in_transaction and notes(conn) == []  # nothing committed for the caller
     conn.commit()
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.host_for(conn, proj, data_dir) is None
     assert [n["outcome"] for n in notes(conn)] == ["off"]
 
 
 def test_project_detail_has_a_review_note_that_follows_the_last_audit_row_and_reads_nothing_else(conn, proj, tmp_path,
-                                                                                               monkeypatch):
+                                                                                               monkeypatch, data_dir):
     from moshpit.api import project_detail
 
     def get():  # a GET only reads the audit rows: no forge mode, no config file, no token file
@@ -283,13 +283,13 @@ def test_project_detail_has_a_review_note_that_follows_the_last_audit_row_and_re
             assert conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == before
             return out
     assert get() is None  # null by default
-    configure(tmp_path, with_token=False)
+    configure(data_dir, with_token=False)
     assert get() is None  # nothing has tried to post yet
-    assert review_post.host_for(conn, proj, tmp_path) is None
+    assert review_post.host_for(conn, proj, data_dir) is None
     assert get() == review_post.NOTE_OFF  # after a token-less call
-    configure(tmp_path, with_token=True)
+    configure(data_dir, with_token=True)
     assert get() == review_post.NOTE_OFF  # still the last row until a call sees the token
-    assert review_post.host_for(conn, proj, tmp_path, runner=Recorder()) is not None
+    assert review_post.host_for(conn, proj, data_dir, runner=Recorder()) is not None
     assert get() is None  # the token is back
 
 
@@ -309,9 +309,9 @@ def test_tool_env_stops_git_from_climbing_out_of_the_scratch_dir(tmp_path):
     assert code != 0 and "evil" not in out + err
 
 
-def test_owner_and_name_go_as_strings_and_the_pr_number_as_a_number(tmp_path):
+def test_owner_and_name_go_as_strings_and_the_pr_number_as_a_number(tmp_path, data_dir):
     rec = Recorder()
-    attempt(forge.for_config(cfg(), rec, "/r", token=TOKEN, data_dir=tmp_path).resolve_threads, 5, [1])
+    attempt(forge.for_config(cfg(), rec, "/r", token=TOKEN, data_dir=data_dir).resolve_threads, 5, [1])
     argv = rec.argvs[0]
     pairs = [(argv[i], argv[i + 1]) for i in range(len(argv) - 1)]
     assert ("-f", "owner=acme") in pairs and ("-f", "name=repo") in pairs and ("-F", "pr=5") in pairs
