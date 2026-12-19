@@ -1,7 +1,9 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import contextlib
 import json
 import os
+import signal
 import struct
 from pathlib import Path
 
@@ -291,17 +293,23 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     # The helper lives in the sandbox's own pid namespace, so a pid file would name a pid of the sandbox, not of the
     # host. Look for its command line on the host instead.
 
-    def alive() -> bool:
+    def helpers() -> list[int]:
+        found = []
         for d in Path("/proc").iterdir():
             try:
                 if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
-                    return True
+                    found.append(int(d.name))
             except OSError:
                 continue
-        return False
+        return found
 
-    # before the fix: the helper survived, only a live leader got SIGKILL
-    until(lambda: not alive(), "the helper that ignores TERM is gone", wait_s=5)
+    try:
+        # before the fix: the helper survived, only a live leader got SIGKILL
+        until(lambda: not helpers(), "the helper that ignores TERM is gone", wait_s=5)
+    finally:
+        for pid in helpers():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)  # do not leave it behind
 
 
 def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
