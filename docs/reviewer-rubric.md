@@ -48,11 +48,10 @@ There is no limit on review rounds. Say for each finding whether the PR introduc
 
 ## Posting
 
-- A review worker never posts on GitHub. It does not comment on any PR, post a review, approve or merge.
 - A review worker sends the full review to the lead. The review has the verdict line (see Verdict), a short summary, and each finding with file and line and a severity word.
 - Only the lead posts reviews or comments. The lead posts the review on the PR as a COMMENT review. Not approve, not request changes.
 - A fix worker writes a "Round N" section in its PR body: one line per finding, with the commit sha (and the test) or "not changed: <reason>". That section is the record.
-- When the delta review confirms a finding is fixed, the lead replies "Fixed in <sha>" on its inline thread and resolves it. Unconfirmed threads stay open.
+- When the delta review confirms a finding is fixed, the lead replies "Fixed in <sha>" on its inline thread, if it has one, and resolves it. Unconfirmed threads stay open.
 - The lead never resolves a thread a human started. It replies, and the human resolves it.
 - Workers never comment, review, approve or merge.
 - The lead puts inline comments only on lines that are in the diff. Anything else goes in the review body.

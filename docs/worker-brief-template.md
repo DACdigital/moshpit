@@ -17,8 +17,9 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `gh pr create --draft` (not for Qwen workers; the lead runs it for them)
   - `gh pr ready N` (not for Qwen workers; the lead runs it; see section 6)
 - Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
-- Review workers never post on GitHub: no PR comments, no reviews, no approvals, no merges. They send the review to the lead, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
-- Fix workers push only their own branch and edit only their own PR body. They never comment, review, approve or merge. A fix worker records its answers in a "Round N" section of the PR body; the format is in Posting in [reviewer-rubric.md](reviewer-rubric.md).
+- Workers never comment, review, approve or merge.
+- Review workers send the review to the lead, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
+- Fix workers push only their own branch and edit only their own PR body. A fix worker records its answers in a "Round N" section of the PR body; the format is in Posting in [reviewer-rubric.md](reviewer-rubric.md).
 - For anything else: report it to the lead. Do not work around it.
 
 ## 2. Done reports
@@ -60,14 +61,14 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - **PR state, non-Qwen workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Fix rounds stay on the ready PR; never switch it back to draft. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
 - **Who pushes:** every worker pushes only its own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Other workers open the PR themselves.
-- **Status after push:** send a `[choreo <name> status]` message "pushed <sha>" right after each push. When the lead gets it for a fix round, the lead starts the delta review.
+- **Status after push:** send a `[status]` message "pushed <sha>" right after each push. When the lead gets it for a fix round, the lead starts the delta review.
 
 ## 7. Tests and changes
 
 Before you code: list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
 
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
-- A bug-fix test must fail on `main` before the fix. Say so in the PR body and paste the failing output.
+- **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output. Exemptions: see Checks in [reviewer-rubric.md](reviewer-rubric.md).
 - List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
 - Every new file or config read must handle missing, unreadable and non-UTF-8 input. The error text must not contain an absolute path or file content.
 - Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
@@ -77,7 +78,6 @@ Before you code: list every open decision (anything this brief leaves open). Sen
   - write a failure-injection test for each (a crash, an error or a concurrent writer at that point);
   - mutation check: for each guard, remove it in a scratch copy and confirm a test fails;
   - re-read your diff against the list before pushing.
-- **Fail-to-pass:** every new test must fail on `main` (see Checks in [reviewer-rubric.md](reviewer-rubric.md)).
 
 ## For the lead
 
