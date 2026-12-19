@@ -80,7 +80,11 @@ GOOD = [
 @pytest.mark.parametrize("key,value", GOOD, ids=[f"{k}={v}" for k, v in GOOD])
 def test_each_value_of_a_closed_set_is_allowed(sx, key, value):
     run_git(sx.repo, "config", key, value)
-    assert push._config_problem(sx.repo, push._env(KEY)) is None
+    problem = push._config_problem(sx.repo, push._env(KEY))
+    if key == "extensions.refstorage" and problem == "the repo config cannot be read":
+        pytest.skip("git 2.45+ ignores a v0 repo with extensions.refstorage, so it lists no key; the refusal of that "
+                    "repo is tested in test_push_repo_identity.py")
+    assert problem is None
 
 
 BAD = [
