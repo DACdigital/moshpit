@@ -144,6 +144,9 @@ export default function Discovery() {
   const notBest = stage === 'ready' && disc?.verdict?.best === false
   const signed = disc?.next.actor === 'signed' && !!disc.signed  // signed: who and when come from the approved gate
   const closed = signed || disc?.next.actor === 'nobody'  // the phase is past Discovery: read-only, nothing to send or sign
+  const phaseId = detail?.current_phase ?? ''
+  const phaseName = detail?.phases.find((p) => p.id === phaseId)?.name ?? (phaseId || 'the next phase')
+  const phaseScreen: Record<string, string> = { design: 'design', build: 'roadmap' }  // where each later phase is worked on
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
   const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) nav(`/p/${pid}/approvals`) }
 
@@ -182,7 +185,7 @@ export default function Discovery() {
               })}
               {openAsks > 0 && <div className="note"><Link to={`/p/${pid}/questions`}>{openAsks} {openAsks === 1 ? 'question waits' : 'questions wait'} in Open questions</Link></div>}
             </div>
-            {closed ? <div className="compose"><div className="note">Discovery is closed: the chat is read-only and the crew works in Design now.</div></div> : <div className="compose">
+            {closed ? <div className="compose"><div className="note">Discovery is closed: the chat is read-only and the crew works in {phaseName} now.</div></div> : <div className="compose">
               <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write to the crew. Ctrl+Enter sends." aria-label="Message"
                 onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendMsg() }} />
               <div className="row wrap">
@@ -240,7 +243,7 @@ export default function Discovery() {
                 <div className="muted" style={{ fontSize: 13 }}>{signed
                   ? <>Signed by {disc?.signed?.by ?? disc?.signed?.kind}{disc?.signed?.at && <> on <Time ts={disc.signed.at} /></>}. The brief and the architecture are final.</>
                   : disc?.next.text}</div>
-                <div style={{ marginTop: 8 }}><Link className="btn btn-go" to={`/p/${pid}/design`}>Go to Design</Link></div>
+                <div style={{ marginTop: 8 }}><Link className="btn btn-go" to={`/p/${pid}/${phaseScreen[phaseId] ?? ''}`}>Go to {phaseName}</Link></div>
               </section>
             ) : <section className="card hi">
               <div className="row wrap">

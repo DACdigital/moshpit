@@ -30,6 +30,15 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "analyst": ("discovery_ready", "challenge_write"),
     "architect": ("discovery_ready", "challenge_write"),
     "lead": ("verdict_write", "decide_gate"),
+    "reviewer": ("decide_gate",),
+    "auto": ("decide_gate",),
+}
+# the open Discovery gate: who decides it, by the gate's mode, and the words for it. "you" only for the human.
+GATE_DECIDERS = {
+    "human": "Waiting for you: approve or reject the Discovery gate",
+    "lead": "Lead deciding the Discovery gate",
+    "reviewer": "Reviewer deciding the Discovery gate",
+    "auto": "Moshpit deciding the Discovery gate by its rule",
 }
 ROLES = ("analyst", "architect")
 # what the actor does at each stage, the tool or button that makes the next step
@@ -69,7 +78,7 @@ def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase:
                signed: bool = True, gate_decider: str = "human") -> dict:
     """{actor, text, can_act}. `state` is discovery.state(); `live_roles` the Discovery roles with a live run.
     Past the Discovery phase nobody acts: the actor is "signed" when an approved Discovery gate exists (`signed`),
-    else "nobody". `gate_decider` is who decides the open gate: "lead" in autonomous mode."""
+    else "nobody". `gate_decider` is the mode of the open gate: who decides it (see GATE_DECIDERS)."""
     stage = state["stage"]
     if phase != "discovery":
         if signed:
@@ -77,10 +86,10 @@ def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase:
         return {"actor": "nobody", "text": "Nobody acts: the project moved past Discovery without a signature",
                 "can_act": False}
     live = set(live_roles)
-    if gate_open and gate_decider == "lead":
-        return _out("lead", "Lead deciding the Discovery gate", stage, "decide_gate")
     if gate_open:
-        return _out("human", "Waiting for you: approve or reject the Discovery gate", stage, "decide_gate")
+        if gate_decider not in GATE_DECIDERS:  # a mode this table does not know: say so, never "you"
+            return {"actor": "unknown", "text": "The Discovery gate has a decider moshpit does not know", "can_act": False}
+        return _out(gate_decider, GATE_DECIDERS[gate_decider], stage, "decide_gate")
     if stage == "not_started":
         return _out("human", "Waiting for you: tell the analyst what you want to build", stage, "message")
     if stage == "ready":
@@ -123,4 +132,4 @@ def for_project(conn: sqlite3.Connection, project: dict, mgr, assume_live: tuple
     live = [r for r in ROLES if r in assume_live or r in roles]
     return next_actor(discovery.state(conn, project), live, lead_live or "lead" in assume_live, gate is not None,
                       project["current_phase"], signed=signed_gate(conn, pid) is not None,
-                      gate_decider="lead" if gate is not None and gate["mode"] == "lead" else "human")
+                      gate_decider=gate["mode"] if gate is not None else "human")
