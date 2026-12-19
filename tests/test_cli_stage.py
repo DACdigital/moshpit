@@ -81,6 +81,40 @@ def test_a_copy_with_the_wrong_mode_is_refused(pkg, data):
         claude.cli_wrapper()
 
 
+def test_a_directory_in_place_of_the_copy_is_refused_by_name_without_a_path(pkg, data):
+    path = staged_path(data)
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(RuntimeError, match="not a regular file") as e:
+        claude.stage_wrapper(data)
+    assert str(data) not in str(e.value) and not isinstance(e.value, FileExistsError)
+
+
+def test_another_server_creating_the_target_meanwhile_does_not_break_staging(pkg, data, monkeypatch):
+    """A second server on the same data dir may create the target between our removal and our create."""
+    staged_path(data)
+    target = data / "cli" / "cli_env.sh"
+    real_open, raced = os.open, []
+
+    def racing_open(path, flags, mode=0o777, **kw):
+        if Path(path) == target and not raced:
+            raced.append(1)
+            real_open(path, os.O_WRONLY | os.O_CREAT, 0o500)
+        return real_open(path, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", racing_open)
+    assert Path(claude.stage_wrapper(data)) == target
+    monkeypatch.undo()
+    assert target.read_bytes() == BODY and stat.S_IMODE(target.stat().st_mode) == 0o500
+    claude.cli_wrapper()
+
+
+def test_staging_leaves_no_temp_file_behind(pkg, data):
+    staged_path(data)
+    staged_path(data)
+    assert sorted(p.name for p in (data / "cli").iterdir()) == ["cli_env.sh"]
+
+
 def test_a_symlink_in_place_of_the_copy_is_refused(pkg, data):
     path = staged_path(data)
     path.unlink()
