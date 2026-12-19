@@ -2,6 +2,7 @@
 
 import copy
 import os
+from collections.abc import Hashable
 
 import pytest
 import yaml
@@ -156,6 +157,66 @@ def test_1000_unknown_keys_give_a_short_list_that_ends_with_too_many():
 def test_a_10_mb_unknown_key_gives_the_unknown_key_problem_with_the_key_cut():
     _, problems = rd.validate({"phases": [phase(**{"k" * 10_000_000: 1})]})
     assert problems == [{"path": "phases[0]", "message": "unknown key '" + "k" * 41}]
+
+
+def test_an_unknown_key_is_never_given_to_ascii_longer_than_the_cut(monkeypatch):
+    # Kills `ascii(str(k))[:42]` too, which the repr-recording test below cannot see.
+    import builtins
+
+    longest: list[int] = []
+
+    def spy(x):
+        longest.append(len(x) if isinstance(x, str) else 0)
+        return builtins.ascii(x)
+
+    monkeypatch.setattr(rd, "ascii", spy, raising=False)
+    rd.validate({"phases": [phase(**{"k" * 1000: 1})]})
+    assert longest and max(longest) <= 42
+
+
+def test_a_huge_integer_key_gives_a_problem_and_does_not_raise():
+    # ascii(10**5000) raises ValueError (the int to text limit): a non-text key is named by its type.
+    _, problems = rd.validate({"phases": [{**phase(), 10**5000: 1}]})
+    assert problems == [{"path": "phases[0]", "message": "unknown key <int>"}]
+
+
+ODD = {
+    "datetime": __import__("datetime").datetime(2020, 1, 1, 1, 1),
+    "date": __import__("datetime").date(2020, 1, 1),
+    "bytes": b"phases",
+    "set": {1, 2},
+    "tuple": ("phases",),
+    "inf": float("inf"),
+    "nan": float("nan"),
+    "huge int": 10**5000,
+    "None": None,
+}
+
+
+@pytest.mark.parametrize("name", ODD)
+def test_validate_gives_problems_and_never_raises_on_odd_types(name):
+    odd = ODD[name]
+    cases = [
+        odd,
+        {"phases": odd},
+        {"phases": [odd]},
+        *([{odd: 1}, {"phases": [{**phase(), odd: 1}]}] if isinstance(odd, Hashable) else []),  # a set cannot be a key
+        {"phases": [phase(id=odd)]},
+        {"phases": [phase(name=odd)]},
+        {"phases": [phase(exit_check=odd)]},
+        {"phases": [phase(after=odd)]},
+        {"phases": [phase(after=[odd])]},
+        {"phases": [phase(items=odd)]},
+        {"phases": [phase(items=[odd])]},
+        {"phases": [phase(items=[item(id=odd)])]},
+        {"phases": [phase(items=[item(size=odd)])]},
+        {"phases": [phase(items=[item(after=[odd])])]},
+        {"phases": [phase(items=[item(epics=[odd])])]},
+        *([{"phases": [phase(items=[{**item(), odd: 1}])]}] if isinstance(odd, Hashable) else []),
+    ]
+    for obj in cases:
+        draft, problems = rd.validate(obj)
+        assert draft is None and problems, obj
 
 
 def test_an_unknown_key_is_cut_before_it_is_turned_into_text():
@@ -324,6 +385,15 @@ BAD_FILES = {
     "a number as id": b"phases:\n- {id: 1, name: n, exit_check: c}\n",
     # With unsafe_load this tag builds the string 'ok' and the draft would be valid: only safe_load refuses it.
     "a python tag in a valid draft": b"phases:\n- id: A\n  name: !!python/object/apply:str ['ok']\n  exit_check: c\n",
+    # safe_load raises these (ValueError, KeyError), not a YAMLError: the read must still give None.
+    "an impossible date": b"phases: 2020-02-30\n",
+    "an impossible time": b"phases: 2020-01-01 25:61:00\n",
+    "int tag with text": b"phases: !!int abc\n",
+    "float tag with text": b"phases: !!float abc\n",
+    "int tag with a bad binary": b"phases: !!int 0b2\n",
+    "timestamp tag with a bad date": b"phases: !!timestamp 2020-99-99\n",
+    "an int over 4300 digits": b"phases: " + b"1" * 5000 + b"\n",
+    "bool tag with text": b"phases: !!bool maybe\n",
     "nesting deeper than the parser allows": b"phases: " + b"[" * 6000 + b"]" * 6000 + b"\n",
 }
 

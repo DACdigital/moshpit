@@ -157,7 +157,9 @@ def test_without_a_structured_draft_the_blocks_stay_and_with_neither_both_are_no
     assert v["draft_structured"] is None and v["draft"]["blocks"][0]["text"] == "Login"
 
 
-@pytest.mark.parametrize("body", [b"phases: [unclosed", yaml.safe_dump({"phases": [{"id": "x"}]}).encode(), b"\xff"])
+@pytest.mark.parametrize("body", [
+    b"phases: [unclosed", yaml.safe_dump({"phases": [{"id": "x"}]}).encode(), b"\xff",
+    b"phases: 2020-02-30\n", b"phases: !!bool maybe\n", b"phases: " + b"1" * 5000 + b"\n"])  # the last 3 raise ValueError/KeyError
 def test_a_bad_structured_file_falls_back_to_the_blocks(empty, body):
     write_arch(empty, HEAD + ROADMAP + "- Login\n")
     write_structured(empty, body)
