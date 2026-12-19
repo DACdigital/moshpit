@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from moshpit import audit, db
-from moshpit.flow import acceptance, design, discovery, plan, po, sources
+from moshpit.flow import acceptance, design, discovery, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.flow.service import FlowService
@@ -139,7 +139,7 @@ def spec_review(pid: str, request: Request, c: sqlite3.Connection = Conn):
 @router.get("/decisions")
 def decisions(pid: str, request: Request, c: sqlite3.Connection = Conn):
     p = _proj(request, c, pid)
-    return {"items": po.list_decisions(p["repo_path"])}
+    return {"items": _flow(request).decisions_view(c, pid, p["repo_path"])}
 
 
 @router.post("/decisions/{did}/override", status_code=201)
@@ -362,7 +362,11 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
 def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: SetAfter, request: Request,
               c: sqlite3.Connection = Conn):
     """Tasks of this milestone or item start only after the named items are done (a review gate)."""
-    return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor)
+    flow = _flow(request)
+
+    def guard(conn: sqlite3.Connection, items: set[str]) -> None:  # runs under the write lock, so no replan slips in
+        flow.refuse_during_replan(conn, pid, f"set after of {kind} {target}", items)
+    return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor, guard=guard)
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)
