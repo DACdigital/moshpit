@@ -3,24 +3,26 @@
 Modes (the table in the forge spec): section absent -> off; present and valid but not approved -> off, with the
 owner message; present and invalid -> off, with the problem; present, valid and approved -> on.
 
-The token is never read into the config: `ForgeConfig.token()` reads the env var named by `token_env` when a call
-needs it, so no repr, audit row or error text can hold it. A reason names the env var, never its value."""
+The token lives in a file, `<data dir>/forge/<name>.token`, never in a process environment. It is never read into the
+config: `ForgeConfig.token()` opens the file when a call needs it, so no repr, audit row or error text can hold it.
+A refusal reason says what is wrong with the file, never where it is and never what it holds."""
 
 import datetime
+import errno
 import json
 import os
 import re
 import sqlite3
-from collections.abc import Mapping
+import stat
 from dataclasses import dataclass
+from pathlib import Path
 
 from moshpit import audit
 from moshpit.integrations import config
-from moshpit.privacy import FORGE_ENV_PREFIX
 
 KINDS = ("github", "gitlab")
-TOKEN_PREFIX = FORGE_ENV_PREFIX
-_ENV_NAME = re.compile(r"MOSHPIT_FORGE_[A-Z0-9_]+")  # used with fullmatch: ^MOSHPIT_FORGE_[A-Z0-9_]+$
+_TOKEN_NAME = re.compile(r"[a-z0-9_-]{1,64}")  # used with fullmatch
+_OWNER_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")  # used with fullmatch
 NOT_APPROVED = "Not merged through the forge: the project owner has not approved forge mode."
 ACTION = "forge config"
 
@@ -38,21 +40,68 @@ def split_remote(remote: str) -> tuple[str, str] | None:
     return m.group(1).lower(), path
 
 
+class TokenFileError(ValueError):
+    """The token file is refused. The text is short and carries no path and no token."""
+
+
+def token_dir(data_dir: Path | str) -> Path:
+    return Path(data_dir) / "forge"
+
+
+def read_token_file(data_dir: Path | str | None, name: str, *, read: bool = True) -> str:
+    """Open `<data dir>/forge/<name>.token` and check it; return its stripped content ("" when read is False).
+
+    Refused, with TokenFileError: a bad name, a symlink (O_NOFOLLOW), anything but a regular file, a file of another
+    user, a group or other permission bit, and an empty file. The checks run on the open descriptor, so a file
+    swapped between the check and the read cannot get past them."""
+    if data_dir is None:
+        raise TokenFileError("there is no data directory for the token file")
+    if not _TOKEN_NAME.fullmatch(name):
+        raise TokenFileError("the token name must be 1 to 64 characters of a-z, 0-9, _ and -")
+    path = token_dir(data_dir) / f"{name}.token"
+    try:
+        # O_NONBLOCK: a FIFO in its place must not hang the open; it is refused below as not a regular file.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise TokenFileError("the token file is missing") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise TokenFileError("the token file is a symlink") from None
+        raise TokenFileError("the token file cannot be opened") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise TokenFileError("the token file is not a regular file")
+        if st.st_uid != os.getuid():
+            raise TokenFileError("the token file is not owned by the moshpit user")
+        if st.st_mode & 0o077:
+            raise TokenFileError("the token file mode must be 0600: no group or other permission")
+        if st.st_size == 0:
+            raise TokenFileError("the token file is empty")
+        if not read:
+            return ""
+        with os.fdopen(os.dup(fd), "rb", closefd=True) as f:
+            value = f.read(65_536).decode("utf-8", "replace").strip()
+    finally:
+        os.close(fd)
+    if not value:
+        raise TokenFileError("the token file is empty")
+    return value
+
+
 @dataclass(frozen=True)
 class ForgeConfig:
     kind: str
     host: str
-    token_env: str
+    token_name: str
     owner_repo: str
     approved_by: str
     approved_at: str
+    data_dir: Path | None = None
 
-    def token(self, environ: Mapping[str, str] | None = None) -> str:
-        """The API token, read now. Raises KeyError when the variable is gone and ValueError when it is empty."""
-        value = (environ if environ is not None else os.environ)[self.token_env].strip()
-        if not value:
-            raise ValueError(f"{self.token_env} is empty")
-        return value
+    def token(self) -> str:
+        """The API token, read from its file now. Raises TokenFileError (a ValueError) when the file is refused."""
+        return read_token_file(self.data_dir, self.token_name)
 
 
 @dataclass(frozen=True)
@@ -76,7 +125,7 @@ def _date(value) -> str | None:
     return None
 
 
-def _check(section, push, environ: Mapping[str, str]) -> tuple[ForgeConfig | None, bool, str | None]:
+def _check(section, push, data_dir: Path | None) -> tuple[ForgeConfig | None, bool, str | None]:
     """(config, approved, problem). A problem makes the section invalid."""
     where = "forge"
     if not isinstance(section, dict):
@@ -93,11 +142,15 @@ def _check(section, push, environ: Mapping[str, str]) -> tuple[ForgeConfig | Non
         return None, False, f"{where}.host must equal the host in push.remote"
     if kind == "github" and host != "github.com":
         return None, False, f"{where}.kind github supports only github.com until GitHub Enterprise is supported"
-    env_name = str(section.get("token_env") or "").strip()
-    if not _ENV_NAME.fullmatch(env_name):
-        return None, False, f"{where}.token_env must name a {TOKEN_PREFIX}* variable (A-Z, 0-9 and _ only)"
-    if not (environ.get(env_name) or "").strip():
-        return None, False, f"{where}.token_env {env_name} is not set or is empty"
+    if not _OWNER_REPO.fullmatch(parts[1]):
+        return None, False, "the repository in push.remote must be owner/repo, each part of A-Z, a-z, 0-9, _, . and -"
+    name = section.get("token")
+    if not isinstance(name, str) or not _TOKEN_NAME.fullmatch(name):
+        return None, False, f"{where}.token name must be 1 to 64 characters of a-z, 0-9, _ and -"
+    try:
+        read_token_file(data_dir, name, read=False)
+    except TokenFileError as e:
+        return None, False, f"{where}.token: {e}"
     approval = section.get("approved")
     by = at = ""
     if approval is not None:
@@ -109,13 +162,12 @@ def _check(section, push, environ: Mapping[str, str]) -> tuple[ForgeConfig | Non
         at = _date(approval.get("at")) or ""
         if not at:
             return None, False, f"{where}.approved.at must be a date such as 2026-12-18"
-    cfg = ForgeConfig(kind, host, env_name, parts[1], by, at)
+    cfg = ForgeConfig(kind, host, name, parts[1], by, at, Path(data_dir) if data_dir else None)
     return cfg, approval is not None, None
 
 
-def forge_mode(conn: sqlite3.Connection, project: dict, environ: Mapping[str, str] | None = None) -> ForgeMode:
+def forge_mode(conn: sqlite3.Connection, project: dict) -> ForgeMode:
     """The project's forge mode. Never raises: a file that cannot be read makes the section invalid."""
-    env = environ if environ is not None else os.environ
     pid = project["id"]
     data_dir = config.data_dir_of(conn)
     try:
@@ -125,7 +177,7 @@ def forge_mode(conn: sqlite3.Connection, project: dict, environ: Mapping[str, st
     section = proj.get("forge") if proj else None
     if proj is None or section is None:
         return ForgeMode(False, "absent", "No forge section: tasks are merged locally.")
-    cfg, approved, problem = _check(section, proj.get("push"), env)
+    cfg, approved, problem = _check(section, proj.get("push"), data_dir)
     if problem or cfg is None:
         return ForgeMode(False, "invalid", problem or "forge section is invalid")
     if not approved:

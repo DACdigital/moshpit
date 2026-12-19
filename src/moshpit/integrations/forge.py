@@ -373,10 +373,14 @@ _ABS_PATH = re.compile(r"(?<![\w:/.~-])/(?:[\w.@+-]+/)+[\w.@+-]*")
 _REFUSED = {400, 401, 403, 404, 405, 409, 410, 422}  # the forge answered and said no; the rest is "unreachable"
 
 
+GH_ENV_KEEP = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
+
+
 def _gh_env(token: str, home: str) -> dict[str, str]:
-    """The env of one `gh` call. `home` is an empty directory: HOME and GH_CONFIG_DIR point to it, so `gh` has no
-    login of the machine to fall back to when the token is refused."""
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE")}
+    """The env of one `gh` call: the names in GH_ENV_KEEP (a proxy must work), and the ones set here. `home` is an
+    empty directory: HOME and GH_CONFIG_DIR point to it, so `gh` has no login of the machine to fall back to when
+    the token is refused."""
+    keep = {k: v for k, v in os.environ.items() if k in GH_ENV_KEEP}
     return {**keep, "HOME": home, "GH_CONFIG_DIR": home, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1",
             "GH_NO_UPDATE_NOTIFIER": "1"}
 
@@ -390,17 +394,33 @@ def safe_reason(text: str | None, token: str | None = None) -> str:
     return _ABS_PATH.sub("<path>", clean(s)).replace("\n", " ")[:300]
 
 
+TITLE_MAX = 256
+BODY_MAX = 65_000  # GitHub refuses 65536 and more
+_ZWJ = "\u200d"
+# "fixes #1", "Closes: org/repo#2", "resolved https://github.com/o/r/issues/3": each closes an issue when the PR merges.
+CLOSING_KEYWORD = re.compile(r"\b(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))\b(\s*:?\s*)"
+                             r"(?=(?:[\w.-]+/[\w.-]+)?#\d|https?://)", re.I)
+_MENTION = re.compile(r"(?<![\w`@])@(?=\w)")
+
+
+def neutralise(text: str) -> str:
+    """Agent text must not close an issue or ping a person: a zero-width joiner breaks the keyword and the `@`."""
+    text = CLOSING_KEYWORD.sub(lambda m: f"{m.group(1)[0]}{_ZWJ}{m.group(1)[1:]}{m.group(2)}", text)
+    return _MENTION.sub(f"@{_ZWJ}", text)
+
+
 def pr_title(task: dict) -> str:
-    return clean(f"{task['id']}: {task['title']}").replace("\n", " ")
+    return neutralise(clean(f"{task['id']}: {task['title']}").replace("\n", " "))[:TITLE_MAX].rstrip()
 
 
 def pr_body(task: dict, criteria: list[str] | None = None) -> str:
-    """The task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution."""
+    """The task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution, without a
+    closing keyword or a mention, and shorter than BODY_MAX."""
     parts = [clean(task.get("description"))]
     items = [c for c in (clean(c) for c in criteria or []) if c]
     if items:
         parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in items))
-    return _ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p))
+    return neutralise(_ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p)))[:BODY_MAX]
 
 
 def _classify(e: Exception) -> str:
@@ -487,8 +507,8 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
             return {"ok": False, "kind": "unsupported", "reason": reason}
         try:
             token = cfg.token()
-        except (KeyError, ValueError):
-            reason = f"{cfg.token_env} is not set or is empty"
+        except ValueError as e:  # TokenFileError: its text has no path and no token
+            reason = f"token file refused: {e}"
             _try_audit(conn, project, task, step, "refused", reason)
             return {"ok": False, "kind": "refused", "reason": reason}
         got = call(GitHubPulls(cfg.owner_repo, token, runner))

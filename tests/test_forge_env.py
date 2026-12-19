@@ -40,13 +40,6 @@ def test_the_setup_command_does_not_see_the_forge_token(repo, monkeypatch):
     assert "PATH=" in text and VAR not in text and "FAKE-secret" not in text
 
 
-def test_the_push_env_and_acceptance_env_drop_it(monkeypatch):
-    from moshpit.integrations import push
-
-    monkeypatch.setenv(VAR, "FAKE-secret")
-    assert VAR not in push._env({"key": "k"})
-
-
 @pytest.mark.parametrize("name", ["MOSHPIT_FORGE_A", "MOSHPIT_FORGE_ACME_2"])
 def test_forge_names_are_dropped_whatever_their_digits(name):
     assert name not in forge_free_env({name: "FAKE"})

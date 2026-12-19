@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
-from moshpit import audit, db, models, seat, seats
+from moshpit import audit, db, models, seat, seats, startup
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -228,6 +228,7 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
+    startup.require_clean_env()  # a server not started by `moshpit serve` must not hold a forge token either
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
     app = FastAPI(title="moshpit", version="0.1.0")

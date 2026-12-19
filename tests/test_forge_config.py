@@ -7,6 +7,7 @@ import yaml
 
 from moshpit import audit
 from moshpit.integrations import forge_config
+from tests.forge_helpers import write_token
 
 TOKEN = "FAKE-forge-token"
 
@@ -15,7 +16,7 @@ TOKEN = "FAKE-forge-token"
 def env(tmp_path, conn, monkeypatch):
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     conn.commit()
-    monkeypatch.setenv("MOSHPIT_FORGE_ACME", TOKEN)
+    write_token(tmp_path, "acme", TOKEN)
 
     class E:
         pass
@@ -24,7 +25,7 @@ def env(tmp_path, conn, monkeypatch):
 
     def write(forge="default", push="default"):
         doc = {"push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"} if push == "default" else push}
-        good = {"kind": "github", "host": "github.com", "token_env": "MOSHPIT_FORGE_ACME",
+        good = {"kind": "github", "host": "github.com", "token": "acme",
                 "approved": {"by": "Owner", "at": datetime.date(2026, 12, 18)}}
         if forge is not None:
             doc["forge"] = good if forge == "default" else forge
@@ -36,7 +37,7 @@ def env(tmp_path, conn, monkeypatch):
 
 
 def good(**over):
-    base = {"kind": "github", "host": "github.com", "token_env": "MOSHPIT_FORGE_ACME",
+    base = {"kind": "github", "host": "github.com", "token": "acme",
             "approved": {"by": "Owner", "at": "2026-12-18"}}
     return {**base, **over}
 
@@ -65,7 +66,7 @@ def test_present_and_approved_is_on(env):
     env.write()
     m = env.mode()
     assert m.on and m.code == "on" and m.config.kind == "github" and m.config.host == "github.com"
-    assert m.config.token_env == "MOSHPIT_FORGE_ACME"
+    assert m.config.token_name == "acme"
     assert m.config.owner_repo == "acme/repo"
 
 
@@ -79,8 +80,9 @@ def test_the_token_is_read_at_use_and_not_kept_in_the_config(env):
 @pytest.mark.parametrize("forge,needle", [
     (good(kind="bitbucket"), "kind"),
     (good(host="gitlab.com"), "host"),
-    (good(token_env="GH_TOKEN"), "MOSHPIT_FORGE_"),
-    (good(token_env="MOSHPIT_FORGE_UNSET"), "not set"),
+    (good(token="GH_TOKEN"), "token name"),
+    (good(token="nofile"), "missing"),
+    (good(token_env="MOSHPIT_FORGE_ACME", token=None), "token name"),
     (good(approved={"by": "", "at": "2026-12-18"}), "approved.by"),
     (good(approved={"by": "Owner", "at": "yesterday"}), "approved.at"),
     (good(approved={"by": "Owner"}), "approved.at"),
@@ -94,13 +96,14 @@ def test_invalid_sections_are_off_with_a_reason(env, forge, needle):
     assert needle in m.reason
 
 
-def test_an_empty_token_is_invalid(env, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_FORGE_ACME", "  ")
+def test_an_empty_token_is_invalid(env):
+    write_token(env.dir, "acme", "")
     env.write()
     assert env.mode().code == "invalid"
     assert forge_config.note_state(env.conn, env.project, env.mode()) is True
     d = env.rows()[0]["detail"]
-    assert d["outcome"] == "refused" and "not set or is empty" in d["reason"] and TOKEN not in d["reason"]
+    assert d["outcome"] == "refused" and "empty" in d["reason"] and TOKEN not in d["reason"]
+    assert str(env.dir) not in d["reason"]
 
 
 def test_a_push_remote_is_needed_for_the_host_check(env):
@@ -150,11 +153,36 @@ def test_github_is_refused_on_any_host_but_github_com(env):
     assert (m.on, m.code) == (False, "invalid") and "github.com" in m.reason and "Enterprise" in m.reason
 
 
-@pytest.mark.parametrize("name", ["MOSHPIT_FORGE_acme", "MOSHPIT_FORGE_A-B", "MOSHPIT_FORGE_A B", "MOSHPIT_FORGE_A\n"])
-def test_the_token_env_name_must_match_the_full_pattern(env, monkeypatch, name):
-    monkeypatch.setenv(name, "FAKE")
-    env.write(forge=good(token_env=name))
+@pytest.mark.parametrize("name", ["Acme", "a b", "a/b", "../x", "a\n", "a.b", "", "a" * 65, "MOSHPIT_FORGE_ACME"])
+def test_the_token_name_must_match_the_full_pattern(env, name):
+    env.write(forge=good(token=name))
+    m = env.mode()
+    assert m.code == "invalid" and "token name" in m.reason
+
+
+def test_a_name_of_64_characters_is_valid(env):
+    write_token(env.dir, "a" * 64, TOKEN)
+    env.write(forge=good(token="a" * 64))
+    assert env.mode().on
+
+
+@pytest.mark.parametrize("owner_repo", ["evil.example/o/r", "o/r/x", "o", "o/", "/r", "o/r s"])
+def test_the_repository_path_must_be_owner_slash_repo(env, owner_repo):
+    env.write(push={"remote": f"git@github.com:{owner_repo}.git", "key": "k"})
+    m = env.mode()
+    assert m.code == "invalid" and "owner/repo" in m.reason
+
+
+def test_a_remote_naming_another_host_in_its_path_is_refused(env):
+    env.write(push={"remote": "git@github.com:evil.example/o/r.git", "key": "k"})
     assert env.mode().code == "invalid"
+
+
+@pytest.mark.parametrize("repo", ["acme/repo", "A-b_c.d/e.f-g_h"])
+def test_a_plain_owner_and_repo_is_valid(env, repo):
+    env.write(push={"remote": f"git@github.com:{repo}.git", "key": "k"})
+    m = env.mode()
+    assert m.on and m.config.owner_repo == repo
 
 
 def test_invalid_to_absent_says_the_section_was_removed(env):

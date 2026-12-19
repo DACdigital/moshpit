@@ -11,6 +11,7 @@ from moshpit import audit, db
 from moshpit.flow import forge_flow
 from moshpit.integrations import forge, forge_config
 from moshpit.integrations.config import data_dir_of
+from tests.forge_helpers import write_token
 
 TOKEN = "FAKE-forge-token"
 OK = object()
@@ -51,11 +52,11 @@ class FakeGh:
 @pytest.fixture
 def env(tmp_path, conn, monkeypatch):
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
-    monkeypatch.setenv("MOSHPIT_FORGE_ACME", TOKEN)
+    write_token(tmp_path, "acme", TOKEN)
     monkeypatch.setenv("GH_TOKEN", "machine-global-login")
     (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "k"},
-        "forge": {"kind": "github", "host": "github.com", "token_env": "MOSHPIT_FORGE_ACME",
+        "forge": {"kind": "github", "host": "github.com", "token": "acme",
                   "approved": {"by": "Owner", "at": "2026-12-18"}}}}))
     conn.commit()
 
@@ -284,8 +285,8 @@ def test_mark_ready_without_a_pull_request_is_a_structured_no(env, row):
 # round 2 ------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value", ["", "   "])
-def test_an_empty_token_is_refused_and_gh_is_never_called(env, monkeypatch, value):
-    monkeypatch.setenv("MOSHPIT_FORGE_ACME", value)
+def test_an_empty_token_is_refused_and_gh_is_never_called(env, tmp_path, value):
+    write_token(tmp_path, "acme", value)  # the file went empty after the config was read
     r = open_pr(env)
     assert r["ok"] is False and r["kind"] == "refused"
     assert env.gh.calls == []
@@ -294,11 +295,94 @@ def test_an_empty_token_is_refused_and_gh_is_never_called(env, monkeypatch, valu
     assert env.rows()[0]["detail"]["outcome"] == "refused"
 
 
-def test_token_raises_on_an_empty_value_and_on_a_missing_one(env):
+def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path):
+    write_token(tmp_path, "acme", " \n")
     with pytest.raises(ValueError):
-        env.cfg.token({"MOSHPIT_FORGE_ACME": " \n"})
-    with pytest.raises(KeyError):
-        env.cfg.token({})
+        env.cfg.token()
+    (tmp_path / "forge" / "acme.token").unlink()
+    with pytest.raises(ValueError):
+        env.cfg.token()
+
+
+ALLOWED_GH_ENV = {"PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "NO_PROXY",
+                  "no_proxy", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"}
+
+
+def test_every_gh_call_gets_only_allow_listed_variables(env, monkeypatch):
+    for k, v in {"GH_HOST": "evil.example", "GITHUB_TOKEN": "FAKE-gh-1", "GH_ENTERPRISE_TOKEN": "FAKE-gh-2",
+                 "GH_DEBUG": "api", "GITHUB_ENTERPRISE_TOKEN": "FAKE-gh-3", "GH_REPO": "x/y",
+                 "MOSHPIT_FORGE_OTHER": "FAKE-other-project-token", "ANTHROPIC_API_KEY": "FAKE-key",
+                 "SSH_AUTH_SOCK": "/s"}.items():
+        monkeypatch.setenv(k, v)
+    open_pr(env)
+    forge.mark_ready(env.conn, env.project, env.task, env.cfg, 7, runner=env.gh)
+    assert env.gh.calls
+    for _argv, _stdin, e in env.gh.calls:
+        assert set(e) <= ALLOWED_GH_ENV, set(e) - ALLOWED_GH_ENV
+        assert e["GH_TOKEN"] == TOKEN
+        assert not any("FAKE" in v and v != TOKEN for v in e.values())
+
+
+def test_proxy_settings_pass_through_to_gh(env, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    open_pr(env)
+    for _argv, _stdin, e in env.gh.calls:
+        assert e["HTTPS_PROXY"] == "http://proxy.invalid:3128" and e["NO_PROXY"] == "localhost"
+
+
+def test_a_ready_that_fails_then_succeeds_clears_pr_failed(env, row):
+    forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+    env.gh.fail["ready"] = ("HTTP 502", 1)
+    bad = forge_flow.mark_pr_ready(env.conn, env.project, row(), runner=env.gh)
+    assert bad["ok"] is False and row()["forge_error"] == "pr_failed" and row()["forge_state"] == "pr_open"
+    good = forge_flow.mark_pr_ready(env.conn, env.project, row(), runner=env.gh)
+    assert good["ok"] is True
+    assert row()["forge_state"] == "pr_ready" and row()["forge_error"] is None
+
+
+def test_the_title_is_capped_at_256_characters(env):
+    env.task["title"] = "x" * 400
+    open_pr(env)
+    assert len(env.gh.prs[0]["sent"]["title"]) <= 256
+
+
+def test_the_body_is_capped_below_65536_characters(env):
+    env.task["description"] = "y" * 100_000
+    open_pr(env, criteria=["z" * 70_000])
+    assert len(env.gh.prs[0]["sent"]["body"]) < 65_536
+
+
+@pytest.mark.parametrize("text", ["Fixes #12", "fixes #12", "CLOSES #3", "Resolved #4", "resolves: #5", "fix #6",
+                                  "closed #7", "Fixed https://github.com/other/repo/issues/9",
+                                  "Closes acme/repo#8", "resolve  #1"])
+def test_closing_keywords_in_agent_text_are_neutralised(env, text):
+    env.task["description"] = f"Intro. {text}. Done."
+    open_pr(env, criteria=[text])
+    sent = env.gh.prs[0]["sent"]
+    assert not forge.CLOSING_KEYWORD.search(sent["body"]), sent["body"]
+    assert "Intro." in sent["body"] and "Done." in sent["body"]
+
+
+def test_closing_keywords_in_the_title_are_neutralised(env):
+    env.task["title"] = "Fixes #99"
+    open_pr(env)
+    assert not forge.CLOSING_KEYWORD.search(env.gh.prs[0]["sent"]["title"])
+
+
+def test_mentions_in_agent_text_are_neutralised(env):
+    env.task["description"] = "ping @octocat and @acme/team, mail a@b.c"
+    open_pr(env, criteria=["@everyone look"])
+    body = env.gh.prs[0]["sent"]["body"]
+    import re
+    assert not re.search(r"(?<![\w`])@\w", body), body
+    assert "octocat" in body and "a@b.c" in body.replace("\u200d", "")
+
+
+def test_a_plain_issue_reference_without_a_keyword_is_kept(env):
+    env.task["description"] = "See #12 for context."
+    open_pr(env)
+    assert "See #12 for context." in env.gh.prs[0]["sent"]["body"]
 
 
 def test_gh_has_no_login_of_the_machine_to_fall_back_on(env, tmp_path):
