@@ -29,7 +29,8 @@ MAX_BYTES = 24 * 1024
 READ_CAP = MAX_BYTES + 2 * 1024  # a margin over what `write` can produce
 MAX_PHASES, MAX_PHASE_ITEMS, MAX_ITEMS, MAX_REFS = 8, 12, 40, 6
 SIZES = ("S", "M", "L")
-ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,20}$")
+ID_RE = re.compile(r"[A-Za-z0-9._-]{1,20}")  # always used with fullmatch: `$` would accept a trailing newline
+MAX_PROBLEMS = 50
 ID_RULE = "must be 1 to 20 letters, digits, '.', '_' or '-'"
 ONE_LINE = "must be one line without control characters"
 
@@ -47,6 +48,10 @@ class _Check:
         self.later: set[str] = set()  # every id of the draft, to tell "later" from "unknown"
 
     def bad(self, path: str, message: str) -> None:
+        if len(self.problems) > MAX_PROBLEMS:
+            return
+        if len(self.problems) == MAX_PROBLEMS:
+            path, message = "draft", "too many problems: fix these first"
         self.problems.append({"path": path, "message": message})
 
     def obj(self, v: Any, path: str, allowed: tuple[str, ...]) -> dict | None:
@@ -67,12 +72,12 @@ class _Check:
         v = o[k]
         if not isinstance(v, str):
             self.bad(p, "must be text")
+        elif len(v) > cap:  # before the character scan: a huge string is never scanned
+            self.bad(p, f"is over {cap} characters")
         elif any(unicodedata.category(c).startswith("C") or unicodedata.category(c) in ("Zl", "Zp") for c in v):
             self.bad(p, ONE_LINE)
         elif required and not v.strip():
             self.bad(p, "must not be empty")
-        elif len(v) > cap:
-            self.bad(p, f"is over {cap} characters")
         else:
             return v
         return ""
@@ -84,7 +89,7 @@ class _Check:
             self.bad(p, "is required")
         elif not isinstance(v, str):
             self.bad(p, "must be text")
-        elif not ID_RE.match(v):
+        elif not ID_RE.fullmatch(v):
             self.bad(p, ID_RULE)
         elif v in self.seen:
             self.bad(p, f"duplicate id {_key(v)}")
@@ -93,8 +98,9 @@ class _Check:
             return v
         return ""
 
-    def refs(self, o: dict, k: str, path: str, own: str, *, ids: bool) -> list[str]:
-        """`after` (ids that must be listed earlier) or `epics` (ids with no further rule)."""
+    def refs(self, o: dict, k: str, path: str, own: str, *, ids: bool, phase: str = "") -> list[str]:
+        """`after` (ids that must be listed earlier) or `epics` (ids with no further rule). `phase` is the id of the
+        phase an item sits in: the item may not wait for it (that is a loop through containment)."""
         if k not in o:
             return []
         p = f"{path}.{k}"
@@ -110,12 +116,14 @@ class _Check:
             rp = f"{p}[{n}]"
             if not isinstance(r, str):
                 self.bad(rp, "must be text")
-            elif not ID_RE.match(r):
+            elif not ID_RE.fullmatch(r):
                 self.bad(rp, ID_RULE)
             elif r in out:
                 self.bad(rp, f"{_key(r)} is listed twice")
             elif ids and own and r == own:
                 self.bad(rp, f"{_key(r)} cannot wait for itself")
+            elif ids and phase and r == phase:
+                self.bad(rp, "an item cannot wait for its own phase")
             elif ids and r not in self.seen:
                 if r in self.later:
                     self.bad(rp, f"{_key(r)} comes later: reorder so it is listed first")
@@ -136,7 +144,7 @@ def _all_ids(raw: Any) -> set[str]:
             continue
         its = ph.get("items")
         for o in [ph, *(its[:MAX_PHASE_ITEMS] if isinstance(its, list) else [])]:
-            if isinstance(o, dict) and isinstance(o.get("id"), str) and ID_RE.match(o["id"]):
+            if isinstance(o, dict) and isinstance(o.get("id"), str) and ID_RE.fullmatch(o["id"]):
                 out.add(o["id"])
     return out
 
@@ -194,7 +202,7 @@ def validate(obj: Any) -> tuple[dict | None, list[Problem]]:
                     "id": iid, "title": c.text(io, "title", ip, 80, required=True),
                     "size": size if isinstance(size, str) else "",
                     "exit_check": c.text(io, "exit_check", ip, 300, required=False),
-                    "after": c.refs(io, "after", ip, iid, ids=True), "epics": c.refs(io, "epics", ip, "", ids=False)})
+                    "after": c.refs(io, "after", ip, iid, ids=True, phase=pid), "epics": c.refs(io, "epics", ip, "", ids=False)})
         phases.append(out)
     if c.problems:
         return None, c.problems

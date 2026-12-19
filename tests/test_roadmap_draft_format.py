@@ -127,6 +127,7 @@ BAD = {
     "item waits for its own phase": ({"phases": [phase(id="A", items=[item(id="i", after=["A"])])]},
                                      [("phases[0].items[0].after[0]", "an item cannot wait for its own phase")]),
     "10 MB name": ({"phases": [phase(name="x" * 10_000_000)]}, [("phases[0].name", "is over 60 characters")]),
+    "too long and with a newline": ({"phases": [phase(name="x" * 100 + "\n")]}, [("phases[0].name", "is over 60 characters")]),
     "too many epics": ({"phases": [phase(items=[item(epics=[f"E{n}" for n in range(7)])])]},
                        [("phases[0].items[0].epics", "has more than 6 entries")]),
 }
