@@ -27,16 +27,52 @@ export function orderItems(phases) {
 }
 
 /**
- * The lane (0, 1, 2 ...) of each arrow that starts and ends in the same column, so they run side by side in the
- * gap instead of on top of each other. Stable: the lane follows the order of the arrows given.
- * @param {{ from: string, to: string, col: number }[]} edges the same-column arrows, with their column
- * @returns {number[]} one lane per arrow, counted per column
+ * Drop repeated arrows (same kind, from and to), keeping the first of each. A draft can list the same "after" twice.
+ * @template {{ kind: string, from: string, to: string }} E
+ * @param {E[]} edges
+ * @returns {E[]}
  */
-export function sameColumnLanes(edges) {
-  const next = new Map()
+export function dedupeEdges(edges) {
+  const seen = new Set()
+  return edges.filter((e) => {
+    const key = `${e.kind}:${e.from}>${e.to}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/**
+ * How each arrow is routed, so that none of them runs behind a node:
+ *  - "same": starts and ends in one column; it loops out through its own lane in the gap on the right (`lane`).
+ *  - "next": goes to the next column; a short curve inside the gap.
+ *  - "skip": goes two or more columns on; it leaves through its own lane in the gap on the right of its column
+ *    (`outLane`, after the same-column lanes), runs down to its own corridor under all the nodes (`corridor`),
+ *    along it, and up through its own lane in the gap in front of its target column (`inLane`).
+ * Lanes and corridors are handed out in the order the arrows are given, so the result is stable.
+ * @param {{ kind: string, from: string, to: string, fromCol: number, toCol: number }[]} edges
+ * @returns {{ route: 'same' | 'next' | 'skip', lane: number, outLane: number, inLane: number, corridor: number }[]}
+ */
+export function routeEdges(edges) {
+  const sameCount = new Map()
+  for (const e of edges) if (e.fromCol === e.toCol) sameCount.set(e.fromCol, (sameCount.get(e.fromCol) ?? 0) + 1)
+  const same = new Map(), out = new Map(), into = new Map()
+  let corridor = 0
   return edges.map((e) => {
-    const k = next.get(e.col) ?? 0
-    next.set(e.col, k + 1)
-    return k
+    const r = { route: 'next', lane: 0, outLane: 0, inLane: 0, corridor: 0 }
+    if (e.fromCol === e.toCol) {
+      r.route = 'same'
+      r.lane = same.get(e.fromCol) ?? 0
+      same.set(e.fromCol, r.lane + 1)
+    } else if (e.toCol - e.fromCol >= 2) {
+      r.route = 'skip'
+      const o = out.get(e.fromCol) ?? 0, i = into.get(e.toCol) ?? 0
+      r.outLane = (sameCount.get(e.fromCol) ?? 0) + o
+      r.inLane = i
+      r.corridor = corridor++
+      out.set(e.fromCol, o + 1)
+      into.set(e.toCol, i + 1)
+    }
+    return r
   })
 }

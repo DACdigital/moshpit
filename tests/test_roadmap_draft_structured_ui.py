@@ -74,6 +74,24 @@ def store(repo, obj):
     assert roadmap_draft.write({"repo_path": str(repo)}, obj) == []
 
 
+def tampered(change):
+    """A route handler that changes the server's roadmap answer with `change(body)`. Only one failure is ignored:
+    the page was closed while a refresh was still in flight (playwright says the response was disposed or the page
+    closed); any other error is raised."""
+    from playwright.sync_api import Error
+
+    def handler(route):
+        try:
+            body = route.fetch().json()
+            change(body)
+            route.fulfill(content_type="application/json", body=json.dumps(body))
+        except Error as e:
+            if "disposed" not in str(e) and "closed" not in str(e).lower():
+                raise
+
+    return handler
+
+
 def open_roadmap(browser, base, width=1200):  # noqa: F811
     page = browser.new_page(viewport={"width": width, "height": 900})
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
@@ -243,16 +261,11 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     base, repo = app
     store(repo, draft())
 
-    def tamper(route):
-        try:
-            body = route.fetch().json()
-            body["draft_structured"]["phases"][0]["items"][1]["epics"] = [value]
-            route.fulfill(content_type="application/json", body=json.dumps(body))
-        except Exception:  # noqa: BLE001  the page was closed while a refresh was in flight: nothing to answer
-            pass
+    def change(body):
+        body["draft_structured"]["phases"][0]["items"][1]["epics"] = [value]
 
     page = browser.new_page(viewport={"width": 1200, "height": 900})
-    page.route("**/roadmap/view*", tamper)
+    page.route("**/roadmap/view*", tampered(change))
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node[data-draft-id='I2']").click()
     assert value in page.locator(".dg-detail").inner_text()
@@ -314,23 +327,83 @@ def test_a_column_is_ordered_by_dependency_not_by_file_order(app, browser):  # n
     page.close()
 
 
-def same_column_crossings(page):
-    """Names of the same-column arrows that run through a node box (sampled along the path)."""
+def crossings(page):
+    """Every arrow (same column, next column, skipping columns; item and phase arrows) that runs through any node
+    or phase header box, sampled along the path."""
     return page.evaluate("""() => {
       const svg = document.querySelector('svg.dg-edges').getBoundingClientRect();
-      const nodes = [...document.querySelectorAll('.dg-node')].map(n => n.getBoundingClientRect());
-      const left = (id) => document.querySelector(`.dg-node[data-draft-id="${id}"]`).getBoundingClientRect().left;
+      const boxes = [...document.querySelectorAll('.dg-node, .dg-head')].map(n => n.getBoundingClientRect());
       const out = [];
-      for (const p of document.querySelectorAll('svg.dg-edges path.dg-edge.item')) {
-        if (Math.abs(left(p.dataset.from) - left(p.dataset.to)) > 2) continue;
+      for (const p of document.querySelectorAll('svg.dg-edges path.dg-edge')) {
         const len = p.getTotalLength();
-        for (let i = 0; i <= 60; i++) {
-          const q = p.getPointAtLength(len * i / 60), x = q.x + svg.left, y = q.y + svg.top;
-          if (nodes.some(r => x > r.left + 1 && x < r.right - 1 && y > r.top + 1 && y < r.bottom - 1)) { out.push(p.dataset.from + '>' + p.dataset.to); break; }
+        for (let i = 0; i <= 120; i++) {
+          const q = p.getPointAtLength(len * i / 120), x = q.x + svg.left, y = q.y + svg.top;
+          if (boxes.some(r => x > r.left + 1 && x < r.right - 1 && y > r.top + 1 && y < r.bottom - 1)) { out.push(p.dataset.from + '>' + p.dataset.to); break; }
         }
       }
       return out;
     }""")
+
+
+def endpoint_problems(page):
+    """Arrows that do not start at the right edge of their source or end on their target (left edge across columns,
+    right edge inside one column), at the height of the box."""
+    return page.evaluate("""() => {
+      const r = (id) => document.querySelector(`[data-draft-id="${id}"]`).getBoundingClientRect();
+      const svg = document.querySelector('svg.dg-edges').getBoundingClientRect();
+      const bad = [];
+      for (const p of document.querySelectorAll('svg.dg-edges path.dg-edge')) {
+        const a = r(p.dataset.from), b = r(p.dataset.to);
+        const s = p.getPointAtLength(0), e = p.getPointAtLength(p.getTotalLength());
+        const sx = s.x + svg.left, sy = s.y + svg.top, ex = e.x + svg.left, ey = e.y + svg.top;
+        const same = Math.abs(a.left - b.left) < 2;
+        if (Math.abs(sx - a.right) > 2 || sy < a.top - 2 || sy > a.bottom + 2) bad.push('start ' + p.dataset.from);
+        if (Math.abs(ex - (same ? b.right : b.left)) > 6 || ey < b.top - 2 || ey > b.bottom + 2) bad.push('end ' + p.dataset.to);
+      }
+      return bad;
+    }""")
+
+
+def skip_draft():
+    """Three columns, the middle one full (12 items): arrows from the first column to the third must go around it.
+    The third phase also waits for the first (a phase arrow that skips a column)."""
+    mid = [item(f"M{k}", after=["A1"] if k == 0 else []) for k in range(12)]
+    return {"phases": [
+        {"id": "P1", "name": "First", "goal": "g", "exit_check": "e", "after": [], "items": [item("A1"), item("A2"), item("A3", after=["A1"])]},
+        {"id": "P2", "name": "Middle", "goal": "g", "exit_check": "e", "after": ["P1"], "items": mid},
+        {"id": "P3", "name": "Last", "goal": "g", "exit_check": "e", "after": ["P2", "P1"],
+         "items": [item("Z1", after=["A1", "M5"]), item("Z2", after=["A2"]), item("Z3", after=["A1", "A2", "A3"])]},
+    ]}
+
+
+def test_arrows_that_skip_a_column_go_around_the_nodes_in_it(app, browser):  # noqa: F811
+    base, repo = app
+    d = skip_draft()
+    store(repo, d)
+    page = open_roadmap(browser, base)
+    page.locator(".dg-node").first.wait_for()
+    assert page.locator(".dg-node").count() == 18
+    assert len(edges(page)) == 11 and "A1>Z1" in edges(page) and "P1>P3" in edges(page)
+    assert crossings(page) == []
+    assert endpoint_problems(page) == []
+    page.close()
+
+
+def test_a_repeated_after_is_one_arrow(app, browser):  # noqa: F811
+    base, repo = app
+    store(repo, draft())
+
+    def change(body):
+        phases = body["draft_structured"]["phases"]
+        phases[0]["items"][1]["after"] = ["I1", "I1"]
+        phases[1]["after"] = ["P1", "P1"]
+
+    page = browser.new_page(viewport={"width": 1200, "height": 900})
+    page.route("**/roadmap/view*", tampered(change))
+    page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
+    page.locator(".dg-node").first.wait_for()
+    assert edges(page) == ["I1>I2", "I1>I4", "I2>I3", "I2>I4", "P1>P2"]
+    page.close()
 
 
 def test_same_column_arrows_stay_out_of_the_node_boxes_and_apart(app, browser):  # noqa: F811
@@ -341,7 +414,7 @@ def test_same_column_arrows_stay_out_of_the_node_boxes_and_apart(app, browser): 
     page = open_roadmap(browser, base)
     page.locator(".dg-node").first.wait_for()
     assert len(edges(page)) == 7
-    assert same_column_crossings(page) == []
+    assert crossings(page) == []
     # each arrow has its own lane: the farthest x each arrow reaches differs between arrows that overlap in height
     reach = page.evaluate("""() => {
       const m = {};
@@ -370,6 +443,8 @@ def thirty_draft():
                 after.append(f"I{n - 2}")
             if p and k % 2 == 0:
                 after.append(f"I{n - 5}")  # the item at the same place in the phase before
+            if p > 1 and k == 4:
+                after.append(f"I{n - 10}")  # an arrow that skips a column
             items.append(item(f"I{n}", f"Task {n}", after=after))
         phases.append({"id": f"P{p}", "name": f"Phase {p}", "goal": "goal", "exit_check": "exit",
                        "after": [f"P{p - 1}"] if p else [], "items": items})
@@ -388,7 +463,8 @@ def test_thirty_items_in_six_phases_on_a_phone(app, browser, width):  # noqa: F8
     assert len(edges(page)) == expected
     assert page.evaluate("document.scrollingElement.scrollWidth <= window.innerWidth")
     assert page.locator(".dg-box").evaluate("e => e.scrollWidth > e.clientWidth")
-    assert same_column_crossings(page) == []
+    assert crossings(page) == []
+    assert endpoint_problems(page) == []
     bad = page.evaluate("""() => {
       const rs = [...document.querySelectorAll('.dg-node, .dg-head')].map(e => e.getBoundingClientRect());
       let n = 0;

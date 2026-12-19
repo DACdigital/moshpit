@@ -13,7 +13,7 @@ def run(browser, call, arg):  # noqa: F811
     page = browser.new_page()
     try:
         page.goto("about:blank")
-        page.add_script_tag(type="module", content=SRC + "\nwindow.fns = { orderItems, sameColumnLanes }")
+        page.add_script_tag(type="module", content=SRC + "\nwindow.fns = { orderItems, routeEdges, dedupeEdges }")
         page.wait_for_function("typeof window.fns === 'object'")
         return page.evaluate(f"(arg) => window.fns.{call}(arg)", arg)
     finally:
@@ -46,7 +46,22 @@ def test_ids_that_tie_sort_by_text_and_unknown_ids_are_ignored(browser):  # noqa
     assert run(browser, "orderItems", phases) == [["I1", "I10", "I2"]]
 
 
-def test_same_column_arrows_get_lanes_per_column_in_the_order_given(browser):  # noqa: F811
-    edges = [{"from": "a", "to": "b", "col": 0}, {"from": "a", "to": "c", "col": 0}, {"from": "d", "to": "e", "col": 1},
-             {"from": "b", "to": "c", "col": 0}]
-    assert run(browser, "sameColumnLanes", edges) == [0, 1, 0, 2]
+def e(frm, to, fc, tc, kind="item"):
+    return {"kind": kind, "from": frm, "to": to, "fromCol": fc, "toCol": tc}
+
+
+def test_routes_same_next_and_skip_arrows_get_lanes_in_the_order_given(browser):  # noqa: F811
+    edges = [e("a", "b", 0, 0), e("a", "c", 0, 0), e("d", "x", 1, 1), e("b", "c", 0, 0),
+             e("a", "m", 0, 1), e("a", "z", 0, 2), e("b", "z", 0, 2), e("m", "y", 1, 3), e("P1", "P3", 0, 2, "phase")]
+    got = run(browser, "routeEdges", edges)
+    assert [r["route"] for r in got] == ["same", "same", "same", "same", "next", "skip", "skip", "skip", "skip"]
+    assert [r["lane"] for r in got[:4]] == [0, 1, 0, 2]  # per column, in the order given
+    # skip arrows leave on lanes after the same-column ones of their column (3 in column 0), and each gets a corridor
+    assert [r["outLane"] for r in got[5:]] == [3, 4, 0 + 1, 5]
+    assert [r["inLane"] for r in got[5:]] == [0, 1, 0, 2]
+    assert [r["corridor"] for r in got[5:]] == [0, 1, 2, 3]
+
+
+def test_repeated_edges_are_dropped_keeping_the_first(browser):  # noqa: F811
+    edges = [e("a", "b", 0, 0), e("a", "c", 0, 1), e("a", "b", 0, 0), e("a", "b", 0, 0, "phase"), e("a", "c", 0, 1)]
+    assert run(browser, "dedupeEdges", edges) == [edges[0], edges[1], edges[3]]

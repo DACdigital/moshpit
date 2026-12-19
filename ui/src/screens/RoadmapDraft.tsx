@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { RoadmapDraftPhase, RoadmapDraftStructured } from '../api'
-import { orderItems, sameColumnLanes } from '../lib/draftLayout'
+import { dedupeEdges, orderItems, routeEdges, type Route } from '../lib/draftLayout'
 
 /** The architect's structured draft as a graph: one column per phase, one node per item, one arrow per "after".
  * Every string here is agent text and is rendered as a text node only: no markup, no markdown, no links (an epics
@@ -14,12 +14,13 @@ export function statusToken(s: NodeStatus): string {
   return { draft: 'var(--cyan)' }[s]
 }
 
-// The grid is fixed, so the layout is plain arithmetic. The gap between columns grows with the number of arrows
-// that run inside one column, so each has its own lane in the gap.
-const COL_W = 200, MIN_GAP = 64, NODE_H = 72, NODE_GAP = 16, HEAD_H = 148, PAD = 12, LANE0 = 14, LANE_W = 8
+// The grid is fixed, so the layout is plain arithmetic. The gap between columns grows with the number of arrows that
+// use it (same-column loops and arrows that skip a column), so each has its own lane. Arrows that skip a column
+// run in a corridor under all the nodes, so they never pass behind a node or a header.
+const COL_W = 200, MIN_GAP = 64, NODE_H = 72, NODE_GAP = 16, HEAD_H = 148, PAD = 12, LANE0 = 14, LANE_W = 8, CORR_W = 8
 
 type Box = { x: number; y: number }
-type Edge = { from: string; to: string; kind: 'item' | 'phase'; col: number; lane: number }
+type Edge = { from: string; to: string; kind: 'item' | 'phase'; fromCol: number; toCol: number } & Route
 type ItemInfo = { id: string; title: string; size: string; exit_check: string; epics: string[] }
 
 function layout(draft: RoadmapDraftStructured) {
@@ -33,18 +34,25 @@ function layout(draft: RoadmapDraftStructured) {
     column.set(p.id, c)
     order[c].forEach((id) => { column.set(id, c); names.set(id, byId.get(id)?.title ?? id) })
   })
-  // the arrows: phase waits first, then item waits in column order; the same-column ones get a lane each
-  const raw: Omit<Edge, 'lane'>[] = []
+  // the arrows: phase waits first, then item waits in column order; repeated ones and ones to an unknown id are dropped
+  const raw: Omit<Edge, keyof Route>[] = []
   draft.phases.forEach((p, c) => {
-    p.after.forEach((a) => raw.push({ from: a, to: p.id, kind: 'phase', col: -1 }))
-    order[c].forEach((id) => byId.get(id)?.after.forEach((a) => raw.push({ from: a, to: id, kind: 'item', col: column.get(a) === c ? c : -1 })))
+    p.after.forEach((a) => raw.push({ from: a, to: p.id, kind: 'phase', fromCol: column.get(a) ?? -1, toCol: c }))
+    order[c].forEach((id) => byId.get(id)?.after.forEach((a) => raw.push({ from: a, to: id, kind: 'item', fromCol: column.get(a) ?? -1, toCol: c })))
   })
-  const same = raw.filter((e) => e.col >= 0)
-  const lanes = sameColumnLanes(same)
-  let li = 0
-  const edges: Edge[] = raw.map((e) => ({ ...e, lane: e.col >= 0 ? lanes[li++] : 0 }))
-  const maxLanes = Math.max(0, ...draft.phases.map((_, c) => same.filter((e) => e.col === c).length))
-  const gap = Math.max(MIN_GAP, LANE0 + LANE_W * maxLanes + 16)
+  const known = dedupeEdges(raw).filter((e) => e.fromCol >= 0)
+  const routes = routeEdges(known)
+  const edges: Edge[] = known.map((e, i) => ({ ...e, ...routes[i] }))
+  // how many lanes each gap needs: on the right of column c (loops and skip arrows leaving it) and on the left of c + 1
+  const n = draft.phases.length
+  const out = Array<number>(n + 1).fill(0), into = Array<number>(n + 1).fill(0)
+  for (const e of edges) {
+    if (e.route === 'same') out[e.fromCol] = Math.max(out[e.fromCol], e.lane + 1)
+    if (e.route === 'skip') { out[e.fromCol] = Math.max(out[e.fromCol], e.outLane + 1); into[e.toCol] = Math.max(into[e.toCol], e.inLane + 1) }
+  }
+  let gap = MIN_GAP
+  for (let c = 0; c < n; c++) gap = Math.max(gap, 2 * LANE0 + LANE_W * (out[c] + into[c + 1]) + 8)
+  const skips = edges.filter((e) => e.route === 'skip').length
   let rows = 0
   draft.phases.forEach((p, c) => {
     const x = PAD + c * (COL_W + gap)
@@ -52,12 +60,12 @@ function layout(draft: RoadmapDraftStructured) {
     order[c].forEach((id, k) => pos.set(id, { x, y: PAD + HEAD_H + NODE_GAP + k * (NODE_H + NODE_GAP) }))
     rows = Math.max(rows, p.items.length)
   })
-  const n = draft.phases.length
+  const bottom = PAD + HEAD_H + NODE_GAP + rows * (NODE_H + NODE_GAP) // under the lowest node
   return {
     pos, edges, names,
-    order,
+    order, bottom,
     width: PAD * 2 + n * COL_W + Math.max(0, n - 1) * gap,
-    height: PAD * 2 + HEAD_H + NODE_GAP + rows * (NODE_H + NODE_GAP),
+    height: bottom + PAD + skips * CORR_W,
   }
 }
 
@@ -106,12 +114,20 @@ export default function RoadmapDraft({ draft }: { draft: RoadmapDraftStructured 
                   if (!a || !b) return null
                   const h = e.kind === 'phase' ? HEAD_H : NODE_H
                   const x1 = a.x + COL_W, y1 = a.y + h / 2, y2 = b.y + h / 2
-                  // across columns: right edge to left edge. Inside a column: out of the right edge, down its own lane
-                  // in the gap, and back into the right edge of the target, so it never runs through a node.
-                  const off = LANE0 + LANE_W * e.lane
-                  const d = e.col >= 0
-                    ? `M${x1} ${y1} C${x1 + off * 4 / 3} ${y1} ${x1 + off * 4 / 3} ${y2} ${x1} ${y2}`
-                    : `M${x1} ${y1} C${x1 + 40} ${y1} ${b.x - 40} ${y2} ${b.x} ${y2}`
+                  // next column: right edge to left edge. Inside a column: out of the right edge, down its own lane in
+                  // the gap, back into the right edge of the target. Skipping columns: out through a lane, along a
+                  // corridor under all the nodes, up through a lane in front of the target. Never through a box.
+                  let d: string
+                  if (e.route === 'same') {
+                    const off = LANE0 + LANE_W * e.lane
+                    d = `M${x1} ${y1} C${x1 + off * 4 / 3} ${y1} ${x1 + off * 4 / 3} ${y2} ${x1} ${y2}`
+                  } else if (e.route === 'skip') {
+                    const xo = x1 + LANE0 + LANE_W * e.outLane, xi = b.x - LANE0 - LANE_W * e.inLane
+                    const cy = g.bottom + 4 + CORR_W * e.corridor
+                    d = `M${x1} ${y1} L${xo} ${y1} L${xo} ${cy} L${xi} ${cy} L${xi} ${y2} L${b.x} ${y2}`
+                  } else {
+                    d = `M${x1} ${y1} C${x1 + 40} ${y1} ${b.x - 40} ${y2} ${b.x} ${y2}`
+                  }
                   const hot = sel !== null && e.kind === selKind && (e.from === sel || e.to === sel)
                   return <path key={`${e.kind}:${e.from}>${e.to}`} className={`dg-edge ${e.kind}${hot ? ' dg-hot' : sel ? ' dg-faint' : ''}`}
                     data-from={e.from} data-to={e.to} markerEnd="url(#dg-arrow)"
