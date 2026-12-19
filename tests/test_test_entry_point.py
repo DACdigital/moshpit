@@ -84,7 +84,7 @@ def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
         _fake_tool(bin_dir, "systemd-run", "exit 1")
     plain = tmp_path / "plain-cgroup"  # the real cgroup may itself be a scope (tests run under test.sh)
     plain.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/term.service\n", encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k != "TEST_SH_IN_SCOPE"}
+    env = {k: v for k, v in os.environ.items() if k not in ("TEST_SH_IN_SCOPE", "TEST_SH_WORKERS")}
     env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "TEST_SH_CGROUP_FILE": str(plain), **(extra_env or {})})
     proc = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60,
                           check=False, cwd=tmp_path)
@@ -94,7 +94,26 @@ def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
 def test_test_sh_runs_pytest_with_timeout_and_durations_and_passes_extra_args(tmp_path, monkeypatch):
     proc, log = _run_script(tmp_path, monkeypatch, "tests/test_x.py", "-k", "y")
     assert proc.returncode == 0, proc.stderr
-    assert "uv run pytest --timeout=120 --durations=25 tests/test_x.py -k y" in log
+    assert "uv run pytest --timeout=120 --durations=25 -n 0 tests/test_x.py -k y" in log
+
+
+def test_test_sh_runs_one_process_unless_workers_are_asked_for(tmp_path, monkeypatch):
+    _, log = _run_script(tmp_path, monkeypatch, "-k", "y")
+    assert log.splitlines()[-1].endswith("--durations=25 -n 0 -k y")
+    other = tmp_path / "w"
+    other.mkdir()
+    _, log = _run_script(other, monkeypatch, extra_env={"TEST_SH_WORKERS": "4"})
+    assert log.splitlines()[-1].endswith("--durations=25 -n 4")
+
+
+def test_a_worker_count_from_the_caller_wins_over_the_default(tmp_path, monkeypatch):
+    for index, args in enumerate((["-n", "0"], ["-n0"], ["--numprocesses=2"], ["-n=3"])):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        _, log = _run_script(directory, monkeypatch, *args)
+        words = log.splitlines()[-1].split()
+        assert "-n" not in words or words[words.index("-n") + 1] == args[-1], args
+        assert sum(w.startswith(("-n", "--numprocesses")) for w in words) == 1, args
 
 
 def test_test_sh_wraps_the_run_in_a_6g_scope_when_systemd_run_works(tmp_path, monkeypatch):
