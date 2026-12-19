@@ -4,8 +4,6 @@ The helper (ui/src/lib/draftLayout.js) is run in a real browser page. Skipped wh
 
 from pathlib import Path
 
-import pytest
-
 from tests.test_ui_time import browser  # noqa: F401  (the browser fixture)
 
 SRC = (Path(__file__).resolve().parents[1] / "ui" / "src" / "lib" / "draftLayout.js").read_text(encoding="utf-8")

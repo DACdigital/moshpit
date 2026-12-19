@@ -97,7 +97,7 @@ export default function RoadmapDraft({ draft }: { draft: RoadmapDraftStructured 
             <div className="dg-grid" style={{ width: g.width, height: g.height }}>
               <svg className="dg-edges" width={g.width} height={g.height} aria-hidden="true" focusable="false">
                 <defs>
-                  <marker id="dg-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" orient="auto">
+                  <marker id="dg-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
                     <path d="M0 0 L8 4 L0 8 z" className="dg-tip" />
                   </marker>
                 </defs>
