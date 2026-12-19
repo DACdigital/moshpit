@@ -380,6 +380,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             raise ApiError(422, "UNKNOWN_PHASE", f"phase '{phase}' does not exist")
         if body.owns is not None:
             tasks.clean_owns(body.owns)  # size and shape limits first: nothing slow runs under the lock
+        if body.item_id and getattr(app.state, "flow", None):
+            app.state.flow.refuse_during_replan(conn, pid, "add a task", {body.item_id})
         db.begin_write(conn)  # check and insert are one step: a second caller waits here and then sees this task
         owns = tasks.check_new_task(conn, pid, body.role, body.owns)
         tid = f"T-{db.next_id(conn, pid, 'task')}"

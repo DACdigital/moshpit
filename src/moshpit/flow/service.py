@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, sources
+from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import branch_sha, git
 from moshpit.privacy import expand_home, neutral_actor
@@ -106,7 +106,6 @@ class FlowService:
         self.watch_debounce_s = 0.5
         self._watch: asyncio.Task | None = None
         self._watch_q = None
-        self._replans: dict[str, str] = {}  # project -> proposal id of the open replan
         self.review_queue: list[tuple[str, str]] = []  # (project, task) waiting for a free reviewer
         self.review_poll_s = 5.0
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
@@ -861,18 +860,40 @@ class FlowService:
                        "not. An item left out is refused unless its id is in plan.remove."]
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
-                           "owns list and spec as it is:", note.strip()]
+                           "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
         return await self._start(pid, "planner", "\n".join(prompt))
+
+    def replan_state(self, c, pid: str) -> dict | None:
+        """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
+        try:
+            queued = {e.run_id for e in self.get_mgr().queue if e.project_id == pid}
+        except AttributeError:  # no run manager (a bare service)
+            queued = set()
+        return replan.running(c, pid, queued)
+
+    def refuse_during_replan(self, c, pid: str, what: str, items: set[str] | None = None) -> None:
+        """A hand edit of the items a replan changes waits while it runs: the planner rewrites them.
+        `items` None means the whole plan."""
+        st = self.replan_state(c, pid)
+        if st and (items is None or items & set(st["items"])):
+            raise GateError(409, "REPLAN_RUNNING", f"{what}: {', '.join(sorted(items & set(st['items']))) if items else 'the plan'}"
+                            f" is being replanned for {st['proposal']}; wait until the replan is done")
 
     async def plan_write(self, pid: str, agent_id: str, plan_doc: dict) -> str:
         with self.conn() as c:
+            st = self.replan_state(c, pid)
+            if st and st["agent_id"] != agent_id:  # only the planner of the replan writes the plan
+                self.refuse_during_replan(c, pid, "plan_write")
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id)
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
-                ". Each has a spec gate; the human approves the specs.")
+                ". Each has a spec gate; the human approves the specs."
+                + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
 
     async def assign(self, pid: str, tid: str, agent_id: str | None = None) -> dict:
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
+            if t["item_id"]:
+                self.refuse_during_replan(c, pid, f"assign {tid}", {t["item_id"]})
             if t["status"] != "ready":
                 raise GateError(409, "TASK_NOT_READY", f"task {tid} is {t['status']}; only ready tasks are assigned")
             held = plan.task_hold(c, pid, t)
@@ -1649,6 +1670,9 @@ class FlowService:
         """The PO replaces an answer (for example one the lead gave in autonomous mode)."""
         p = self.project(c, pid)
         old = po.get(p["repo_path"], did)
+        st = self.replan_state(c, pid)
+        if st and old.get("approval_id") == st["proposal"]:
+            raise GateError(409, "REPLAN_RUNNING", f"{did} is being replanned for {st['proposal']}; wait until the replan is done")
         if old["kind"] != "question" or old["replaced_by"]:
             raise GateError(409, "NOT_OVERRIDABLE", f"{did} is not a live answer to a question")
         if not (answer or "").strip():
@@ -1751,6 +1775,13 @@ class FlowService:
                     raise
                 await asyncio.sleep(self.poll_s)
 
+    def decisions_view(self, c, pid: str, repo) -> list[dict]:
+        """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id)."""
+        st = self.replan_state(c, pid)
+        running = st["proposal"] if st else None
+        return [{**d, "replan": running} if running and d.get("approval_id") == running else d
+                for d in po.list_decisions(repo)]
+
     def inbox(self, c, pid: str) -> dict:
         p = self.project(c, pid)
         rows = [approvals.get(c, pid, r["id"]) for r in c.execute(
@@ -1758,7 +1789,7 @@ class FlowService:
             " ORDER BY status != 'open', rowid DESC LIMIT 200", (pid,))]
         return {"questions": [a for a in rows if a["gate"] == "question"],
                 "proposals": [a for a in rows if a["gate"] == "proposal"],
-                "decisions": po.list_decisions(p["repo_path"]),
+                "decisions": self.decisions_view(c, pid, p["repo_path"]),
                 "open": sum(1 for a in rows if a["status"] == "open"),
                 "blocking": sum(1 for a in rows if a["status"] == "open" and a["payload"].get("blocking"))}
 
@@ -1913,7 +1944,8 @@ class FlowService:
                 f"Risk: {pl.get('effect_risk')}\nWhat changes: {pl.get('changes')}\n"
                 + (f"PO note: {a['decision_note']}\n" if a.get("decision_note") else "") +
                 f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), "
-                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes, then call "
+                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
+                f"roadmap item you change by its exact id), then call "
                 f"moshpit_proposal_applied({a['id']}, note). Do not change anything the proposal does not cover.")
 
     def _approved_proposal(self, c, pid: str, aid: str) -> dict:
@@ -1945,24 +1977,38 @@ class FlowService:
                 raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None
             open_tasks = [f"- {t['id']} [{t['status']}] {t['title']} (item {t['item_id']})" for t in c.execute(
                 "SELECT * FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled') ORDER BY rowid", (pid,))]
-            audit.record(c, pid, "started replan", "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)
+            planner = self.pick_agent(c, pid, "planner")  # the agent _start picks next: only it may cancel in the window
+            audit.record(c, pid, replan.STARTED, "approval", aid, {"note": note, "planner": planner}, actor_type="agent",
+                         actor_id=agent_id)
+            items = replan.named_items(c, pid, note)
             c.commit()
-        self._replans[pid] = aid
         text = "\n".join([
             f"Replan for project '{p['name']}' after the PO accepted proposal {aid}. You are the planner.",
             self.apply_message(a).split("Apply it:")[0].strip(), f"The lead's note: {note}", "",
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
             "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
-            "moshpit_task_cancel(task_id, reason). Then call moshpit_done."])
-        run = await self._start(pid, "planner", text)
+            "moshpit_task_cancel(task_id, reason). Name every roadmap item you change by its exact id. "
+            "Then call moshpit_done."])
+        try:
+            run = await self._start(pid, "planner", text)
+        except (Exception, asyncio.CancelledError):
+            with self.conn() as c:  # the replan never began (a cancelled start too): nothing is blocked
+                audit.record(c, pid, replan.NOT_STARTED, "approval", aid, {}, actor_type="agent", actor_id=agent_id)
+                c.commit()
+            raise
+        with self.conn() as c:  # from here the replan counts as running, until its planner run ends
+            audit.record(c, pid, replan.ACTION, "approval", aid, {"run_id": run["id"], "agent_id": run["agent_id"],
+                                                                 "items": items}, actor_type="agent", actor_id=agent_id)
+            c.commit()
         return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}."
 
     async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
-        aid = self._replans.get(pid)
-        if not aid:
-            raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
         with self.conn() as c:
+            st = self.replan_state(c, pid)
+            aid = st["proposal"] if st else replan.starting(c, pid, agent_id)  # the planner may be quicker than the run row
+            if not aid:
+                raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
             t = tasks.get(c, pid, tid)
             if t["status"] in ("building", "review"):
                 raise GateError(409, "TASK_ACTIVE", f"{tid} is {t['status']}; ask the lead to stop it first")
@@ -1977,8 +2023,6 @@ class FlowService:
             self._approved_proposal(c, pid, aid)
             audit.record(c, pid, "applied proposal", "approval", aid, {"note": note}, actor_type="agent", actor_id=agent_id)
             c.commit()
-        if self._replans.get(pid) == aid:
-            self._replans.pop(pid, None)
         publish(self.bus, pid, "advisor", event="applied", approval_id=aid)
         return f"ok. {aid} is applied."
 

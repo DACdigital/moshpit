@@ -115,7 +115,7 @@ export interface Approval {
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
-  context?: string; replaced_by?: string | null; replaces?: string | null; note?: string; lead?: boolean; covers?: string
+  context?: string; replaced_by?: string | null; replaces?: string | null; note?: string; lead?: boolean; covers?: string; replan?: string
 }
 export interface ScenarioView {
   id: string; title: string; covers: number[]; given: string; when: string; then: string
