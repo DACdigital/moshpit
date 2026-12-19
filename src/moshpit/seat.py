@@ -8,15 +8,28 @@ from pathlib import Path
 
 import yaml
 
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import FileTooLarge, ReadError, read_text_safe
 
 DEFAULT = "default"
+MAX_BYTES = 1_000_000  # a bigger project.yaml is never read
 
 
-def _configured(repo_path: str) -> str | None:
+class SeatConfigError(ValueError):
+    """project.yaml is over the size cap. The text holds the bare file name only, no path."""
+
+
+def _configured(repo_path: str, strict: bool = False) -> str | None:
+    """`seat_owner` of the project. A project.yaml over MAX_BYTES is not read: unset, or with `strict` an error."""
+    path = Path(repo_path) / ".moshpit" / "project.yaml"
     try:
-        data = yaml.safe_load(read_text_safe(Path(repo_path) / ".moshpit" / "project.yaml")) or {}
+        data = yaml.safe_load(read_text_safe(path, max_bytes=MAX_BYTES)) or {}
         value = data.get("seat_owner")
+    except FileTooLarge:
+        if strict:
+            raise SeatConfigError(f"{path.name} is over {MAX_BYTES} bytes") from None
+        return None
+    except ReadError:
+        return None
     except (OSError, ValueError, yaml.YAMLError, AttributeError):  # ValueError: not UTF-8
         return None
     return value.strip() if isinstance(value, str) and value.strip() else None
@@ -32,10 +45,12 @@ def first_user(conn: sqlite3.Connection) -> str:
     return row[0] if row else DEFAULT
 
 
-def owner(conn: sqlite3.Connection, project_id: str) -> dict:
-    """{id, name} of the seat owner of the project."""
+def owner(conn: sqlite3.Connection, project_id: str, strict: bool = False) -> dict:
+    """{id, name} of the seat owner of the project. Display and the restore read it leniently (an over-cap
+    project.yaml is unset). The live paths pass `strict`: that case raises SeatConfigError, so it is not taken for
+    "no seat_owner"."""
     row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
-    uid = (_configured(row[0]) if row else None) or first_user(conn)
+    uid = (_configured(row[0], strict) if row else None) or first_user(conn)
     return {"id": uid, "name": _name(conn, uid)}
 
 
@@ -52,7 +67,10 @@ def mismatch(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | 
                      (project_id, agent_id)).fetchone()
     if a is None:
         return None
-    own = owner(conn, project_id)
+    try:
+        own = owner(conn, project_id, strict=True)
+    except SeatConfigError as e:
+        return str(e)  # the run is refused and the dispatcher waits, with this reason shown
     seat = a[0] or own["id"]
     if seat == own["id"]:
         return None
