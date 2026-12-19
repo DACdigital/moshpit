@@ -825,13 +825,10 @@ def test_the_cap_boundary_in_a_role_allows_8192_and_denies_8193_with_the_message
     over = "echo " + "a" * (MAX_COMMAND - 4)
     assert (len(at_cap), len(over)) == (8192, 8193)
     assert _reason(_decide(hook, at_cap)) != _cap_message()
+    if mode == "build":
+        assert _decide(hook, at_cap) == {"continue_": True}
     out = _decide(hook, over)
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert _reason(out) == _cap_message()
-
-
-def test_the_build_role_allows_a_command_of_exactly_8192_characters(tmp_path):
-    hook = _build_hook(tmp_path, "build")
-    assert _decide(hook, "echo " + "a" * (8192 - 5)) == {"continue_": True}
 
 

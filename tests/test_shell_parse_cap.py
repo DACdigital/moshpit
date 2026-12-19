@@ -239,6 +239,27 @@ def test_the_cap_counts_what_the_agent_sent_not_the_text_after_home_expansion(tm
     assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) is None
 
 
+@pytest.mark.parametrize("tail", ["/etc/sh''adow", "/etc/sha\\dow", '/etc/"shadow"'])
+def test_a_quoted_denied_path_is_still_denied_after_many_home_words_grow_the_text_past_the_cap(
+        tmp_path, monkeypatch, tail):
+    monkeypatch.setenv("HOME", "/home/marek")
+    cmd = "cat " + "~/x " * 2000 + tail
+    assert len(cmd) < CAP < len(cmd.replace("~/", "/home/marek/"))
+    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == "/etc/shadow"
+
+
+def test_a_quoted_home_path_is_still_denied_after_many_home_words_grow_the_text_past_the_cap(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", "/home/marek")
+    cmd = "ls " + "~/x " * 1900 + 'cat "$HOME/../../etc/shadow"'
+    assert len(cmd) < CAP < len(cmd.replace("~/", "/home/marek/"))
+    assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == "/etc/shadow"
+
+
+def test_a_shell_view_past_the_cap_is_a_refusal_never_an_empty_view(tmp_path):
+    big = "cat " + "a" * CAP
+    assert readonly.resolved_denied("cat x", ("/etc/shadow",), str(tmp_path), shell_text=big) == readonly.TOO_MANY_PATHS
+
+
 def test_a_raw_command_over_the_cap_is_refused_with_the_cap_message(tmp_path):
     cmd = "echo " + "a" * CAP
     assert len(cmd) > CAP
