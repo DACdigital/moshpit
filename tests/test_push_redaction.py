@@ -87,7 +87,7 @@ def test_each_value_of_a_closed_set_is_allowed(sx, key, value):
 
 BAD = [
     ("core.filemode", "maybe"), ("core.autocrlf", "lf"), ("core.eol", "cr"),
-    ("core.sharedrepository", "0999"), ("core.sharedrepository", "07777"),
+    ("core.sharedrepository", "0999"),  # git reads 07777 (an integer), so it is not here
     ("core.sharedrepository", "UMASK"), ("core.sharedrepository", "Group"), ("pull.rebase", "MERGES"),
     ("branch.main.rebase", "I"), ("branch.main.rebase", "M"), ("remote.origin.partialclonefilter", "BLOB:NONE"),
     ("extensions.refstorage", "FILES"), ("extensions.refstorage", "Reftable"), ("core.filemode", "tru"),

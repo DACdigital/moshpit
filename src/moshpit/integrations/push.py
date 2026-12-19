@@ -10,6 +10,7 @@ import shlex
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 from moshpit import audit, db
 from moshpit.flow.gitio import REPO_LOCK
@@ -110,40 +111,71 @@ def _key_label(key: str) -> str:
 
 
 # Git prints the value of a typed key that has a bad value ("bad boolean config value 'X' for 'core.ignorecase'"),
-# and that text must never reach an audit row or a bus event. So each typed key is allowed only with a value from a
-# closed set. Git compares these words without regard to case. A boolean may also have no value (true) or an empty one.
-_BOOL = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
-_REBASE = _BOOL | {"merges", "interactive", "i", "m"}  # pull.rebase, branch.<name>.rebase
-_SHARED = _BOOL | {"umask", "group", "all", "world", "everybody"}
-_OCTAL_MODE = re.compile(r"0[0-7]{3}")
-_PARTIAL_FILTER = re.compile(r"blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9]+|object:type=(tag|commit|tree|blob)")
-_TYPED_SPEC: list[tuple[str, frozenset[str] | re.Pattern[str]]] = [
-        (r"core\.(filemode|bare|ignorecase|precomposeunicode|symlinks|sparsecheckout|sparsecheckoutcone)", _BOOL),
-        (r"extensions\.worktreeconfig|remote\.origin\.promisor|submodule\.[A-Za-z0-9_./-]+\.active", _BOOL),
-        (r"core\.autocrlf", _BOOL | {"input"}),
-        (r"core\.eol", frozenset({"lf", "crlf", "native"})),
-        (r"core\.sharedrepository", _SHARED),
-        (r"extensions\.refstorage", frozenset({"files", "reftable"})),
-        (r"core\.repositoryformatversion", frozenset({"0", "1"})),
-        (r"lfs\.repositoryformatversion", frozenset({"0"})),
-        (r"core\.logallrefupdates", _BOOL | {"always"}),
-        (r"remote\.origin\.partialclonefilter", _PARTIAL_FILTER),
-        (r"pull\.rebase|branch\..+\.rebase", _REBASE),
+# and that text must never reach an audit row or a bus event. So each typed key is allowed only with a value that git
+# itself reads. Which comparison git uses differs per key (checked in git's source, config.c, setup.c, environment.c,
+# rebase.c, refs.c, list-objects-filter-options.c), and so does ours:
+#   - bool: git's own parser. We ask git (`git config --type=bool`), so we never copy its rules. It reads the words
+#     true/false/yes/no/on/off without regard to case, and any integer. A key with no `=` is true; "" is false.
+#   - folded: a word git compares with strcasecmp, so we lower-case before the comparison.
+#   - exact: a word git compares with strcmp, so we compare it as written ("UMASK" and "Group" are not words).
+#   - shape: a regex, matched as written (git matches the prefixes and type names with strcmp).
+class _Typed(NamedTuple):
+    bool_ok: bool = False  # a value git's bool parser reads is allowed (and so is a key with no value)
+    exact: frozenset[str] = frozenset()
+    folded: frozenset[str] = frozenset()
+    shape: re.Pattern[str] | None = None
+
+
+_TYPED_SPEC: list[tuple[str, _Typed]] = [
+    # git_config_bool for all of these.
+    (r"core\.(filemode|bare|ignorecase|precomposeunicode|symlinks|sparsecheckout|sparsecheckoutcone)", _Typed(True)),
+    (r"extensions\.worktreeconfig|remote\.origin\.promisor|submodule\.[A-Za-z0-9_./-]+\.active", _Typed(True)),
+    # strcasecmp(value, "input"), else git_config_bool.
+    (r"core\.autocrlf", _Typed(True, folded=frozenset({"input"}))),
+    # strcasecmp(value, "always"), else git_config_bool.
+    (r"core\.logallrefupdates", _Typed(True, folded=frozenset({"always"}))),
+    # strcasecmp with lf, crlf and native; any other value is ignored by git, we refuse it.
+    (r"core\.eol", _Typed(folded=frozenset({"lf", "crlf", "native"}))),
+    # git_config_perm: strcmp with umask, group, all, world, everybody; then an octal number; then git_config_bool.
+    (r"core\.sharedrepository", _Typed(True, exact=frozenset({"umask", "group", "all", "world", "everybody"}),
+                                       shape=re.compile(r"0[0-7]{3}"))),
+    # rebase_parse_value: git_parse_maybe_bool, then strcmp with merges, m, interactive, i.
+    (r"pull\.rebase|branch\..+\.rebase", _Typed(True, exact=frozenset({"merges", "m", "interactive", "i"}))),
+    # strcmp with the backend names (git also takes a URI form; we do not).
+    (r"extensions\.refstorage", _Typed(exact=frozenset({"files", "reftable"}))),
+    # A defence for a future git: git refuses a bad value (it dies on a version it does not know) before this check.
+    (r"core\.repositoryformatversion", _Typed(exact=frozenset({"0", "1"}))),
+    # Read by git-lfs, not by git, and never run here: the one value it writes.
+    (r"lfs\.repositoryformatversion", _Typed(exact=frozenset({"0"}))),
+    # The filter-spec parser: strcmp with blob:none, skip_prefix for blob:limit=, tree:, object:type=. Git also takes
+    # a size suffix in capitals (1M) and other filters (sparse:, combine:); we refuse those.
+    (r"remote\.origin\.partialclonefilter",
+     _Typed(shape=re.compile(r"blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9]+|object:type=(tag|commit|tree|blob)"))),
 ]
-_TYPED_VALUES = [(re.compile(p), allowed) for p, allowed in _TYPED_SPEC]
+_TYPED_VALUES = [(re.compile(p), typed) for p, typed in _TYPED_SPEC]
 
 
-def _value_ok(key: str, value: str | None) -> bool:
-    """True if `key` is untyped, or `value` is in its closed set. `value` is None for a key with no `=`."""
-    for pattern, allowed in _TYPED_VALUES:
+def _git_reads_bool(repo, env, key: str, value: str) -> bool:
+    """True if git's own bool parser reads `value`. The value goes in as command-line config (`-c`), so it beats the
+    repo's. Git's output, which has the value on failure, is dropped: only the exit code is used. A key with an
+    `=` cannot be given to `-c`, so it is not read (refused)."""
+    if "=" in key:
+        return False
+    return _git(repo, "-c", f"{key}={value}", "config", "--type=bool", "--get", key, env=env).returncode == 0
+
+
+def _value_ok(repo, env, key: str, value: str | None) -> bool:
+    """True if `key` is untyped, or `value` is one git reads (see above). `value` is None for a key with no `=`."""
+    for pattern, typed in _TYPED_VALUES:
         if not pattern.fullmatch(key):
             continue
         if value is None:
-            return isinstance(allowed, frozenset) and "" in allowed  # only the boolean sets take no value
-        v = value.lower()
-        if isinstance(allowed, re.Pattern):
-            return allowed.fullmatch(v) is not None
-        return v in allowed or (allowed is _SHARED and _OCTAL_MODE.fullmatch(v) is not None)
+            return typed.bool_ok  # a key with no value is true, for the keys that take a boolean
+        if value in typed.exact or value.lower() in typed.folded:
+            return True
+        if typed.shape is not None and typed.shape.fullmatch(value):
+            return True
+        return typed.bool_ok and _git_reads_bool(repo, env, key, value)
     return True
 
 
@@ -180,7 +212,7 @@ def _config_problem(repo, env) -> str | None:
         return "the repo config cannot be read"
     for key_value in fields[2::3]:
         key, has_value, value = key_value.partition("\n")
-        if not _ALLOWED_KEYS.fullmatch(key) or not _value_ok(key, value if has_value else None):
+        if not _ALLOWED_KEYS.fullmatch(key) or not _value_ok(repo, env, key, value if has_value else None):
             return f"the repo config has a key or value that is not allowed ({_key_label(key)})"
     return None
 
