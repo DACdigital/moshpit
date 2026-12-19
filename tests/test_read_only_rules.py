@@ -160,3 +160,66 @@ def test_the_deny_message_tells_the_agent_that_unquoted_tilde_caret_and_hash_are
 
 def test_the_default_hint_matches_the_default_programs():
     assert all(p in _claude.NO_BUILD_DENY for p in _ro.DEFAULT_PROGRAMS)
+
+
+def _denied_through_hook(tmp_path, cmd, mode, rules):
+    """The decision of the real PreToolUse hook of a role with a denied folder `tmp_path/secret`."""
+    root = tmp_path / "work"
+    root.mkdir(exist_ok=True)
+    (tmp_path / "secret").mkdir(exist_ok=True)
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(root, mode=mode, allowed_tools=rules, deny_read=(str(tmp_path / "secret"),)))
+        await collect(a, h)
+
+    asyncio.run(go())
+    return _hook_denies(sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0], cmd)
+
+
+def test_a_denied_path_past_the_word_or_step_cap_is_refused_not_skipped(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    (tmp_path / "secret").mkdir()
+    deny = (str(tmp_path / "secret"),)
+    too_many_words = "cat " + "x " * 600 + "../secret/k"
+    too_many_steps = "cat " + " ".join(["a/" * 62] * 65) + " ../secret/k"
+    for cmd in (too_many_words, too_many_steps):
+        assert bash_reads_denied(cmd, deny, str(root)), cmd[:20]
+        assert "too many paths" in (bash_reads_denied(cmd, deny, str(root)) or "")
+        for mode, rules in (("plan", ["Read", "Bash(cat*)"]), ("build", ["Read", "Bash(cat*)"])):
+            assert _denied_through_hook(tmp_path, cmd, mode, rules), (mode, cmd[:20])
+
+
+def test_a_long_but_honest_command_inside_the_root_is_not_over_denied(tmp_path):
+    root = tmp_path / "work"
+    (root / "src").mkdir(parents=True)
+    (tmp_path / "secret").mkdir()
+    deny = (str(tmp_path / "secret"),)
+    cmd = "rg foo " + " ".join(f"src/f{i}.py" for i in range(50))
+    assert bash_reads_denied(cmd, deny, str(root)) is None
+
+
+def test_a_tilde_user_word_is_expanded_then_checked_and_an_unknown_user_is_refused(tmp_path):
+    import getpass
+
+    deny = (str(Path.home() / ".ssh"),)
+    assert bash_reads_denied(f"cat ~{getpass.getuser()}/.ssh/k", deny, str(tmp_path))
+    assert bash_reads_denied("cat ~nosuchuserFAKE/x", deny, str(tmp_path))
+    assert bash_reads_denied("cat ~/work/x", deny, str(tmp_path)) is None
+
+
+def test_a_log_with_ext_diff_is_never_auto_allowed_by_a_git_log_rule(tmp_path):
+    hook, c, root = _setup(tmp_path, ["Read", "Bash(git log*)"])
+    for cmd in ("git log --ext-diff", "git log -p --ext-diff a.py"):
+        assert _callback(c, cmd) != "allow", cmd
+
+
+def test_a_shell_escaped_spelling_of_a_link_into_a_denied_folder_is_denied_in_a_build_role(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    (tmp_path / "secret").mkdir()
+    (root / "lnk").symlink_to(tmp_path / "secret")
+    for cmd in ("cat l\\nk/id_rsa", 'cat "lnk"/id_rsa', "cat 'l'nk/id_rsa"):
+        assert _denied_through_hook(tmp_path, cmd, "build", ["Read", "Bash(cat*)"]), cmd
