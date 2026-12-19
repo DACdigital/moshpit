@@ -134,6 +134,8 @@ def test_real_stack_cannot_reach_a_host_ipv6_listener_by_any_address(tmp_path):
         servers.append(s)
         targets.append((a, s.getsockname()[1]))
     if not targets:
+        if os.environ.get("CI") == "true":
+            pytest.fail("CI has no IPv6 address to test with: the IPv6 isolation is untested")
         pytest.skip("this host has no IPv6 at all")
     code = ("import socket\n"
             "for h,p in %r:\n try:\n  socket.create_connection((h,p),timeout=3).close();print('CONNECTED',h)\n"

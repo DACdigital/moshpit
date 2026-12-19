@@ -185,9 +185,11 @@ def test_a_passing_mobile_check_is_never_the_final_approval(build_flow, fake):
     from moshpit.gates import approvals
     f, (calls, out) = build_flow, fake
     settings(f, **CONFIG)
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))  # even here a person decides it
     tid = to_review(f, "frontend-dev")
     gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert calls and gate["payload"]["mobile_checked"] is True
+    assert gate["mode"] == "human"
     assert approvals.human_only("merge", gate["payload"])
     assert not approvals.human_only("merge", {"merged_with_main": "tests pass"})
 
