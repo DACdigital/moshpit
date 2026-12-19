@@ -146,7 +146,7 @@ def test_the_render_child_gets_the_base_allow_list(tmp_path, monkeypatch, fakes)
     html = tmp_path / "a.html"
     html.write_text("<p>x</p>")
     with pytest.raises(render.RenderError):  # the fake draws no picture
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     assert_allowed(parse(dump.read_text()), BASE)
 
 

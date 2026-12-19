@@ -138,6 +138,7 @@ export default function Shell() {
   const links: [string, string, string, string, string?][] = [
     ['', 'home', 'Home', 'Project home'],
     ['approvals', 'ticket', 'Approvals', 'Backstage passes'],
+    ['questions', 'mic', 'Open questions', 'Your answers'],
     ['inbox', 'mic', 'PO inbox', 'Setlist questions'],
     ['discovery', 'msg', 'Discovery', 'Soundcheck'],
     ['design', 'image', 'Design', 'Album art'],

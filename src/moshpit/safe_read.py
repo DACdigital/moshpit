@@ -24,10 +24,13 @@ from async code through `asyncio.to_thread` or `run_in_threadpool`. scripts/chec
 A missing file is the one case a caller may treat as normal: pass `default` to get it back instead of an error.
 Everything else always raises, so a broken file is never taken for an empty one."""
 
+import contextlib
 import errno
 import io
 import os
+import secrets
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -119,6 +122,11 @@ def open_safe(path: Any, *, max_bytes: int | None = None, follow_symlinks: bool 
             # a socket cannot be opened; or O_NOFOLLOW met a link. A loop in a parent folder is an ordinary error.
             raise NotARegularFile(f"{name} cannot be read: NotARegularFile: not a regular file") from None
         raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
+    return _reader_on(fd, name, cap)
+
+
+def _reader_on(fd: int, name: str, cap: int) -> BinaryIO:
+    """Check the open descriptor (regular file, within the cap), then wrap it. Closes `fd` on any refusal."""
     try:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode):
@@ -132,6 +140,134 @@ def open_safe(path: Any, *, max_bytes: int | None = None, follow_symlinks: bool 
     except BaseException:
         os.close(fd)
         raise
+
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+
+
+def _single(name: str) -> str:
+    """`name` if it is one path component: a non-empty text with no slash and no NUL that is not `.` or `..`.
+    Every `*_under` helper checks each folder part and the file name with this, before it opens or makes anything,
+    so no name can leave the folder it is given. Anything else raises ReadError (the text holds no path)."""
+    if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\0" in name:
+        raise ReadError("a name is not a single plain path component")
+    return name
+
+
+def _walk(root: Path | str, parts: Sequence[str], *, create: bool = False) -> int:
+    """A descriptor on the folder `root/parts...`. `root` itself is the operator's (it may be reached through a
+    link); every part below it is opened with O_NOFOLLOW|O_DIRECTORY relative to its parent descriptor, so a link
+    anywhere below the root is refused, and no path is resolved a second time (no check-then-use gap).
+    `create` makes missing folders. Raises ReadError; the text holds the name of the failing part only. Every part
+    must be a single path component (checked before anything is opened or made)."""
+    for part in parts:
+        _single(part)
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as e:
+        raise ReadError(f"{_name(Path(root))} cannot be read: {_reason(e)}") from None
+    for part in parts:
+        try:
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+        except OSError as e:  # ELOOP: a link; ENOTDIR: a file or a link to one; ENOENT: missing
+            os.close(fd)
+            raise ReadError(f"{part} cannot be read: {_reason(e)}") from None
+        os.close(fd)
+        fd = nxt
+    return fd
+
+
+def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
+    """The bytes of the regular file `root/parts.../name`, with no symlink below `root` and the file read through
+    the descriptor that was checked. For a file an agent can place (see the module text on what O_NOFOLLOW does
+    not cover). Raises a ReadError that names the file only."""
+    cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
+    _single(name)
+    dfd = _walk(root, parts)
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW, dir_fd=dfd)
+        except FileNotFoundError as e:
+            raise FileMissing(f"{name} cannot be read: {_reason(e)}") from None
+        except OSError as e:
+            if e.errno in (errno.ENXIO, errno.ELOOP):
+                raise NotARegularFile(f"{name} cannot be read: NotARegularFile: not a regular file") from None
+            raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
+    try:
+        with _reader_on(fd, name, cap) as f:
+            return f.read()
+    except ReadError:
+        raise
+    except OSError as e:
+        raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
+
+
+def plain_files_under(root: Path | str, parts: Sequence[str]) -> list[str]:
+    """The names of the regular files directly in `root/parts...`. A link, a FIFO, a device and a folder are left
+    out; no link below `root` is followed. The names are a snapshot: read each one with `read_bytes_under`, which
+    checks it again. Raises ReadError (the name of the failing part only)."""
+    dfd = _walk(root, parts)
+    try:
+        with os.scandir(dfd) as it:
+            return sorted(e.name for e in it if e.is_file(follow_symlinks=False))
+    except OSError as e:
+        raise ReadError(f"{parts[-1] if parts else 'folder'} cannot be listed: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
+
+
+def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes) -> None:
+    """Write `data` as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
+    to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
+    puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
+    name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
+    A link or a non-folder in the folder chain raises ReadError; a failure of the write itself (a folder at `name`,
+    permission, disk full) is the OSError, as with `write_text`. `name` and every part must be a single path
+    component, else ReadError before anything is made."""
+    _single(name)  # the parts are checked by _walk before it makes a folder
+    dfd = _walk(root, parts, create=True)
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    try:
+        # O_EXCL and O_NOFOLLOW are defence in depth: the name is random and made in a folder we hold open, so
+        # nothing can already stand there; they only matter if that ever stops being true.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOCTTY | os.O_NOFOLLOW,
+                     0o644, dir_fd=dfd)
+        try:
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+            os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=dfd)
+            raise
+    finally:
+        os.close(dfd)
+
+
+def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
+    """Remove the name `root/parts.../name` (a link is removed, never followed). A missing name is fine."""
+    _single(name)
+    dfd = _walk(root, parts)
+    try:
+        try:
+            os.unlink(name, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise ReadError(f"{name} cannot be removed: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
 
 
 def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None,
