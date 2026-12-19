@@ -19,7 +19,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 - Odd filenames (spaces, quotes, newlines, leading dash, unicode).
 - For anything that reads user or repository files: symlinks (including chains and loops) and resource exhaustion (size, depth, time).
 - For a change that sweeps many call sites: a grep that proves every call site is covered, quoted in the review.
-- Fail-to-pass: a new test must fail on `main`. An exemption is honest only if the test guards behaviour `main` already had, and the PR gives a true one-line reason. A test that claims new behaviour but passes on `main` is fixed or deleted. Check this for every new test.
+- Fail-to-pass: a new test must fail on `main`. An exemption is honest only if the test guards behaviour `main` already had, and the PR gives a true one-line reason. A test that claims new behaviour but passes on `main` is fixed or deleted. Check this for every new test. Read the fail-to-pass summary in the CI run, and accept an exemption only with a reason you accept.
 - A partial review does not count. If you stop at a limit, say which parts you did not review and which checks you did not run. The lead lists the unreviewed parts on the PR, and they get a full review before merge.
 
 ## Severity words

@@ -84,9 +84,9 @@ def test_cap_defaults_from_env(monkeypatch):
     monkeypatch.setenv("MOSHPIT_MAX_AGENTS", "7")
     assert _env_cap() == 7
     monkeypatch.setenv("MOSHPIT_MAX_AGENTS", "many")
-    assert _env_cap() == 30
+    assert _env_cap() is None
     monkeypatch.delenv("MOSHPIT_MAX_AGENTS")
-    assert _env_cap() == 30
+    assert _env_cap() is None
 
 
 def test_global_queue_endpoint(env, tmp_path):
@@ -122,7 +122,7 @@ def client(tmp_path):
 
 def test_global_queue_route(client):
     r = client.get("/v1/queue")
-    assert r.status_code == 200 and r.json()["queued"] == [] and r.json()["cap"] >= 1
+    assert r.status_code == 200 and r.json()["queued"] == [] and r.json()["cap"] is None
 
 
 def test_project_types(client):
@@ -203,4 +203,4 @@ def test_overview_lists_every_project_with_phase_and_next_action(client, tmp_pat
     for p in body["projects"]:
         assert p["phase"] == "discovery" and p["pending_approvals"] == 0 and p["agents_running"] == 0
         assert p["agents_total"] > 0 and p["next"] and p["progress"]["total"] >= 1
-    assert body["queue"]["running"] == 0 and body["queue"]["cap"] >= 1 and "meter" in body
+    assert body["queue"]["running"] == 0 and body["queue"]["cap"] is None and "meter" in body

@@ -1473,3 +1473,38 @@ def test_a_flush_cancelled_during_the_send_puts_the_messages_back_in_order(env, 
 
     asyncio.run(go())
     assert seen["texts"] == ["FIRST", "SECOND"]
+
+
+def test_a_seat_mismatch_refuses_the_handoff_through_the_real_switch_and_the_old_lead_keeps_running(env):
+    crew = Crew(env)
+    for uid, name in (("ada", "Ada Owner"), ("bob", "Bob Other")):
+        env.conn.execute("INSERT INTO user (id, uid, name, claude_config_dir, created_at) VALUES (?, ?, ?, ?, 'now')",
+                         (uid, "uid-" + uid, name, "/seats/" + uid))
+    proj = env.repo / ".moshpit" / "project.yaml"
+    proj.write_text(proj.read_text() + "seat_owner: ada\n")
+    env.conn.execute("UPDATE agent SET seat_user_id = 'ada'")
+    env.conn.commit()
+    seen = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await queue_texts(env, "A-01.1", ["kept one", "kept two"])
+        env.conn.execute("UPDATE agent SET seat_user_id = 'bob' WHERE id = 'A-01'")  # moved off the owner's seat
+        env.conn.commit()
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        seen["live"] = env.mgr.lead_runs("demo")
+        seen["switching"] = dict(env.mgr.switching)
+        seen["wanted"] = env.mgr.live[("demo", "A-01.1")].handoff_wanted
+        seen["outbox"] = env.mgr.outbox("demo", "A-01.1")
+        seen["sent"] = "\n".join(env.sdk.clients[0].prompts[1:])
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {} and seen["wanted"] is False
+    assert seen["outbox"] == [] and seen["sent"].index("kept one") < seen["sent"].index("kept two")
+    failed = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
+    assert len(failed) == 1 and "Ada Owner" in failed[0]["detail"] and "Bob Other" in failed[0]["detail"]

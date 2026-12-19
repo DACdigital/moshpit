@@ -164,7 +164,7 @@ def install(app: FastAPI) -> MCPServer:
     async def get_project(project_id: str) -> dict:
         """One project with its phases, roles, agents, rule sets and gate rules."""
         with conn() as c:
-            return project_detail(c, project_id)
+            return project_detail(c, project_id, mgr().data_dir)
 
     @tool
     async def create_project(ctx: Context, name: str, repo_path: str, id: str | None = None,
@@ -233,7 +233,7 @@ def install(app: FastAPI) -> MCPServer:
     async def decisions(project_id: str) -> dict:
         """The decisions file of the project (what the PO decided, with replaced answers marked)."""
         with conn() as c:
-            return {"items": po.list_decisions(need_project(c, project_id)["repo_path"])}
+            return {"items": po.for_agents(po.list_decisions(need_project(c, project_id)["repo_path"]))}
 
     @tool
     async def proposals(project_id: str) -> dict:

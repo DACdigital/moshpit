@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 *.db
 node_modules
+.fail-to-pass.xml
+fail-to-pass-*.xml
