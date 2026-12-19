@@ -37,7 +37,8 @@ from moshpit.db import now
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import build_classes, command_shape, listed_only, read_only_bash, uses_cd
+from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, rule_pattern_match,
+                                      uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -118,7 +119,8 @@ def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
         if "(" in p and p.endswith(")"):
             name, _, arg = p[:-1].partition("(")
             subject = tool_input.get("command") or tool_input.get("file_path") or ""
-            if name == tool and fnmatch.fnmatch(str(subject), arg):
+            if name == tool and (rule_pattern_match(arg, str(subject)) if tool == "Bash"  # up to a word boundary
+                                 else fnmatch.fnmatch(str(subject), arg)):
                 return True
         elif p == tool or fnmatch.fnmatch(tool, p):
             return True

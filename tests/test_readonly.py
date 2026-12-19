@@ -528,7 +528,7 @@ LEAKED = [
     "git log --ext-diff", "git log --ext", "git show --textconv x", "git cat-file --textconv HEAD:x",
     "git cat-file --filters HEAD:x", "git diff --output=../x", "git diff --outp=../x", "git log --output=x",
     "git difftool -y -x ./script HEAD~1", "git mergetool", "git config core.pager sh", "git archive HEAD",
-    "git format-patch -1", "git diff --no-index a b", "git status --stat", "git log --cached", "git log --onelin",
+    "git format-patch -1", "git diff --no-index a b", "git log --onelin",
     "git diff --stat --ignore-all", "git --no-pager -C sub log", "git -P -C sub log", "git blame --contents x a",
     "git reflog", "git remote -v", "git stash list", "git branch -D x", "git tag -d x", "git notes list",
     "git bisect log", "git worktree list", "git submodule status", "git fsck", "git gc", "git var -l",

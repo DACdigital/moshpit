@@ -30,7 +30,15 @@ check does not try to model bash. It fails closed: anything bash could expand or
   closed (`listed_only`): every command word of every part (pipes, `;`, `&&`, `||`, subshells, `$(...)`,
   backticks, process substitution, brace groups) is a listed program (`load_programs`: DEFAULT_PROGRAMS plus what
   a human added; never a builtin or a program that runs its arguments), a path only as `/usr/bin/<listed>` or
-  `/bin/<listed>`, and git, find, rg and sort pass their argument rules. A word the walk cannot place is a deny.
+  `/bin/<listed>`, and git, find, rg, sort and tail pass their argument rules. Those rules are allow lists, not deny
+  lists: git has no global option but `--no-pager` and `--no-optional-locks`, then a read subcommand (GIT_OPTIONS)
+  with its own option list; find has tests and `-print` only; rg has search options only (OPTIONS); tail has no
+  `-f`. A long option is matched by its whole name (an abbreviation is refused), `--opt=value` is checked as
+  `--opt`, and a combined short word is split letter by letter. A word the walk cannot place is a deny: also an
+  unquoted `#`, `^` or `~` inside a word (a glob with EXTENDED_GLOB). A command over MAX_COMMAND is a deny before
+  the walk, and the walk is linear. A role rule matches only up to a word boundary (`git diff*` is not
+  `git difftool`) and its part still passes the argument rules. The never-list is compared after lowercasing and
+  stripping a trailing version (`python3.12`, `SH`), and holds the shell escapes (pagers, editors, awk, sed ...).
   The hook also denies `cd`, `pushd`, `popd` and `chdir` (`uses_cd`) and any command with `$`, a backtick, a
   backslash, a quote joined to a word, or an unquoted `{`, `*`, `?`, `[` or glued `(` (`build_classes`: the words
   the argument rules check are then the words the program gets). It logs the shape of the denied command (first
@@ -46,11 +54,13 @@ check does not try to model bash. It fails closed: anything bash could expand or
 * Any exception inside the check returns False (gate).
 """
 
+import contextlib
 import fnmatch
 import json
 import os
 import re
 import stat
+import tempfile
 from html.parser import HTMLParser
 
 READ_COMMANDS = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "echo", "pwd",
@@ -198,16 +208,14 @@ def _segment_ok(words: list[str]) -> bool:
     return cmd in READ_COMMANDS and _options_ok(cmd, args)
 
 
-def _options_ok(cmd: str, args: list[str]) -> bool:
-    """Every option must be on the command's list; `uniq` may have one operand (a second one is its output file)."""
-    cmd = {"egrep": "grep", "fgrep": "grep"}.get(cmd, cmd)
-    if cmd not in OPTIONS:  # echo, true, pwd: no option that does more than print
-        return True
-    if cmd == "find":
-        return all(w in FIND_OK for w in args if w.startswith("-") and len(w) > 1)
-    flags, values, longs, numeric = OPTIONS[cmd]
+def _operands(spec: tuple[str, str, str, bool], args: list[str], glue: bool = True) -> int | None:
+    """How many operands `args` has when every option is on the list `spec` (short letters, short letters that take
+    a value, exact long names, `-20` allowed), or None when one is not. A long option is matched by its whole name
+    (git, rg and GNU programs take an abbreviation, so an abbreviation is refused); `--name=value` is checked as
+    `--name`; a combined word (`-iO./x`) is split and each letter is checked, and the letter of a value takes the
+    rest of the word as its value."""
+    flags, values, longs, numeric = spec
     names = set(longs.split())
-    glue = cmd != "tree"  # tree reads a value from the next word and then goes on with the letters of this one
     operands = 0
     skip = False  # the next word is the value of the last option
     for k, w in enumerate(args):
@@ -221,19 +229,31 @@ def _options_ok(cmd: str, args: list[str]) -> bool:
                 operands += 1
         elif w.startswith("--"):
             if w[2:].partition("=")[0] not in names:
-                return False
+                return None
         elif not (numeric and w[1:].isdigit()):
             for j, ch in enumerate(w[1:], 1):
                 if ch in values:  # the rest of the word is the option's value, or the next word is
                     if w[j + 1:]:
                         if not glue:
-                            return False
+                            return None
                     else:
                         skip = True
                     break
                 if ch not in flags:
-                    return False
-    return operands <= 1 if cmd == "uniq" else True
+                    return None
+    return operands
+
+
+def _options_ok(cmd: str, args: list[str]) -> bool:
+    """Every option must be on the command's list; `uniq` may have one operand (a second one is its output file)."""
+    cmd = {"egrep": "grep", "fgrep": "grep"}.get(cmd, cmd)
+    if cmd not in OPTIONS:  # echo, true, pwd: no option that does more than print
+        return True
+    if cmd == "find":
+        return _find_ok(args)
+    # tree reads a value from the next word and then goes on with the letters of this one
+    n = _operands(OPTIONS[cmd], args, glue=cmd != "tree")
+    return n is not None and (n <= 1 if cmd == "uniq" else True)
 
 
 def _candidates(cmd: str, w: str) -> set[str]:
@@ -297,12 +317,16 @@ def _chars(command: str):
 
 
 def _has_glob(command: str) -> bool:
-    """An unquoted `*`, `?` or `[` (a pathname glob: `find . -e*` can expand to a file named `-exec`), or an
-    unquoted `(` glued to a word character or to `@ + !` (zsh `c(d|x)`, bash extglob `@(cd)`). Quoted text is plain:
-    no listed program runs its arguments as code (see `listed_only`)."""
+    """An unquoted `*`, `?` or `[` (a pathname glob: `find . -e*` can expand to a file named `-exec`), an unquoted
+    `^`, or a `#` or `~` that is not the first character of a word (zsh with EXTENDED_GLOB: `find . -delete#` expands
+    to `-delete`; the shell snapshot of the CLI replays the operator's `setopt` lines), or an unquoted `(` glued to
+    a word character or to `@ + !` (zsh `c(d|x)`, bash extglob `@(cd)`). Quoted text is plain: no listed program
+    runs its arguments as code (see `listed_only`)."""
     prev = ""
     for ch, quoted in _chars(command):
-        if not quoted and (ch in "*?[" or ch == "(" and prev != "" and (prev.isalnum() or prev in "_@+!")):
+        start = prev == "" or prev in " \t\n;|&(<>)`"  # the first character of a word
+        if not quoted and (ch in "*?[^" or ch in "#~" and not start
+                           or ch == "(" and prev != "" and (prev.isalnum() or prev in "_@+!")):
             return True
         prev = "x" if quoted else ch
     return False
@@ -338,46 +362,95 @@ SHELL_WORDS = frozenset("""
     until vared wait whence where which while zcompile zformat zle zmodload zparseopts zpty zregexparse zsocket zstyle
     ztcp
     """.split())
-# Programs that run a program, code or text from their arguments, or open a shell: never listed.
+# Programs that run a program, code or text from their arguments, open a shell or a pager (`less`, `man` and the
+# editors run a shell from inside), or have an option that runs a program with no argument rule here: never listed.
 NEVER_PROGRAMS = frozenset("""
     xargs env nice nohup timeout sudo doas su runuser setsid chroot stdbuf ionice taskset flock unbuffer script watch
-    parallel strace ltrace gdb busybox sh bash zsh dash ksh mksh csh tcsh fish python python2 python3 perl ruby node
-    deno bun php lua tclsh awk gawk mawk nawk sed ed ex vi vim nvim emacs nano less more most man info pager uv uvx
-    pip pipx pytest tox nox npm npx pnpm yarn make cmake ninja cargo go java docker podman kubectl ssh scp rsync curl
-    wget nc ncat socat tee dd install cp mv rm ln mkdir chmod chown touch truncate shred open xdg-open
+    parallel strace ltrace gdb busybox sh bash zsh dash ksh mksh csh tcsh fish rbash rksh rzsh pwsh powershell python
+    python2 python3 perl ruby irb node deno bun php lua tclsh wish expect awk gawk mawk nawk sed ed ex vi vim nvim
+    view vimdiff rview rvim gvim emacs nano less more most man info pager Rscript osascript uv uvx pip pipx pytest
+    tox nox npm npx pnpm yarn make cmake ninja cargo go java docker podman kubectl ssh scp rsync curl wget nc ncat
+    socat tee dd install cp mv rm ln mkdir chmod chown touch truncate shred open xdg-open tar bsdtar cpio zip unzip
+    7z 7za 7zr git-shell nsenter systemd-run bwrap fd fdfind ag ack bat batcat
     """.split())
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
-FIND_REFUSED = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
-GIT_FLAGS = {"--no-pager", "-P", "-p", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs",
-             "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice"}
-GIT_VALUES = {"-C", "--git-dir", "--work-tree", "--namespace"}  # global options that take a value
-# git's built-in commands (`git --list-cmds=builtins`, 2.43). A subcommand that is not built in is an alias or a
-# `git-<name>` program on PATH. Left out: the ones that run a program or a command line from their arguments or
-# the network (bisect run, rebase --exec, fetch --upload-pack, remote-ext, hook, help -w ...) and `config`, which
-# could set one for a later read (core.pager).
-GIT_BUILTINS = frozenset("""
-    add am annotate apply blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap
-    check-ref-format checkout checkout-index cherry cherry-pick clean column commit commit-graph commit-tree
-    count-objects describe diff diff-files diff-index diff-tree fast-export fmt-merge-msg for-each-ref format-patch
-    fsck fsck-objects gc get-tar-commit-id grep hash-object index-pack init init-db interpret-trailers log ls-files
-    ls-tree mailinfo mailsplit merge merge-base merge-file merge-tree mktag mktree multi-pack-index mv name-rev notes
-    pack-objects pack-redundant pack-refs patch-id prune prune-packed range-diff read-tree reflog repack replace
-    rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-index show-ref sparse-checkout
-    stage stash status stripspace switch symbolic-ref tag unpack-file unpack-objects update-index update-ref var
-    verify-commit verify-pack verify-tag version whatchanged worktree write-tree
-    """.split())
+
+
+def normal_program(name: str) -> str:
+    """A program name as the never-list compares it: lower case without a trailing version (`python3.12`, `PYTHON`,
+    `perl5.36`, `Bash` and `SH` are the interpreters they look like, also on a case-insensitive file system)."""
+    return re.sub(r"[0-9.]+$", "", name.lower())
+
+
+_NEVER_NORMAL = frozenset(normal_program(n) for n in NEVER_PROGRAMS)
+_SHELL_NORMAL = frozenset(normal_program(n) for n in SHELL_WORDS)
+
+
+def never_listed(name: str) -> bool:
+    """True when `name`, as `normal_program` reads it, is a shell word or a program that runs code."""
+    n = normal_program(name)
+    return n in _NEVER_NORMAL or n in _SHELL_NORMAL
 
 
 def program_refusal(name: str) -> str | None:
     """Why `name` cannot go on the allow list, or None: a bare program name only, never a builtin or a program
-    that runs its arguments."""
+    that runs its arguments (compared after `normal_program`)."""
     if not isinstance(name, str) or not name.isascii() or not _NAME.fullmatch(name):
         return "a bare program name only: letters, digits and . _ + -, no path, space or wildcard"
-    if name in SHELL_WORDS:
+    if normal_program(name) in _SHELL_NORMAL:
         return "a shell builtin or keyword is not a program"
-    if name in NEVER_PROGRAMS:
+    if normal_program(name) in _NEVER_NORMAL:
         return "this program runs code or other programs from its arguments"
     return None
+
+
+# git: no global option but these two, then a read subcommand, each with its own option list (the same shape as
+# OPTIONS). Everything else is refused, so `-C`, `-c`, `--git-dir`, `--work-tree`, `--exec-path`, `--config-env`,
+# `--ext-diff`, `--textconv`, `--output`, `-O`, `--open-files-in-pager` and every abbreviation of a long option are.
+GIT_GLOBAL = {"--no-pager", "--no-optional-locks"}
+_REV = ("all branches tags remotes glob exclude first-parent no-merges merges reverse max-count skip since until "
+        "after before author committer grep abbrev-commit oneline date-order topo-order full-history "
+        "simplify-by-decoration min-parents max-parents follow ancestry-path no-walk")
+_DIFF = ("stat numstat shortstat name-only name-status summary patch no-patch minimal histogram patience word-diff "
+         "color-words color no-color no-ext-diff no-textconv diff-filter find-renames find-copies ignore-all-space "
+         "ignore-space-change ignore-blank-lines abbrev stat-width stat-count dirstat raw unified relative "
+         "full-index binary")
+_LOG = ("puwbzaMCis", "nGS", f"{_REV} {_DIFF} graph decorate no-decorate date relative-date format pretty left-right "
+        "boundary cherry-pick cherry-mark source use-mailmap", True)
+GIT_OPTIONS: dict[str, tuple[str, str, str, bool]] = {
+    "diff": ("puwbzaRMCs", "UGS", f"{_DIFF} cached staged merge-base", False),
+    "log": _LOG,
+    "show": _LOG,
+    "status": ("sbz", "u", "short branch porcelain untracked-files ignored ignore-submodules ahead-behind show-stash "
+               "long no-renames renames find-renames null column no-column", False),
+    "blame": ("wMCbefpsltn", "L", "porcelain line-porcelain incremental show-name show-number show-email root "
+              "first-parent date abbrev since reverse no-progress", False),
+    "grep": ("iIvwxEFGPnlLcHhoqaUzpWr", "ABCem", "ignore-case invert-match word-regexp fixed-strings extended-regexp "
+             "basic-regexp perl-regexp line-number count files-with-matches files-without-match name-only "
+             "only-matching null column no-color color heading break full-name show-function function-context "
+             "context after-context before-context max-count and or not all-match quiet untracked cached text "
+             "recursive no-recursive", True),
+    "ls-files": ("cdmoiuszktvf", "x", "cached deleted modified others ignored stage unmerged killed directory "
+                 "empty-directory no-empty-directory exclude-standard full-name error-unmatch eol deduplicate "
+                 "exclude abbrev", False),
+    "ls-tree": ("drtlz", "", "name-only name-status long full-name full-tree abbrev object-only", False),
+    "rev-parse": ("q", "", "show-toplevel show-prefix show-cdup is-inside-work-tree is-bare-repository "
+                  "is-inside-git-dir verify short abbrev-ref symbolic-full-name symbolic revs-only no-revs flags "
+                  "no-flags git-common-dir show-superproject-working-tree sq quiet branches tags remotes all glob",
+                  False),
+    "cat-file": ("tspe", "", "batch batch-check batch-all-objects buffer unordered follow-symlinks allow-unknown-type",
+                 False),
+    "shortlog": ("nsec", "", "numbered summary email committer group since until after before author grep no-merges "
+                 "merges all branches tags remotes format", False),
+    "describe": ("", "", "tags all always long abbrev exact-match contains first-parent match candidates dirty broken "
+                 "exclude", False),
+    "rev-list": ("", "n", f"{_REV} count parents children objects left-right cherry-pick cherry-mark boundary header "
+                 "timestamp date", True),
+    "for-each-ref": ("", "", "format sort count contains no-contains merged no-merged points-at ignore-case", False),
+    "show-ref": ("dsq", "", "heads tags verify head hash abbrev dereference quiet", False),
+    "merge-base": ("a", "", "all octopus is-ancestor independent fork-point", False),
+    "name-rev": ("", "", "name-only tags refs exclude all undefined always no-undefined", False),
+}
 
 
 def load_programs(data_dir: "os.PathLike[str] | str | None") -> tuple[frozenset[str], str | None]:
@@ -423,38 +496,41 @@ def add_program(data_dir: "os.PathLike[str] | str", name: str) -> bool:
     os.makedirs(data_dir, exist_ok=True)
     added = sorted(programs - DEFAULT_PROGRAMS | {name})
     path = os.path.join(os.fspath(data_dir), PROGRAMS_FILE)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "x", encoding="utf-8") as f:
-        json.dump({"added": added}, f)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=os.fspath(data_dir), prefix=PROGRAMS_FILE + ".", suffix=".tmp")  # a unique name
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"added": added}, f)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     return True
 
 
 def _git_ok(args: list[str]) -> bool:
-    """Global options from a short list (never -c, --exec-path or --config-env), then a built-in subcommand (never
-    an alias). `git grep` may not open a pager program (-O)."""
+    """`--no-pager` or `--no-optional-locks`, then a subcommand on GIT_OPTIONS whose options are all on its list."""
     i = 0
-    while i < len(args):
-        a = args[i]
-        if a in GIT_FLAGS:
-            i += 1
-        elif a in GIT_VALUES:
-            i += 2
-        elif "=" in a and a.split("=", 1)[0] in GIT_VALUES - {"-C"}:
-            i += 1
-        else:
-            break
-    if i >= len(args) or args[i] not in GIT_BUILTINS:
-        return False
-    return not (args[i] == "grep" and any(a.startswith(("-O", "--open-files-in-pager")) for a in args[i + 1:]))
+    while i < len(args) and args[i] in GIT_GLOBAL:
+        i += 1
+    spec = GIT_OPTIONS.get(args[i]) if i < len(args) else None
+    return spec is not None and _operands(spec, args[i + 1:]) is not None
 
 
 def _find_ok(args: list[str]) -> bool:
-    return not any(a in FIND_REFUSED for a in args)
+    """Tests and `-print` only. Every word that starts with `-` is on FIND_OK or is a number (`-mtime -3`), so no
+    action (`-exec`, `-delete`, `-fprint`, `-ls`, `-printf` ...) and no abbreviation gets through."""
+    return all(w in FIND_OK or re.fullmatch(r"-[0-9]+[A-Za-z]?", w) for w in args if w.startswith("-") and len(w) > 1)
 
 
 def _rg_ok(args: list[str]) -> bool:
-    return not any(a.split("=", 1)[0] in ("--pre", "--pre-glob") for a in args)
+    """Search options only (OPTIONS["rg"]): no `--pre`, `--hostname-bin`, `-z`, `-L`, and no abbreviation."""
+    return _operands(OPTIONS["rg"], args) is not None
+
+
+def _tail_ok(args: list[str]) -> bool:
+    """No `-f`, `-F` or `--follow`: they hold the call until it times out."""
+    return _operands(OPTIONS["tail"], args) is not None
 
 
 def _sort_ok(args: list[str]) -> bool:
@@ -463,7 +539,7 @@ def _sort_ok(args: list[str]) -> bool:
                    for a in args)
 
 
-ARG_RULES = {"git": _git_ok, "find": _find_ok, "rg": _rg_ok, "sort": _sort_ok}
+ARG_RULES = {"git": _git_ok, "find": _find_ok, "rg": _rg_ok, "sort": _sort_ok, "tail": _tail_ok}
 _REDIRECT = re.compile(r"<<<|<<|<>|<&|>>|>&|>\||&>>|&>|<|>")
 
 
@@ -481,9 +557,15 @@ def _simple_commands(command: str) -> list[list[str]] | None:
     cur: list[str] | None = None
     redirect = False  # the next word is a redirection target
 
+    def add(chars: str) -> None:  # append in place: a word costs its length, not its length squared
+        nonlocal cur
+        if cur is None:
+            cur = []
+        cur.extend(chars)
+
     def open_(closer: str, word: bool) -> None:
         nonlocal words, cur, redirect
-        stack.append((closer, words, (cur or []) if word else None, redirect))
+        stack.append((closer, words, (cur if cur is not None else []) if word else None, redirect))
         words, cur, redirect = [], None, False
 
     def finish() -> None:
@@ -554,20 +636,20 @@ def _simple_commands(command: str) -> list[list[str]] | None:
                 return None
             if c == "}" and not end():
                 return None
-        elif c in "{}*?[" or c == "#" and cur is None:
-            return None
+        elif c in "{}*?[#^" or c == "~" and cur is not None:
+            return None  # `#`, `^` and a `~` inside a word are globs when the shell has EXTENDED_GLOB
         elif c == "\\":
             if not nxt:
                 return None
             if nxt != "\n":
-                cur = (cur or []) + [nxt]
+                add(nxt)
             i += 2
             continue
         elif c == "'":
             j = command.find("'", i + 1)
             if j < 0:
                 return None
-            cur = (cur or []) + list(command[i + 1:j])
+            add(command[i + 1:j])
             i = j + 1
             continue
         elif c == '"':
@@ -584,23 +666,41 @@ def _simple_commands(command: str) -> list[list[str]] | None:
                 j += 1
             if j >= n:
                 return None
-            cur = (cur or []) + text
+            add("".join(text))
             i = j + 1
             continue
         else:
-            cur = (cur or []) + [c]
+            add(c)
         i += 1
     if stack or not end():
         return None
     return out
 
 
+def rule_pattern_match(pattern: str, text: str) -> bool:
+    """Does the pattern of a role rule (`git diff*` of `Bash(git diff*)`) cover `text`? A trailing `*` after a
+    literal prefix matches only up to a word boundary: `git diff*` covers `git diff` and `git diff --stat`, not
+    `git difftool -x ./script`. (A pattern with another wildcard keeps plain fnmatch.)"""
+    if not fnmatch.fnmatchcase(text, pattern):
+        return False
+    prefix = pattern[:-1]
+    if pattern.endswith("*") and prefix and not prefix[-1].isspace() and not any(c in prefix for c in "*?["):
+        return len(text) == len(prefix) or text[len(prefix)].isspace()
+    return True
+
+
 def _rule_match(rules: list[str], text: str) -> bool:
     """Does a role rule (`Bash` or `Bash(pattern*)`, as in the role's allow list) cover `text`?"""
     for r in rules:
-        if r == "Bash" or r.startswith("Bash(") and r.endswith(")") and fnmatch.fnmatchcase(text, r[5:-1]):
+        if r == "Bash" or r.startswith("Bash(") and r.endswith(")") and rule_pattern_match(r[5:-1], text):
             return True
     return False
+
+
+def _args_ok(words: list[str]) -> bool:
+    """The argument rule of the program the part runs (git, find, rg, sort, tail), if it has one."""
+    rule = ARG_RULES.get(words[0].rsplit("/", 1)[-1])
+    return rule(words[1:]) if rule else True
 
 
 def _program_ok(words: list[str], programs: frozenset[str] | set[str]) -> bool:
@@ -610,23 +710,27 @@ def _program_ok(words: list[str], programs: frozenset[str] | set[str]) -> bool:
         if not m:
             return False
         name = m.group(1)
-    if name not in programs or name in SHELL_WORDS or name in NEVER_PROGRAMS:
+    if name not in programs or never_listed(name):
         return False
-    rule = ARG_RULES.get(name)
-    return rule(words[1:]) if rule else True
+    return _args_ok([name, *words[1:]])
 
 
 def listed_only(command: str, programs: frozenset[str] | set[str], rules: list[str] | None = None) -> bool:
     """True when a read-only role may send `command` to the human gate (or to its own rules): every command word of
     every part (`_simple_commands`) is a listed program whose arguments pass its rule. When a role rule (`rules`,
-    the role's allow list) matches the whole command, a part may instead match a rule on its own, so
-    `uv run pytest -q | tail` still runs and `uv run pytest; eval x` does not. Any exception: False."""
+    the role's allow list) matches the whole command, a part may instead match a rule on its own (up to a word
+    boundary, see `rule_pattern_match`), and then it still passes the argument rule of its program, so
+    `Bash(git diff*)` never covers `git diff --output=x`. A command over MAX_COMMAND is refused before any walk, rules
+    or not. Any exception: False."""
     try:
+        if len(command) > MAX_COMMAND:
+            return False
         parts = _simple_commands(command)
         if not parts:
             return False
         whole = _rule_match(rules or [], command)
-        return all(_program_ok(p, programs) or whole and _rule_match(rules or [], " ".join(p)) for p in parts)
+        return all(_program_ok(p, programs) or whole and _rule_match(rules or [], " ".join(p)) and _args_ok(p)
+                   for p in parts)
     except Exception:  # fail closed
         return False
 

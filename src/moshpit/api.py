@@ -89,10 +89,6 @@ class WizardSource(BaseModel):
 CreateProject.model_rebuild()
 
 
-class AddReadProgram(BaseModel):
-    name: str = Field(max_length=64)
-
-
 class CreateTask(BaseModel):
     title: str = Field(min_length=1)
     description: str = ""
@@ -289,17 +285,10 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         return read_programs_view()
 
     @app.post("/v1/read-programs", status_code=201)
-    def add_read_program(body: AddReadProgram, conn: sqlite3.Connection = Conn):
-        """A human adds one program to the allow list in moshpit's data dir. Each addition is an audit row."""
-        try:
-            added = readonly.add_program(app.state.runs.data_dir, body.name)
-        except ValueError as e:
-            raise ApiError(422, "PROGRAM_REFUSED", str(e))
-        if not added:
-            raise ApiError(409, "PROGRAM_LISTED", f"'{body.name}' is already listed")
-        audit.record(conn, None, "added read program", "read_program", body.name, actor_id=app.state.actor)
-        conn.commit()
-        return read_programs_view()
+    def add_read_program():
+        """Refused until the API can tell a human session from a project command: an agent that runs code as the
+        server user can reach this route. The list is changed by hand in the data dir until then."""
+        raise ApiError(403, "NEEDS_HUMAN_SESSION", "needs a human session")
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
