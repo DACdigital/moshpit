@@ -1,0 +1,125 @@
+"""The single test entry point: per-test timeout, the version header, and scripts/test.sh."""
+
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+from tests import conftest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "test.sh"
+
+
+def _fake_tool(directory: Path, name: str, body: str) -> None:
+    path = directory / name
+    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def test_a_test_that_sleeps_forever_is_ended_by_the_timeout_as_one_failed_test(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_hang.py").write_text(
+        "import time\n\n\ndef test_hangs():\n    time.sleep(3600)\n\n\ndef test_after():\n    assert True\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--timeout=2", "--timeout-method=signal",
+         "--rootdir", str(tmp_path), str(tmp_path / "test_hang.py")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Timeout" in proc.stdout
+    assert "1 failed, 1 passed" in proc.stdout  # the run went on with the next test
+
+
+def test_the_repo_sets_a_120_second_signal_timeout_for_a_bare_pytest(pytestconfig):
+    assert pytestconfig.getini("timeout") == "120"
+    assert pytestconfig.getini("timeout_method") == "signal"
+
+
+def test_the_header_names_each_tool_version(tmp_path, monkeypatch):
+    _fake_tool(tmp_path, "git", 'echo "git version 9.9.9"')
+    _fake_tool(tmp_path, "bwrap", 'echo "bubblewrap 8.8.8"')
+    _fake_tool(tmp_path, "google-chrome", 'echo "Google Chrome 7.7.7"')
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "\n".join(conftest.pytest_report_header(config=None))
+    assert "git: git version 9.9.9" in text
+    assert "bwrap: bubblewrap 8.8.8" in text
+    assert "chrome: Google Chrome 7.7.7" in text
+
+
+def test_the_header_says_not_found_for_a_missing_tool_and_never_fails(tmp_path, monkeypatch):
+    _fake_tool(tmp_path, "git", "exit 3")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "\n".join(conftest.pytest_report_header(config=None))
+    assert "bwrap: not found" in text
+    assert "chrome: not found" in text
+    assert "git: not found" in text  # a tool that fails its --version counts as unusable, not as a crash
+
+
+def test_the_header_does_not_wait_for_a_tool_that_hangs(tmp_path, monkeypatch):
+    _fake_tool(tmp_path, "git", "exec sleep 30")
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setattr(conftest, "VERSION_TIMEOUT", 0.5)
+    text = "\n".join(conftest.pytest_report_header(config=None))
+    assert "git: not found" in text
+
+
+def test_test_sh_is_executable_and_parses_as_bash():
+    assert os.access(SCRIPT, os.X_OK)
+    assert subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, check=False).returncode == 0
+
+
+def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "log"
+    _fake_tool(bin_dir, "uv", f'echo "uv $*" >> "{log}"')
+    if scope_works:
+        _fake_tool(bin_dir, "systemd-run", f'echo "systemd-run $*" >> "{log}"\n'
+                   'while [ "$1" != "--" ] && [ $# -gt 0 ]; do shift; done\n[ "${1:-}" = "--" ] && shift\nexec "$@"')
+    else:
+        _fake_tool(bin_dir, "systemd-run", "exit 1")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", **(extra_env or {})}
+    env.pop("TEST_SH_IN_SCOPE", None)
+    for key, value in (extra_env or {}).items():
+        env[key] = value
+    proc = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60,
+                          check=False, cwd=tmp_path)
+    return proc, (log.read_text(encoding="utf-8") if log.exists() else "")
+
+
+def test_test_sh_runs_pytest_with_timeout_and_durations_and_passes_extra_args(tmp_path, monkeypatch):
+    proc, log = _run_script(tmp_path, monkeypatch, "tests/test_x.py", "-k", "y")
+    assert proc.returncode == 0, proc.stderr
+    assert "uv run pytest --timeout=120 --durations=25 tests/test_x.py -k y" in log
+
+
+def test_test_sh_wraps_the_run_in_a_6g_scope_when_systemd_run_works(tmp_path, monkeypatch):
+    proc, log = _run_script(tmp_path, monkeypatch, "-k", "y")
+    assert proc.returncode == 0, proc.stderr
+    assert "--user --scope -p MemoryMax=6G -p OOMPolicy=continue --" in log
+
+
+def test_test_sh_runs_directly_when_systemd_run_is_not_usable(tmp_path, monkeypatch):
+    proc, log = _run_script(tmp_path, monkeypatch, scope_works=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "MemoryMax" not in log
+    assert "uv run pytest --timeout=120" in log
+
+
+def test_test_sh_does_not_open_a_second_scope_inside_a_scope(tmp_path, monkeypatch):
+    proc, log = _run_script(tmp_path, monkeypatch, extra_env={"TEST_SH_IN_SCOPE": "1"})
+    assert proc.returncode == 0, proc.stderr
+    assert "MemoryMax" not in log
+
+
+def test_test_sh_ends_the_whole_run_at_the_overall_limit(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake_tool(bin_dir, "uv", "exec sleep 30")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TEST_SH_TIMEOUT": "1", "TEST_SH_IN_SCOPE": "1"}
+    proc = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, env=env, timeout=20, check=False)
+    assert proc.returncode == 124
