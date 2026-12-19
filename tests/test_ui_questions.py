@@ -163,9 +163,10 @@ def s_reject(page, path, made):
 
 
 def s_second_answer_refused(page, path, made):
-    freeze_list(page)
+    state = freeze_list(page)
     page.reload()
     page.locator("article.pass").first.wait_for()
+    state["stale"] = True  # from here the page keeps the list it has
     decide_elsewhere(path, made[0]["id"], answer="first answer")
     card = page.locator("article.pass").nth(0)
     card.get_by_role("textbox").fill("second answer")
@@ -179,9 +180,10 @@ def s_second_answer_refused(page, path, made):
 
 
 def s_stale_reject(page, path, made):
-    freeze_list(page)
+    state = freeze_list(page)
     page.reload()
     page.locator("article.pass").first.wait_for()
+    state["stale"] = True  # from here the page keeps the list it has
     decide_elsewhere(path, made[2]["id"], answer="done elsewhere")
     card = page.locator("article.pass").nth(2)
     card.get_by_role("button", name="Reject").click()
