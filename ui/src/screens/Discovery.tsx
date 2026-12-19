@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Md } from '../lib/md'
-import { api, type Approval, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
+import { isOpenQuestion } from './Questions'
+import { api, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { SourcesCard } from './Sources'
@@ -153,7 +154,7 @@ export default function Discovery() {
     const role = detail?.roles.find((r) => r.id === (ag?.role_id ?? msg.role))
     return { ag, role }
   }
-  const answerQ = async (a: Approval, ans: string) => { await api.decide(pid, a.id, 'answer', undefined, ans); reload() }
+  const openAsks = (m.data?.pending_questions ?? []).filter(isOpenQuestion).length  // answered in Open questions, one list
 
   return (
     <>
@@ -181,7 +182,7 @@ export default function Discovery() {
                   </div>
                 )
               })}
-              {(m.data?.pending_questions ?? []).map((a) => <QuestionCard key={a.id} a={a} onAnswer={answerQ} who={(() => { const ag = detail?.agents.find((x) => x.id === a.agent_id); return { ag, role: detail?.roles.find((r) => r.id === ag?.role_id) } })()} />)}
+              {openAsks > 0 && <div className="note"><Link to={`/p/${pid}/questions`}>{openAsks} {openAsks === 1 ? 'question waits' : 'questions wait'} in Open questions</Link></div>}
             </div>
             <div className="compose">
               <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write to the crew. Ctrl+Enter sends." aria-label="Message"
@@ -258,21 +259,3 @@ export default function Discovery() {
   )
 }
 
-function QuestionCard({ a, onAnswer, who }: { a: Approval; onAnswer: (a: Approval, ans: string) => Promise<void>; who: { ag?: { stage_name: string; status: string; id: string; role_id: string; avatar: any } ; role?: any } }) {
-  const [ans, setAns] = useState('')
-  const act = useAction()
-  const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  return (
-    <div className="msg" style={{ maxWidth: '100%' }}>
-      <Avatar spec={specFor(who.role, who.ag as any)} size={40} state="waiting" />
-      <div className="qcard" style={{ flex: 1 }}>
-        <div className="who" style={{ color: 'var(--card-text-2)' }}>{who.ag?.stage_name ?? 'Agent'} asks you{who.role && <RoleTag role={who.role} />}<span title="Question = mic check">(mic check)</span></div>
-        <div>{String(a.payload?.question ?? a.title)}</div>
-        {opts.length > 0 && <div className="row wrap">{opts.map((o) => <button key={o} className="btn btn-no btn-sm" onClick={() => setAns(o)}>{o}</button>)}</div>}
-        <textarea value={ans} onChange={(e) => setAns(e.target.value)} placeholder="Your answer" aria-label="Your answer" />
-        <div className="row"><button className="btn btn-go btn-sm" disabled={act.busy || !ans.trim()} onClick={() => act.run(() => onAnswer(a, ans.trim()))}>Answer</button></div>
-        {act.error && <ErrorBox error={act.error} />}
-      </div>
-    </div>
-  )
-}
