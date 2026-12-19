@@ -17,7 +17,7 @@ from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe
 
 # key: (title, required). Keys are unique across both documents.
 BRIEF = {
@@ -212,7 +212,11 @@ def read_estimate(repo: Path | str) -> dict | None:
     f = estimate_path(repo)
     if not f.exists():
         return None
-    data = yaml.safe_load(read_text_safe(f))
+    try:
+        text = read_text_safe(f)
+    except ReadError as e:
+        raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None
+    data = yaml.safe_load(text)
     return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
@@ -528,11 +532,14 @@ def save_material(project: dict, filename: str, data: bytes) -> dict:
 def read_bank(repo: Path | str | None = None) -> list[dict]:
     """The question bank: the project's own file, else the one in the template."""
     f = ddir(repo) / "question-bank.yaml" if repo else None
-    if f is None or not f.is_file():
-        from importlib import resources
-        text = read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "question-bank.yaml"))
-    else:
-        text = read_text_safe(f)
+    try:
+        if f is None or not f.is_file():
+            from importlib import resources
+            text = read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "question-bank.yaml"))
+        else:
+            text = read_text_safe(f)
+    except ReadError as e:
+        raise GateError(422, "BANK_UNREADABLE", str(e)) from None
     return (yaml.safe_load(text) or {}).get("types", [])
 
 
