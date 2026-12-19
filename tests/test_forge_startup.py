@@ -1,115 +1,160 @@
-"""moshpit's own environment never holds a MOSHPIT_FORGE_* variable: not in os.environ, not in /proc/<pid>/environ."""
+"""moshpit refuses to start when its environment holds a forge token, and warns about other credentials.
 
-import logging
+Every case runs a real child process: the refusal reads /proc/self/environ, the environment the process was started
+with, and a test process cannot change that for itself."""
+
 import os
 import subprocess
 import sys
 
 import pytest
+import yaml
 
-from moshpit import startup
+from moshpit import db
+from moshpit.privacy import minimal_env, project_env
+from tests.forge_helpers import write_token
 
-FAKE = "FAKE-token"
+FAKE = "FAKE-token-value"
+APP = "from moshpit.api import create_app\nimport sys\ncreate_app(sys.argv[1])\nprint('started')\n"
 
-# The child a project command would be: started with forge_free_env, it reads its parent's /proc environ.
-SCRIPT = """
+
+PROBE = r'''
 import subprocess, sys
-from moshpit import startup
-from moshpit.privacy import forge_free_env
-startup.scrub_forge_env()
-r = subprocess.run(["sh", "-c", "tr '\\\\0' '\\\\n' < /proc/$PPID/environ"], env=forge_free_env(),
-                   capture_output=True, text=True)
+from moshpit.api import create_app
+from moshpit.privacy import project_env
+create_app(sys.argv[1])
+code = "import os; print(open('/proc/%d/environ' % os.getppid(), 'rb').read().replace(bytes(1), b'\\n').decode())"
+r = subprocess.run([sys.executable, "-c", code], env=project_env(), capture_output=True, text=True)
 print(r.stdout)
-"""
+'''
 
 
-def _run(tmp_path, extra_env, script=SCRIPT):
-    f = tmp_path / "probe.py"
-    f.write_text(script)
-    env = {**os.environ, **extra_env}
-    env.pop("MOSHPIT_ENV_SCRUBBED", None)
-    return subprocess.run([sys.executable, str(f)], env=env, capture_output=True, text=True, timeout=60)
+def child(code: str, *args: str, env: dict | None = None):
+    """Run `code` in a new Python with exactly this env (plus what Python needs to find moshpit)."""
+    base = minimal_env(extra=("PYTHONPATH", "VIRTUAL_ENV"))
+    return subprocess.run([sys.executable, "-c", code, *args], env={**base, **(env or {})}, capture_output=True,
+                          text=True, timeout=30)  # a server that wrongly starts is stopped by the timeout
 
 
-def test_a_child_cannot_read_the_token_from_moshpits_proc_environ(tmp_path):
-    out = _run(tmp_path, {"MOSHPIT_FORGE_FAKE": FAKE})
-    assert out.returncode == 0, out.stderr
-    assert "PATH=" in out.stdout  # the probe really read an environ
-    assert FAKE not in out.stdout and "MOSHPIT_FORGE_FAKE" not in out.stdout
+def output(r) -> str:
+    return r.stdout + r.stderr
 
 
-def test_without_the_hook_the_probe_does_see_it(tmp_path):
-    """The probe itself works: with no startup hook the same child finds the token."""
-    out = _run(tmp_path, {"MOSHPIT_FORGE_FAKE": FAKE}, SCRIPT.replace("startup.scrub_forge_env()", "pass"))
-    assert FAKE in out.stdout
+def cli(*args: str, env: dict | None = None):
+    return child("import moshpit; moshpit.main()", *args, env=env)
 
 
-def test_the_warning_names_the_variables_and_never_the_values(tmp_path):
-    out = _run(tmp_path, {"MOSHPIT_FORGE_FAKE": FAKE, "MOSHPIT_FORGE_OTHER": "FAKE-two"})
-    assert out.stderr.count("MOSHPIT_FORGE_FAKE") == 1 and out.stderr.count("MOSHPIT_FORGE_OTHER") == 1  # one message
-    assert FAKE not in out.stderr and "FAKE-two" not in out.stderr
+# The refusal ---------------------------------------------------------------------------------------------------
+
+def test_moshpit_refuses_to_start_with_a_forge_variable(tmp_path):
+    r = cli("serve", "--db", str(tmp_path / "x.db"), env={"MOSHPIT_FORGE_FAKE": FAKE})
+    assert r.returncode == 2
+    text = output(r)
+    assert "MOSHPIT_FORGE_FAKE" in text and FAKE not in text
+    assert "<data dir>/forge/<name>.token" in text and "unset" in text
+    assert not (tmp_path / "x.db").exists()  # nothing else ran
 
 
-def test_nothing_set_means_no_exec_and_no_warning(caplog):
-    called = []
-    with caplog.at_level(logging.WARNING):
-        assert startup.scrub_forge_env({"PATH": "/bin"}, execve=lambda *a: called.append(a)) == []
-    assert called == [] and not caplog.records
+def test_every_variable_is_named_and_no_value_is_printed(tmp_path):
+    r = cli("serve", "--db", str(tmp_path / "x.db"), env={"MOSHPIT_FORGE_A": FAKE, "MOSHPIT_FORGE_B": "FAKE-two"})
+    text = output(r)
+    assert r.returncode == 2 and "MOSHPIT_FORGE_A" in text and "MOSHPIT_FORGE_B" in text
+    assert FAKE not in text and "FAKE-two" not in text
 
 
-def test_the_exec_has_the_same_argv_and_a_clean_env(caplog):
-    called = []
-    env = {"PATH": "/bin", "MOSHPIT_FORGE_A": "FAKE-1", "MOSHPIT_FORGE_B": "FAKE-2", "KEEP": "1"}
-    with caplog.at_level(logging.WARNING):
-        startup.scrub_forge_env(env, execve=lambda *a: called.append(a), orig_argv=["python", "-m", "x", "--flag"])
-    (path, argv, new_env), = called
-    assert path == sys.executable and argv == [sys.executable, "-m", "x", "--flag"]
-    assert not any(k.startswith("MOSHPIT_FORGE_") for k in new_env) and new_env["KEEP"] == "1"
-    assert env == {"PATH": "/bin", "KEEP": "1", "MOSHPIT_ENV_SCRUBBED": "1"}  # the live mapping is scrubbed too
-    text = " ".join(r.getMessage() for r in caplog.records)
-    assert "MOSHPIT_FORGE_A" in text and "MOSHPIT_FORGE_B" in text and "FAKE-" not in text
+def test_a_preset_marker_does_not_let_it_through(tmp_path):
+    r = cli("serve", "--db", str(tmp_path / "x.db"), env={"MOSHPIT_FORGE_FAKE": FAKE, "MOSHPIT_ENV_SCRUBBED": "1"})
+    assert r.returncode == 2 and FAKE not in output(r)
 
 
-def test_an_exec_loop_is_refused(caplog):
-    called = []
-    env = {"MOSHPIT_ENV_SCRUBBED": "1", "MOSHPIT_FORGE_A": "FAKE-1"}  # a re-executed process that still has one
-    startup.scrub_forge_env(env, execve=lambda *a: called.append(a), orig_argv=["python"])
-    assert called == [] and "MOSHPIT_FORGE_A" not in env
+def test_the_app_factory_refuses_for_a_server_not_started_by_main(tmp_path):
+    r = child(APP, str(tmp_path / "x.db"), env={"MOSHPIT_FORGE_FAKE": FAKE})
+    text = output(r)
+    assert r.returncode != 0 and "started" not in r.stdout
+    assert "MOSHPIT_FORGE_FAKE" in text and FAKE not in text
 
 
-def test_a_failed_exec_still_leaves_a_clean_os_environ():
-    def boom(*a):
-        raise OSError("no exec")
-    env = {"MOSHPIT_FORGE_A": "FAKE-1"}
-    startup.scrub_forge_env(env, execve=boom, orig_argv=["python"])
-    assert "MOSHPIT_FORGE_A" not in env
+def test_the_app_factory_reads_the_start_environment_not_os_environ(tmp_path):
+    """A variable removed from os.environ after the start is still in /proc/self/environ: still refused."""
+    code = "import os\nos.environ.pop('MOSHPIT_FORGE_FAKE')\n" + APP
+    r = child(code, str(tmp_path / "x.db"), env={"MOSHPIT_FORGE_FAKE": FAKE})
+    assert r.returncode != 0 and "started" not in r.stdout and "MOSHPIT_FORGE_FAKE" in output(r)
 
 
-def test_main_scrubs_before_it_imports_anything_else(monkeypatch):
-    import moshpit
-
-    order = []
-    monkeypatch.setattr(startup, "scrub_forge_env", lambda *a, **k: order.append("scrub") or [])
-    monkeypatch.setattr("moshpit.cli.main", lambda: order.append("cli") or 0)
-    with pytest.raises(SystemExit):
-        moshpit.main()
-    assert order == ["scrub", "cli"]
+def test_a_clean_start_works(tmp_path):
+    r = child(APP, str(tmp_path / "x.db"))
+    assert r.returncode == 0 and "started" in r.stdout, output(r)
 
 
-def test_the_app_factory_refuses_to_start_with_a_forge_variable(tmp_path, monkeypatch):
-    """A server started without main (uvicorn on the factory, a script) must not hold the token either."""
-    from moshpit.api import create_app
+def test_nothing_ever_holds_the_token_a_child_could_read(tmp_path):
+    """The old leak: a project command reads its parent's /proc environ. Now moshpit never runs with the token."""
+    probe = PROBE
+    ok = child(probe, str(tmp_path / "x.db"))
+    assert ok.returncode == 0, output(ok)
+    assert "PATH=" in ok.stdout and FAKE not in ok.stdout  # the probe read a real environ
+    refused = child(probe, str(tmp_path / "y.db"), env={"MOSHPIT_FORGE_FAKE": FAKE})
+    assert refused.returncode != 0 and FAKE not in output(refused)
 
-    monkeypatch.setenv("MOSHPIT_FORGE_FAKE", FAKE)
-    with pytest.raises(RuntimeError) as e:
-        create_app(tmp_path / "x.db")
-    assert "MOSHPIT_FORGE_FAKE" in str(e.value) and FAKE not in str(e.value)
+
+# GH_TOKEN and GITHUB_TOKEN with forge mode ---------------------------------------------------------------------
+
+def forge_project(tmp_path, on: bool = True):
+    path = tmp_path / "x.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
+    conn.commit()
+    conn.close()
+    write_token(tmp_path, "acme", FAKE)
+    section = {"push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"}}
+    if on:
+        section["forge"] = {"kind": "github", "host": "github.com", "token": "acme", "approved": {"by": "Owner", "at": "2026-12-18"}}
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": section}))
+    return path
 
 
-def test_a_server_started_by_uvicorn_on_the_module_is_clean_or_refuses(tmp_path):
-    """The uvicorn path: importing and building the app in a process that has the variable does not start."""
-    code = ("from moshpit.api import create_app\n"
-            f"create_app(r'{tmp_path / 'x.db'}')\nprint('started')\n")
-    out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "MOSHPIT_FORGE_FAKE": FAKE},
-                         capture_output=True, text=True, timeout=60)
-    assert "started" not in out.stdout and out.returncode != 0 and FAKE not in out.stderr
+@pytest.mark.parametrize("name", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_a_github_token_in_the_environment_is_refused_when_a_project_uses_forge_mode(tmp_path, name):
+    path = forge_project(tmp_path)
+    r = child(APP, str(path), env={name: FAKE})
+    text = output(r)
+    assert r.returncode != 0 and "started" not in r.stdout
+    assert name in text and FAKE not in text and "unset" in text
+
+
+@pytest.mark.parametrize("name", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_a_github_token_alone_is_not_refused_when_no_project_uses_forge_mode(tmp_path, name):
+    path = forge_project(tmp_path, on=False)
+    r = child(APP, str(path), env={name: FAKE})
+    assert r.returncode == 0 and "started" in r.stdout, output(r)
+
+
+def test_a_github_token_alone_is_not_refused_with_no_project_at_all(tmp_path):
+    r = child(APP, str(tmp_path / "x.db"), env={"GH_TOKEN": FAKE})
+    assert r.returncode == 0 and "started" in r.stdout, output(r)
+
+
+# The warning ---------------------------------------------------------------------------------------------------
+
+def test_cloud_credentials_and_the_ssh_agent_are_warned_about_by_name_only(tmp_path):
+    env = {"AWS_SECRET_ACCESS_KEY": "FAKE-aws", "GOOGLE_API_KEY": "FAKE-google", "AZURE_CLIENT_SECRET": "FAKE-azure",
+           "SSH_AUTH_SOCK": "/FAKE-sock"}
+    r = child(APP, str(tmp_path / "x.db"), env=env)
+    assert r.returncode == 0 and "started" in r.stdout, output(r)  # a warning, not a refusal
+    for name in env:
+        assert name in r.stderr
+    for value in ("FAKE-aws", "FAKE-google", "FAKE-azure", "/FAKE-sock"):
+        assert value not in output(r)
+
+
+def test_no_warning_without_such_variables(tmp_path):
+    r = child(APP, str(tmp_path / "x.db"))
+    assert "AWS_" not in r.stderr and "SSH_AUTH_SOCK" not in r.stderr
+
+
+def test_the_old_reexec_is_gone():
+    from moshpit import startup
+    assert not hasattr(startup, "scrub_forge_env") and not hasattr(startup, "MARKER")
+    assert not hasattr(startup, "require_clean_env")
+    assert os.environ.get("MOSHPIT_ENV_SCRUBBED") is None
+    assert project_env({"MOSHPIT_ENV_SCRUBBED": "1"}) == {}
