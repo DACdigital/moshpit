@@ -1,6 +1,5 @@
 """Gate engine: pure functions, no database. Rules follow docs/spec/data-model.md (Gate policy)."""
 
-import re
 import shlex
 import sqlite3
 from dataclasses import asdict, dataclass, field
@@ -63,14 +62,12 @@ def match_action(pattern: str, action: str | None, *, whole_text: bool = False) 
         return False
     if "(" not in pattern:
         return _tool(action) == pattern
-    pat = pattern.replace(":*", "*")
-    regex = ".*".join(re.escape(part) for part in pat.split("*"))
-    whole = re.fullmatch(regex, action, re.DOTALL) is not None
+    whole = _glob_fullmatch(pattern.replace(":*", "*"), action)
     if _tool(pattern) == "Bash" and _tool(action) == "Bash" and action.endswith(")"):
         # match each simple command, not the whole text, so a heredoc body or a quoted message
         # cannot trigger a rule, and `cd x && git push` still meets the `git push` rule.
-        inner_re = _inner_re(pattern)
-        if any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(action[len("Bash("):-1])):
+        inner = _inner_glob(pattern)
+        if any(_glob_fullmatch(inner, c) for c in command_strings(action[len("Bash("):-1])):
             return True
         if whole_text or any(sep in pattern for sep in ("&&", "||", ";", "|")):
             return whole
@@ -78,9 +75,35 @@ def match_action(pattern: str, action: str | None, *, whole_text: bool = False) 
     return whole
 
 
-def _inner_re(pattern: str) -> str:
-    inner = pattern[pattern.index("(") + 1:-1].replace(":*", "*")
-    return ".*".join(re.escape(part) for part in inner.split("*"))
+def _inner_glob(pattern: str) -> str:
+    return pattern[pattern.index("(") + 1:-1].replace(":*", "*")
+
+
+_SEGMENT_SEARCHES = 0  # a test reads this: the str.find calls made so far, cumulative (a test resets it first)
+
+
+def _glob_fullmatch(pattern: str, text: str) -> bool:
+    """True when `text` equals `pattern` where every `*` stands for any run of characters, none or many, newlines
+    included: the same results as the old `.*`-joined regex under fullmatch with DOTALL. Only `*` is special; `?`,
+    `[`, `]` and `\\` are literals. The pattern is cut at its stars: the first piece must be a prefix, the last
+    piece a suffix, and each piece between takes the leftmost `str.find` after the previous one (leftmost is enough:
+    it leaves the most text for the rest). Each piece gets one str.find call, so the work is a sum over the pieces,
+    not a product of the pattern and the text, and there is no backtracking."""
+    global _SEGMENT_SEARCHES
+    first, *rest = pattern.split("*")
+    if not rest:
+        return text == pattern
+    last = rest.pop()
+    if len(text) < len(first) + len(last) or not text.startswith(first) or not text.endswith(last):
+        return False
+    pos, end = len(first), len(text) - len(last)  # the middle pieces must fit between the prefix and the suffix
+    for piece in rest:
+        _SEGMENT_SEARCHES += 1
+        at = text.find(piece, pos, end)
+        if at < 0:
+            return False
+        pos = at + len(piece)
+    return True
 
 
 def match_every_command(pattern: str, action: str | None) -> bool:
@@ -93,13 +116,13 @@ def match_every_command(pattern: str, action: str | None) -> bool:
     text = action[len("Bash("):-1]
     if any(x in text for x in ("`", "$(", "<(", ">(", ">", "<<")):
         return False  # substitution, a redirect or a heredoc can hide another command: the human decides
-    inner_re = _inner_re(pattern)
+    inner = _inner_glob(pattern)
     try:
         parsed = simple_commands(text)
     except CommandTooLong:
         return False  # not parsed, so not covered: the human decides
     cmds = [w for w in parsed if not (w and w[0] == "cd" and len(w) <= 2)]
-    return bool(cmds) and all(any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(" ".join(
+    return bool(cmds) and all(any(_glob_fullmatch(inner, c) for c in command_strings(" ".join(
         shlex.quote(x) for x in w))) for w in cmds)
 
 
