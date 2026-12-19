@@ -3,9 +3,11 @@
 import os
 import stat
 import subprocess
+import threading
 
 import pytest
 
+from tests import waiting
 from tests.forge_helpers import scoped_gitlab
 from tests.test_gitlab import FakeGlab
 from tools import gitlab_sandbox_check as chk
@@ -202,10 +204,22 @@ def test_main_refuses_a_symlink_token_file_without_a_call(capsys, tmp_path):
 def test_main_refuses_a_fifo_token_file_without_hanging(capsys, tmp_path):
     fifo = tmp_path / "fifo.token"
     os.mkfifo(fifo)  # opening a FIFO for reading waits for a writer unless the open is non-blocking
-    called = []
-    rc = chk.main([*ARGV, "--token-file", str(fifo)], runner=lambda *a, **k: called.append(a))
+    called, result = [], []
+    t = threading.Thread(target=lambda: result.append(chk.main([*ARGV, "--token-file", str(fifo)],
+                                                               runner=lambda *a, **k: called.append(a))), daemon=True)
+    t.start()
+    try:
+        # a guard that is gone leaves main blocked in open(): fail after 5 s, not at the global test timeout
+        waiting.until(lambda: result, "main returns for a FIFO token file", wait_s=5, observe=lambda: "main is blocked")
+    finally:
+        try:  # release a main that is blocked in open(), so no thread outlives the test
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+        t.join(5)
     out = capsys.readouterr()
-    assert rc == 1 and not called and TOKEN not in out.out + out.err
+    assert result == [1] and not called and TOKEN not in out.out + out.err
+    assert "the token file is not a regular file" in out.out
 
 
 def test_main_refuses_an_empty_prompt_answer_without_a_call(capsys):

@@ -60,8 +60,8 @@ def test_present_without_approval_is_off_with_the_owner_message(env):
     m = env.mode()
     assert (m.on, m.code) == (False, "not_approved")
     # the note is plain and short: what happened, then what to do next
-    assert "not approved" in m.reason
-    assert "needs to approve" in m.reason
+    assert m.reason == ("Forge mode is off: the forge section needs approved: {by, at} in integrations.yaml. "
+                        "Tasks are merged locally.")
     assert len(m.reason.split()) <= 30
 
 
