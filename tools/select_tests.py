@@ -13,7 +13,8 @@ tests run on the working tree. A test file is selected when:
 - it names a changed non-Python file of `src/` or `tests/`, or a changed `scripts/*.sh`, by its file name (plain text).
 Every changed file is mapped to at least one test or listed as `unmapped`. Docs (`docs/`, top-level `*.md`) and a
 deleted test file need no test. Unmapped: ui/, conftest.py, pyproject, the lock, workflows, and any module no test
-names. Only direct importers are selected: a test that reaches a changed module through other modules is left to CI.
+names. A changed module also selects the tests of the modules that import it directly (one level of transitive
+selection); a test that reaches a changed module through two or more modules is left to CI.
 Exit 0 always, unless git fails (exit 2).
 """
 
@@ -112,6 +113,29 @@ def build(repo: Path, changed: list[str], dirty: list[str]) -> Plan:
             texts[t] = (repo / t).read_text(encoding="utf-8", errors="replace")
         return texts[t]
 
+    # Import chains for the transitive step: every non-test Python module under src/, tools/ and tests/, mapped
+    # from its path to its dotted name. Built on first use, because only a changed Python module needs it.
+    chain: dict[str, str] | None = None
+
+    def chains() -> dict[str, str]:
+        nonlocal chain
+        if chain is None:
+            built: dict[str, str] = {}
+            for top in ("src", "tools", "tests"):
+                root = repo / top
+                if root.is_dir():
+                    for p in root.rglob("*.py"):
+                        rel = p.relative_to(repo).as_posix()
+                        name = module_of(rel)
+                        if name is not None:
+                            built[rel] = name
+            chain = built
+        return chain
+
+    def importers_of(module: str) -> set[str]:
+        """Paths of the non-test modules that import `module` directly."""
+        return {rel for rel, name in chains().items() if name != module and imports(text(rel), module)}
+
     def hits(path: str) -> set[str]:
         if path in test_set:
             return {path}
@@ -126,6 +150,13 @@ def build(repo: Path, changed: list[str], dirty: list[str]) -> Plan:
                     found.add(t)
                 elif module and imports(text(t), module):
                     found.add(t)
+            # one level transitive: also the tests of the modules that import this one directly
+            if module is not None:
+                for rel in importers_of(module):
+                    importer = chains()[rel]
+                    for t in tests:
+                        if imports(text(t), importer):
+                            found.add(t)
             return found
         if (p.suffix != ".py" and top in ("src", "tests")) or (top == "scripts" and p.suffix == ".sh"):
             return {t for t in tests if p.name in text(t)}
