@@ -17,8 +17,8 @@ def run_git(repo, *args):
 @pytest.fixture(autouse=True)
 def _no_user_config(tmp_path, monkeypatch):
     """Tests never read the real ~/.moshpit/config.yaml. Projects may live anywhere under the test temp dir."""
-    cfg = tmp_path / "no-user-config" / "config.yaml"
-    cfg.parent.mkdir()
+    cfg = tmp_path.parent / f"{tmp_path.name}-user-config" / "config.yaml"  # beside tmp_path: some tests make it a git repo
+    cfg.parent.mkdir(exist_ok=True)
     cfg.write_text(f"fs:\n  roots: ['{tmp_path.parent}']\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
 
