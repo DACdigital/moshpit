@@ -206,7 +206,7 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def create_project(ctx: Context, name: str, repo_path: str, id: str | None = None,
-                             create_repo: bool = False, project_type: str | None = None,
+                             create_repo: bool = False, project_type: str | list[str] | None = None,
                              first_message: str | None = None, sources: list[WizardSource] | None = None) -> dict:
         """Create a project like the wizard: register or create the repo, add Discovery sources, and start
         Discovery with `first_message` ("what do you want to build?")."""

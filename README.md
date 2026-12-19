@@ -6,7 +6,7 @@ Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
 ## Install and run
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/), git, Node.js (for the UI) and a signed-in Claude Code.
+You need Python 3.12, [uv](https://docs.astral.sh/uv/), git 2.43 or newer (the range CI tests), Node.js (for the UI) and a signed-in Claude Code.
 
 ```
 uv sync
@@ -257,9 +257,20 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`.
+GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs the whole suite on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The job also fails on any skipped test outside its short allow list.
+
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does. It installs nothing beyond `uv sync --locked`.
+
+What prepush does not cover, and how it tells you:
+
+- It does not fetch. BASE is compared as it is now, so run `git fetch` first; a stale `origin/main` gives a different diff than CI sees.
+- CI runs more: `audit.yml` (`uv audit`, `npm audit`, gitleaks, zizmor), the UI build and the Playwright tests. Prepush runs none of them.
+- Related tests are picked from the diff, uncommitted and untracked files included (the run says so). A test is picked when it imports a changed module or names a changed file. A test that reaches a changed module only through other modules is not picked; CI finds it. A change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
+- A changed file no test is found for is printed as `prepush: unmapped: PATH` (ui/, `conftest.py`, `pyproject.toml`, a module no test names).
+- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`. Push on a line with brackets only when you know CI covers what is listed.
 
 ```
+scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; PR_BODY_FILE=path for fail-to-pass)
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI

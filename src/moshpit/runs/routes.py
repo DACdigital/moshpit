@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from moshpit import seat
 from moshpit.lead import LeadAgent
-from moshpit.loader import LoadError, load_definition
+from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.workers.base import UnwiredGate
 from moshpit.workers.claude import ClaudeAdapter
@@ -250,8 +250,9 @@ async def queue(pid: str, request: Request):
 
 @router.get("/queue")
 async def global_queue(request: Request):
-    """Global queue: cap, live runs, queued runs in start order and the counts per project."""
-    return _mgr(request).overview_queue()
+    """Global queue: cap (null: no global limit), live runs, queued runs in start order, the counts per project,
+    the live split between busy projects and the default for max agents at once (for the wizard)."""
+    return {**_mgr(request).overview_queue(), "default_max_agents": DEFAULT_MAX_AGENTS}
 
 
 @router.post("/stop-all")

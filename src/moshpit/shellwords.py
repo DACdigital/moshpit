@@ -12,6 +12,7 @@ _SEPARATORS = {";", "&", "&&", "|", "||", "|&", ";;", "\n", "(", ")"}
 _WRAPPERS = {"env", "command", "exec", "nohup", "time", "sudo", "nice"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
+MAX_COMMAND = 8192  # characters; the read-only guard's limit too
 
 
 INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3", "node", "perl", "ruby", "php",
@@ -21,7 +22,7 @@ INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3",
 def _heredoc_starts(line: str) -> list[tuple[bool, str, bool]]:
     """(dash, word, fed_to_shell) for each heredoc started on this line, outside quotes and comments."""
     try:
-        lx = shlex.shlex(strip_comments(line), posix=False, punctuation_chars=";&|()<>")
+        lx = _LinearShlex(strip_comments(line), posix=False, punctuation_chars=";&|()<>")
         lx.commenters = ""
         lx.whitespace_split = True
         toks = list(lx)
@@ -92,8 +93,49 @@ def strip_comments(text: str) -> str:
     return "".join(out)
 
 
+class _Buf:
+    """The token being read: appends go to a list, so a word of n characters costs n, not n squared."""
+
+    __slots__ = ("parts",)
+
+    def __init__(self, text: str = "") -> None:
+        self.parts = [text] if text else []
+
+    def __iadd__(self, text: str) -> "_Buf":
+        self.parts.append(text)
+        return self
+
+    def __bool__(self) -> bool:
+        return bool(self.parts)
+
+    def __eq__(self, other: object) -> bool:
+        return str(self) == other
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        return "".join(self.parts)
+
+
+class _LinearShlex(shlex.shlex):
+    """shlex builds a token with `self.token += ch`: a string copy per character, quadratic on a long word (the
+    standard library cannot grow an attribute in place). The token is a _Buf here; the result is the same."""
+
+    @property  # type: ignore[override]
+    def token(self) -> _Buf:
+        return self._buf
+
+    @token.setter
+    def token(self, value: "str | _Buf") -> None:
+        self._buf = value if isinstance(value, _Buf) else _Buf(value)
+
+    def read_token(self) -> str | None:
+        result = super().read_token()
+        return None if result is None else str(result)
+
+
 def _tokens(text: str) -> list[str]:
-    lx = shlex.shlex(strip_comments(text), posix=True, punctuation_chars=";&|()<>\n")
+    lx = _LinearShlex(strip_comments(text), posix=True, punctuation_chars=";&|()<>\n")
     lx.commenters = ""
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
@@ -121,8 +163,15 @@ def _unwrap(words: list[str]) -> list[str]:
     return words[i:]
 
 
+class CommandTooLong(ValueError):
+    """A command is past MAX_COMMAND: it is not parsed, and every caller must refuse it."""
+
+
 def simple_commands(command: str, _depth: int = 0) -> list[list[str]]:
-    """The simple commands of `command` as word lists, in order. `sh -c '...'` adds its inner commands."""
+    """The simple commands of `command` as word lists, in order. `sh -c '...'` adds its inner commands.
+    Raises CommandTooLong past MAX_COMMAND characters: no parse of an agent's text may run long on the event loop."""
+    if len(command or "") > MAX_COMMAND:
+        raise CommandTooLong(f"a command of {len(command)} characters is past the limit of {MAX_COMMAND}")
     out: list[list[str]] = []
     cur: list[str] = []
     for t in _tokens(strip_heredocs(command or "")) + [";"]:
@@ -142,7 +191,11 @@ def simple_commands(command: str, _depth: int = 0) -> list[list[str]]:
 def command_strings(command: str) -> list[str]:
     """Each simple command as text, as written and without leading wrappers, for pattern matching."""
     out: list[str] = []
-    for words in simple_commands(command):
+    try:
+        parsed = simple_commands(command)
+    except CommandTooLong:
+        return []  # nothing to match: no rule covers a command that is not parsed
+    for words in parsed:
         for form in (words, _unwrap(words)):
             s = " ".join(form)
             if s and s not in out:

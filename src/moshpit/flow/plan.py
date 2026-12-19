@@ -23,6 +23,13 @@ CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 DEFAULT_ROLE = "backend-dev"
 NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent")
 MAX_ITEMS = 100
+ROADMAP_HEADER = "# Generated file: every write replaces roadmap.yaml in full; comments and hand edits are lost.\n"
+
+
+def roadmap_text(doc: dict) -> str:
+    """roadmap.yaml as text: the generated-file header over the scrubbed dump. PyYAML has no round-trip mode
+    and no round-trip writer is a dependency, so a rewrite drops comments; the header says what the file is."""
+    return ROADMAP_HEADER + yaml.safe_dump(scrub_data(doc), sort_keys=False)
 
 
 def criteria_numbers(spec: str) -> list[int]:
@@ -324,7 +331,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         cancelled.append(out["id"])
         cancelled_rows.append(out)
     with REPO_LOCK:  # write and commit as one step; the database write lock is already held (lock order)
-        (repo / ".moshpit" / "roadmap.yaml").write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
+        (repo / ".moshpit" / "roadmap.yaml").write_text(roadmap_text(doc))
         commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
@@ -540,7 +547,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
                         node["after"] = after
                     else:
                         node.pop("after", None)
-            path.write_text(yaml.safe_dump(scrub_data(doc), sort_keys=False))
+            path.write_text(roadmap_text(doc))
         commit = commit_paths(repo, [".moshpit/roadmap.yaml"],
                               f"Set {target} to wait for {', '.join(after) or 'nothing'}")
     audit.record(conn, pid, "set hold", kind, target, {"after": after, "commit": commit}, actor_type="human", actor_id=actor_id)

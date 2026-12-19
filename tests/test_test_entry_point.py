@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests import conftest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,20 +20,35 @@ def _fake_tool(directory: Path, name: str, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def test_a_test_that_sleeps_forever_is_ended_by_the_timeout_as_one_failed_test(tmp_path):
+@pytest.mark.parametrize("workers", ["0", "2"])  # the signal method must also work inside an xdist worker
+def test_a_test_that_sleeps_forever_is_ended_by_the_timeout_as_one_failed_test(tmp_path, workers):
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (tmp_path / "test_hang.py").write_text(
         "import time\n\n\ndef test_hangs():\n    time.sleep(3600)\n\n\ndef test_after():\n    assert True\n",
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--timeout=2", "--timeout-method=signal",
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", workers, "--timeout=2", "--timeout-method=signal",
          "--rootdir", str(tmp_path), str(tmp_path / "test_hang.py")],
         cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "Timeout" in proc.stdout
     assert "1 failed, 1 passed" in proc.stdout  # the run went on with the next test
+
+
+def test_workers_find_a_test_given_by_a_relative_path_with_the_git_isolation_plugin(tmp_path):
+    # The controller used to move into the scratch cwd before it started the workers, so they found no test.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_one.py").write_text("def test_one():\n    assert True\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "MOSHPIT_GUARDED_GIT_CONFIG": str(tmp_path / "no-such-config")}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "tests.git_isolation", "-n", "2",
+         "test_one.py"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False, env=env,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "1 passed" in proc.stdout
 
 
 def test_the_repo_sets_a_120_second_signal_timeout_for_a_bare_pytest(pytestconfig):
@@ -84,7 +101,7 @@ def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
         _fake_tool(bin_dir, "systemd-run", "exit 1")
     plain = tmp_path / "plain-cgroup"  # the real cgroup may itself be a scope (tests run under test.sh)
     plain.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/term.service\n", encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k != "TEST_SH_IN_SCOPE"}
+    env = {k: v for k, v in os.environ.items() if k not in ("TEST_SH_IN_SCOPE", "TEST_SH_WORKERS")}
     env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "TEST_SH_CGROUP_FILE": str(plain), **(extra_env or {})})
     proc = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60,
                           check=False, cwd=tmp_path)
@@ -94,7 +111,26 @@ def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
 def test_test_sh_runs_pytest_with_timeout_and_durations_and_passes_extra_args(tmp_path, monkeypatch):
     proc, log = _run_script(tmp_path, monkeypatch, "tests/test_x.py", "-k", "y")
     assert proc.returncode == 0, proc.stderr
-    assert "uv run pytest --timeout=120 --durations=25 tests/test_x.py -k y" in log
+    assert "uv run pytest --timeout=120 --durations=25 -n 0 tests/test_x.py -k y" in log
+
+
+def test_test_sh_runs_one_process_unless_workers_are_asked_for(tmp_path, monkeypatch):
+    _, log = _run_script(tmp_path, monkeypatch, "-k", "y")
+    assert log.splitlines()[-1].endswith("--durations=25 -n 0 -k y")
+    other = tmp_path / "w"
+    other.mkdir()
+    _, log = _run_script(other, monkeypatch, extra_env={"TEST_SH_WORKERS": "4"})
+    assert log.splitlines()[-1].endswith("--durations=25 -n 4")
+
+
+def test_a_worker_count_from_the_caller_wins_over_the_default(tmp_path, monkeypatch):
+    for index, args in enumerate((["-n", "0"], ["-n0"], ["--numprocesses=2"], ["-n=3"])):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        _, log = _run_script(directory, monkeypatch, *args)
+        words = log.splitlines()[-1].split()
+        assert "-n" not in words or words[words.index("-n") + 1] == args[-1], args
+        assert sum(w.startswith(("-n", "--numprocesses")) for w in words) == 1, args
 
 
 def test_test_sh_wraps_the_run_in_a_6g_scope_when_systemd_run_works(tmp_path, monkeypatch):
@@ -191,3 +227,45 @@ def test_test_sh_ends_the_whole_run_at_the_overall_limit(tmp_path, monkeypatch):
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TEST_SH_TIMEOUT": "1", "TEST_SH_IN_SCOPE": "1"}
     proc = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, env=env, timeout=20, check=False)
     assert proc.returncode == 124
+
+
+def _wrapped(tmp_path, monkeypatch, body, *args, scope_works=True, extra_env=None):
+    """Run `test.sh --wrap CHILD ARGS` where CHILD is a shell script made from `body`."""
+    child = tmp_path / "child.sh"
+    child.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    child.chmod(child.stat().st_mode | stat.S_IXUSR)
+    return _run_script(tmp_path, monkeypatch, "--wrap", str(child), *args, scope_works=scope_works,
+                       extra_env={"CHILD_OUT": str(tmp_path / "out"), **(extra_env or {})})
+
+
+@pytest.mark.parametrize("scope_works", [True, False])
+def test_wrap_passes_the_exit_code_of_the_command_through(tmp_path, monkeypatch, scope_works):
+    proc, log = _wrapped(tmp_path, monkeypatch, "exit 7", scope_works=scope_works)
+    assert proc.returncode == 7, proc.stderr
+    assert "uv run pytest" not in log  # the wrapped command replaces pytest, nothing is added to it
+
+
+@pytest.mark.parametrize("scope_works", [True, False])
+def test_wrap_hands_arguments_with_spaces_and_quotes_over_unchanged(tmp_path, monkeypatch, scope_works):
+    args = ["a b", "it's", 'say "hi"', "", "$HOME", "*", "-n", "tab\there"]
+    proc, _ = _wrapped(tmp_path, monkeypatch, 'printf "%s\\n" "$@" > "$CHILD_OUT"', *args, scope_works=scope_works)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "out").read_text(encoding="utf-8").split("\n")[:-1] == args
+
+
+def test_wrap_does_not_open_a_second_scope_for_a_command_that_calls_it_again(tmp_path, monkeypatch):
+    inner = f'bash "{SCRIPT}" --wrap true'
+    proc, log = _wrapped(tmp_path, monkeypatch, inner)
+    assert proc.returncode == 0, proc.stderr
+    assert log.count("MemoryMax=6G") == 1  # the probe `systemd-run -- true` is not a scope
+
+
+def test_wrap_keeps_test_sh_in_scope_for_the_command(tmp_path, monkeypatch):
+    proc, _ = _wrapped(tmp_path, monkeypatch, 'echo "${TEST_SH_IN_SCOPE:-unset}" > "$CHILD_OUT"')
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "out").read_text(encoding="utf-8").strip() == "1"  # set by the scope it opened
+    other = tmp_path / "direct"
+    other.mkdir()
+    proc, _ = _wrapped(other, monkeypatch, 'echo "${TEST_SH_IN_SCOPE:-unset}" > "$CHILD_OUT"',
+                       extra_env={"TEST_SH_IN_SCOPE": "1"})
+    assert (other / "out").read_text(encoding="utf-8").strip() == "1"  # the caller's value is kept

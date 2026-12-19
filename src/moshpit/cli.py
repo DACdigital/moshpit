@@ -6,6 +6,7 @@ from pathlib import Path
 
 from moshpit import db
 from moshpit.loader import LoadError
+from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
 from moshpit.template import TemplateError, write_template
 
@@ -45,11 +46,17 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True), host=HOST, port=args.port)
         return 0
     repo = args.repo.expanduser().resolve()
+    path = args.db or db.default_db_path()
+    try:
+        # the same guard and the same denied set as a registration over the API (pathguard.denied_dirs)
+        check_dir(str(repo), None, db_path=path)
+    except FsError as e:
+        print(f"error: {e.message} ({e.code})", file=sys.stderr)
+        return 1
     try:
         if not (repo / ".moshpit").exists():
             write_template(repo, args.name or repo.name)
             print(f"wrote {repo / '.moshpit'}")
-        path = args.db or db.default_db_path()
         db.init_db(path)
         conn = db.connect(path)
         pid = sync_project(conn, repo)
