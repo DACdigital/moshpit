@@ -34,7 +34,7 @@ const ago = (sec: number): string => (sec < 90 ? `${Math.round(sec)}s` : sec < 5
 
 function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const pick = (k: 'five_hour' | 'seven_day') => {
-    const all = (seats || []).map((s) => win(s[k])).filter((w) => w.u !== null)
+    const all = (seats || []).filter((s) => !(s.restored && s.stale !== true)).map((s) => win(s[k])).filter((w) => w.u !== null)
     return all.length ? all.reduce((a, b) => ((b.u as number) > (a.u as number) ? b : a)) : { u: null as number | null, reset: null }
   }
   const five = pick('five_hour'), week = pick('seven_day')
@@ -53,7 +53,8 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const oldest = ages.length ? Math.max(...ages) : null
   const err = stale.map((s) => s.poll_error).find(Boolean)
   const staleText = stale.length ? (oldest === null || stale.some((s) => s.age_s == null) ? 'stale' : `stale ${ago(oldest)}`) : null
-  const staleNote = staleText ? `Reading is stale${err ? ` (${err})` : ''}. Nothing new starts until it is fresh.` : null
+  const fromBefore = stale.some((s) => s.restored)
+  const staleNote = staleText ? `${fromBefore ? 'Last reading is from before the restart' : 'Reading is stale'}${err ? ` (${err})` : ''}. Nothing new starts until it is fresh.` : null
   const base = seats === null ? 'Plan usage not available' : `Plan usage: ${f ?? 'no data'} percent of the 5-hour window, ${w ?? 'no data'} percent of the week`
   const label = staleNote ? `${base}. ${staleNote}` : base
   return (
