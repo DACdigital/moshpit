@@ -9,9 +9,9 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 ## Before you start
 
-- Check that the PR is ready, not draft. If it is a draft, do not review it. Report "PR is a draft" to the lead and stop.
+- Check that the PR is ready, not draft. If it is a draft, do not review it. Send a `[blocked]` message to the lead ("PR is a draft") and stop.
 - A delta review is a review of only what changed since the last reviewed commit. In it, check that the round changed nothing outside the review's items.
-- Every review, including a delta review, is done by Sonnet or Opus. Never Haiku.
+- Reviews run on Sonnet or Opus only, never Qwen or Haiku. This includes a delta review.
 
 ## Checks
 
@@ -30,7 +30,7 @@ Use only these words:
 - **should-fix**: a real problem that is not blocking. It is fixed in this PR. It becomes a follow-up item only if it is outside the PR's scope or was there before the PR.
 - **nit**: style or taste. Keep nits few.
 
-In `moshpit_review_report`, blocking stays blocking; should-fix and nit are sent as advisory. Today the tool accepts only the severities blocking and advisory and the verdicts `approve` and `changes`. It rejects `approve` with a blocking finding, but it does not turn advisory findings into `changes`, and the reviewer role file says no blocking finding means `approve`. So a should-fix-only review is sent today as `approve` with advisory findings; the code does not yet follow the rule in Verdict.
+In `moshpit_review_report`, blocking stays blocking; should-fix and nit are sent as advisory. Today the tool accepts only the severities blocking and advisory and the verdicts `approve` and `changes`. It rejects `approve` with a blocking finding, but it does not turn advisory findings into `changes`, and the reviewer role file says no blocking finding means `approve`. Product owner decision: the in-app reviewer will send `changes` for a should-fix (tracked as MOSH-174). Until MOSH-174 lands, the in-app reviewer still sends `approve` for a should-fix-only review.
 
 There is no limit on review rounds. Say for each finding whether the PR introduced it or it was there before.
 

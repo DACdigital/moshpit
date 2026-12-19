@@ -19,9 +19,8 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - Not for Qwen workers (they have no `gh`; the lead runs these for them):
     - all workers: `gh pr view`
     - build workers: `gh pr create --draft`, `gh pr ready N` (see section 6)
-    - fix workers: `gh pr edit N --body-file <file>`. It replaces the whole body, so write the full body, with the earlier text kept, to a file outside the repo. Edit your own PR only.
+    - fix workers: `gh pr edit N --body-file <file>`. It replaces the whole body, so write the full body, with the earlier text kept, to a file with the Write tool, in the job's tmp dir (outside the repo). Edit your own PR only.
     - review workers, read-only: `gh pr diff N` and `gh api repos/<owner>/<repo>/pulls/N/reviews` (add `/comments` for inline comments). Use `gh api` only to read.
-  - Qwen review workers: `git diff origin/main...<branch>` instead of `gh pr diff`. The lead puts the earlier reviews in the brief.
 - Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
 - Workers never comment, review, approve or merge.
 - Review workers do not commit, push or change the PR. They send the review as their `[done]` message, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
@@ -33,7 +32,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - The tag (`[status]`, `[question]`, `[blocked]`, `[done]`) is the first token of every message.
 - A done report must include test output: the command, and the pass and fail counts. For a review worker the review is the report; give test output only if you ran tests.
 - If a command was denied, say so.
-- Never report done without running the tests.
+- Build and fix workers never report done without running the tests.
 
 ## 3. No tracker IDs in code
 
@@ -65,11 +64,11 @@ Review workers do only step 4: no commit, no push. Build and fix workers do step
 1. Commit.
 2. Push.
 3. Non-Qwen build workers: if the PR is still a draft, run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
-4. Send a short `[done]` message to the lead. Include the PR link (or, for Qwen workers, the branch name) and the test output. A review worker sends the review. A Qwen fix worker adds its Round N lines.
+4. Send the `[done]` message to the lead. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
 
-- **PR state, non-Qwen workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Fix rounds stay on the ready PR; never switch it back to draft. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed.
+- **PR state, non-Qwen build workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed. Non-Qwen fix workers: fix rounds stay on the ready PR; never switch it back to draft.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
-- **Who pushes:** every worker pushes only its own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Non-Qwen build workers open the PR themselves.
+- **Who pushes:** build and fix workers push only their own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Non-Qwen build workers open the PR themselves.
 - **Status after push:** send a `[status]` message "pushed <sha>" right after each push. When the lead gets it for a fix round, the lead starts the delta review. The last push of a round needs both the `[status]` message and the `[done]` message.
 
 ## 7. Tests and changes
@@ -94,7 +93,7 @@ Before you code: list every open decision (anything this brief leaves open). Sen
 
 Not part of the worker brief.
 
-- Reject a done report without test output.
+- Reject a build or fix worker's done report without test output.
 - Save each review report to a file for the PR when it arrives.
 - Review reports must not contain client data or AI attribution.
 - Give each worker its own schema version number and its own owned paths. Workers touch only those.
