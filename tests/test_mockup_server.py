@@ -546,6 +546,59 @@ def test_a_plain_screen_renders_through_rerender(layout, conn_of):
     assert CANARY in pixels(repo / ".moshpit" / "design" / "v1" / "a.png")
 
 
+def cap_page(char: str) -> bytes:
+    """A page of exactly MAX_HTML characters, mostly one many-byte character."""
+    head, tail = "<p>", "</p>"
+    return (head + char * (design.MAX_HTML - len(head) - len(tail)) + tail).encode()
+
+
+UNREADABLE_PAGES = {
+    "latin-1 byte": b"<p>caf\xe9</p>",
+    "lone continuation byte": b"<p>\x80</p>",
+    "utf-16 with a byte order mark": "<p>hi</p>".encode("utf-16"),
+}
+PAGES_AT_THE_CAP = {
+    "3-byte characters": cap_page("\u20ac"),
+    "4-byte characters": cap_page("\U0001f600"),
+}
+
+
+@pytest.mark.parametrize("name", list(UNREADABLE_PAGES))
+def test_rerender_answers_422_for_a_stored_mockup_that_is_not_utf8(layout, conn_of, name):
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    (repo / ".moshpit" / "design" / "v1" / "a.html").write_bytes(UNREADABLE_PAGES[name])
+    with pytest.raises(GateError) as err:
+        design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
+    assert err.value.status == 422 and err.value.code == "MOCKUP_UNREADABLE"
+
+
+@pytest.mark.parametrize("name", list(PAGES_AT_THE_CAP))
+def test_rerender_accepts_a_stored_mockup_of_max_html_many_byte_characters(layout, conn_of, monkeypatch, name):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")  # the gate is under test, not the picture
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    page = PAGES_AT_THE_CAP[name]
+    (repo / ".moshpit" / "design" / "v1" / "a.html").write_bytes(page)
+    assert len(page.decode()) == design.MAX_HTML and len(page) > design.MAX_HTML  # more bytes than characters
+    design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")  # no GateError
+
+
+@pytest.mark.parametrize("prefix", ["/home/someone", "/Users/someone"])
+def test_write_mockup_scrubs_the_home_prefix_from_the_saved_page(layout, conn_of, monkeypatch, prefix):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
+    monkeypatch.setattr("moshpit.privacy.os_user", lambda: "someone")
+    monkeypatch.setenv("HOME", "/home/someone")
+    repo, _ = layout
+    project = {"id": "p1", "repo_path": str(repo)}
+    design.write_mockup(conn_of, None, project, "a", f'<p>{prefix}/notes/x.txt</p><img src="{prefix}/logo.png">',
+                        actor_type="agent", actor_id="t")
+    saved = (repo / ".moshpit" / "design" / "v1" / "a.html").read_text()
+    assert prefix not in saved and saved == "<p>~/notes/x.txt</p><img src=\"~/logo.png\">"
+
+
 @pytest.mark.parametrize("kind", [*LINKS, "plain"])
 def test_write_mockup_never_writes_through_a_link(layout, tmp_path, conn_of, monkeypatch, kind):
     monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
