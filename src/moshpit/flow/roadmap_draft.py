@@ -13,6 +13,7 @@ Text fields are one line: control characters (newline, NUL, escape), line separa
 
 Nothing calls `write` yet: the tool that does comes in a later change."""
 
+import logging
 import re
 import unicodedata
 from pathlib import Path
@@ -21,6 +22,8 @@ from typing import Any
 import yaml
 
 from moshpit.safe_read import ReadError, read_bytes_under, write_bytes_under
+
+log = logging.getLogger(__name__)
 
 PARTS = (".moshpit", "discovery")
 NAME = "roadmap-draft.yaml"  # fixed: the agent never chooses the path
@@ -40,7 +43,9 @@ Problem = dict[str, str]
 def _key(k: Any) -> str:
     """A short, ASCII-only form of agent text for a message. Cut BEFORE it is rendered: a key of 10 MB costs 42
     characters of work, not 10 MB. (Agent keys are text; only a text key can be long.)"""
-    return ascii(k[:42] if isinstance(k, str) else k)[:42]
+    if not isinstance(k, str):
+        return f"<{type(k).__name__}>"  # never render it: ascii(10**5000) raises ValueError
+    return ascii(k[:42])[:42]
 
 
 class _Check:
@@ -230,11 +235,17 @@ def write(project: dict, obj: Any) -> list[Problem]:
 
 def read(project: dict) -> dict | None:
     """The stored draft, or None for anything that is not a good draft: missing, a link, not a regular file, too
-    big, not UTF-8, bad YAML, or content that fails `validate`. The file is checked again because an agent can edit it."""
+    big, not UTF-8, bad YAML, or content that fails `validate`. The file is checked again because an agent can edit it.
+
+    Any failure gives None. `yaml.safe_load` raises more than YAMLError (ValueError for `2020-02-30` or an int over
+    4300 digits, KeyError for `!!bool maybe`, RecursionError), and this runs on every page load, so the list of
+    errors is not trusted to be complete."""
     try:
         data = read_bytes_under(Path(project["repo_path"]), PARTS, NAME, max_bytes=READ_CAP)
-        doc = yaml.safe_load(data.decode())
-    except (ReadError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+        draft, _ = validate(yaml.safe_load(data.decode()))
+    except ReadError:
+        return None  # missing, a link, not a regular file, too big: the normal ways to have no draft
+    except Exception as e:  # agent-written file; any parse failure falls back
+        log.warning("roadmap draft file ignored: %s", type(e).__name__)  # the type only: no content, no path
         return None
-    draft, _ = validate(doc)
     return draft
