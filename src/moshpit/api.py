@@ -175,7 +175,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     except RuntimeError:  # ~user that does not exist
         typed = body.repo_path
     try:  # the same check as a path from the folder dialog
-        repo = check_dir(typed, app.state.runs.data_dir, must_exist=False)
+        repo = check_dir(typed, app.state.runs.data_dir, db_path=app.state.db_path, must_exist=False)
     except FsError as e:
         raise ApiError(e.status, e.code, e.message)
     if body.project_type is not None and body.project_type not in PROJECT_TYPE_IDS:

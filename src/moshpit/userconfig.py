@@ -6,6 +6,7 @@
 A missing or broken file means defaults (every optional rule off).
 """
 
+import math
 import os
 from pathlib import Path
 
@@ -68,10 +69,24 @@ def fs_roots() -> list[str]:
     return list(roots)
 
 
+DIALOG_TIMEOUT_DEFAULT_S = 120.0
+DIALOG_TIMEOUT_MAX_S = 600.0
+
+
 def fs_dialog_timeout() -> float:
-    """Seconds the folder dialog may stay open (`fs.dialog_timeout_s`, default 120)."""
-    v = _fs().get("dialog_timeout_s")
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 120.0
+    """Seconds the folder dialog may stay open (`fs.dialog_timeout_s`, default 120, at most 600).
+
+    No key means the default. A value that is there but not a finite number above 0 and up to the cap (a string, a
+    bool, null, zero, a negative, .inf, .nan, too large) raises ConfigError: no silent fallback, no overflow later.
+    """
+    fs = _fs()
+    if "dialog_timeout_s" not in fs:
+        return DIALOG_TIMEOUT_DEFAULT_S
+    v = fs["dialog_timeout_s"]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= DIALOG_TIMEOUT_MAX_S:
+        raise ConfigError(f"fs.dialog_timeout_s in {path().name} is invalid: it must be a number of seconds above 0 "
+                          f"and up to {int(DIALOG_TIMEOUT_MAX_S)}")
+    return float(v)
 
 
 def no_ai_attribution() -> bool:

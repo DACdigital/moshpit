@@ -6,6 +6,7 @@ under an allowed root, and is not under a denied folder and does not contain one
 
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 from moshpit import userconfig
 
@@ -28,12 +29,22 @@ def allowed_roots() -> list[Path]:
         raise FsError(409, "FS_ROOTS_INVALID", f"{e}. Fix the config file; moshpit will not guess a folder.") from None
 
 
-def denied_dirs(data_dir: Path | str | None) -> list[Path]:
+class Denied(NamedTuple):
+    path: Path  # real path
+    below: bool  # True: the folder and everything under it. False: the folder and anything that holds it
+
+
+def denied_dirs(db_path: Path | str, data_dir: Path | str | None = None) -> list[Denied]:
+    """The ONE denied set, for REST and MCP registration and for `moshpit init`. Built from the locations in use:
+    the db's folder (`db_path`), the config file's folder, the run data dir (default ~/.moshpit), plus the fixed
+    home folders. A project folder may not be one of them, nor hold one. The credential folders (~/.gnupg, ...) are
+    not here yet: they are one more entry in `fixed`."""
     home = Path.home()
-    out = [home / ".ssh", home / ".config", home / ".moshpit"]
-    if data_dir:
-        out.append(Path(data_dir))
-    return [_real(d) for d in out]
+    fixed = [home / ".ssh", home / ".config", home / ".moshpit", Path(data_dir) if data_dir else home / ".moshpit"]
+    # Locations moshpit keeps its own state in. A project folder below one of them exposes nothing (an agent works in
+    # its own folder), so only the folder itself and its parents are refused.
+    state = [Path(db_path).expanduser().parent, userconfig.path().parent]
+    return [Denied(_real(d), True) for d in fixed] + [Denied(_real(d), False) for d in state]
 
 
 def _under(path: Path, base: Path) -> bool:
@@ -44,7 +55,7 @@ def _has_control(raw: str) -> bool:
     return any(ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in raw)
 
 
-def check_dir(raw: object, data_dir: Path | str | None, *, must_exist: bool = True) -> Path:
+def check_dir(raw: object, data_dir: Path | str | None, *, db_path: Path | str, must_exist: bool = True) -> Path:
     """Return the real path of `raw`, or raise FsError. With must_exist=False the folder may be missing.
 
     Refused: a path that is not absolute, has `..` or a control character, is outside every allowed root, is at
@@ -65,8 +76,8 @@ def check_dir(raw: object, data_dir: Path | str | None, *, must_exist: bool = Tr
         roots = allowed_roots()
         if not any(_under(real, root) for root in roots):
             raise FsError(403, "PATH_OUTSIDE_ROOTS", "that folder is outside the allowed folders")
-        for d in denied_dirs(data_dir):
-            if _under(real, d):
+        for d, below in denied_dirs(db_path, data_dir):
+            if _under(real, d) and (below or real == d):
                 raise FsError(403, "PATH_DENIED", "that folder is not allowed")
             if _under(d, real):
                 raise FsError(403, "PATH_DENIED", "that folder holds a folder moshpit keeps private; choose a subfolder")

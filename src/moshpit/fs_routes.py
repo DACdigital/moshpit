@@ -60,7 +60,7 @@ def choose_folder(request: Request):
         path = folder_dialog.choose_folder()
         if path is None:
             return {"cancelled": True, "path": None}
-        real = pathguard.check_dir(path, request.app.state.runs.data_dir)
+        real = pathguard.check_dir(path, request.app.state.runs.data_dir, db_path=request.app.state.db_path)
     except (folder_dialog.DialogError, pathguard.FsError) as e:
         return _error(e)
     return {"cancelled": False, "path": str(real)}

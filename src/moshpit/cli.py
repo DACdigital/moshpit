@@ -48,8 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     repo = args.repo.expanduser().resolve()
     path = args.db or db.default_db_path()
     try:
-        # the same guard as a registration over the API: it denies ~/.moshpit and the folder the db is in
-        check_dir(str(repo), path.expanduser().resolve().parent)
+        # the same guard and the same denied set as a registration over the API (pathguard.denied_dirs)
+        check_dir(str(repo), None, db_path=path)
     except FsError as e:
         print(f"error: {e.message} ({e.code})", file=sys.stderr)
         return 1
