@@ -147,6 +147,29 @@ PATTERNS = {
     "importlib.__import__": "import importlib\nimportlib.__import__(name)\n",
     "exec": "exec(code)\n",
     "eval": "eval(code)\n",
+    "posix": "import posix\nposix.system(c)\n",
+    "from posix": "from posix import posix_spawnp\n",
+    "builtins.__import__": "import builtins\nbuiltins.__import__(n)\n",
+    "getattr __builtins__": "getattr(__builtins__, '__import__')(n)\n",
+    "builtins.exec": "import builtins\nbuiltins.exec(c)\n",
+    "builtins.eval": "import builtins\nbuiltins.eval(c)\n",
+    "getattr builtins": "import builtins\ngetattr(builtins, 'exec')(c)\n",
+    "from builtins import": "from builtins import exec as run\nrun(c)\n",
+    "star from os": "from os import *\nsystem(c)\n",
+    "star from posix": "from posix import *\n",
+    "os.__dict__": "import os\nos.__dict__['system'](c)\n",
+    "runpy": "import runpy\nrunpy.run_path(p)\n",
+    "cffi": "import cffi\n",
+    "asyncio.create_subprocess_exec": "import asyncio\nasyncio.create_subprocess_exec('sh')\n",
+    "asyncio.create_subprocess_shell": "import asyncio\nasyncio.create_subprocess_shell(c)\n",
+    "from asyncio import create_subprocess_exec": "from asyncio import create_subprocess_exec\n",
+    "from asyncio import create_subprocess_shell": "from asyncio import create_subprocess_shell\n",
+    "loop.subprocess_shell": "loop.subprocess_shell(factory, c)\n",
+    "loop.subprocess_exec": "loop.subprocess_exec(factory, 'sh')\n",
+    "ProcessPoolExecutor": "import concurrent.futures\nconcurrent.futures.ProcessPoolExecutor()\n",
+    "from concurrent.futures import ProcessPoolExecutor": "from concurrent.futures import ProcessPoolExecutor\n",
+    "from importlib import import_module": "from importlib import import_module\nimport_module(n)\n",
+    "os alias by assignment": "import os\no = os\no.system(c)\n",
 }
 
 
@@ -163,3 +186,13 @@ def test_the_check_lets_the_allowed_ones_through():
     assert violations("import os\nos.killpg(1, 9)\nos.getppid()\n", "mod.py") == []
     assert violations("import importlib\nimportlib.import_module('json')\n", "mod.py") == []
     assert violations("import asyncio\nasyncio.subprocess.PIPE\n", "mod.py") == []  # a flag, not a starter
+    assert violations("import posixpath\nposixpath.join('a', 'b')\n", "mod.py") == []  # not the posix module
+    assert violations("import re\nre.compile('x')\n", "mod.py") == []  # not the builtin compile
+    assert violations("from concurrent.futures import ThreadPoolExecutor\n", "mod.py") == []
+
+
+def test_a_listed_call_is_allowed_in_its_file_only():
+    src = "import asyncio\nasyncio.create_subprocess_exec('claude')\n"
+    assert violations(src, "workers/claude.py") == []
+    assert violations(src, "workers/other.py")
+    assert violations("import asyncio\nasyncio.create_subprocess_shell(c)\n", "workers/claude.py")

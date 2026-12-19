@@ -128,6 +128,129 @@ def test_a_sandbox_that_outlives_its_pasta_dies_with_moshpit_too(tmp_path):
     assert not left, left
 
 
+def test_a_sandbox_whose_pasta_keeps_the_death_signal_dies_with_moshpit(tmp_path):
+    """The death signal kills pasta first, and bwrap's own --die-with-parent does not fire. Nothing may be left."""
+    d = _shim(tmp_path, "pasta", _py_shim(strip=True))
+    left = _kill_moshpit_during_a_networked_run(tmp_path, f"{d}:")
+    assert not left, left
+
+
+# the lifecycle, state by state --------------------------------------------------------------------------------------
+# States: the watcher starting, pasta starting, pasta up (bwrap not yet), bwrap up, the command running, pasta dead.
+# moshpit is SIGKILLed in each, and no process of the sandbox may survive.
+
+def _py_shim(*, clear: bool = False, strip: bool = False, pidfile: Path | None = None, detach: bool = False) -> str:
+    """A python pasta. `clear`: drop the parent-death signal. `strip`: run bwrap without --die-with-parent.
+    `pidfile`: SIGKILL moshpit (its pid is in that file) before bwrap starts, or with `detach` after it started.
+    `detach`: start bwrap in a new session and exit at once, so pasta dies before its sandbox."""
+    lines = ["#!/usr/bin/env python3", "import ctypes, os, subprocess, sys, time"]
+    if clear:
+        lines.append("ctypes.CDLL(None).prctl(1, 0, 0, 0, 0)")
+    kill = f"os.kill(int(open({str(pidfile)!r}).read()), 9)" if pidfile else ""
+    lines += ["a = sys.argv[1:]", "cmd = a[a.index('--') + 1:]"]
+    if strip:
+        lines.append("cmd = [x for x in cmd if x != '--die-with-parent']")
+    if detach:
+        lines += ["subprocess.Popen(cmd, start_new_session=True)", "time.sleep(1)", kill, "sys.exit(0)"]
+    else:
+        lines += [kill, "time.sleep(0.5)" if kill else "", "sys.exit(subprocess.run(cmd).returncode)"]
+    return "\n".join(line for line in lines if line) + "\n"
+
+
+# The test hook of the startup window: moshpit dies `delay` seconds after the first process of the run has started,
+# before it starts anything else (with a delay, a pasta that clears its death signal has done so by then).
+_DIE_AFTER_FIRST_START = ("import time\n"
+                          "real = sandbox.subprocess.Popen\n"
+                          "def popen(*a, **k):\n"
+                          "    p = real(*a, **k)\n"
+                          "    time.sleep(%s)\n"
+                          "    os.kill(os.getpid(), 9)\n"
+                          "    return p\n"
+                          "sandbox.subprocess.Popen = popen\n")
+
+
+def _moshpit_run(tmp_path: Path, shim: str, hook: str = "", cmd: str = "") -> tuple[int, list[str], str]:
+    """Run moshpit (a child python) on a networked command through the shim pasta, wait for moshpit to end however it
+    ends, then for the sandbox to go away. Returns moshpit's exit code, what is still running, and its output."""
+    marker = f"sleep 300.{secrets.randbelow(10**9):09d}"
+    d = _shim(tmp_path, "pasta", shim)
+    work = tmp_path / "work"
+    work.mkdir()
+    code = ("import os, sys\nfrom moshpit import sandbox\n"
+            "with open(sys.argv[3], 'w') as f:\n    f.write(str(os.getpid()))\n"
+            "sandbox.available()\n" + hook +
+            "r = sandbox.run_project_command(sys.argv[2], kind='deps', cwd=sys.argv[1], timeout=60, network='user')\n"
+            "print('RESULT', r.returncode, r.limit)\n")
+    env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
+    p = subprocess.Popen([sys.executable, "-c", code, str(work), cmd or marker, str(tmp_path / "moshpit.pid")],
+                         start_new_session=True, env=env, stdout=subprocess.PIPE, text=True)
+    out, _ = p.communicate(timeout=90)
+    deadline = time.monotonic() + 20
+    while _alive(marker) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    left = _alive(marker)
+    for a in left:
+        try:
+            os.kill(int(a.split(":")[0]), signal.SIGKILL)
+        except OSError:
+            pass
+    return p.returncode, left, out
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+@pytest.mark.parametrize("clear,strip", [(False, False), (True, False), (False, True), (True, True)])
+def test_moshpit_dies_in_the_startup_window(tmp_path, clear, strip, delay):
+    hook = _DIE_AFTER_FIRST_START % delay
+    code, left, _ = _moshpit_run(tmp_path, _py_shim(clear=clear, strip=strip), hook=hook)
+    assert code == -signal.SIGKILL
+    assert not left, left
+
+
+@pytest.mark.parametrize("clear,strip", [(False, False), (True, True)])
+def test_moshpit_dies_after_pasta_started_and_before_bwrap(tmp_path, clear, strip):
+    code, left, _ = _moshpit_run(tmp_path, _py_shim(clear=clear, strip=strip, pidfile=tmp_path / "moshpit.pid"))
+    assert code == -signal.SIGKILL
+    assert not left, left
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_moshpit_dies_after_pasta_died_and_left_its_sandbox(tmp_path, clear):
+    shim = _py_shim(clear=clear, strip=True, detach=True, pidfile=tmp_path / "moshpit.pid")
+    code, left, _ = _moshpit_run(tmp_path, shim)
+    assert code == -signal.SIGKILL
+    assert not left, left
+
+
+def test_pasta_that_dies_first_leaves_nothing_after_the_run(tmp_path):
+    """moshpit stays alive: pasta exits and leaves its sandbox behind. The run must not leave it running."""
+    code, left, out = _moshpit_run(tmp_path, _py_shim(strip=True, detach=True))
+    assert code == 0 and "RESULT 0 None" in out, out
+    assert not left, left
+
+
+def test_the_exit_code_of_the_command_comes_back_through_the_watcher(tmp_path):
+    code, left, out = _moshpit_run(tmp_path, _py_shim(), cmd="exit 3")
+    assert code == 0 and "RESULT 3 None" in out, out
+
+
+def test_a_networked_timeout_leaves_nothing(tmp_path, monkeypatch):
+    marker = f"sleep 300.{secrets.randbelow(10**9):09d}"
+    d = _shim(tmp_path, "pasta", _py_shim(clear=True, strip=True))
+    monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
+    r = sandbox.run_project_command(marker, kind="deps", cwd=tmp_path, timeout=3, network="user")
+    assert r.limit == "timeout"
+    deadline = time.monotonic() + 20
+    while _alive(marker) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    left = _alive(marker)
+    for a in left:
+        try:
+            os.kill(int(a.split(":")[0]), signal.SIGKILL)
+        except OSError:
+            pass
+    assert not left, left
+
+
 def test_real_pasta_and_its_sandbox_die_with_moshpit(tmp_path):
     need_user_net()
     left = _kill_moshpit_during_a_networked_run(tmp_path)
