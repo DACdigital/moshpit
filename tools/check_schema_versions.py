@@ -39,7 +39,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-FUNCTIONS = ("_add_columns", "_widen_checks")
+FUNCTIONS = ("_add_columns", "_widen_checks", "_widen_gates")  # _widen_gates: the old name of _widen_checks
 ENTRY_RE = re.compile(r"\bv(\d+)\s+(?:adds?|added)\b.*?\.(?=\s|$)")
 COMMENT_RE = re.compile(r"#\s*v(\d+)\b")
 

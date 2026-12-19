@@ -282,6 +282,11 @@ def test_reworded_widen_sentence_without_a_bump_passes():
     assert problems(make_db(20, BASE_COLS, widen_doc="v4 adds x, reworded.")) == []
 
 
+def test_sentence_moved_from_the_old_function_name_is_not_new():
+    base = BASE.replace("def _widen_checks", "def _widen_gates")
+    assert problems(BASE, base=base) == []
+
+
 def test_new_docstring_label_without_a_bump_fails():
     head = make_db(20, BASE_COLS, doc="v2 adds a. v20 adds b. v21 added c.")
     errs = problems(head)
