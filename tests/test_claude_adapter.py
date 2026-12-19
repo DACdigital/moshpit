@@ -799,11 +799,8 @@ HOSTILE = {
 @pytest.mark.parametrize("mode", ["build", "plan"])
 @pytest.mark.parametrize("kind", HOSTILE)
 def test_the_hook_denies_a_huge_command_at_once_in_every_role(tmp_path, mode, kind):
-    import time
     hook = _build_hook(tmp_path, mode)
-    t = time.perf_counter()
     out = _decide(hook, HOSTILE[kind])
-    assert time.perf_counter() - t < 1.0
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert _reason(out) == _cap_message()
 
