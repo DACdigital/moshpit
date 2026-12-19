@@ -88,6 +88,20 @@ def test_after_discovery_nobody_acts_because_it_is_signed(phase):
     assert next_actor(st("ready"), [], False, False, "discovery")["actor"] == "human"  # in Discovery it is not signed
 
 
+@pytest.mark.parametrize("phase", ["design", "build"])
+def test_past_discovery_without_a_signature_is_nobody_with_a_reason_not_signed(phase):
+    res = next_actor(st("ready"), BOTH, False, False, phase, signed=False)
+    assert res == {"actor": "nobody", "text": "Nobody acts: the project moved past Discovery without a signature",
+                   "can_act": False}
+    assert next_actor(st("ready"), BOTH, False, False, phase, signed=True)["actor"] == "signed"
+
+
+def test_a_gate_the_lead_decides_names_the_lead():
+    res = next_actor(st("ready", best=True), [], False, True, gate_decider="lead")
+    assert res == {"actor": "lead", "text": "Lead deciding the Discovery gate", "can_act": True}
+    assert next_actor(st("ready", best=True), [], False, True)["actor"] == "human"
+
+
 def test_gate_open_waits_for_the_human_to_decide():
     res = next_actor(st("ready", best=True), [], False, True)
     assert res == {"actor": "human", "text": "Waiting for you: approve or reject the Discovery gate", "can_act": True}
@@ -349,6 +363,74 @@ def test_verdict_write_reply_names_the_human(flow, svc):
     project_state(flow, stage="verdict", **DONE)
     reply = asyncio.run(svc.verdict_write(PID, "A-01", False, "not yet", []))
     assert reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
+
+
+def test_verdict_write_reply_names_the_lead_in_autonomous_mode(flow, svc):
+    complete(flow)
+    assert flow.c.put(flow.p + "/autonomy", json={"autonomy": "autonomous"}).status_code == 200
+    project_state(flow, stage="verdict", **DONE)
+    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
+    assert flow.approvals("phase") and reply.endswith("Who acts next: Lead deciding the Discovery gate.")
+    assert nxt(flow)["actor"] == "lead"
+
+
+def test_verdict_write_reply_names_the_human_when_the_lead_could_not_sign(flow, svc):
+    """Autonomous, but the documents are incomplete so no gate was raised: the human has the move."""
+    assert flow.c.put(flow.p + "/autonomy", json={"autonomy": "autonomous"}).status_code == 200
+    project_state(flow, stage="verdict", **DONE)
+    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
+    assert not flow.approvals("phase") and reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
+
+
+def test_a_project_past_discovery_without_a_signed_gate_is_nobody(flow):
+    with flow.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (PID,))
+        c.commit()
+    d = flow.get("/discovery").json()
+    assert d["next"]["actor"] == "nobody" and d["signed"] is None
+    assert "signature" in d["next"]["text"]
+
+
+class FakeMgr:
+    """The run manager as far as Discovery looks: live runs with a role and a handle, and the lead's runs."""
+
+    def __init__(self):
+        self.live, self.queue = {}, []
+
+    def start(self, role, handle=True, lead=False):
+        self.live[(PID, f"{role}.1")] = type("L", (), {"role_id": role, "handle": object() if handle else None, "lead": lead})()
+
+    def end(self, role):
+        self.live.pop((PID, f"{role}.1"))
+
+    def lead_runs(self, pid=None):
+        return [k for k, v in self.live.items() if v.lead]
+
+
+def test_next_action_and_the_discovery_view_agree_while_runs_start_and_end(flow, monkeypatch):
+    from moshpit.flow import next_action
+
+    s = flow.c.app.state.flow
+    mgr = FakeMgr()
+    monkeypatch.setattr(s, "get_mgr", lambda: mgr)
+    project_state(flow, stage="working")
+
+    def both():
+        with s.conn() as c:
+            view = s.discovery_next(c, PID)["text"]
+            card = next_action.compute(c, PID, mgr)["action"]["title"]
+        return view, card
+
+    assert both()[0] == both()[1] == "Stuck: the analyst and architect are not running. Waiting for you: Send back or Sign"
+    mgr.start("analyst", handle=False)  # starting: no handle yet, not live for either view
+    assert both()[0] == both()[1] and both()[0].startswith("Stuck")
+    mgr.start("analyst")
+    mgr.start("architect")
+    assert both() == ("Analyst and architect working",) * 2
+    mgr.end("architect")
+    assert both()[0] == both()[1] and both()[0].startswith("Stuck: the architect is not running")
+    mgr.end("analyst")
+    assert both()[0] == both()[1] and both()[0].startswith("Stuck")
 
 
 def test_the_reject_note_names_who_acts_next(flow, svc):
