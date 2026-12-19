@@ -1016,7 +1016,7 @@ class RunManager:
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
-        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"])["id"]
+        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"], strict=True)["id"]
         row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
         return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 

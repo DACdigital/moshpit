@@ -18,6 +18,10 @@ class ReadError(ValueError):
     pass
 
 
+class FileTooLarge(ReadError):
+    """The file is over `max_bytes`."""
+
+
 def _reason(e: Exception) -> str:
     name = type(e).__name__
     if isinstance(e, UnicodeDecodeError):
@@ -37,7 +41,7 @@ def read_text_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = 
         with p.open("rb") as f:
             raw = f.read() if max_bytes is None else f.read(max_bytes + 1)
         if max_bytes is not None and len(raw) > max_bytes:
-            raise ReadError(f"{name} cannot be read: FileTooLarge: more than {max_bytes} bytes")
+            raise FileTooLarge(f"{name} cannot be read: FileTooLarge: more than {max_bytes} bytes")
         return raw.decode("utf-8", errors=errors).replace("\r\n", "\n").replace("\r", "\n")
     except ReadError:
         raise

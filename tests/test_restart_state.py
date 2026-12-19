@@ -374,6 +374,30 @@ def test_a_restored_reading_never_replaces_a_fresher_one(started):
         assert mgr.seats[c.seat]["windows"] == fresh and "last_seen" not in mgr.seats[c.seat]
 
 
+def test_recover_restores_another_seat_and_leaves_a_live_seat_alone(started):
+    conn = started
+    a_agent, b_agent = [r[0] for r in conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 2")]
+    conn.execute("INSERT INTO user (id, uid, name, created_at) VALUES ('ann', 'uid-ann', 'Ann', '2000-01-01')")
+    conn.execute("INSERT INTO user (id, uid, name, created_at) VALUES ('bob', 'uid-bob', 'Bob', '2001-01-01')")
+    conn.execute("UPDATE agent SET seat_user_id = 'bob' WHERE project_id = 'demo' AND id = ?", (b_agent,))
+    older = {"five_hour": {"utilization": 0.3, "resets_at": 4_000_000_000, "status": "allowed"}}
+    conn.run_row(f"{a_agent}.1", a_agent, "finished", started_at=ago(10), ended_at=ago(5))  # newest: walked first
+    conn.event(f"{a_agent}.1", 1, "rate_limit", ago(30), {"status": "allowed", "windows": older})
+    conn.run_row(f"{b_agent}.1", b_agent, "finished", started_at=ago(50), ended_at=ago(45))
+    conn.event(f"{b_agent}.1", 1, "rate_limit", ago(20), {"status": "allowed", "windows": WINDOWS})
+    with conn.restart() as c:
+        mgr = c.app.state.runs
+        assert c.seat == "ann" and set(mgr.seats) == {"ann", "bob"}  # control: startup restored both
+        fresh = {"five_hour": {"utilization": 0.1, "resets_at": 4_000_000_000, "status": "allowed"}}
+        live = {"windows": fresh, "read_at": mgr._clock()}
+        mgr.seats[c.seat] = live
+        del mgr.seats["bob"]  # only B is missing, so the walk goes on past A's runs
+        mgr.recover()
+        assert mgr.seats[c.seat] is live and mgr.seats[c.seat]["windows"] == fresh
+        assert "last_seen" not in mgr.seats[c.seat]
+        assert mgr.seats["bob"]["last_seen"]["windows"] == WINDOWS
+
+
 def test_the_seat_is_looked_up_once_per_project_and_agent_seat(started, monkeypatch):
     conn = started
     agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]

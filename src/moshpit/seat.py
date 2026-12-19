@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import FileTooLarge, ReadError, read_text_safe
 
 DEFAULT = "default"
 MAX_BYTES = 1_000_000  # a bigger project.yaml is never read
@@ -24,9 +24,11 @@ def _configured(repo_path: str, strict: bool = False) -> str | None:
     try:
         data = yaml.safe_load(read_text_safe(path, max_bytes=MAX_BYTES)) or {}
         value = data.get("seat_owner")
-    except ReadError as e:
-        if strict and "FileTooLarge" in str(e):
+    except FileTooLarge:
+        if strict:
             raise SeatConfigError(f"{path.name} is over {MAX_BYTES} bytes") from None
+        return None
+    except ReadError:
         return None
     except (OSError, ValueError, yaml.YAMLError, AttributeError):  # ValueError: not UTF-8
         return None

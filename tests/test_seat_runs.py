@@ -108,6 +108,26 @@ def test_a_queued_entry_is_refused_when_it_finally_launches(env):
     assert e.value.code == "SEAT_OWNER_MISMATCH"
 
 
+def test_a_project_yaml_that_grows_over_the_cap_after_the_check_stops_the_launch(env):
+    add_user(env, "bob", "Bob Other", "/seats/bob")  # the first user: where an unset owner would fall back
+    add_user(env, "ada", "Ada Owner", "/seats/ada")
+    set_owner(env, "ada")
+    set_seat(env, None)  # no seat of their own: the project owner's seat
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    real_load, cfg = env.mgr._load, env.repo / ".moshpit" / "project.yaml"
+
+    def grow(*a, **k):
+        out = real_load(*a, **k)  # the strict check passed here
+        cfg.write_text("seat_owner: ada\n# " + "x" * (seat.MAX_BYTES + 10) + "\n")
+        return out
+
+    env.mgr._load = grow
+    with pytest.raises(seat.SeatConfigError, match="^project.yaml is over 1000000 bytes$"):
+        asyncio.run(env.mgr._launch(entry))
+    assert env.sdk.clients == [] and not env.mgr.live  # nothing started, least of all on Bob's account
+    assert env.q("SELECT id FROM run WHERE id = 'A-02.1'") == []
+
+
 def test_the_owners_own_agents_start(env):
     add_user(env, "ada", "Ada Owner", "/seats/ada")
     set_owner(env, "ada")
