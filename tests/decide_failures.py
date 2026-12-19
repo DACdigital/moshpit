@@ -23,6 +23,20 @@ def refuse_commit_of(repo: Path, *rels: str) -> None:
     hook.chmod(0o755)
 
 
+def refuse_commit_and_break_branch(repo: Path, branch: str, *rels: str) -> None:
+    """Like refuse_commit_of, and the hook also leaves the branch ref as garbage: the commit fails and git can no
+    longer say what HEAD holds."""
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\nfor p in " + " ".join(f"'{r}'" for r in rels) + "; do\n"
+                    "  if git diff --cached --name-only | grep -Fxq -- \"$p\"; then\n"
+                    f"    echo garbage > .git/refs/heads/{branch}\n"
+                    "    exit 1\n"
+                    "  fi\n"
+                    "done\n")
+    hook.chmod(0o755)
+
+
 def db_fails(f, sql: str) -> None:
     """Run setup SQL (a trigger or a table) on the server's database file."""
     c = sqlite3.connect(f.c.app.state.db_path, isolation_level=None)

@@ -127,7 +127,22 @@ def test_no_step_event_when_every_step_works(env, events):
     a = f.ok(f.post("/approvals", RISKY), 201)
     f.ok(f.decide(a["id"], covers=COVER))
     assert [e for e in events if e.get("event") == "step_failed"] == []
-    assert _warning(f, a["id"]) is None  # the field is there and empty
+
+
+def test_a_clean_decide_after_a_failed_one_sends_no_event_of_its_own(env, events):
+    """One approval's cover step fails; a second approval is decided cleanly. Exactly one step_failed event exists,
+    and it is for the first approval."""
+    f = env
+    refuse_commit_of(f.repo, DECISIONS)
+    first = f.ok(f.post("/approvals", RISKY), 201)
+    f.ok(f.decide(first["id"], covers=COVER))
+    (f.repo / ".git" / "hooks" / "pre-commit").unlink()  # the commit works again
+    second = f.ok(f.post("/approvals", {**RISKY, "action": "Bash(npm install lodash)"}), 201)
+    done = f.ok(f.decide(second["id"], covers="risky Bash(npm install lodash)"))
+    assert "decision_error" not in done["effects"]
+    failed = [e for e in events if e.get("event") == "step_failed"]
+    assert len(failed) == 1 and failed[0]["approval_id"] == first["id"]
+    assert _warning(f, second["id"]) is None and _warning(f, first["id"])
 
 
 # The cover entry: a failing counter, and a failing audit row over MCP.

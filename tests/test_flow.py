@@ -1,5 +1,6 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import json
 import os
 import signal
 import struct
@@ -11,7 +12,7 @@ from moshpit.flow import discovery, render
 from moshpit.gates.errors import GateError
 from tests.decide_failures import (audit_of_decision_fails, check_left_clean, committed, counter_insert_fails,
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
-                                   refuse_commit_of)
+                                   refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
 
 
@@ -557,6 +558,40 @@ def test_step3_an_accepted_file_that_git_committed_stays_when_a_later_step_fails
 
 
 # Step 4: the counter UPDATE. Step 5: decisions.md is written. Step 6: the note is committed.
+
+def test_step3_a_git_error_keeps_the_new_accepted_file_says_so_and_the_next_accept_commits_it(design_flow):
+    """The commit fails and the branch ref is garbage, so git cannot say what HEAD holds. The new bytes stay on disk,
+    uncommitted; the warning says so (not "not updated"); the next accept commits them instead of seeing the file
+    already right."""
+    import sqlite3
+    from moshpit.flow import design
+    f = design_flow
+    a = _design_gate(f)
+    branch = f.git("symbolic-ref", "--short", "HEAD").strip()
+    good = f.git("rev-parse", "HEAD").strip()
+    refuse_commit_and_break_branch(f.repo, branch, ACCEPTED)
+    done = f.ok(f.decide(a["id"]))
+    assert done["status"] == "approved"
+    err = done["effects"]["accepted_error"]
+    assert err.startswith("approved, but the accepted design file is kept but not committed: "), err
+    assert "not updated" not in err
+    assert (f.repo / ACCEPTED).read_bytes() == b"1\n"
+    rows = failure_rows(f)
+    assert len(rows) == 1 and json.loads(rows[0]["detail"])["file_kept"] is True
+    assert str(f.repo) not in err
+    f.git("update-ref", f"refs/heads/{branch}", good)  # the repo is repaired
+    (f.repo / ".git" / "hooks" / "pre-commit").unlink()
+    assert committed(f, ACCEPTED) is None
+    conn = sqlite3.connect(f.c.app.state.db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        design.write_accepted(conn, {"id": f.sql("SELECT id FROM project")[0]["id"], "repo_path": str(f.repo)})
+    finally:
+        conn.close()
+    assert committed(f, ACCEPTED) == b"1\n"
+    assert "Accept design v1" in f.git("log", "--format=%s")
+    assert f.git("status", "--porcelain").strip() == ""
+
 
 @pytest.mark.parametrize("fail, seeded", [(counter_insert_fails, False), (counter_update_fails, True)],
                          ids=["new-counter", "counter-moved-past-hand-written-entries"])
