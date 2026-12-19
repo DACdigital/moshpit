@@ -166,22 +166,25 @@ def test_the_parse_is_the_old_one_on_random_shell_text():
 
 # --- the cap and the time -------------------------------------------------------------------------------------------
 
+CAP = 8192  # a literal, so a test run against a build without the cap builds no huge input
+
+
 AT_CAP = {
-    "backslashes": "\\" * sw.MAX_COMMAND,
-    "escaped-space": "a\\ " * (sw.MAX_COMMAND // 3),
-    "nested-quotes": "'\"" * (sw.MAX_COMMAND // 2),
-    "dollar-paren": "$(" * (sw.MAX_COMMAND // 2),
-    "one-word": "a" * sw.MAX_COMMAND,
+    "backslashes": "\\" * CAP,
+    "escaped-space": "a\\ " * (CAP // 3),
+    "nested-quotes": "'\"" * (CAP // 2),
+    "dollar-paren": "$(" * (CAP // 2),
+    "one-word": "a" * CAP,
 }
 
 
 def test_the_cap_is_the_one_the_read_only_guard_has():
-    assert sw.MAX_COMMAND == readonly.MAX_COMMAND == 8192
+    assert sw.MAX_COMMAND == readonly.MAX_COMMAND == CAP
 
 
 @pytest.mark.parametrize("kind", AT_CAP)
 def test_a_command_at_the_cap_parses_in_well_under_the_time_of_a_request(kind):
-    cmd = AT_CAP[kind][:sw.MAX_COMMAND]
+    cmd = AT_CAP[kind][:CAP]
     t = time.perf_counter()
     sw.simple_commands(cmd)
     assert time.perf_counter() - t < 0.2  # about 50 ms measured; kept generous for a slow CI machine
@@ -191,7 +194,7 @@ def test_a_command_at_the_cap_parses_in_well_under_the_time_of_a_request(kind):
 def test_the_scan_is_linear(kind):
     unit = AT_CAP[kind][:64]
     small, big = unit * 100, unit * 400  # a 4x input must not cost 16x
-    assert len(big) <= sw.MAX_COMMAND * 4
+    assert len(big) <= CAP * 4
 
     def cost(text):
         best = 1e9
@@ -204,15 +207,24 @@ def test_the_scan_is_linear(kind):
     assert cost(big) < cost(small) * 9 + 0.01, kind
 
 
+@pytest.mark.parametrize("text", ["a" * 1_000_000, "\\" * 1_000_000])
+def test_the_scan_of_one_megabyte_is_not_quadratic(text):
+    # below the cap the cost is small either way, so this checks the scan itself: the old one took 3 s to 15 s
+    t = time.perf_counter()
+    sw._tokens(text)
+    sw.strip_heredocs(text)
+    assert time.perf_counter() - t < 3.0
+
+
 def test_a_command_over_the_cap_is_refused_by_the_parser():
     with pytest.raises(sw.CommandTooLong):
-        sw.simple_commands("a" * (sw.MAX_COMMAND + 1))
-    sw.simple_commands("a" * sw.MAX_COMMAND)
+        sw.simple_commands("a" * (CAP + 1))
+    sw.simple_commands("a" * CAP)
 
 
 # Each caller of the parser, past the cap: it refuses, it never allows.
 
-BIG = "git status " + "a" * sw.MAX_COMMAND
+BIG = "git status " + "a" * CAP
 
 
 def test_the_remote_git_guard_treats_a_command_past_the_cap_as_a_hit():
@@ -235,11 +247,11 @@ def test_an_allow_rule_does_not_match_a_command_past_the_cap_by_its_parts():
 
 
 def test_a_deny_rule_still_matches_a_command_past_the_cap_by_its_whole_text():
-    assert engine.match_action("Bash(git push*)", f"Bash(git push {'a' * sw.MAX_COMMAND})", whole_text=True)
+    assert engine.match_action("Bash(git push*)", f"Bash(git push {'a' * CAP})", whole_text=True)
 
 
 def test_the_read_only_guards_refuse_a_command_past_the_cap(tmp_path):
-    big = "cat " + "a" * sw.MAX_COMMAND
+    big = "cat " + "a" * CAP
     assert readonly.read_only_bash(big, str(tmp_path)) is False
     assert readonly.listed_only(big, readonly.READ_COMMANDS, ["Bash"], str(tmp_path)) is False
     assert readonly.rule_allows(["Bash"], big, str(tmp_path)) is False
