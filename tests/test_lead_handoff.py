@@ -1864,7 +1864,8 @@ def set_agent_sync(env, **fields):
     c.close()
 
 
-@pytest.mark.parametrize("change", [{"status": "paused"}, {"step": "hold"}])
+@pytest.mark.parametrize("change", [{"status": "paused"}, {"step": "hold"}, {"session_id": "taken-by-someone"},
+                                    {"ended_at": "2030-01-01T00:00:00+00:00"}])
 def test_a_change_between_the_read_and_the_write_of_the_reset_is_kept(env, monkeypatch, change):
     """The fresh run took the agent row and died; a person changes the row after the reset has read it."""
     def inject(env, monkeypatch):
@@ -2227,10 +2228,21 @@ def switch_matrix(env, monkeypatch, old, fresh):
 
         inject_fresh(env, monkeypatch, fresh, hook if old != "running" else None)
         env.now += 1000
+        seen["rows"] = rows = []
+        switch = asyncio.create_task(merged(lead, 3))
+
+        async def watch():  # the row at every moment of the switch, not only at its end
+            while not switch.done():
+                row = env.agent("A-01")
+                rows.append((row["status"], row["ended_at"]))
+                await asyncio.sleep(0)
+
+        watcher = asyncio.create_task(watch())
         try:
-            await merged(lead, 3)
+            await switch
         except Exception as ex:
             seen["raised"] = ex
+        await watcher
         await env.settle()
         await asyncio.sleep(0.15)  # a late takeover or a late write would show here
         seen["agent"] = env.agent("A-01")
@@ -2288,6 +2300,42 @@ def test_switch_state_table(env, monkeypatch, old, fresh):
     check_row(seen, old, fresh)
 
 
+@pytest.mark.parametrize("old", ["ended", "crashed", "stopped"])
+def test_a_row_that_someone_else_took_is_not_overwritten_when_the_switch_fails(env, monkeypatch, old):
+    """After the old run ended, a person starts another session for the agent; the failed switch must leave it."""
+    crew = Crew(env)
+    seen: dict = {}
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[OLD_KEY].turn_active)
+
+        async def hook():
+            await end_old(env, old)
+            set_agent_sync(env, status="running", step=None, session_id="taken-by-someone", ended_at=None)
+
+        inject_fresh(env, monkeypatch, "connect", hook)
+        env.now += 1000
+        await merged(lead, 3)
+        await env.settle()
+        await asyncio.sleep(0.1)
+        seen["agent"] = env.agent("A-01")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["agent"]["session_id"] == "taken-by-someone" and seen["agent"]["status"] == "running"
+    assert seen["agent"]["ended_at"] is None
+
+
+@pytest.mark.parametrize("fresh", ["end_ok", "end_crash"])
+def test_the_end_of_a_fresh_run_never_shows_in_the_row_while_the_old_lead_goes_on(env, monkeypatch, fresh):
+    seen = switch_matrix(env, monkeypatch, "running", fresh)
+    assert seen["rows"] and all(ended is None and status not in ("done", "failed") for status, ended in seen["rows"])
+    assert seen["old_run"]["status"] == "running" and same_row(seen["agent"], seen["before"])
+
+
 def test_a_stop_and_then_a_crash_of_the_fresh_run_leaves_stopped(env, monkeypatch):
     """The stop comes while the fresh run is still connecting; it then goes live and its first prompt fails."""
     from tests.fakes import FakeClient
@@ -2341,8 +2389,18 @@ def test_a_stop_before_the_fresh_run_connects_ends_it_and_it_never_takes_over(en
     async def go():
         _, task = await open_overlap(env, crew)
         await env.mgr.stop("demo", "A-01.1")
+        await env.until(lambda: OLD_KEY not in env.mgr.live)  # the stop is written
+        seen["rows"] = rows = []
+
+        async def watch():  # the row must say stopped at every moment, not only at the end
+            while not task.done():
+                rows.append((env.agent("A-01")["status"], env.agent("A-01")["session_id"]))
+                await asyncio.sleep(0)
+
+        watcher = asyncio.create_task(watch())
         gate.set()
         await task
+        await watcher
         await env.settle()
         await asyncio.sleep(0.15)
         seen["agent"], seen["live"] = env.agent("A-01"), list(env.mgr.live)
@@ -2354,6 +2412,7 @@ def test_a_stop_before_the_fresh_run_connects_ends_it_and_it_never_takes_over(en
 
     asyncio.run(go())
     assert seen["agent"]["status"] == "stopped" and seen["agent"]["ended_at"]
+    assert {s for s, _ in seen["rows"]} <= {"stopped"} and len({sid for _, sid in seen["rows"]}) <= 1
     assert seen["live"] == [] and seen["shadow"] == [] and seen["open"] == []
     assert seen["clients"] == 2 and seen["handoffs"] == []
 

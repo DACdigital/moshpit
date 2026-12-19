@@ -679,13 +679,11 @@ class RunManager:
                 if live.exit_reason == "stopped":
                     c.execute("UPDATE agent SET status = 'stopped', step = NULL, session_id = ?,"
                               " ended_at = COALESCE(ended_at, ?), last_event_at = ? WHERE project_id = ? AND id = ?"
-                              " AND (status != 'stopped' OR session_id IS NOT ?)"  # the stop wrote it, if nobody undid it
                               f" AND (session_id IS NULL OR session_id IN ({','.join('?' * len(ours))}))",
-                              (old["session_id"] if old else None, end, db.now(), pid, aid,
-                               old["session_id"] if old else None, *ours))
+                              (old["session_id"] if old else None, end, db.now(), pid, aid, *ours))
                 else:
                     c.execute("UPDATE agent SET status = 'failed', step = ?, session_id = ?, ended_at = ?,"
-                              " last_event_at = ? WHERE project_id = ? AND id = ? AND status != 'stopped'"
+                              " last_event_at = ? WHERE project_id = ? AND id = ?"
                               f" AND (session_id IS NULL OR session_id IN ({','.join('?' * len(ours))}))",
                               (error, old["session_id"] if old else None, end, db.now(), pid, aid, *ours))
                 c.commit()
@@ -1551,7 +1549,8 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
-        self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
+        if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
+            self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
     def watch_done(self, live: _Live) -> None:
         """After done the run ends at its turn end. If no turn end comes (the CLI kept a run "running" for
