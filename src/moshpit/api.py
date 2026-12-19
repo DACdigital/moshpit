@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 from moshpit import audit, db, models, seat, seats
+from moshpit import sandbox as project_sandbox
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -235,6 +236,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
+    project_sandbox.protect(path.parent)  # database, tokens and keys: no project command may see this dir
     sandbox = sandbox_status()
     if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])
