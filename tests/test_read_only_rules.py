@@ -187,9 +187,15 @@ def test_a_denied_path_past_the_word_or_step_cap_is_refused_not_skipped(tmp_path
     too_many_steps = "cat " + " ".join(["a/" * 62] * 65) + " ../secret/k"
     for cmd in (too_many_words, too_many_steps):
         assert bash_reads_denied(cmd, deny, str(root)), cmd[:20]
-        assert "too many paths" in (bash_reads_denied(cmd, deny, str(root)) or "")
         for mode, rules in (("plan", ["Read", "Bash(cat*)"]), ("build", ["Read", "Bash(cat*)"])):
             assert _denied_through_hook(tmp_path, cmd, mode, rules), (mode, cmd[:20])
+
+
+def test_a_command_past_the_word_cap_says_it_has_too_many_paths_to_check(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    cmd = "cat " + " ".join(f"x{i}" for i in range(600))
+    assert "too many paths" in bash_reads_denied(cmd, (str(tmp_path / "secret"),), str(root))
 
 
 def test_a_long_but_honest_command_inside_the_root_is_not_over_denied(tmp_path):

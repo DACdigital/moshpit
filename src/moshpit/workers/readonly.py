@@ -75,6 +75,7 @@ MAX_COMPONENTS = 64
 MAX_PATHS = 512  # candidate paths per command
 MAX_LINKS = 40  # symlink expansions per path, like ELOOP
 MAX_STEPS = 4096  # path components walked per command
+TOO_MANY_PATHS = "the command has too many paths to check"
 MAX_FIRST_WORD = 32  # characters of the first word kept in an audit row
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}
 PLAIN = set("-_./=:,@+%")
@@ -752,16 +753,25 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) 
     """A denied path that a word of `text` reaches once resolved: `~` as the home directory, `.`, `..` and `//`
     collapsed, symlinks followed (a path that does not exist yet resolves through its existing parent), relative
     words against the real workdir. Returns the denied path, or the word when it cannot be resolved (a symlink loop,
-    too many links or components: refused). Past MAX_PATHS words or MAX_STEPS components the walk stops: that is
-    only a first check, the sandbox is what holds."""
+    too many links or components: refused). A `~user` word is expanded, then checked; one that stays unexpanded
+    (an unknown user) is refused. The words are those of the text and those the shell would read (quotes and
+    backslashes removed). Past MAX_PATHS words or MAX_STEPS components the command is refused too: a path that is
+    not checked is not let through."""
     deny = {p.rstrip("/") for p in deny_read if p} | {os.path.realpath(p).rstrip("/") for p in deny_read if p}
     root = os.path.realpath(workdir) if workdir else None
     budget = [MAX_STEPS]
-    for w in re.findall(r"[^\s;|&<>()'\"`=:,]+", text)[:MAX_PATHS]:
+    pieces = re.compile(r"[^\s;|&<>()'\"`=:,]+")
+    shell = [x for part in _simple_commands(text) or [] for w in part for x in pieces.findall(w)]
+    words = list(dict.fromkeys(pieces.findall(text) + shell))
+    if len(words) > MAX_PATHS:
+        return TOO_MANY_PATHS
+    for w in words:
         w = w.lstrip("-")
-        if w == "~" or w.startswith("~/"):
+        if w.startswith("~"):
             w = os.path.expanduser(w)
-        if w.startswith("~") or not w:
+            if w.startswith("~"):
+                return w
+        if not w:
             continue
         if not w.startswith("/") and root is None:
             continue
@@ -769,7 +779,7 @@ def resolved_denied(text: str, deny_read: tuple[str, ...], workdir: str | None) 
             return w
         real = _resolve("/", w[1:], budget) if w.startswith("/") else _resolve(root or "/", w, budget)
         if real is None:
-            return None if budget[0] < 0 else w
+            return TOO_MANY_PATHS if budget[0] < 0 else w
         for d in deny:
             if real == d or real.startswith(d + os.sep):
                 return d
