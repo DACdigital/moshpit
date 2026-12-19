@@ -324,27 +324,29 @@ def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gat
     assert env.q("SELECT 1 FROM audit_event WHERE action = 'denied shell command'") == []
 
 
-def test_agent_setup_overrides_and_named_mcp_servers(env):
+def test_agent_setup_overrides_and_repo_mcp_servers_refused(env):
     env.sdk.behavior = finish_behavior()
     env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'",
                      (json.dumps({"model": "haiku", "mcp_servers": ["docs"]}),))
     env.conn.commit()
     tid = env.task()
+    (env.repo / ".moshpit" / "mcp.json").write_text(json.dumps({"servers": {"docs": {"command": "docs-mcp"}}}))
 
     async def go():
         with pytest.raises(RunError) as e:
-            await env.mgr.start_run("demo", "A-05", tid)  # not defined anywhere
-        assert e.value.code == "UNKNOWN_MCP_SERVER"
-        (env.repo / ".moshpit" / "mcp.json").write_text(json.dumps({"servers": {"docs": {"command": "docs-mcp"}}}))
+            await env.mgr.start_run("demo", "A-05", tid)  # defined in the repo file: still refused
+        assert e.value.code == "UNKNOWN_MCP_SERVER" and "repo-defined MCP servers are disabled" in e.value.message
+        env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'", (json.dumps({"model": "haiku"}),))
+        env.conn.commit()
         await env.mgr.start_run("demo", "A-05", tid)
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
 
     run(go())
     o = env.client().options
-    assert o.model == "haiku" and set(o.mcp_servers) == {"moshpit", "docs"}
+    assert o.model == "haiku" and set(o.mcp_servers) == {"moshpit"}
 
 
-def test_an_mcp_config_that_cannot_be_read_refuses_the_start_without_the_path(env):
+def test_an_mcp_config_that_cannot_be_read_is_not_read(env):
     env.sdk.behavior = finish_behavior()
     env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'", (json.dumps({"mcp_servers": ["docs"]}),))
     env.conn.commit()
@@ -354,9 +356,8 @@ def test_an_mcp_config_that_cannot_be_read_refuses_the_start_without_the_path(en
     async def go():
         with pytest.raises(RunError) as e:
             await env.mgr.start_run("demo", "A-05", tid)
-        assert e.value.status == 422 and e.value.code == "MCP_CONFIG_UNREADABLE"
-        assert "mcp.json cannot be read: UnicodeDecodeError" in e.value.message
-        assert str(env.repo) not in e.value.message
+        assert e.value.status == 422 and e.value.code == "UNKNOWN_MCP_SERVER"
+        assert "mcp.json" not in e.value.message and str(env.repo) not in e.value.message
 
     run(go())
 

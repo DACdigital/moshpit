@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Md } from '../lib/md'
+import { useStickToBottom } from '../useStickToBottom'
 import { isOpenQuestion } from './Questions'
 import { api, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { SourcesCard } from './Sources'
 import { useProject } from '../Shell'
-import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, ago, useAction } from '../ui'
+import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
@@ -131,7 +132,8 @@ export default function Discovery() {
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const items = m.data?.items ?? []
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [items.length, m.data?.pending_questions.length])
+  const own = items.filter((i) => i.from === 'human').length
+  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own], own)
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -139,7 +141,8 @@ export default function Discovery() {
   const reload = () => { d.reload(); m.reload(); c.reload() }
   const sendMsg = async () => {
     const t = text.trim(); if (!t) return
-    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() }
+    stick.armJump(own)  // before the POST: the event stream can draw your message before the POST returns
+    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() } else stick.cancelJump()
   }
   const sections = [...(disc?.brief.sections ?? []), ...(disc?.architecture.sections ?? [])]
   const bothReady = sections.filter((s) => s.required).every((s) => s.complete)
@@ -176,7 +179,7 @@ export default function Discovery() {
                   <div key={msg.id} className={`msg ${me ? 'me' : ''}`}>
                     {!me && <Avatar spec={specFor(role, ag)} size={40} state={ag ? stateOf(ag.status, ag.started_at, ag.step) : undefined} />}
                     <div>
-                      <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span style={{ fontWeight: 400 }}>{ago(msg.ts)}</span></div>
+                      <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span className="when"><Time ts={msg.ts} /></span></div>
                       <div className="bub">{msg.type === 'question' && msg.questions?.length ? msg.questions.map((q, i) => <div key={i}>{q.text}</div>) : <Md text={msg.text} />}{msg.attachment && <div className="plain" style={{ marginTop: 4 }}>Attached: {msg.attachment.name}</div>}</div>
                     </div>
                   </div>

@@ -6,7 +6,7 @@ import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { PHASE_FUN, useStore } from '../store'
-import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, ago, screenPath, useAction } from '../ui'
+import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
@@ -16,7 +16,7 @@ const CHECK: [string, string][] = [['value', 'Value vs cost'], ['users', 'What u
 function AdvisorReportView({ r }: { r: AdvisorReport }) {
   return (
     <details style={{ marginTop: 10 }}>
-      <summary className="plain" style={{ cursor: 'pointer' }}>Last report, {ago(r.at)}: {r.proposals} proposal{r.proposals === 1 ? '' : 's'}</summary>
+      <summary className="plain" style={{ cursor: 'pointer' }}>Last report, <Time ts={r.at} />: {r.proposals} proposal{r.proposals === 1 ? '' : 's'}</summary>
       <Md className="txt" text={r.summary} />
       <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px', margin: '8px 0', fontSize: 13 }}>
         {CHECK.map(([k, label]) => (
@@ -59,7 +59,7 @@ function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
           <div className="plain" style={{ margin: '8px 0 4px' }}>Last triggers</div>
           {(d?.triggers ?? []).length === 0
             ? <div className="note">No triggers yet. The advisor looks when something changes in the plan.</div>
-            : <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5 }}>{(d?.triggers ?? []).slice(0, 3).map((t) => <li key={t.key}>{t.reason} <span className="plain">({t.kind}, {ago(t.fired_at)})</span></li>)}</ul>}
+            : <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5 }}>{(d?.triggers ?? []).slice(0, 3).map((t) => <li key={t.key}>{t.reason} <span className="plain">({t.kind}, <Time ts={t.fired_at} />)</span></li>)}</ul>}
           {d?.report && <AdvisorReportView r={d.report} />}
           {d?.spend && d.spend.budget_usd > 0 && <div style={{ marginTop: 10 }}><Bar value={d.spend.used_usd} total={d.spend.budget_usd} hot={d.spend.ratio > 0.85} /><span className="plain">Spent ${d.spend.used_usd.toFixed(2)} of ${d.spend.budget_usd.toFixed(2)}</span></div>}
           <div style={{ marginTop: 12 }}>
@@ -225,7 +225,7 @@ function DispatchCard({ pid, tick }: { pid: string; tick: number }) {
             <>
               <div className="plain" style={{ margin: '8px 0 4px' }}>Last started</div>
               <div className="stack">{d!.history.slice(0, 5).map((h) => (
-                <div key={h.run_id} className="row"><strong>{h.task_id}</strong><span className="plain">{h.agent_id}, {ago(h.at)}</span><span className="grow" />
+                <div key={h.run_id} className="row"><strong>{h.task_id}</strong><span className="plain">{h.agent_id}, <Time ts={h.at} /></span><span className="grow" />
                   <Link to={`/p/${pid}/runs/${h.run_id}`} className="btn btn-line btn-sm">Run</Link></div>))}</div>
             </>
           )}
