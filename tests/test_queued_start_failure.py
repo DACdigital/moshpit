@@ -393,6 +393,129 @@ def test_a_failure_reason_has_the_message_without_paths_or_secrets(env, monkeypa
     run(go())
 
 
+LEAKY = "cannot open /tmp/x/y with sk-ant-FAKEabcdefghijklmnopqrstu and token ghp_FAKEabcdefghijklmnopqrstuvwx"
+
+
+def assert_scrubbed_everywhere(env, tid, rid, agent):
+    """The scrubbed reason is on the task note, the run_event error and the agent step: no raw message anywhere."""
+    import json
+    note = [n for n in status_notes(env, tid) if n["to"] == "stuck"][-1]["note"]
+    events = [json.loads(r["payload"]) for r in env.q(
+        "SELECT payload FROM run_event WHERE project_id='demo' AND run_id=? AND kind='error'", rid)]
+    assert events, "the failed start left no error event"
+    places = {"note": note, "event": json.dumps(events), "step": env.agent(agent)["step"] or ""}
+    for name, text in places.items():
+        assert "ConnectionError" in text, (name, text)
+        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+            assert secret not in text, (name, secret, text)
+
+
+def leaky_start(env, monkeypatch):
+    async def refuse(spec):
+        raise ConnectionError(LEAKY)
+
+    monkeypatch.setattr(env.mgr.adapter, "start", refuse)
+
+
+def leaky_after_run_row(env, monkeypatch):
+    real = env.mgr._set_agent
+
+    def boom(pid, agent_id, **fields):
+        if agent_id == "A-05" and fields.get("status") == "starting" and fields.get("step") is None:
+            raise ConnectionError(LEAKY)  # after the run row was written: the `_fail_start` path
+        return real(pid, agent_id, **fields)
+
+    monkeypatch.setattr(env.mgr, "_set_agent", boom)
+
+
+@pytest.mark.parametrize("how", ["queued_adapter", "queued_run_row", "immediate_adapter", "immediate_run_row"])
+def test_a_start_failure_is_scrubbed_in_the_note_the_event_and_the_agent_step(env, monkeypatch, how):
+    tid = env.task()
+
+    async def go():
+        fail = leaky_start if how.endswith("adapter") else leaky_after_run_row
+        if how.startswith("queued"):
+            await queue_behind_holder(env, tid)
+            fail(env, monkeypatch)
+            await free_the_slot(env)
+        else:
+            fail(env, monkeypatch)
+            with pytest.raises(ConnectionError):
+                await env.mgr.start_run("demo", "A-05", tid)
+        assert task_row(env, tid)["status"] == "stuck"
+        assert_scrubbed_everywhere(env, tid, "A-05.1", "A-05")
+
+    run(go())
+
+
+def test_a_launch_that_failed_does_not_stop_a_later_start(env, monkeypatch):
+    tid = env.task()
+
+    async def go():
+        leaky_after_run_row(env, monkeypatch)
+        with pytest.raises(ConnectionError):
+            await env.mgr.start_run("demo", "A-05", tid)
+        assert task_row(env, tid)["status"] == "stuck" and not env.mgr.live
+        monkeypatch.undo()
+        gate_tasks.transition(env.conn, env.bus, "demo", tid, "ready", actor_id="t")  # the retry, as the API does it
+        env.sdk.behavior = hang_behavior()
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        assert r["state"] == "running"
+        assert [x["id"] for x in env.q("SELECT id FROM run WHERE project_id='demo' AND status='running'")] == [r["id"]]
+        await env.mgr.stop_all()
+
+    run(go())
+
+
+@pytest.mark.parametrize("text, kept, gone", [
+    ("boom sk-ant-abcdefghijklmnopqrstuvwxyz tail", "tail", "sk-ant"),  # no digit
+    ("boom ghp_abcdefghijklmnopqrstuvwxyz tail", "tail", "ghp_"),
+    ("boom ABCDEFGHIJKLMNOPQRSTUVWXYZ tail", "tail", "ABCDEFGHIJ"),  # 26 characters, no digit
+    ("boom sk-short tail", "tail", "sk-short"),  # a known prefix, even when short
+    ("boom ghp_x gho_y github_pat_z glpat-q xoxb-w tail", "tail", "github_pat_"),
+    ("see /usr/lib/python3/x.py and /var/log/y", "see <path> and <path>", "/usr"),
+    ("first line\nsecond line has sk-ant-abcdefghijklmnopqrstuvwxyz", "first line", "second"),
+])
+def test_short_reason_scrubs_tokens_and_paths(text, kept, gone):
+    from moshpit.runs.manager import _short_reason
+    out = _short_reason(text)
+    assert kept in out and gone not in out, out
+    assert len(_short_reason("x " * 300)) <= 200
+
+
+def test_short_reason_leaves_normal_english_alone():
+    from moshpit.runs.manager import _short_reason
+    s = "ConnectionError: the connection to the server was refused while reading the configuration"
+    assert _short_reason(s) == s
+    assert _short_reason("it is a skill, a ghost and a glpat of nothing") == "it is a skill, a ghost and a glpat of nothing"
+
+
+def test_overlapping_launches_for_one_task_keep_it_marked_until_the_last_ends(env, monkeypatch):
+    """`_launching_tasks` counts launches: the first to end must not clear the mark of one still going."""
+    from types import SimpleNamespace
+    key = ("demo", "T-1")
+    e1, e2 = (SimpleNamespace(project_id="demo", task_id="T-1") for _ in range(2))
+
+    async def go():
+        gates = {id(e1): asyncio.Event(), id(e2): asyncio.Event()}
+
+        async def inner(e):
+            await gates[id(e)].wait()
+
+        monkeypatch.setattr(env.mgr, "_launch_inner", inner)
+        t1, t2 = asyncio.ensure_future(env.mgr._launch(e1)), asyncio.ensure_future(env.mgr._launch(e2))
+        await asyncio.sleep(0)
+        assert key in env.mgr._launching_tasks
+        gates[id(e1)].set()
+        await t1
+        assert key in env.mgr._launching_tasks  # e2 is still launching
+        gates[id(e2)].set()
+        await t2
+        assert key not in env.mgr._launching_tasks and not env.mgr._launching_tasks
+
+    run(go())
+
+
 @pytest.mark.parametrize("change, expected", [
     ("status = 'cancelled'", ("cancelled", "A-05")),  # the task moved on
     ("agent_id = 'A-04'", ("building", "A-04")),  # another agent took the task meanwhile
