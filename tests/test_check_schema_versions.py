@@ -312,6 +312,11 @@ def test_unterminated_string_is_an_error(sql):
         csv.statements(sql)
 
 
+def test_trigger_closed_by_end_at_end_of_file_without_semicolon():
+    sql = "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END"
+    assert csv.statements(sql) == frozenset({"CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END"})
+
+
 def test_unclosed_trigger_body_is_an_error():
     sql = "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1;\nCREATE TABLE b (y INT);\n"
     with pytest.raises(csv.CannotParse, match="BEGIN"):
