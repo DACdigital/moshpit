@@ -478,7 +478,7 @@ def test_a_launch_that_failed_does_not_stop_a_later_start(env, monkeypatch):
     ("boom sk-ant-abcdefghijklmnopqrstuvwxyz tail", "tail", "sk-ant"),  # no digit
     ("boom ghp_abcdefghijklmnopqrstuvwxyz tail", "tail", "ghp_"),
     ("boom ABCDEFGHIJKLMNOPQRSTUVWXYZ tail", "tail", "ABCDEFGHIJ"),  # 26 characters, no digit
-    ("boom sk-short tail", "tail", "sk-short"),  # a known prefix, even when short
+    ("boom sk-shortkey1 tail", "tail", "sk-shortkey1"),  # `sk-` with 8 token characters
     ("boom ghp_x gho_y github_pat_z glpat-q xoxb-w tail", "tail", "github_pat_"),
     ("see /usr/lib/python3/x.py and /var/log/y", "see <path> and <path>", "/usr"),
     ("first line\nsecond line has sk-ant-abcdefghijklmnopqrstuvwxyz", "first line", "second"),
@@ -496,8 +496,8 @@ def test_short_reason_scrubs_tokens_and_paths(text, kept, gone):
 
 def test_short_reason_keeps_short_sk_words_and_scrubs_real_keys():
     from moshpit.runs.manager import _short_reason
-    assert _short_reason("import sk-learn failed for sk-learn-extra and risk-free") == \
-        "import sk-learn failed for sk-learn-extra and risk-free"
+    assert _short_reason("import sk-learn failed for sk-test and risk-free") == \
+        "import sk-learn failed for sk-test and risk-free"
     assert "sk-ant" not in _short_reason("key sk-ant-FAKEabcdefghijklmnopqrstu bad")
     assert "sk-12345678" not in _short_reason("key sk-12345678 bad")
 

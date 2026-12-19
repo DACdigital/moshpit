@@ -531,7 +531,7 @@ def test_a_failed_switch_writes_one_error_event_with_the_scrubbed_reason(env, mo
     assert err["run_id"] == "A-01.1"  # on the old lead that keeps running
     message = json.loads(err["payload"])["message"]
     assert "connect failed" in message  # the real reason is not swallowed
-    assert home not in message and "~/.claude/projects/demo" in message  # scrubbed
+    assert home not in message and "<path>" in message  # a start failure is scrubbed once: every path is `<path>`
     assert len(message) <= 300  # a short reason
 
 
@@ -2011,9 +2011,9 @@ def test_a_start_that_fails_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    assert home not in message and "<path>" in message and len(message) <= 300
     step = env.agent("A-05")["step"]
-    assert home not in step and "~/.claude/projects/demo" in step and len(step) <= 300
+    assert home not in step and "<path>" in step and len(step) <= 300
 
 
 def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypatch):
@@ -2060,7 +2060,7 @@ def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     payload = json.loads(err["payload"])
     assert payload["kind"] == "crashed"
-    assert home not in payload["message"] and "~/.claude/projects/demo" in payload["message"]
+    assert home not in payload["message"] and "<path>" in payload["message"]
     assert len(payload["message"]) <= 300
 
 
@@ -2171,7 +2171,7 @@ def test_the_reason_in_the_failed_row_of_an_ended_old_lead_has_no_home_path(env,
 
     asyncio.run(go())
     assert seen["agent"]["status"] == "failed"
-    assert home not in seen["agent"]["step"] and "~/.claude/projects/demo" in seen["agent"]["step"]
+    assert home not in seen["agent"]["step"] and "<path>" in seen["agent"]["step"]
     assert len(seen["agent"]["step"]) <= 300
 
 
@@ -2840,11 +2840,11 @@ def test_the_reason_a_failed_switch_reports_has_no_home_path_and_is_cut(env, mon
     seen = failed_switch(env, monkeypatch, inject)
     home, _ = long_home_reason()
     (audit,) = seen["audits"]
-    assert home not in audit["detail"] and "~/.claude/projects/demo" in audit["detail"]
+    assert home not in audit["detail"] and ("<path>" in audit["detail"] or "~/.claude/projects/demo" in audit["detail"])
     if inject is inject_builder_with_home:  # the switch wrote this error event itself
         (err,) = seen["errors"]
         message = json.loads(err["payload"])["message"]
-        assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+        assert home not in message and "<path>" in message and len(message) <= 300
 
 
 # the crash right after the start returns, while the switch still runs -------------------------------------

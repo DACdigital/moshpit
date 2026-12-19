@@ -106,9 +106,11 @@ def _short_reason(text: str) -> str:
     """A failure reason for a task's history: the first line, no paths, no key-like tokens, at most 200 characters."""
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
     line = re.sub(r"\S*/\S*", "<path>", line)  # every absolute path, not only one under the home directory
-    line = re.sub(r"\b(?:sk-|ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*", "<secret>", line)  # known prefixes, any length
-    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-]|: )", "<secret>", line)  # any long token; a long exception name before ": " stays
-    return line[:200]
+    lead = re.match(r"[A-Za-z_][A-Za-z_.]*: ", line)  # only the leading exception name is spared: letters, no digits
+    head, line = (lead.group(0), line[lead.end():]) if lead else ("", line)
+    line = re.sub(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", "<secret>", line)  # `sk-` needs 8+ token characters, so `sk-learn` stays
+    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])", "<secret>", line)  # any long token, also before ": "
+    return (head + line)[:200]
 
 
 def _start_failure(e: BaseException) -> str:
@@ -654,7 +656,7 @@ class RunManager:
                 await self._stop_new_run(pid, new_id)
                 error, new_id = "stopped during the switch", None
         except Exception as ex:
-            error = f"{type(ex).__name__}: {ex}"  # scrubbed and cut below, once, for every reason
+            error = _start_failure(ex)  # scrubbed once, the same text as every other start failure
         if new_id:  # live: only now the messages leave this run's queue
             gone = {m["id"] for m in live.carried}
             live.handed = list(live.carried)
@@ -1706,6 +1708,8 @@ class RunManager:
         elif reason == "handoff":
             try:
                 await self._handoff_run(live)
+            except Exception as ex:  # no fresh session: say so once, with the scrubbed reason, never the raw text
+                self._event(live, None, "error", {"kind": "handoff", "message": _start_failure(ex)})
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
@@ -1905,7 +1909,7 @@ class RunManager:
             if overlap:  # a switch: the old run goes on as it was, and the switch reports this once
                 raise
             self._set_agent(live.project_id, live.agent_id, status="stuck", step="handoff note unreadable")
-            self._event(live, None, "error", {"kind": "handoff", "message": str(err)})
+            self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))})
             return None
         with self._db() as c:
             n = db.next_id(c, live.project_id, "run:" + live.agent_id)
