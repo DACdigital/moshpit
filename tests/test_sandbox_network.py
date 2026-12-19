@@ -89,6 +89,30 @@ def test_pasta_is_started_without_any_host_loopback_mapping(tmp_path, fake_pasta
     assert "--map-host-loopback" not in args
     for flag in ("-t", "-u", "-T", "-U"):  # no port is forwarded into or out of the sandbox
         assert args[args.index(flag) + 1] == "none"
+    # the exact options: a change here is a change of what a project's install can reach
+    expected = ["--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
+                "--address", "10.0.2.15", "--netmask", "255.255.255.0", "--gateway", "10.0.2.2",
+                "--dns-forward", "10.0.2.3", "--"]
+    assert args[:len(expected)] == expected
+
+
+def test_slirp4netns_is_started_with_the_host_loopback_disabled(tmp_path, monkeypatch):
+    """A shim named slirp4netns (no pasta): it records its options and says it is ready. bwrap is real."""
+    d = tmp_path / "shim"
+    d.mkdir()
+    log = tmp_path / "slirp.args"
+    shim = d / "slirp4netns"
+    shim.write_text(f'#!/bin/sh\necho "$@" > {log}\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "--ready-fd" ]; then echo r >&$2; fi\n'
+                    "  shift\ndone\nsleep 30\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    real = shutil.which
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name, *a, **k: str(shim) if name == "slirp4netns" else
+                        (None if name == "pasta" else real(name, *a, **k)))
+    r = sandbox.run_project_command("echo hi", kind="deps", cwd=tmp_path, timeout=60, network="user")
+    assert r.returncode == 0 and r.stdout.strip() == "hi", r.output
+    args = log.read_text().split()
+    assert "--disable-host-loopback" in args and "--configure" in args and args[-1] == "tap0"
+    assert "--enable-ipv6" not in args and "-p" not in args and "--api-socket" not in args  # nothing forwarded in
 
 
 def test_a_networked_sandbox_is_the_same_sandbox(tmp_path, fake_pasta, monkeypatch):
@@ -120,6 +144,30 @@ def _host_ip() -> str | None:
 
 def test_ci_has_a_user_mode_network_tool():
     need_user_net()
+
+
+def test_the_real_stack_cannot_reach_a_host_loopback_listener_by_any_address(tmp_path):
+    """The host listens on 127.0.0.1 only (like moshpit). A deps command tries 127.0.0.1, the gateway address of the
+    user-mode network and the host's own non-loopback address: none may connect."""
+    need_user_net()
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    srv.settimeout(0.5)
+    port = srv.getsockname()[1]
+    targets = ["127.0.0.1", "10.0.2.2", "10.0.2.3", "10.0.2.15"] + ([_host_ip()] if _host_ip() else [])
+    code = ("import socket\n"
+            "for h in %r:\n try:\n  socket.create_connection((h,%d),timeout=3).close();print('CONNECTED',h)\n"
+            " except OSError:\n  print('refused',h)" % (targets, port))
+    r = sandbox.run_project_command(f"python3 -c \"{code}\"", kind="deps", cwd=tmp_path, timeout=90, network="user")
+    assert "CONNECTED" not in r.stdout and r.stdout.count("refused") == len(targets), r.output
+    try:
+        srv.accept()
+        accepted = True
+    except OSError:
+        accepted = False
+    srv.close()
+    assert not accepted
 
 
 def test_the_real_stack_reaches_a_host_address_but_never_the_host_loopback(tmp_path):

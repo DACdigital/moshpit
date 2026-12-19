@@ -451,7 +451,7 @@ def _run_slirp(slirp: str, inner, common: dict, dns_bind: list[str], **run) -> R
         os.close(block_r)
         try:
             with os.fdopen(info_r) as f:
-                pid = json.loads(f.readline())["child-pid"]
+                pid = json.loads(f.read())["child-pid"]  # bwrap writes a small JSON object and closes the fd
             sp = subprocess.Popen([slirp, "--configure", "--mtu=65520", "--disable-host-loopback",
                                    "--ready-fd", str(ready_w), str(pid), "tap0"], pass_fds=(ready_w,),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
