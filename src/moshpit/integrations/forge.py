@@ -227,7 +227,10 @@ def load_review(path: Path | str) -> dict:
 # GitHub ----------------------------------------------------------------------------------------------------------
 
 def default_runner(argv, stdin=None, cwd=None, *, env):
-    """Run gh or glab with exactly `env`. There is no default: the process env is never copied to the child."""
+    """Run gh or glab with exactly `env`. There is no default: the process env is never copied to the child, and
+    `env=None` (which subprocess reads as "inherit") is refused."""
+    if env is None:
+        raise ForgeError("no env given for the tool")
     return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60, env=env)
 
 
@@ -349,7 +352,7 @@ class GitHub:
         after = None
         while True:
             extra: list[str] = ["-f", f"after={after}"] if after else []  # -f: a cursor is a string, never typed
-            data = self._gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"pr={pr}", *extra,
+            data = self._gh("api", "graphql", "-f", "owner={owner}", "-f", "name={repo}", "-F", f"pr={pr}", *extra,
                             "-f", f"query={_THREADS}")
             conn = data["data"]["repository"]["pullRequest"]["reviewThreads"]
             out += conn["nodes"]
@@ -400,8 +403,9 @@ def tool_env(tool: str, token: str, home: str, tmpdir: str) -> dict[str, str]:
     """The env of one `gh` or `glab` call, built from FIXED values; the process env is not read at all. So no proxy
     name (a proxy URL can hold a password, and a proxy sees the token), no SSL_CERT_*, no machine PATH. `home` is an
     empty directory: HOME and the tool's config dir point to it, so the tool has no login of the machine to fall
-    back to when the token is refused. `tmpdir` is a private dir of moshpit."""
-    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home}
+    back to when the token is refused. `tmpdir` is a private dir of moshpit and the ceiling of git's search for a
+    repository: when the data dir sits inside a repository, the tool does not climb into it and read its origin."""
+    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home, "GIT_CEILING_DIRECTORIES": tmpdir}
     if tool == "gh":
         env |= {"GH_CONFIG_DIR": home, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     elif tool == "glab":

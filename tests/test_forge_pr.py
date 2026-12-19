@@ -307,8 +307,8 @@ def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path):
 
 
 BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
-FIXED_GH_ENV = {"PATH", "LANG", "TMPDIR", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GH_PROMPT_DISABLED",
-                "GH_NO_UPDATE_NOTIFIER"} | ({"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set())
+FIXED_GH_ENV = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
+                "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"} | ({"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set())
 ALLOWED_GH_ENV = FIXED_GH_ENV
 
 

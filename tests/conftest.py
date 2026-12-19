@@ -30,6 +30,17 @@ def _own_data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_machine_forge_token(monkeypatch):
+    """CI sets GH_TOKEN for the pytest step and a developer may have GITHUB_TOKEN. The start environment is read from
+    /proc/self/environ, which delenv does not change, so the names of the forge tokens are dropped from what
+    `startup.start_env_names` returns. A test that names its own start env sets it after this and wins."""
+    from moshpit import startup
+
+    real = startup.start_env_names
+    monkeypatch.setattr(startup, "start_env_names", lambda: real() - set(startup.GITHUB_TOKEN_NAMES))
+
+
+@pytest.fixture(autouse=True)
 def _forge_scope(tmp_path):
     """Hosts built by tests.forge_helpers use a data dir inside tmp."""
     from tests import forge_helpers

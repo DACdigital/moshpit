@@ -67,27 +67,7 @@ def _is_git_call(call: ast.AST | None) -> bool:
             and call.args[0].elts[0].value == "git")
 
 
-def violations(source: str, name: str = "forge.py") -> list[str]:  # TEMP: the scan as it was before this round
-    found: list[str] = []
-    for node in ast.walk(ast.parse(source)):
-        names: list[str] = []
-        if isinstance(node, ast.Name):
-            names = [node.id]
-        elif isinstance(node, ast.Attribute):
-            names = [node.attr]
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [a.name.split(".")[-1] for a in node.names] + [a.name for a in node.names]
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            names = [node.value]
-        for n in names:
-            if n in ENV_NAMES or n in {"vars", "__dict__"}:
-                found.append(f"line {getattr(node, 'lineno', '?')}: {n}")
-            elif n == "forge_free_env" and name not in MAY_CALL_FORGE_FREE_ENV:
-                found.append(f"line {getattr(node, 'lineno', '?')}: {n}")
-    return found
-
-
-def new_violations(source: str, name: str = "forge.py") -> list[str]:
+def violations(source: str, name: str = "forge.py") -> list[str]:
     """What `source`, as the module `name`, does that the forge path must not. Empty when it is clean."""
     tree = ast.parse(source)
     parents = _parents(tree)
@@ -119,17 +99,19 @@ def new_violations(source: str, name: str = "forge.py") -> list[str]:
                     if not may_process_env:
                         add(node, n)
                 else:
-                    kw = parents.get(node)
-                    call = parents.get(kw) if kw is not None else None
-                    while isinstance(kw, ast.IfExp):  # env=git_env() if env is None else env
-                        kw = parents.get(kw)
-                    ok = False
-                    if isinstance(kw, ast.keyword) and kw.arg == "env":
-                        call = parents.get(kw)
-                        ok = may_process_env and _is_git_call(call)
+                    up: ast.AST | None = parents.get(node)
+                    child: ast.AST = node
+                    # climb through the call of the helper and through `env=git_env() if env is None else env`
+                    while isinstance(up, (ast.Call, ast.IfExp)) and not (isinstance(up, ast.Call) and up.func is not child):
+                        child, up = up, parents.get(up)
+                    ok = (may_process_env and isinstance(up, ast.keyword) and up.arg == "env"
+                          and _is_git_call(parents.get(up)))
                     if not ok:
                         add(node, f"{n} outside the env of a git call")
 
+        if isinstance(node, ast.Call) and any(kw.arg == "env" and isinstance(kw.value, ast.Constant)
+                                              and kw.value.value is None for kw in node.keywords):
+            add(node, "env=None")  # whatever is called: None means the process env to subprocess
         if isinstance(node, ast.ImportFrom) and node.module in START_MODULES:
             for a in node.names:
                 if a.name == "*" or a.name in START_FUNCS[node.module]:

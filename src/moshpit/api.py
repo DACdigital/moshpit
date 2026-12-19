@@ -35,6 +35,7 @@ from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sync_project
 from moshpit.integrations.config import ConfigError
+from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
@@ -143,6 +144,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
+    p["review_note"] = review_post.review_note(conn, pid)  # read only: the last audit row, no forge mode
     p["gates_uncommitted"] = {1: UNCOMMITTED_NOTE, 2: NOT_COMMITTED_NOTE}.get(p.pop("gates_uncommitted", 0) or 0)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]

@@ -157,7 +157,7 @@ def test_main_builds_the_host_from_the_arguments_and_a_token_file(capsys, tmp_pa
     out = capsys.readouterr()
     assert out.out.count("PASS step") == 4
     assert envs and all(e["GITLAB_TOKEN"] == TOKEN and "GLAB_CONFIG_DIR" in e for e in envs)
-    assert all(c == e["HOME"] for c, e in zip(cwds, envs))  # the neutral dir, never the cwd of the person
+    assert all(c == e["HOME"] for c, e in zip(cwds, envs, strict=True))  # the neutral dir, never the cwd of the person
     assert TOKEN not in out.out + out.err
 
 
