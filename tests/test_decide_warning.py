@@ -127,6 +127,7 @@ def test_no_step_event_when_every_step_works(env, events):
     a = f.ok(f.post("/approvals", RISKY), 201)
     f.ok(f.decide(a["id"], covers=COVER))
     assert [e for e in events if e.get("event") == "step_failed"] == []
+    assert _warning(f, a["id"]) is None  # the field is there and empty
 
 
 # The cover entry: a failing counter, and a failing audit row over MCP.
