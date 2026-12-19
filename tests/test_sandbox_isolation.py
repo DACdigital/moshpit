@@ -194,6 +194,33 @@ def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
     assert r["status"] != "skipped", r  # and the browser started inside it too
 
 
+def test_no_env_var_of_moshpit_adds_a_bind(world, tmp_path, monkeypatch):
+    """Binds come only from the call sites' own parameters: config in the environment must not re-expose a path."""
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    (extra / "f.txt").write_text(SECRET)
+    for name in ("MOSHPIT_SANDBOX_RO", "MOSHPIT_SANDBOX_RW", "MOSHPIT_SANDBOX_BINDS"):
+        monkeypatch.setenv(name, f"{extra}:{world.data}:{world.home / '.ssh'}")
+    r = world.run(f"cat '{extra}/f.txt' '{world.data}/mcp.token' '{world.ssh}' 2>&1; true")
+    assert SECRET not in r.output, r.output
+
+
+def test_a_secret_inside_the_main_git_dir_is_still_hidden(world):
+    """The main .git is bound read-only for git. If a data dir or key sat inside it, it is masked like any other."""
+    inside = world.repo / ".git" / "moshpit-data"
+    inside.mkdir()
+    (inside / "mcp.token").write_text(SECRET)
+    (world.repo / ".git" / "push.key").write_text(SECRET)
+    sandbox.protect(inside)
+    try:
+        r = sandbox.run_project_command(f"cat '{inside}/mcp.token' '{world.repo}/.git/push.key' 2>&1; git log -1 --format=%s",
+                                        kind="test", cwd=world.wt, timeout=30, data_dir=inside,
+                                        hide=[world.repo / ".git" / "push.key"])
+    finally:
+        sandbox._protected.remove(inside.resolve())
+    assert SECRET not in r.output and "init" in r.output, r.output
+
+
 def test_the_app_registers_its_data_dir_as_hidden(tmp_path, monkeypatch):
     from moshpit.api import create_app
     monkeypatch.setattr(sandbox, "_protected", [])
