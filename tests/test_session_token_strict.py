@@ -124,3 +124,27 @@ def test_no_websocket_gets_in_with_or_without_a_session(app, token, path):
     with pytest.raises(WebSocketDisconnect):  # even a valid session: websockets are not served
         with c.websocket_connect(path, headers={"Cookie": f"{COOKIE}={token}", "Origin": BASE}) as ws:
             ws.receive_text()
+
+
+def test_the_gate_itself_never_hands_a_websocket_to_the_app(tmp_path):
+    """The gate alone, with nothing else in front of it: a websocket with a valid session is closed (1008)."""
+    import asyncio
+
+    from moshpit.session import Session, SessionGate
+    session = Session(tmp_path)
+    reached, sent = [], []
+
+    async def inner(scope, receive, send):
+        reached.append(scope["path"])
+
+    async def run(headers):
+        scope = {"type": "websocket", "path": "/v1/anything", "headers": [(k.encode(), v.encode()) for k, v in headers]}
+        await SessionGate(inner, session)(scope, None, lambda m: _collect(sent, m))
+
+    async def _collect(box, m):
+        box.append(m)
+
+    good = [("host", "127.0.0.1:8765"), ("cookie", f"{COOKIE}={session.token}"), ("origin", BASE)]
+    asyncio.run(run(good))
+    asyncio.run(run([("host", "127.0.0.1:8765")]))
+    assert reached == [] and [m["code"] for m in sent] == [1008, 1008]
