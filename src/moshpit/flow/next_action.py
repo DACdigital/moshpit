@@ -132,9 +132,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if qs:
             roles = {role_of.get(a["agent_id"]) for a in qs}
             who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
-            screen = "discovery" if phase == "discovery" and who in ("analyst", "architect") else "approvals"
             return act("answer", f"Answer {_plural(len(qs), f'{who} question', f'{who} questions')}",
-                       "The crew is waiting for your answer.", screen, "Answer", len(qs))
+                       "The crew is waiting for your answer.", "questions", "Answer", len(qs))
         rest = [a for a in open_ap if a not in qs]
         if rest:
             return act("approve", f"Check {_plural(len(rest), 'backstage pass', 'backstage passes')}",
