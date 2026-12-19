@@ -130,35 +130,171 @@ def test_an_existing_non_empty_token_file_is_returned_unchanged(tmp_path, monkey
     assert f.read_text() == "a" * 64 + "\n"  # the read path does not rewrite the operator's file
 
 
-def test_a_dangling_symlink_at_the_token_path_is_refused_and_its_target_is_not_created(tmp_path, monkeypatch):
-    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
-    data = tmp_path / "data"
-    data.mkdir()
-    f = data / "mcp.token"
-    target = tmp_path / "target"
-    f.symlink_to(target)
-    with pytest.raises(RuntimeError) as e:
-        control_mcp.load_token(data)
-    assert "mcp.token" in str(e.value)
-    assert not target.exists()  # the write must not follow the link
+# Token-path states. A row sets the state up and returns (outcome, verify):
+#   "made"    a new 64-hex token is written to a 0600 regular file
+#   "same"    the token that is already there comes back, the file is not rewritten
+#   "refused" RuntimeError, and nothing was written through or over what is at the path
+# verify(token, exc) checks what the row cares about. Nothing may hang: a FIFO must not be opened.
+
+TOKEN = "b" * 64
 
 
-def test_a_fifo_at_the_token_path_is_refused_without_blocking(tmp_path, monkeypatch):
-    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
-    data = tmp_path / "data"
-    data.mkdir()
-    os.mkfifo(data / "mcp.token")
-    with pytest.raises(RuntimeError):
-        control_mcp.load_token(data)  # must not open the FIFO: that blocks forever with no writer
+def _row_missing(data, tmp, mp, request):
+    return "made", lambda token, exc: None
 
 
-def test_a_directory_at_the_token_path_is_refused(tmp_path, monkeypatch):
-    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
-    data = tmp_path / "data"
-    data.mkdir()
+def _row_empty(data, tmp, mp, request):
+    (data / "mcp.token").write_text("")
+    os.chmod(data / "mcp.token", 0o644)
+    return "made", lambda token, exc: None
+
+
+def _row_hardlinked_empty(data, tmp, mp, request):
+    other = data / "other"
+    other.write_text("")
+    os.link(other, data / "mcp.token")
+    ino = os.stat(other).st_ino
+
+    def verify(token, exc):
+        assert other.read_text() == "" and os.stat(other).st_ino == ino  # the other name is untouched
+        assert os.stat(data / "mcp.token").st_ino != ino
+    return "made", verify
+
+
+def _row_dangling_link(data, tmp, mp, request):
+    (data / "mcp.token").symlink_to(tmp / "target")
+    return "refused", lambda token, exc: None if not (tmp / "target").exists() else pytest.fail("target created")
+
+
+def _row_live_link_to_empty_file(data, tmp, mp, request):
+    target = tmp / "target"
+    target.write_text("")
+    os.chmod(target, 0o644)
+    (data / "mcp.token").symlink_to(target)
+
+    def verify(token, exc):
+        assert target.read_text() == "" and stat.S_IMODE(os.stat(target).st_mode) == 0o644
+    return "refused", verify
+
+
+def _row_link_to_dev_null(data, tmp, mp, request):
+    (data / "mcp.token").symlink_to("/dev/null")
+    return "refused", lambda token, exc: None
+
+
+def _row_fifo(data, tmp, mp, request):
+    os.mkfifo(data / "mcp.token")  # opening it with no writer blocks forever
+    return "refused", lambda token, exc: None
+
+
+def _row_socket(data, tmp, mp, request):
+    import socket
+    mp.chdir(data)  # a relative bind keeps the path under the AF_UNIX length limit
+    s = socket.socket(socket.AF_UNIX)
+    request.addfinalizer(s.close)
+    s.bind("mcp.token")
+    return "refused", lambda token, exc: None
+
+
+def _row_directory(data, tmp, mp, request):
     (data / "mcp.token").mkdir()
-    with pytest.raises(RuntimeError):
-        control_mcp.load_token(data)
+    return "refused", lambda token, exc: None
+
+
+def _row_existing_valid_token(data, tmp, mp, request):
+    (data / "mcp.token").write_text(TOKEN + "\n")
+    return "same", lambda token, exc: None
+
+
+def _row_link_planted_right_after_the_unlink(data, tmp, mp, request):
+    f = data / "mcp.token"
+    f.write_text("")
+    victim = tmp / "victim"
+    real_unlink = os.unlink
+
+    def unlink_then_plant(path, *a, **kw):
+        real_unlink(path, *a, **kw)
+        if os.fspath(path) == os.fspath(f):
+            os.symlink(victim, f)  # the race: someone links the name between our unlink and our create
+    mp.setattr(os, "unlink", unlink_then_plant)
+
+    def verify(token, exc):
+        assert not victim.exists()  # nothing was written through the link
+    return "refused", verify
+
+
+def _row_other_server_wins_the_create(data, tmp, mp, request):
+    f = data / "mcp.token"
+    real_link = os.link
+
+    def link_after_a_rival_wrote(src, dst, *a, **kw):
+        if os.fspath(dst) == os.fspath(f):
+            f.write_text(TOKEN + "\n")  # a second server got there first
+        return real_link(src, dst, *a, **kw)
+    mp.setattr(os, "link", link_after_a_rival_wrote)
+    return "same", lambda token, exc: None
+
+
+def _row_strict_umask(data, tmp, mp, request):
+    old = os.umask(0o277)  # the open mode 0600 would become 0400: only fchmod gives 0600
+    request.addfinalizer(lambda: os.umask(old))
+    return "made", lambda token, exc: None
+
+
+def _row_open_fails_with_a_raw_oserror(data, tmp, mp, request):
+    def deny(path, *a, **kw):
+        raise PermissionError(13, "Permission denied", os.fspath(path))
+    mp.setattr(os, "open", deny)
+
+    def verify(token, exc):
+        text = str(exc.value)
+        assert "Permission denied" not in text and "Errno" not in text and str(tmp) not in text
+    return "refused", verify
+
+
+TOKEN_ROWS = {
+    "missing": _row_missing,
+    "empty": _row_empty,
+    "hardlinked-empty": _row_hardlinked_empty,
+    "dangling-link": _row_dangling_link,
+    "live-link-to-empty-file": _row_live_link_to_empty_file,
+    "link-to-dev-null": _row_link_to_dev_null,
+    "fifo": _row_fifo,
+    "socket": _row_socket,
+    "directory": _row_directory,
+    "existing-valid-token": _row_existing_valid_token,
+    "link-planted-after-unlink": _row_link_planted_right_after_the_unlink,
+    "other-server-wins-the-create": _row_other_server_wins_the_create,
+    "strict-umask": _row_strict_umask,
+    "open-fails-with-oserror": _row_open_fails_with_a_raw_oserror,
+}
+
+
+@pytest.mark.parametrize("row", list(TOKEN_ROWS))
+def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatch, request):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()  # first: the umask row must not make the parent unwritable
+    f = data / "mcp.token"
+    outcome, verify = TOKEN_ROWS[row](data, tmp_path, monkeypatch, request)
+    before = os.lstat(f).st_mode if os.path.lexists(f) else None
+    if outcome == "refused":
+        with pytest.raises(RuntimeError) as exc:
+            control_mcp.load_token(data)
+        assert os.lstat(f).st_mode == before if before is not None else True  # still what it was
+        verify(None, exc)
+    else:
+        token = control_mcp.load_token(data)
+        if outcome == "same":
+            assert token == TOKEN and f.read_text() == TOKEN + "\n"
+        else:
+            assert len(token) == 64 and int(token, 16) >= 0
+            assert f.read_text() == token + "\n"
+        assert stat.S_ISREG(os.lstat(f).st_mode)
+        assert not any("tmp" in n for n in os.listdir(data))  # no temp file left behind
+        if outcome == "made":
+            assert stat.S_IMODE(os.lstat(f).st_mode) == 0o600
+        verify(token, None)
 
 
 def test_tool_list(mc):
