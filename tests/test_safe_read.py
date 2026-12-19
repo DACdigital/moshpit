@@ -635,6 +635,83 @@ def test_write_rule_leaves_reads_and_string_calls_alone(tmp_path, call):
     assert r.returncode == 0 and r.stdout == ""
 
 
+# Every way to reach a writing call that is not the plain spelling: an import alias, a call whose mode or flags the
+# guard cannot read (fails closed), and the calls that make, change or unpack a file without "write" in the name.
+BYPASS_WRITES = [
+    "from shutil import copy\ndef f(a, b):\n    copy(a, b)\n",
+    "from shutil import move as mv\ndef f(a, b):\n    mv(a, b)\n",
+    "import shutil as sh\ndef f(a, b):\n    sh.copy(a, b)\n",
+    "import os as o\ndef f(a, b):\n    o.replace(a, b)\n",
+    "from os import replace\ndef f(a, b):\n    replace(a, b)\n",
+    "import os.path, os\ndef f(a, b):\n    os.rename(a, b)\n",
+    "def f(p, m):\n    open(p, m)\n",
+    "def f(p, m):\n    p.open(mode=m)\n",
+    "def f(p):\n    m = 'w'\n    p.open(m)\n",
+    "def f(p, m):\n    open(p, mode=m)\n",
+    "import io\ndef f(p):\n    io.open(p, 'w')\n",
+    "import codecs\ndef f(p):\n    codecs.open(p, 'w')\n",
+    "import gzip\ndef f(p):\n    gzip.open(p, 'wb')\n",
+    "import bz2\ndef f(p):\n    bz2.open(p, 'wb')\n",
+    "import lzma\ndef f(p):\n    lzma.open(p, 'ab')\n",
+    "import builtins\ndef f(p):\n    builtins.open(p, 'w')\n",
+    "import gzip as g\ndef f(p, m):\n    g.open(p, m)\n",
+    "import os\ndef f(p):\n    os.open(p, flags=os.O_WRONLY)\n",
+    "import os\ndef f(p):\n    W = os.O_WRONLY\n    os.open(p, W)\n",
+    "import os\ndef f(p, fl):\n    os.open(p, fl)\n",
+    "import os\ndef f(p):\n    os.open(p, 65)\n",
+    "from os import open as oo, O_WRONLY\ndef f(p):\n    oo(p, O_WRONLY)\n",
+    "from os import open as oo\ndef f(p, fl):\n    oo(p, flags=fl)\n",
+    "import os as o\ndef f(p):\n    o.open(p, o.O_CREAT | o.O_RDONLY)\n",
+    "def f(p):\n    p.rmdir()\n",
+    "import os\ndef f(p):\n    os.rmdir(p)\n",
+    "def f(p):\n    p.chmod(0o777)\n",
+    "import os\ndef f(p):\n    os.chmod(p, 0o777)\n",
+    "import os\ndef f(p):\n    os.mkfifo(p)\n",
+    "import os\ndef f(p):\n    os.mknod(p)\n",
+    "import os\ndef f(p):\n    os.utime(p)\n",
+    "import os\ndef f(a, b):\n    os.symlink(a, b)\n",
+    "import tempfile\ndef f(d):\n    tempfile.mkstemp(dir=d)\n",
+    "import tempfile as t\ndef f(d):\n    t.mkdtemp(dir=d)\n",
+    "from tempfile import NamedTemporaryFile\ndef f(d):\n    NamedTemporaryFile(dir=d)\n",
+    "import tempfile\ndef f(d):\n    tempfile.TemporaryDirectory(dir=d)\n",
+    "import zipfile\ndef f(p):\n    zipfile.ZipFile(p, 'w')\n",
+    "from zipfile import ZipFile as Z\ndef f(p, m):\n    Z(p, m)\n",
+    "import tarfile\ndef f(p):\n    tarfile.open(p, 'w:gz')\n",
+    "def f(t, d):\n    t.extractall(d)\n",
+    "def f(t, d):\n    t.extract('x', d)\n",
+    "import shutil\ndef f(a, d):\n    shutil.unpack_archive(a, d)\n",
+]
+
+
+@pytest.mark.parametrize("code", BYPASS_WRITES)
+def test_write_rule_sees_through_aliases_and_fails_closed_on_what_it_cannot_read(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 1, code
+    assert " f: " in r.stdout and "unsafe write in src/" in r.stdout
+
+
+@pytest.mark.parametrize("code", [
+    "import io\ndef f(p):\n    io.open(p, 'r')\n",
+    "import gzip\ndef f(p):\n    gzip.open(p)\n",
+    "import gzip\ndef f(p):\n    gzip.open(p, 'rb')\n",
+    "import tarfile\ndef f(p):\n    tarfile.open(p)\n",
+    "import zipfile\ndef f(p):\n    zipfile.ZipFile(p)\n",
+    "import tempfile\ndef f():\n    tempfile.mkstemp()\n",
+    "import tempfile\ndef f():\n    tempfile.TemporaryDirectory()\n",
+    "import os\ndef f(p):\n    os.open(p, os.O_RDONLY | os.O_NOFOLLOW)\n",
+    "from os import open as oo, O_RDONLY\ndef f(p):\n    oo(p, O_RDONLY)\n",
+    "import os\ndef f(p):\n    os.open(p, 0)\n",
+    "import os as o\ndef f(a):\n    o.path.join(a, 'b')\n",
+    "from shutil import which as w\ndef f():\n    w('git')\n",
+    "from PIL import Image\ndef f(m):\n    Image.open(m)\n",
+    "import webbrowser\ndef f(u):\n    webbrowser.open(u)\n",
+    "def f(p):\n    p.open('r')\n",
+])
+def test_write_rule_leaves_the_aliased_read_forms_alone(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 0 and r.stdout == "", code
+
+
 def test_write_rule_ignores_comments_and_strings_and_the_helper_file(tmp_path):
     t = _wtree(tmp_path, {"a.py": '"""p.write_text(x) is banned."""\n# p.unlink()\nx = "p.write_bytes(b)"\n',
                           "safe_read.py": "def w(p):\n    p.write_bytes(b'')\n    os.mkdir(p)\n"})
@@ -655,35 +732,79 @@ def test_write_rule_reports_a_write_at_module_level_in_a_class_and_in_a_nested_f
 
 def test_an_allow_listed_site_passes_by_function_and_not_by_line(tmp_path):
     code = "def save(p):\n    p.write_text('x')\n\n\ndef other(p):\n    p.write_text('y')\n"
-    allow = "# comment\n\nsrc/moshpit/a.py:save: pending: write part 9\n"
+    allow = "# comment\n\nsrc/moshpit/a.py:save:write: pending: write part 9\n"
     r = _check(_wtree(tmp_path, {"a.py": code}, allow))
     assert r.returncode == 1 and "a.py:6: other:" in r.stdout and "a.py:2" not in r.stdout
     moved = "# a blank line moves every line number\n\n\n" + code.replace("def other", "def done")
-    allow2 = allow + "src/moshpit/a.py:done: not agent-writable: a log of the operator\n"
+    allow2 = allow + "src/moshpit/a.py:done:write: not agent-writable: a log of the operator\n"
     r2 = _check(_wtree(tmp_path / "t2", {"a.py": moved}, allow2))
     assert r2.returncode == 0 and r2.stdout == ""
 
 
 def test_an_allow_list_entry_is_for_one_file_and_one_function(tmp_path):
     t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n", "b.py": "def save(p):\n    p.write_text('x')\n"},
-               "src/moshpit/a.py:save: pending: write part 9\n")
+               "src/moshpit/a.py:save:write: pending: write part 9\n")
     r = _check(t)
     assert r.returncode == 1 and "b.py:2: save:" in r.stdout and "a.py:2" not in r.stdout
 
 
 def test_a_stale_allow_list_line_warns_and_does_not_fail(tmp_path):
     t = _wtree(tmp_path, {"a.py": "def save(p):\n    return p\n"},
-               "src/moshpit/a.py:save: pending: write part 9\nsrc/moshpit/gone.py:x: pending: write part 9\n")
+               "src/moshpit/a.py:save:write: pending: write part 9\n"
+               "src/moshpit/gone.py:x:serve: pending: serve part 9\n")
     r = _check(t)
     assert r.returncode == 0
-    assert "warning: scripts/safe-writes-allowlist.txt: 'src/moshpit/a.py:save' matches no site" in r.stdout
-    assert "'src/moshpit/gone.py:x' matches no site" in r.stdout
+    assert "warning: scripts/safe-writes-allowlist.txt: 'src/moshpit/a.py:save:write' matches no site" in r.stdout
+    assert "'src/moshpit/gone.py:x:serve' matches no site" in r.stdout
 
 
-@pytest.mark.parametrize("line", ["src/moshpit/a.py:save", "src/moshpit/a.py:save:", "src/moshpit/a.py::why", ":save:why"])
+def test_an_allow_list_line_for_the_other_kind_does_not_cover_the_site(tmp_path):
+    """A function that writes is not allowed by a serve line, and the other way round: the kind is part of the key."""
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"}, "src/moshpit/a.py:save:serve: pending: serve part 9\n")
+    r = _check(t)
+    assert r.returncode == 1 and "a.py:2: save:" in r.stdout and "'src/moshpit/a.py:save:serve' matches no site" in r.stdout
+
+
+@pytest.mark.parametrize("line", [
+    "src/moshpit/a.py:save", "src/moshpit/a.py:save:write", "src/moshpit/a.py:save:write:", "src/moshpit/a.py::write:why",
+    ":save:write:why", "src/moshpit/a.py:save:bogus:why", "src/moshpit/a.py:save: the old format has no kind",
+])
 def test_a_malformed_write_allow_list_line_stops_the_check(tmp_path, line):
     r = _check(_wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"}, line + "\n"))
-    assert r.returncode == 2 and "needs 'path:function: reason'" in r.stdout
+    assert r.returncode == 2 and "needs 'path:function:kind: reason'" in r.stdout
+
+
+@pytest.mark.parametrize(("reason", "ok"), [
+    ("pending: write part 2", True), ("not agent-writable: a log in a temporary folder", True),
+    ("agent-writable, already safe: a descriptor walk with O_NOFOLLOW", True),
+    ("not agent writable: typo", False), ("fine", False), ("Pending: write part 2", False),
+])
+def test_an_allow_list_reason_starts_with_one_of_the_three_labels(tmp_path, reason, ok):
+    """A reason that claims nothing checkable (a bare word, a typo of a label) is refused, so the label stays the
+    one place that says why a site is let through."""
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"}, f"src/moshpit/a.py:save:write: {reason}\n")
+    r = _check(t)
+    assert r.returncode == (0 if ok else 2)
+    if not ok:
+        assert "reason must start with" in r.stdout
+
+
+def test_two_functions_of_one_name_cannot_share_an_allow_list_line(tmp_path):
+    """The key is file, function name and kind, so a second function of the same name would be let through by the
+    line meant for the first. That is refused, with the line numbers, instead of guessed."""
+    code = "class A:\n    def go(self, p):\n        p.write_text('x')\n\n\nclass B:\n    def go(self, p):\n        p.unlink()\n"
+    r = _check(_wtree(tmp_path, {"a.py": code}, "src/moshpit/a.py:go:write: pending: write part 9\n"))
+    assert r.returncode == 1
+    assert "a.py:3: go:" in r.stdout and "a.py:8: go:" in r.stdout and "two functions named go" in r.stdout
+    one = _check(_wtree(tmp_path / "t2", {"a.py": code.replace("def go(self, p):\n        p.unlink()", "def stop(self, p):\n        p.unlink()")},
+                        "src/moshpit/a.py:go:write: pending: write part 9\nsrc/moshpit/a.py:stop:write: pending: write part 9\n"))
+    assert one.returncode == 0
+
+
+def test_two_calls_in_one_function_share_one_line(tmp_path):
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.mkdir()\n    p.write_text('x')\n"},
+               "src/moshpit/a.py:save:write: pending: write part 9\n")
+    assert _check(t).returncode == 0
 
 
 SERVE_CODE = [
@@ -694,6 +815,17 @@ SERVE_CODE = [
     "def get(p):\n    return send_file(p)\n",
     "def get(p):\n    with open(p, 'rb') as f:\n        return Response(f.read())\n",
     "def get(p):\n    f = p.open('rb')\n    return StreamingResponse(f)\n",
+    "from fastapi.responses import FileResponse as FR\n\n\ndef get(p):\n    return FR(p)\n",
+    "from fastapi.staticfiles import StaticFiles as SF\n\n\ndef mount(app):\n    app.mount('/', SF(directory='x'))\n",
+    "from fastapi.staticfiles import StaticFiles as SF\n\n\nclass Spa(SF):\n    pass\n",
+    "import fastapi.responses as fr\n\n\ndef get(p):\n    return fr.FileResponse(p)\n",
+    "from starlette import responses as rs\n\n\ndef get(p):\n    return rs.FileResponse(p)\n",
+    "from flask import send_file as sf\n\n\ndef get(p):\n    return sf(p)\n",
+    "from fastapi import Response\n\n\ndef get(p):\n    return Response(p.read_bytes())\n",
+    "from fastapi import Response\n\n\ndef get(p):\n    return Response(content=p.read_text())\n",
+    "from fastapi.responses import HTMLResponse as H\n\n\ndef get(p):\n    return H(p.read_text())\n",
+    "from fastapi.responses import StreamingResponse\n\n\ndef get(p):\n    return StreamingResponse(open(p, 'rb'))\n",
+    "from fastapi import Response as R\n\n\ndef get(p):\n    return R(p.open('rb').read())\n",
 ]
 
 
@@ -713,11 +845,11 @@ def test_serve_rule_leaves_a_response_built_from_bytes_alone(tmp_path):
 
 def test_a_serve_site_is_allowed_by_function_and_the_class_is_a_scope(tmp_path):
     code = "class SpaFiles(StaticFiles):\n    pass\n\n\ndef design_file(p):\n    return FileResponse(p)\n"
-    t = _wtree(tmp_path, {"a.py": code}, "src/moshpit/a.py:SpaFiles: not agent-writable: the built UI of the operator\n")
+    t = _wtree(tmp_path, {"a.py": code}, "src/moshpit/a.py:SpaFiles:serve: not agent-writable: the built UI of the operator\n")
     r = _check(t)
     assert r.returncode == 1 and "a.py:6: design_file: FileResponse" in r.stdout and "SpaFiles" not in r.stdout
-    t2 = _wtree(tmp_path / "t2", {"a.py": code}, "src/moshpit/a.py:SpaFiles: not agent-writable: x\n"
-                                                  "src/moshpit/a.py:design_file: pending: serve part 1\n")
+    t2 = _wtree(tmp_path / "t2", {"a.py": code}, "src/moshpit/a.py:SpaFiles:serve: not agent-writable: x\n"
+                                                  "src/moshpit/a.py:design_file:serve: pending: serve part 1\n")
     assert _check(t2).returncode == 0
 
 
@@ -1041,6 +1173,33 @@ def test_write_new_under_refuses_a_link_or_a_file_in_the_folder_chain(tmp_path, 
         write_new_under(root, parts, name, b"NEW")
     assert str(tmp_path) not in str(err.value)
     assert outside_state(out) == before and not (out / "fresh.txt").exists() and not (root / "d" / "fresh.txt").exists()
+
+
+@pytest.mark.parametrize("write", [write_new_under, write_bytes_under], ids=["new", "bytes"])
+@pytest.mark.parametrize("bad", ["text, not bytes", None, 5])
+def test_data_that_is_not_bytes_leaves_no_file_and_the_name_stays_free(tmp_path, write, bad):
+    """A caller that passes str (or anything else that is no buffer) gets a TypeError and the folder is as it was:
+    no half-made file under the name and no temp file."""
+    root, _ = under_tree(tmp_path)
+    before = sorted(p.name for p in (root / "d").iterdir())
+    with pytest.raises(TypeError):
+        write(root, ("d",), "fresh.txt", bad)
+    assert sorted(p.name for p in (root / "d").iterdir()) == before
+    write_new_under(root, ("d",), "fresh.txt", b"OK")  # the name was never taken
+    assert (root / "d" / "fresh.txt").read_bytes() == b"OK"
+
+
+def test_copyfile_under_checks_the_destination_names_before_it_looks_at_the_source(tmp_path):
+    """A missing source with a bad destination name is the name error, not FileMissing: the names are checked first,
+    so nothing is read for a copy that could never be written."""
+    root, _ = under_tree(tmp_path)
+    for dst_parts, dst_name in [((), ".."), ((), "a/b"), (("..",), "x"), ((), "")]:
+        with pytest.raises(ReadError) as err:
+            copyfile_under(root, ("d",), "missing.txt", root, dst_parts, dst_name)
+        assert not isinstance(err.value, FileMissing) and "single plain path component" in str(err.value)
+    with pytest.raises(ReadError) as err:  # a bad source name too, before the source is opened
+        copyfile_under(root, ("d",), "..", root, ("d",), "ok")
+    assert "single plain path component" in str(err.value)
 
 
 def test_write_new_under_follows_the_root_only(tmp_path):
