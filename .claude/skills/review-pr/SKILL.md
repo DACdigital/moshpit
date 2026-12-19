@@ -13,6 +13,7 @@ Security PRs, meaning anything touching permissions, the sandbox, secrets, HTTP 
 access, are reviewed on Opus. One model per PR: a PR keeps the model of its first review round.
 One reviewer session handles the delta rounds; a whole-diff pass may be a fresh reviewer of the
 same model. Never Haiku or Qwen for reviews.
+The lead tags a PR as security when it is unclear. A PR keeps its first model even if a later round adds a security surface; the lead then decides on a fresh whole-diff pass.
 
 ## 1. Before you start
 
@@ -24,42 +25,23 @@ same model. Never Haiku or Qwen for reviews.
 
 ## 2. How to review
 
-- **Round 1 is a whole-diff review.** Read every changed file, not only the new lines.
-- **Later rounds are deltas.** Review only what changed since the last reviewed commit and name
-  that commit in the first lines. Use the class ledger to see if a class repeats. Check that the
-  round changed nothing outside the review's items. Do not repeat fixed findings. Do not raise
-  new points on code that did not change.
-- **Do a whole-diff pass again** after a redesign, and before merge. Delta reviews miss what the
-  fixes did to the rest.
-- **Judge against the spec.** A new requirement or rule that the spec does not have is not a
-  finding. List it under **requirement, not a finding**. It goes into the spec, not into this PR.
-- **Merge commits.** Check that a merge only adds the other side: compare it with the remerge
-  result (`git show --remerge-diff <merge>`). Anything else in a merge is a finding.
-- **Mutation checks** (does a test fail when the fix is removed?) run in a scratch copy outside
-  the repo; the steps and the `.venv` trap are in the checklist's manual steps.
-- **Run the tools yourself:** `scripts/test.sh --basetemp=$PWD/.pt <test files> -q`, only the
-  tests for the changed code (it sets a memory limit and a per-test timeout; CI runs the full
-  suite and is the final gate),
-  `scripts/fail-to-pass.sh --base origin/main --pr-body-file <body file>`, and
-  `scripts/check-tracker-ids.sh` and `scripts/check-safe-reads.sh`.
-- **Fail-to-pass:** a new test must fail on `main`. An exemption is honest only if the test
-  guards behaviour `main` already had and the PR gives a true one-line reason; accept an
-  exemption only with a reason you accept. A test that claims new behaviour but passes on `main`
-  is fixed or deleted. Check every new test.
-- **Sweeps:** for a change that touches many call sites, run a grep that proves every site is
-  covered, and quote it in the review.
-- **Partial review does not count.** If you stop at a limit, say which parts you did not review
-  and which checks you did not run. The lead lists the unreviewed parts on the PR. They get a
-  full review before merge.
+- **Whole diff** in round 1, after each redesign, and before merge: read every changed file, not only the new lines. Deltas miss what fixes did to the rest.
+- **Later rounds are deltas:** review what changed since the last reviewed commit (named first). Check the ledger for repeats. Do not repeat fixed findings or review unchanged code.
+- **Judge against the spec.** A rule the spec lacks goes under **requirement, not a finding**.
+- **Merge commits:** only the other side may come in. Check with `git show --remerge-diff <merge>`.
+- **Mutation checks:** in a scratch copy outside the repo; steps and the `.venv` trap are in the checklist.
+- **Tools:** `scripts/test.sh --basetemp=$PWD/.pt <test files> -q` (changed code only), `scripts/fail-to-pass.sh --base origin/main --pr-body-file <body file>`, `scripts/check-tracker-ids.sh`, `scripts/check-safe-reads.sh`. CI runs the full suite.
+- **Fail-to-pass:** a new test must fail on `main`. An exemption needs a true one-line reason you accept, and `main` must already have the behaviour. A new-behaviour test that passes on `main` is fixed or deleted.
+- **Sweeps:** grep that proves every changed call site is covered; quote it.
+- **Partial review does not count:** name the unreviewed parts and unrun checks; they get a full review before merge.
 
 ## 3. What to check
 
-Take the surface tags from the PR body, add any surface the diff touches, and answer every
-question for each tag in [checklist.md](checklist.md): yes, no, or n/a with a reason. A "no" is a
-finding. The surfaces are: subprocess (S), files (F), git on an agent repo (G), shell guards (H),
-HTTP routes (R), secrets and error text (E), migrations and state (D), concurrency (C), UI (U),
-tests (T). Each one ends with the fix pattern that closes the class. The checklist also has the
-checks for every PR (paths, odd names, symlinks, limits) and the spec-stage trust table.
+Take the surface tags from the PR body, add any the diff touches, and answer every question for
+each in [checklist.md](checklist.md): yes, no, or n/a with a reason. A "no" is a finding. Surfaces:
+subprocess (S), files (F), git on an agent repo (G), shell guards (H), HTTP routes (R), secrets and
+error text (E), migrations and state (D), concurrency (C), UI (U), tests (T). The checklist holds
+the fix pattern of each, the per-PR checks and the spec-stage trust table.
 
 ## 4. Name the class, list every instance
 
@@ -135,10 +117,8 @@ a finding** if there is anything for it, then what you did not run.
 
 ## 8. After the review
 
-Send the full review to the lead as your `[done]` message; only the lead posts it. The posting
-protocol — who posts, the "Round N" answers in the PR body and their wording, and the inline
-threads — is in [checklist.md](checklist.md), section "Posting protocol". There is no limit on
-review rounds.
+Send the full review as your `[done]` message; only the lead posts it. The posting protocol is in
+[checklist.md](checklist.md), section "Posting protocol". No limit on review rounds.
 
 ## 9. Privacy
 

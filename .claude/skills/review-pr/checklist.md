@@ -141,7 +141,7 @@ them.
 | # | Question | How |
 |---|---|---|
 | D1 | Is the migration additive, with a schema number that does not clash with main or other open PRs, and a test from the last version that keeps old rows? | script: `tools/check_schema_versions.py` |
-| D2 | Do tests pin behaviour and not the `SCHEMA_VERSION` number? | script: `tools/check_schema_versions.py` on CI; a stale pin fails the test run |
+| D2 | Do tests pin behaviour and not the `SCHEMA_VERSION` number? | read: grep tests/ for a literal schema number |
 | D3 | Is each transition a conditional UPDATE on the allowed earlier states, under the write lock, not a read followed by a write? | read |
 | D4 | Do closed sets (states, errors, severities) exist as constants and are they checked on write? Does a missing value fail closed? | read |
 | D5 | Does the PR body list the states and transitions it adds, with a failure-injection test for each (crash, error, concurrent writer)? Does every failure leave a consistent state? | compare the body list with the diff |

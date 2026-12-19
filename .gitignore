@@ -5,3 +5,4 @@ __pycache__/
 node_modules
 .fail-to-pass.xml
 fail-to-pass-*.xml
+.pt/
