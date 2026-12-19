@@ -1677,6 +1677,9 @@ class FlowService:
                          actor_id=a["decided_by"] or self.actor)
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
+        if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
+            self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
+                        f"Answer to Q-{pl['number']} ({pl['question'][:300]}): {po.answer_text(a['answer'])}")
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
@@ -2150,6 +2153,12 @@ class FlowService:
         if a["gate"] == "stuck" and a["status"] == "answered" and \
                 (a["payload"].get("question") or a["payload"].get("questions")):
             return self.stuck_answered(c, a)
+        if a["gate"] == "stuck" and a["status"] == "rejected" and a["payload"].get("number") and a["run_id"]:
+            note = (a["decision_note"] or "").strip()
+            self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],
+                        f"Q-{a['payload']['number']} ({a['payload']['question'][:300]}) is not answered"
+                        + (f": {note}" if note else "") + ". Go with your suggested answer.")
+            return {"question": "rejected"}
         if a["status"] == "rejected" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
             return self.discovery_rejected(c, a)  # the note goes to both agents, the stage goes back to working
         if a["status"] != "approved":

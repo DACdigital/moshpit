@@ -25,6 +25,7 @@ from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
+from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
@@ -2325,6 +2326,22 @@ class _Tools:
             return (f"{aid} blocks this task. End your turn now and wait; moshpit sends the answer as a message. "
                     "Do not work around the question.")
         return f"Recorded as {aid}. Go on with your recommendation; the answer comes as a message."
+
+    async def ask_batch(self, questions: Any) -> str:
+        """File 1 to 10 numbered open questions and return at once. Each answer comes back as a message."""
+        lv = self.lv
+        if lv.role_id == "fetcher":
+            raise PermissionError("the source fetcher does not ask the human")
+        items = questions_mod.check_batch(questions)
+        with self.m._db() as c:
+            made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, items, role=lv.role_id,
+                                             agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
+        nums = [a["payload"]["number"] for a in made]
+        self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
+                                              "approval_ids": [a["id"] for a in made]})
+        span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
+        return (f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with your "
+                "suggested answers; each answer comes to you as a message. Do not repeat the questions in the chat.")
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str) -> str:

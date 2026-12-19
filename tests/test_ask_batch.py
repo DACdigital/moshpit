@@ -9,7 +9,6 @@ from moshpit import db
 from moshpit.events import EventBus
 from moshpit.flow import po
 from moshpit.gates import approvals, questions
-from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from moshpit.workers.mcp import tool_names
@@ -189,7 +188,12 @@ def start(f, batch=BATCH):
     f.c.app.state.runs.idle_nudge = True
     f.plan_and_approve_specs(PLAN1)
     f.ok(f.post("/build/dispatch"))
-    return f.until(lambda: len(f.approvals("stuck")) == len(batch) and f.approvals("stuck"), "questions raised")
+    return f.until(lambda: len(open_qs(f)) == len(batch) and open_qs(f), "questions raised")
+
+
+def open_qs(f):
+    """The open numbered questions (the run may also raise its own stuck gate when its turn ends)."""
+    return [a for a in f.approvals("stuck") if a["payload"].get("number")]
 
 
 def told(f):
@@ -205,7 +209,7 @@ def test_three_questions_appear_numbered_and_each_answer_reaches_the_agent(build
     assert "3 questions" in reply and "Q-1" in reply and "\n" not in reply
     f.ok(f.decide(qs[1]["id"], "answer", answer="Port 8080"))
     f.until(lambda: any("Port 8080" in t and "Q-2" in t for t in told(f)), "answer told")
-    assert sorted(a["payload"]["number"] for a in f.approvals("stuck")) == [1, 3]   # answered ones drop off
+    assert sorted(a["payload"]["number"] for a in open_qs(f)) == [1, 3]   # answered ones drop off
     assert po.list_decisions(f.repo)[0]["answer"] == "Port 8080"
 
 
@@ -223,14 +227,14 @@ def test_a_rejected_question_tells_the_agent_and_drops_off(build):
     q = sorted(start(f), key=lambda a: a["payload"]["number"])[0]
     f.ok(f.decide(q["id"], "reject", note="not needed"))
     f.until(lambda: any("Q-1" in t and "not needed" in t for t in told(f)), "rejection told")
-    assert q["id"] not in [a["id"] for a in f.approvals("stuck")]
+    assert q["id"] not in [a["id"] for a in open_qs(f)]
 
 
 def test_a_withdrawn_question_drops_off(build):
     f = build
     q = start(f)[0]
     f.ok(f.decide(q["id"], "withdraw"))
-    assert q["id"] not in [a["id"] for a in f.approvals("stuck")]
+    assert q["id"] not in [a["id"] for a in open_qs(f)]
 
 
 def test_an_answer_when_the_run_is_gone_is_kept_as_a_decision_for_the_next_run(build):
@@ -250,4 +254,4 @@ def test_a_refused_batch_makes_no_question(build):
     f.plan_and_approve_specs(PLAN1)
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: any(getattr(c, "reply", "") for c in f.sdk.clients), "tool answered")
-    assert f.approvals("stuck") == []
+    assert open_qs(f) == []
