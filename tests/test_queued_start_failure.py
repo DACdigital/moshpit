@@ -482,12 +482,47 @@ def test_a_launch_that_failed_does_not_stop_a_later_start(env, monkeypatch):
     ("boom ghp_x gho_y github_pat_z glpat-q xoxb-w tail", "tail", "github_pat_"),
     ("see /usr/lib/python3/x.py and /var/log/y", "see <path> and <path>", "/usr"),
     ("first line\nsecond line has sk-ant-abcdefghijklmnopqrstuvwxyz", "first line", "second"),
+    ("ConnectionError: AbCdEfGhIjKlMnOpQrStUvWxYz0123456789: x", "ConnectionError", "AbCdEfGhIj"),  # only the leading name
+    ("bad key AKIAIOSFODNN7EXAMPLE: denied", "denied", "AKIAIOSFODNN7EXAMPLE"),
+    ("bad ref 0123456789abcdef0123456789abcdef01234567: gone", "gone", "0123456789abcdef"),  # a 40-hex sha
+    ("ConnectionError: boom sk-ant-FAKEabcdefghijklmnopqrstu tail", "ConnectionError: boom", "sk-ant"),
 ])
 def test_short_reason_scrubs_tokens_and_paths(text, kept, gone):
     from moshpit.runs.manager import _short_reason
     out = _short_reason(text)
     assert kept in out and gone not in out, out
     assert len(_short_reason("x " * 300)) <= 200
+
+
+def test_short_reason_keeps_short_sk_words_and_scrubs_real_keys():
+    from moshpit.runs.manager import _short_reason
+    assert _short_reason("import sk-learn failed for sk-learn-extra and risk-free") == \
+        "import sk-learn failed for sk-learn-extra and risk-free"
+    assert "sk-ant" not in _short_reason("key sk-ant-FAKEabcdefghijklmnopqrstu bad")
+    assert "sk-12345678" not in _short_reason("key sk-12345678 bad")
+
+
+def test_a_launch_cancelled_midway_leaves_the_counter_at_zero(env, monkeypatch):
+    from types import SimpleNamespace
+    e = SimpleNamespace(project_id="demo", task_id="T-1")
+
+    async def go():
+        started = asyncio.Event()
+
+        async def inner(entry):
+            started.set()
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(env.mgr, "_launch_inner", inner)
+        t = asyncio.ensure_future(env.mgr._launch(e))
+        await started.wait()
+        assert env.mgr._launching_tasks == {("demo", "T-1"): 1}
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        assert env.mgr._launching_tasks == {}
+
+    run(go())
 
 
 def test_short_reason_leaves_normal_english_alone():

@@ -636,6 +636,87 @@ def test_a_switch_that_fails_in_the_adapter_resets_the_agent_and_writes_one_erro
     assert env.agent("A-01")["model"] is None  # the model that build() wrote is back to what it was
 
 
+LEAKY = "cannot open /tmp/x/y with sk-ant-FAKEabcdefghijklmnopqrstu and ghp_FAKEabcdefghijklmnopqrstuvwx"
+
+
+def assert_no_raw_text(name, text):
+    assert "ConnectionError" in text, (name, text)
+    for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+        assert secret not in text, (name, secret, text)
+
+
+def test_a_switch_whose_launch_raises_leaks_no_path_or_token_anywhere(env, monkeypatch):
+    """The launch itself raises in the lead switch: the handoff event, the audit row (what on_switch hears) and the
+    agent row carry the type and a scrubbed reason, never the path or a token."""
+    def inject(env, monkeypatch):
+        async def broken(e):
+            raise ConnectionError(LEAKY)
+
+        monkeypatch.setattr(env.mgr, "_launch", broken)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    assert_state_unchanged(seen)
+    assert len(seen["errors"]) == 1 and len(seen["audits"]) == 1
+    assert_no_raw_text("event", seen["errors"][0]["payload"])
+    assert_no_raw_text("audit", seen["audits"][0]["detail"])
+    for k, v in seen["agent"].items():
+        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+            assert secret not in str(v), ("agent", k, secret)
+
+
+def test_a_failed_switch_that_ended_the_old_lead_writes_the_agent_row_without_raw_text(env, monkeypatch):
+    """The old run is over when the switch fails: the agent row says `failed` with the reason. It is scrubbed."""
+    def inject(env, monkeypatch):
+        async def broken(e):
+            lv = env.mgr.live.get(("demo", "A-01.1"))
+            if lv:
+                lv.exit_reason = "crashed"
+            raise ConnectionError(LEAKY)
+
+        monkeypatch.setattr(env.mgr, "_launch", broken)
+
+    seen = failed_switch(env, monkeypatch, inject)
+    for k, v in seen["agent"].items():
+        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+            assert secret not in str(v), ("agent", k, secret)
+    assert_no_raw_text("audit", seen["audits"][0]["detail"])
+
+
+def test_a_context_handoff_whose_launch_raises_leaks_nothing_and_records_the_failure(env, monkeypatch):
+    """The `_finish` route (a task run's own handoff, no overlap): the launch raises. The failure is recorded once
+    as a handoff error event with the type and a scrubbed reason, not left to propagate as raw text."""
+    from tests.test_runs import handoff_behavior
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0}]
+    tid = env.task()
+    real = env.mgr._launch
+    calls = []
+
+    async def broken(e):
+        calls.append(e.run_id)
+        if len(calls) == 2:
+            raise ConnectionError(LEAKY)
+        await real(e)
+
+    monkeypatch.setattr(env.mgr, "_launch", broken)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+        await env.settle()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(go())
+    errs = [e for e in env.events("A-05.1", "error") if e.get("kind") == "handoff"]
+    assert len(errs) == 1, env.events("A-05.1", "error")
+    assert_no_raw_text("event", errs[0]["message"])
+    everything = json.dumps([dict(r) for r in env.q("SELECT payload FROM run_event")]) + \
+        json.dumps([dict(r) for r in env.q("SELECT detail FROM audit_event")]) + json.dumps(env.agent("A-05"), default=str)
+    for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+        assert secret not in everything, secret
+
+
 def test_a_switch_whose_note_cannot_be_read_writes_one_error_and_does_not_stick_the_agent(env, monkeypatch):
     from moshpit.runs import manager
     from moshpit.safe_read import ReadError
