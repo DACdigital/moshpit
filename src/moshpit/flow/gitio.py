@@ -49,16 +49,19 @@ def identity_args(repo: Path | str) -> list[str]:
 
 
 def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
-    """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed."""
+    """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed.
+    Every path carries the `:(literal)` magic: a name with a glob character in it (`a*`) is that one file and never
+    a pattern that also matches `ab`."""
     with REPO_LOCK:
+        spec = [f":(literal){p}" for p in paths]
         try:
-            git(repo, "add", "--", *paths)
-            if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
+            git(repo, "add", "--", *spec)
+            if git(repo, "diff", "--cached", "--quiet", "--", *spec, check=False).returncode == 0:
                 return None
-            git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)
+            git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *spec)
             return head(repo)
         except Exception:
-            git(repo, "reset", "-q", "--", *paths, check=False)  # a failed commit leaves nothing staged
+            git(repo, "reset", "-q", "--", *spec, check=False)  # a failed commit leaves nothing staged
             raise
 
 
