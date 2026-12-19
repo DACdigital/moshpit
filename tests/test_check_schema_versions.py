@@ -305,11 +305,39 @@ def test_extra_sentence_for_an_old_label_is_counted_as_new():
     assert any("v20" in e and "not above" in e for e in problems(head, head_sql=BASE_SQL + "CREATE TABLE b (y INT);\n"))
 
 
+SCAN_LIMIT = 10  # seconds; a scanner that cannot finish must fail the test, not hang CI
+
+_SCAN_CODE = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('scan_target', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['scan_target'] = mod\n"
+    "spec.loader.exec_module(mod)\n"
+    "try:\n"
+    "    mod.statements(sys.argv[2])\n"
+    "except mod.CannotParse as e:\n"
+    "    print('CannotParse: ' + str(e))\n"
+    "else:\n"
+    "    print('OK')\n"
+)
+
+
+def scan(sql: str) -> str:
+    """Run `statements` on the module under test in a child process with a time limit; return what it printed."""
+    try:
+        done = subprocess.run([sys.executable, "-c", _SCAN_CODE, csv.__file__, sql], capture_output=True, text=True,
+                              timeout=SCAN_LIMIT, check=False)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"statements() did not finish in {SCAN_LIMIT} s on {sql!r}")
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
 @pytest.mark.parametrize("sql", ["CREATE TABLE a (x TEXT DEFAULT 'oops);\nCREATE TABLE b (y INT);\n",
-                                 'CREATE TABLE a (x TEXT DEFAULT "oops);\n'])
+                                 'CREATE TABLE a (x TEXT DEFAULT "oops);\n',
+                                 "'", '"', "CREATE TABLE a (x INT); -- '\n'"])
 def test_unterminated_string_is_an_error(sql):
-    with pytest.raises(csv.CannotParse, match="unterminated"):
-        csv.statements(sql)
+    assert scan(sql).startswith("CannotParse: schema.sql has an unterminated")
 
 
 def test_trigger_closed_by_end_at_end_of_file_without_semicolon():
@@ -357,8 +385,16 @@ def test_block_comment_change_inside_a_trigger_body_passes():
 
 
 def test_unterminated_block_comment_is_an_error():
-    with pytest.raises(csv.CannotParse, match="unterminated"):
-        csv.statements("CREATE TABLE a (x INT); /* never closed\n")
+    assert scan("CREATE TABLE a (x INT); /* never closed\n").startswith("CannotParse: schema.sql has an unterminated /*")
+    assert scan("/*").startswith("CannotParse: schema.sql has an unterminated /*")
+
+
+def test_line_comment_at_end_of_file_without_newline_finishes():
+    assert scan("CREATE TABLE a (x INT); -- last line, no newline") == "OK"
+
+
+def test_unclosed_trigger_body_is_an_error_and_finishes():
+    assert scan("CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1;").startswith("CannotParse: schema.sql has a CREATE TRIGGER")
 
 
 def test_bump_of_five_with_a_new_table_and_no_label_fails():

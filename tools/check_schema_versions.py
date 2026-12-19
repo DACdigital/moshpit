@@ -130,8 +130,11 @@ def statements(sql: str) -> frozenset[str]:
         elif sql.startswith("/*", i):
             j = sql.find("*/", i + 2)
             if j < 0:
-                raise CannotParse(f"schema.sql has an unterminated /* comment near: {sql[i:i + 40]!r}")
-            i = j + 2
+                near = sql[i:i + 40]
+                i = n  # never move back: even without the raise below the scan ends
+                raise CannotParse(f"schema.sql has an unterminated /* comment near: {near!r}")
+            else:
+                i = j + 2
             space = True
         elif c == ";" and not body:
             end_statement()
