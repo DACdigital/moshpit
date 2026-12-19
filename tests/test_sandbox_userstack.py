@@ -114,6 +114,20 @@ def test_a_pasta_that_drops_the_parent_death_signal_still_dies_with_moshpit(tmp_
     assert not left, left
 
 
+def test_a_sandbox_that_outlives_its_pasta_dies_with_moshpit_too(tmp_path):
+    """On a CI runner the real pasta died but bwrap and the command lived on. The shim clears the death signal and
+    runs bwrap without its own --die-with-parent, so the death of pasta alone takes nothing else with it."""
+    body = ("#!/usr/bin/env python3\n"
+            "import ctypes, subprocess, sys\n"
+            "ctypes.CDLL(None).prctl(1, 0, 0, 0, 0)\n"
+            "a = sys.argv[1:]\n"
+            "cmd = [x for x in a[a.index('--') + 1:] if x != '--die-with-parent']\n"
+            "sys.exit(subprocess.run(cmd).returncode)\n")
+    d = _shim(tmp_path, "pasta", body)
+    left = _kill_moshpit_during_a_networked_run(tmp_path, f"{d}:")
+    assert not left, left
+
+
 def test_real_pasta_and_its_sandbox_die_with_moshpit(tmp_path):
     need_user_net()
     left = _kill_moshpit_during_a_networked_run(tmp_path)
