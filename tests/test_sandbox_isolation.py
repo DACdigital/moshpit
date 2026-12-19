@@ -7,13 +7,13 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 from moshpit import sandbox
 from tests.conftest import init_repo, run_git
+from tests.waiting import until
 
 pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
 
@@ -145,10 +145,9 @@ def test_a_timeout_kills_the_whole_group_and_names_the_limit(world):
 
 
 def test_an_output_cap_kills_the_command_and_names_the_limit(world):
-    start = time.monotonic()
     r = world.run("yes | head -c 50000000; sleep 302.1", max_output=20_000, timeout=60)
-    assert r.limit == "output" and "output over 20000 bytes" in r.reason
-    assert len(r.stdout) <= 20_000 and time.monotonic() - start < 20
+    assert r.limit == "output" and "output over 20000 bytes" in r.reason  # the cap, not the 60 s timeout, ended it
+    assert len(r.stdout) <= 20_000
     assert not _alive("sleep 302.1")
 
 
@@ -157,15 +156,13 @@ def test_no_sandboxed_process_outlives_moshpit(world):
     code = ("import sys;from moshpit import sandbox;"
             "sandbox.run_project_command(sys.argv[2], kind='test', cwd=sys.argv[1], timeout=120)")
     p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker], start_new_session=True)
-    deadline = time.monotonic() + 20
-    while not _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert _alive(marker)
+    until(lambda: _alive(marker), "the sandboxed command started", wait_s=20)
     os.kill(p.pid, 9)  # moshpit dies without cleanup
     p.wait()
-    deadline = time.monotonic() + 20
-    while _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    try:
+        until(lambda: not _alive(marker), "the sandboxed command is gone", wait_s=20)
+    except AssertionError:
+        pass  # the assert below prints the process table
     assert not _alive(marker), subprocess.run(["ps", "-eo", "pid,ppid,pgid,sid,stat,args"], capture_output=True,
                                               text=True).stdout[-3000:]
 

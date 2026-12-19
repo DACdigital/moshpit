@@ -145,7 +145,7 @@ def test_a_stale_test_scratch_worktree_is_cleaned_and_a_young_one_stays(repo, tm
     stale, young = wts / "_test-T-1-dead", wts / "_test-T-1-live"
     for p in (stale, young):
         run_git(repo, "worktree", "add", "-q", "--detach", str(p), "main")
-    old = time.time() - 10_000
+    old = stale.stat().st_mtime - 10_000  # the directory's own clock, no wall-clock read
     os.utime(stale, (old, old))
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     res = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, timeout=30)

@@ -9,13 +9,13 @@ import socket
 import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 from moshpit import sandbox
 from tests.test_sandbox_network import need_user_net
+from tests.waiting import until
 
 pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
 
@@ -42,6 +42,14 @@ def _alive(marker: str) -> list[str]:
     return found
 
 
+def _wait_gone(marker: str, wait_s: float = 20) -> None:
+    """Wait until no process matches `marker`; on a timeout the caller reads what is left and fails with it."""
+    try:
+        until(lambda: not _alive(marker), "the marked process is gone", wait_s=wait_s)
+    except AssertionError:
+        pass
+
+
 def _kill_moshpit_during_a_networked_run(tmp_path: Path, path_prefix: str = "") -> list[str]:
     """Start moshpit (a child python) on a networked command, SIGKILL it, and return what is still running."""
     marker = f"sleep 300.{secrets.randbelow(10**9):09d}"
@@ -51,15 +59,15 @@ def _kill_moshpit_during_a_networked_run(tmp_path: Path, path_prefix: str = "") 
     work.mkdir()
     env = {**os.environ, "PATH": f"{path_prefix}{os.environ['PATH']}"}
     p = subprocess.Popen([sys.executable, "-c", code, str(work), marker], start_new_session=True, env=env)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and not any("sleep" in a and "bwrap" not in a for a in _alive(marker)):
-        time.sleep(0.1)
+    try:
+        until(lambda: any("sleep" in a and "bwrap" not in a for a in _alive(marker)),
+              "the networked command started", wait_s=30)
+    except AssertionError:
+        pass
     assert _alive(marker), "the networked command did not start"
     os.kill(p.pid, signal.SIGKILL)  # moshpit dies without cleanup
     p.wait()
-    deadline = time.monotonic() + 20
-    while _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    _wait_gone(marker)
     left = _alive(marker)
     for a in left:  # do not leave it running if the test failed
         try:
@@ -185,9 +193,7 @@ def _moshpit_run(tmp_path: Path, shim: str, hook: str = "", cmd: str = "") -> tu
     p = subprocess.Popen([sys.executable, "-c", code, str(work), cmd or marker, str(tmp_path / "moshpit.pid")],
                          start_new_session=True, env=env, stdout=subprocess.PIPE, text=True)
     out, _ = p.communicate(timeout=90)
-    deadline = time.monotonic() + 20
-    while _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    _wait_gone(marker)
     left = _alive(marker)
     for a in left:
         try:
@@ -239,9 +245,7 @@ def test_a_networked_timeout_leaves_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
     r = sandbox.run_project_command(marker, kind="deps", cwd=tmp_path, timeout=3, network="user")
     assert r.limit == "timeout"
-    deadline = time.monotonic() + 20
-    while _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    _wait_gone(marker)
     left = _alive(marker)
     for a in left:
         try:
