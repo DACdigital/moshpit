@@ -46,6 +46,59 @@ def test_an_identity_or_unknown_key_fails_and_is_named(fresh, key, value):
     assert key in r.stdout
 
 
+def test_gc_auto_written_by_the_ci_checkout_passes(fresh):
+    git(fresh, "config", "gc.auto", "0")
+    r = run(fresh)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("key,value", [
+    ("core.fsmonitor", "/bin/true"), ("core.hooksPath", "/tmp/hooks"), ("core.sshCommand", "ssh -v"),
+    ("core.pager", "less"), ("core.editor", "vi"), ("core.worktree", "/tmp/elsewhere"),
+    ("remote.origin.uploadpack", "/bin/true"), ("remote.origin.receivepack", "/bin/true"),
+    ("remote.origin.proxy", "http://x.invalid"), ("remote.origin.vcs", "x"),
+    ("branch.main.pushremote", "origin"),
+])
+def test_a_key_that_runs_a_command_or_redirects_git_fails(fresh, key, value):
+    git(fresh, "config", key, value)
+    r = run(fresh)
+    assert r.returncode == 1, r.stdout
+    assert key.lower().split(".")[0] in r.stdout.lower()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("core.ignorecase", "false"), ("core.precomposeunicode", "true"), ("core.symlinks", "true"),
+    ("remote.origin.url", "https://example.invalid/r.git"), ("remote.origin.pushurl", "https://example.invalid/p.git"),
+    ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+    ("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main"), ("branch.main.rebase", "true"),
+])
+def test_the_exact_keys_git_writes_itself_pass(fresh, key, value):
+    git(fresh, "config", key, value)
+    r = run(fresh)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_dangerous_key_in_config_worktree_fails(tmp_path, fresh):
+    git(fresh, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m")
+    git(fresh, "config", "extensions.worktreeConfig", "true")
+    wt = tmp_path / "wt"
+    git(fresh, "worktree", "add", "-q", "-b", "task", str(wt))
+    git(wt, "config", "--worktree", "core.hooksPath", "/tmp/hooks")
+    r = run(fresh)
+    assert r.returncode == 1 and "core.hookspath" in r.stdout.lower()
+
+
+def test_a_worktree_identity_in_config_worktree_passes(tmp_path, fresh):
+    git(fresh, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m")
+    git(fresh, "config", "extensions.worktreeConfig", "true")
+    wt = tmp_path / "wt"
+    git(fresh, "worktree", "add", "-q", "-b", "task", str(wt))
+    git(wt, "config", "--worktree", "user.name", "w")
+    git(wt, "config", "--worktree", "user.email", "w@w.invalid")
+    r = run(fresh)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_a_worktree_is_checked_through_the_common_dir(tmp_path, fresh):
     git(fresh, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m")
     wt = tmp_path / "wt"

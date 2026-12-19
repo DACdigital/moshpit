@@ -70,6 +70,75 @@ def test_ensure_identity_through_a_symlink_to_the_top_of_a_repo(tmp_path):
     assert template.ensure_identity(link, "p") is True
 
 
+def test_ensure_identity_returns_false_for_a_linked_worktree_and_leaves_the_common_config(tmp_path):
+    from moshpit import template
+    main = tmp_path / "main"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True)
+    git("-C", str(main), "commit", "-q", "--allow-empty", "-m", "m")
+    wt = tmp_path / "wt"
+    git("-C", str(main), "worktree", "add", "-q", "-b", "task", str(wt))
+    before = (main / ".git" / "config").read_bytes()
+    assert template.ensure_identity(wt, "p") is False
+    assert (main / ".git" / "config").read_bytes() == before
+
+
+def test_git_env_sees_the_fake_global_identity_and_writes_nowhere_real():
+    from moshpit import privacy
+    env = privacy.git_env()
+    r = subprocess.run(["git", "config", "--global", "--get", "user.email"], capture_output=True, text=True, env=env)
+    assert r.stdout.strip() == "tests@example.invalid"
+    where = subprocess.run(["git", "config", "--global", "--show-origin", "--get", "user.email"],
+                           capture_output=True, text=True, env=env).stdout
+    origin = Path(where.split("\t")[0].removeprefix("file:"))
+    assert origin.resolve().is_relative_to(Path(os.environ["GIT_CEILING_DIRECTORIES"]).resolve())
+    assert not origin.resolve().is_relative_to(_real_home())
+
+
+def _real_home() -> Path:
+    import pwd
+    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+
+
+def test_home_and_xdg_config_home_are_in_the_scratch_dir():
+    scratch = Path(os.environ["GIT_CEILING_DIRECTORIES"]).resolve()
+    assert Path(os.environ["HOME"]).resolve().is_relative_to(scratch)
+    assert Path(os.environ["XDG_CONFIG_HOME"]).resolve().is_relative_to(scratch)
+
+
+def test_git_ceiling_hides_a_repo_at_the_ceiling_from_a_subdirectory():
+    import shutil
+    ceiling = Path(os.environ["GIT_CEILING_DIRECTORIES"])
+    (ceiling / "x").mkdir(exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(ceiling)], check=True)
+    try:
+        r = git("rev-parse", "--git-dir", cwd=ceiling / "x")
+        assert r.returncode != 0, r.stdout
+    finally:
+        shutil.rmtree(ceiling / ".git", ignore_errors=True)
+
+
+def test_guard_sees_a_push_remote_set_in_a_branch_section(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.write_bytes(b'[branch "a"]\n\tremote = origin\n')
+    snap = git_isolation.snapshot(cfg)
+    cfg.write_bytes(b'[branch "a"]\n\tremote = origin\n\tpushRemote = https://example.invalid/x.git\n')
+    assert git_isolation.changed(cfg, snap)
+
+
+def test_guard_ignores_description_and_rebase_in_branch_sections(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.write_bytes(b'[branch "a"]\n\tremote = origin\n')
+    snap = git_isolation.snapshot(cfg)
+    cfg.write_bytes(b'[branch "a"]\n\tremote = origin\n\trebase = true\n\tdescription = d\n\tmerge = refs/heads/a\n')
+    assert git_isolation.changed(cfg, snap) is None
+
+
+def test_guard_runs_on_the_xdist_controller_only():
+    from types import SimpleNamespace
+    assert git_isolation.is_worker(SimpleNamespace(workerinput={})) is True
+    assert git_isolation.is_worker(SimpleNamespace()) is False
+
+
 def test_guard_reports_a_changed_file(tmp_path):
     cfg = tmp_path / "config"
     cfg.write_bytes(b"[core]\n\tbare = false\n")
