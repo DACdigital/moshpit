@@ -574,7 +574,7 @@ class RunManager:
                 await self._stop_new_run(pid, new_id)
                 error, new_id = "stopped during the switch", None
         except Exception as ex:
-            error = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
+            error = f"{type(ex).__name__}: {ex}"  # scrubbed and cut below, once, for every reason
         if new_id:  # live: only now the messages leave this run's queue
             gone = {m["id"] for m in live.carried}
             live.handed = list(live.carried)
@@ -592,7 +592,7 @@ class RunManager:
                     await self._flush_outbox(live)  # the kept messages go first, before anything newer
             finally:
                 with contextlib.suppress(Exception):  # the original error, if any, is the one that reaches the caller
-                    self._reset_agent(live, before)
+                    self._reset_agent(live, before, error)
                 if live.on_switch:
                     with contextlib.suppress(Exception):
                         await live.on_switch(None, error)
@@ -620,12 +620,23 @@ class RunManager:
         with self._db() as c:
             r = c.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
                           " ORDER BY seq LIMIT 1", (pid, run_id)).fetchone()
-        return scrub_paths(str(json.loads(r["payload"]).get("message") or ""))[:300] or None if r else None
+        return str(json.loads(r["payload"]).get("message") or "") or None if r else None  # scrubbed where reported
 
-    def _reset_agent(self, live: _Live, before: dict[str, Any]) -> None:
+    def _reset_agent(self, live: _Live, before: dict[str, Any], error: str) -> None:
         """A failed switch gives the agent row back as it was. Only if the fresh run took the row (it went live and
         died before the switch saw it): then its session or end time is in the row. A change by someone else, with
-        the old session still there, stays."""
+        the old session still there, stays. A row that something else settled is never restored, the UPDATE itself
+        refuses it: a stop (stopped), the old run's end (done, or failed with the old session), the fresh run's
+        finish (done). The fresh run's own crash (failed, with its session) is the one final state given back.
+        If the old run has ended too (not by a stop), nothing is left to give back: the row says failed, with the
+        reason (already scrubbed and cut by the caller)."""
+        if live.exit_reason != "stopped" and (live.exit_reason or (live.project_id, live.run_id) not in self.live):
+            with self._db() as c:
+                c.execute("UPDATE agent SET status = 'failed', step = ?, last_event_at = ? WHERE project_id = ? AND id = ?"
+                          " AND (status = 'failed' OR (status = 'done' AND session_id IS ?))",
+                          (error, db.now(), live.project_id, live.agent_id, before.get("session_id")))
+                c.commit()
+            return
         now = self._agent_fields(live.project_id, live.agent_id)
         if not (before and now and (now["session_id"] != before["session_id"]
                                     or (now["ended_at"] and not before["ended_at"]))):
@@ -635,9 +646,10 @@ class RunManager:
         with self._db() as c:  # one UPDATE on the values just read: a change made since then is not overwritten
             c.execute("UPDATE agent SET status = ?, step = ?, session_id = ?, ended_at = ?, last_event_at = ?"
                       " WHERE project_id = ? AND id = ? AND status IS ? AND step IS ? AND session_id IS ?"
-                      " AND ended_at IS ?",
+                      " AND ended_at IS ? AND status NOT IN ('stopped', 'done')"  # settled by a stop or a finish
+                      " AND NOT (status = 'failed' AND session_id IS ?)",  # the old run's crash; the fresh run's has its session
                       (status, step, before["session_id"], before["ended_at"], db.now(), live.project_id, live.agent_id,
-                       now["status"], now["step"], now["session_id"], now["ended_at"]))
+                       now["status"], now["step"], now["session_id"], now["ended_at"], before["session_id"]))
             c.commit()
 
     def _switch_pending(self, live: _Live) -> bool:
@@ -662,7 +674,7 @@ class RunManager:
             try:
                 await self.send_message(live.project_id, new_id, m["text"])
             except Exception as ex:
-                self._event(live, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
+                self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
                 return
             live.outbox.remove(m)
             self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"]]})
@@ -1406,7 +1418,7 @@ class RunManager:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
                 except Exception as ex:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
-                    self._event(lv, None, "error", {"kind": "message_send", "message": str(ex)[:300]})
+                    self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
