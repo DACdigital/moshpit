@@ -7,15 +7,23 @@ It uses the same GitLab code as the review flow, through `glab`, on a throwaway 
   4. an approving round: the open threads of round 1 are resolved, the approval's own thread stays open
 Each step prints one PASS or FAIL line. Tokens, home paths and note bodies are never printed.
 
-Run: uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project-id <id> --mr-iid <iid>
-All three are required. `glab` must be logged in to that host. The merge request must change at least one file
-(one added line, and an unchanged line when the diff has one, get the comments; with no added line the check stops at setup). Use a sandbox project: the script writes notes and resolves threads.
+Run: uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project <group/repo> --mr-iid <iid> [--token-file <file>]
+Host, project path and merge request are required. The token of a sandbox project is read from `--token-file` (a
+regular file that only you can read) or, without it, asked for at a hidden prompt; it is never printed. It is given to
+`glab` in the env of each call, like the review flow does: the login of `glab` on this machine is not used. The merge
+request must change at least one file (one added line, and an unchanged line when the diff has one, get the comments;
+with no added line the check stops at setup). Use a sandbox project: the script writes notes and resolves threads.
 """
 
 import argparse
+import getpass
+import os
 import re
 import secrets
+import shutil
+import stat
 import sys
+import tempfile
 from collections.abc import Callable
 
 from moshpit.integrations import forge
@@ -23,15 +31,29 @@ from moshpit.integrations.forge import Runner
 from moshpit.integrations.gitlab import GitLab
 
 _HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d+)?$")  # a host name, no scheme and no path
+_PROJECT = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")  # group/repo, subgroups allowed
 
 
-def scoped(runner: Runner, host: str, project_id: str) -> Runner:
-    """Send every glab call to `host` and to the given project (the code addresses it as `projects/:id`)."""
-    def run(argv, stdin=None, cwd=None):
-        argv = list(argv)
-        argv[2] = argv[2].replace("projects/:id/", f"projects/{project_id}/", 1)
-        return runner([*argv[:3], "--hostname", host, *argv[3:]], stdin=stdin, cwd=cwd)
-    return run
+class TokenError(Exception):
+    """The token cannot be used. The text names the problem, never the path or the token."""
+
+
+def read_token(path: str) -> str:
+    """The token from a regular file that no other user can read (checked on the open descriptor, no symlink)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise TokenError("the token file cannot be opened") from None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise TokenError("the token file is not a regular file")
+        if st.st_mode & 0o077:
+            raise TokenError("the token file can be read by other users: chmod 600 it")
+        text = f.read(4096).decode("utf-8", "replace").strip()
+    if not text:
+        raise TokenError("the token file is empty")
+    return text
 
 
 def _notes(g: GitLab, pr: int) -> list[dict]:
@@ -172,14 +194,15 @@ def run_checks(g: GitLab, pr: int, say: Callable[[str], None] = print, sha: str 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Real-GitLab check of the review posting. Run by a person, on a sandbox MR.")
     p.add_argument("--host", required=True, help="GitLab host name, for example gitlab.example.com (no scheme)")
-    p.add_argument("--project-id", required=True, help="numeric id of the sandbox project")
+    p.add_argument("--project", required=True, help="path of the sandbox project, for example group/repo")
     p.add_argument("--mr-iid", required=True, type=int, help="iid of the sandbox merge request")
     p.add_argument("--sha", help="commit named in the fix reply (default: 'the next push')")
+    p.add_argument("--token-file", help="file with the token of the sandbox project (default: ask at a hidden prompt)")
     a = p.parse_args(argv)
     if not _HOST.match(a.host):
         p.error("--host must be a host name without scheme or path")
-    if not re.fullmatch(r"\d+", a.project_id):
-        p.error("--project-id must be the numeric project id")
+    if not _PROJECT.match(a.project) or any(part in (".", "..") for part in a.project.split("/")):
+        p.error("--project must be the project path, for example group/repo")
     if a.mr_iid < 1:
         p.error("--mr-iid must be a positive number")
     if a.sha is not None and not re.fullmatch(r"[0-9a-f]{7,40}", a.sha):
@@ -187,10 +210,22 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     return a
 
 
-def main(argv: list[str] | None = None, runner: Runner = forge.default_runner) -> int:
+def main(argv: list[str] | None = None, runner: Runner = forge.default_runner,
+         prompt: Callable[[str], str] = getpass.getpass) -> int:
     a = parse(argv)
-    g = GitLab(scoped(runner, a.host, a.project_id))
-    return 0 if run_checks(g, a.mr_iid, sha=a.sha) else 1
+    try:
+        token = read_token(a.token_file) if a.token_file else prompt("GitLab token (hidden): ").strip()
+        if not token:
+            raise TokenError("no token given")
+    except TokenError as e:
+        print(f"FAIL setup {e}")
+        return 1
+    scratch = tempfile.mkdtemp(prefix="moshpit-sandbox-")  # 0700: holds the empty homes of the glab calls
+    try:
+        g = GitLab(runner, None, repo=a.project, host=a.host, token=token, data_dir=scratch)
+        return 0 if run_checks(g, a.mr_iid, sha=a.sha) else 1
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == "__main__":

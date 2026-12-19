@@ -6,6 +6,10 @@ import pytest
 
 from moshpit import db
 
+# Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
+# real repo's .git/config. See tests/git_isolation.py.
+pytest_plugins = ["tests.git_isolation"]
+
 
 def run_git(repo, *args):
     return subprocess.run(
@@ -18,6 +22,44 @@ def run_git(repo, *args):
 def _no_user_config(tmp_path, monkeypatch):
     """Tests never read the real ~/.moshpit/config.yaml."""
     monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "no-user-config" / "config.yaml"))
+
+
+@pytest.fixture(autouse=True)
+def _own_data_dir(tmp_path, monkeypatch):
+    """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
+    wrapper copy of an earlier test is carried over."""
+    from moshpit.workers import claude
+
+    monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
+    monkeypatch.setattr(claude, "_staged", None, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_forge_token(monkeypatch):
+    """CI sets GH_TOKEN for the pytest step and a developer may have GITHUB_TOKEN. The start environment is read from
+    /proc/self/environ, which delenv does not change, so the names of the forge tokens are dropped from what
+    `startup.start_env_names` returns. A test that names its own start env sets it after this and wins."""
+    from moshpit import startup
+
+    real = startup.start_env_names
+    monkeypatch.setattr(startup, "start_env_names", lambda: real() - set(startup.GITHUB_TOKEN_NAMES))
+
+
+@pytest.fixture(autouse=True)
+def _forge_scope(tmp_path):
+    """Hosts built by tests.forge_helpers use a data dir inside tmp."""
+    from tests import forge_helpers
+
+    forge_helpers.SCOPE["data_dir"] = tmp_path / "forge-scope"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli(monkeypatch):
+    """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
+    sets its own)."""
+    from moshpit.workers import claude
+
+    monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
 
 
 @pytest.fixture(autouse=True)
