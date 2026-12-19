@@ -38,7 +38,7 @@ from claude_agent_sdk import (
 )
 
 from moshpit.db import default_db_path, now
-from moshpit.privacy import minimal_env
+from moshpit.privacy import minimal_env, short_reason
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -715,7 +715,7 @@ class ClaudeAdapter:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            self._emit(sess, "error", kind="crashed", message=f"{type(e).__name__}: {e}")
+            self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}"))
             await self._close(sess, "crashed")
 
     async def _context(self, sess: _Session) -> dict | None:
