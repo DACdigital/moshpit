@@ -33,6 +33,7 @@ from claude_agent_sdk import (
 )
 
 from moshpit.db import now
+from moshpit.privacy import minimal_env
 from moshpit.shellwords import simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -65,10 +66,10 @@ _env_lock = asyncio.Lock()
 # Isolation -----------------------------------------------------------------------------------
 
 def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, str]:
-    """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user, and no
-    MOSHPIT_FORGE_* (the forge API tokens are for moshpit only, never for an agent)."""
-    env = {k: v for k, v in base.items()
-           if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE", "MOSHPIT_FORGE_"))}
+    """Env for a worker, built from scratch: the names of privacy.BASE_ENV, CLAUDE_CONFIG_DIR (the seat's, which holds
+    the CLI login: the CLI authenticates from that dir, so no ANTHROPIC_* or other CLAUDE_* name is passed) and the
+    ENABLE_CLAUDEAI_MCP_SERVERS switch set here. Nothing else, so no SSH_AUTH_SOCK, GIT_*, GH_*, cloud or forge name."""
+    env = minimal_env(base)
     config_dir = (seat.config_dir if seat else None) or base.get("CLAUDE_CONFIG_DIR")
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir

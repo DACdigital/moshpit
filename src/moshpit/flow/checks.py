@@ -12,7 +12,7 @@ from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import head
 from moshpit.gates.errors import GateError
-from moshpit.privacy import forge_free_env, git_env
+from moshpit.privacy import git_env, project_env
 
 TIMEOUT_S = 900
 LOG_TAIL = 4000
@@ -44,7 +44,7 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     for kind, cmd in cmds:
         try:
             r = subprocess.run(cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=timeout,
-                               env=forge_free_env())
+                               env=project_env())
             outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
             outcome, code, text = "error", None, f"timed out after {timeout}s\n{(e.stdout or b'').decode(errors='ignore')}"
@@ -104,7 +104,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         if project.get("test_command"):
             try:
                 t = subprocess.run(project["test_command"], shell=True, cwd=wt, capture_output=True, text=True,
-                                   timeout=timeout, env=forge_free_env())
+                                   timeout=timeout, env=project_env())
                 ok, text = t.returncode == 0, t.stdout + t.stderr
             except subprocess.TimeoutExpired:
                 ok, text = False, f"timed out after {timeout}s"

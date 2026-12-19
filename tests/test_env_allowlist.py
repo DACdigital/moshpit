@@ -56,7 +56,9 @@ def assert_allowed(env, allowed):
 
 
 def parse(text):
-    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    """The env a child printed, without the names its own shell adds."""
+    pairs = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    return {k: v for k, v in pairs.items() if k not in ("PWD", "OLDPWD", "SHLVL", "_")}
 
 
 def test_the_setup_command_gets_the_project_allow_list(repo):
@@ -83,15 +85,12 @@ def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, mon
     run_git(repo, "switch", "-q", "main")
     wt = tmp_path / "wt" / "T-1"
     wt.mkdir(parents=True)
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "env > merge.env"}
+    project = {"repo_path": str(repo), "main_branch": "main", "test_command": f"env > {tmp_path}/merge.env"}
     spy = Spy(monkeypatch)
     out = checks.merged_with_main(project, {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, timeout=30)
     assert out["ok"], out
-    envs = spy.seen(lambda a: isinstance(a, str) and "merge.env" in a)
-    assert envs
-    for env in envs:
-        assert_allowed(env, PROJECT)
-    assert_allowed(parse((wt / "merge.env").read_text()), PROJECT)
+    assert spy.seen(lambda a: isinstance(a, str) and "merge.env" in a)
+    assert_allowed(parse((tmp_path / "merge.env").read_text()), PROJECT)
 
 
 def test_the_acceptance_command_gets_the_acceptance_allow_list(tmp_path, fakes):

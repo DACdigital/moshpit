@@ -238,7 +238,7 @@ def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
     html.write_text("<html></html>")
     render.render_png(html, tmp_path / "a.png")
     text = seen.read_text()
-    assert "MOSHPIT_KEEP_ME=kept" in text  # the fake did see the environment
+    assert "PATH=" in text and "MOSHPIT_KEEP_ME" not in text  # the fake saw the allow-listed env, not the process one
     assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
 
 

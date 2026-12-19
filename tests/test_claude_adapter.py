@@ -45,7 +45,7 @@ def test_clean_env_never_passes_the_forge_token_to_an_agent():
     env = clean_env(base)
     assert not any(k.startswith("MOSHPIT_FORGE_") for k in env)
     assert "FAKE-secret" not in " ".join(env.values())
-    assert env["PATH"] and "MOSHPIT_EXTRA_PATH" in env  # only the forge prefix is dropped
+    assert env["PATH"] and "MOSHPIT_EXTRA_PATH" not in env  # built from an allow list, not from a deny list
 
 
 def test_the_parent_env_scrub_hides_the_forge_token_while_a_child_starts(monkeypatch):
