@@ -20,7 +20,7 @@ from pathlib import Path
 from moshpit.safe_read import read_text_safe
 
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
-KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
+KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render", "git")
 NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
 NET_DNS = "10.0.2.3"
 # Host loopback and the gateway-to-host mapping are off; no port is forwarded into or out of the sandbox.

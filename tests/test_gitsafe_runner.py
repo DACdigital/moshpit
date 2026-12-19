@@ -75,9 +75,18 @@ def scratch(tmp_path):
     return d
 
 
+REAL_VERSION_TEXT = gitsafe._git_version_text
+
+
 @pytest.fixture(autouse=True)
 def _fresh_version_check(monkeypatch):
+    """A new process each time, and a git that is new enough (a test that wants another says so)."""
     monkeypatch.setattr(gitsafe, "_version_ok", None)
+    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.43.0")
+
+
+def test_the_real_git_here_is_new_enough():
+    assert gitsafe.check_git_version(REAL_VERSION_TEXT()) >= (2, 40)
 
 
 # ---------------------------------------------------------------- the fixed env
@@ -102,8 +111,7 @@ def test_env_is_exactly_the_fixed_set(mode, tmp_path, scratch, monkeypatch):
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_NO_REPLACE_OBJECTS"] == "1"
     assert env["GIT_DIR"] == str(tmp_path / "g.git")
     assert env["HOME"] == str(scratch) and env["TMPDIR"] == str(scratch)
-    for v in FAKE_PARENT_ENV.values():
-        assert v not in env.values() or v in ("/usr/bin:/bin",)
+    assert not any("/fake/" in v or "fake" in v.lower() for v in env.values())
     assert not any(k.startswith("GIT_") and k not in FIXED_KEYS | {"GIT_COMMON_DIR", "GIT_SSH_COMMAND"} for k in env)
 
 
@@ -133,7 +141,7 @@ def test_a_real_child_gets_no_parent_variable(mirror, scratch, monkeypatch):
     assert r.returncode == 0, r.stderr
     seen = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
     assert set(seen) <= FIXED_KEYS | GIT_ADDS, set(seen) - FIXED_KEYS - GIT_ADDS
-    assert seen["PATH"] == "/usr/bin:/bin"
+    assert seen["PATH"].endswith("/usr/bin:/bin") and "/fake" not in seen["PATH"]  # git adds its own exec dir first
     assert seen["GIT_DIR"] == str(mirror)
     assert seen["GIT_ATTR_SOURCE"] == gitsafe.EMPTY_TREE
     assert not any(v in r.stdout for v in ("/fake/", "fake-token", "fake.invalid", "Fake Person"))
@@ -302,7 +310,8 @@ def test_the_ssh_program_is_a_module_constant_for_tests():
 
 def _fake_ssh(tmp_path) -> tuple[Path, Path]:
     log = tmp_path / "ssh.log"
-    prog = tmp_path / "fakessh"
+    (tmp_path / "bin").mkdir()
+    prog = tmp_path / "bin" / "ssh"  # named ssh: git then does not probe it with -G
     prog.write_text(f"#!/bin/sh\n{{ for a in \"$@\"; do echo \"ARG:$a\"; done; env | sort; }} > '{log}'\nexit 255\n")
     prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
     return prog, log
@@ -396,8 +405,8 @@ def test_a_fake_old_git_stops_every_mode(mirror, scratch, tmp_path, monkeypatch)
 def test_the_version_is_asked_once(mirror, scratch, monkeypatch):
     n = []
     monkeypatch.setattr(gitsafe, "_git_version_text", lambda: (n.append(1), "git version 2.43.0")[1])
-    gitsafe.run_mirror(mirror, "rev-parse", "--git-dir", scratch=scratch)
-    gitsafe.run_mirror(mirror, "rev-parse", "--git-dir", scratch=scratch)
+    gitsafe.run_mirror(mirror, "rev-parse", "--is-bare-repository", scratch=scratch)
+    gitsafe.run_mirror(mirror, "rev-parse", "--is-bare-repository", scratch=scratch)
     assert len(n) == 1
 
 
@@ -412,7 +421,7 @@ def test_a_good_mirror_runs(mirror, scratch):
 def test_a_mirror_that_is_not_0700_is_refused(mirror, scratch):
     mirror.chmod(0o750)
     with pytest.raises(gitsafe.MirrorRefused, match="mode"):
-        gitsafe.run_mirror(mirror, "rev-parse", "--git-dir", scratch=scratch)
+        gitsafe.run_mirror(mirror, "rev-parse", "--is-bare-repository", scratch=scratch)
 
 
 def test_a_mirrors_dir_that_is_not_0700_is_refused(mirror, scratch):
@@ -431,7 +440,7 @@ def test_a_symlinked_mirror_is_refused(mirror, tmp_path, scratch):
     link = mirror.parent / "link.git"
     link.symlink_to(mirror)
     with pytest.raises(gitsafe.MirrorRefused, match="symlink"):
-        gitsafe.run_mirror(link, "rev-parse", "--git-dir", scratch=scratch)
+        gitsafe.run_mirror(link, "rev-parse", "--is-bare-repository", scratch=scratch)
 
 
 def test_a_symlinked_parent_is_refused(mirror, tmp_path):
@@ -457,8 +466,8 @@ def test_a_mirror_with_a_forbidden_file_is_refused(rel, mirror, scratch):
     p = mirror / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("/fake/elsewhere\n")
-    with pytest.raises(gitsafe.MirrorRefused, match=Path(rel).name):
-        gitsafe.run_mirror(mirror, "rev-parse", "--git-dir", scratch=scratch)
+    with pytest.raises(gitsafe.MirrorRefused, match=Path(rel).name):  # the message names the file
+        gitsafe.run_mirror(mirror, "rev-parse", "--is-bare-repository", scratch=scratch)
 
 
 def test_a_dangling_symlink_for_a_forbidden_file_still_counts(mirror, scratch):
