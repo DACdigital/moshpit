@@ -104,7 +104,6 @@ def test_another_server_creating_the_target_meanwhile_does_not_break_staging(pkg
 
     monkeypatch.setattr(os, "open", racing_open)
     assert Path(claude.stage_wrapper(data)) == target
-    monkeypatch.undo()
     assert target.read_bytes() == BODY and stat.S_IMODE(target.stat().st_mode) == 0o500
     claude.cli_wrapper()
 

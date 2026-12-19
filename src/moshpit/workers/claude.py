@@ -158,16 +158,29 @@ def stage_wrapper(data_dir: Path | str | None = None) -> str:
     _stage_dir_ok(d)
     target = d / WRAPPER.name
     try:
-        if not stat.S_ISDIR(target.lstat().st_mode):
-            target.unlink()  # an older copy (or a link in its place): replaced, never followed
+        mode = target.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise RuntimeError("the CLI wrapper target is not a regular file (a directory or another kind of file)")
     except FileNotFoundError:
         pass
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+    # Written under a unique name in the same 0700 dir, then renamed over the target: the rename is atomic and
+    # replaces an older copy (or a link in its place) without following it, so two servers on one data dir never see
+    # a half-written or a missing copy and never fight over the name.
+    tmp = d / f".{WRAPPER.name}.{os.getpid()}.{uuid.uuid4().hex}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
     try:
-        os.write(fd, body)
-        os.fchmod(fd, 0o500)
-    finally:
-        os.close(fd)
+        try:
+            os.write(fd, body)
+            os.fchmod(fd, 0o500)
+        finally:
+            os.close(fd)
+        os.rename(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("the CLI wrapper cannot be put in place") from None
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     _staged = {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
     cli_wrapper()
     return str(target)
