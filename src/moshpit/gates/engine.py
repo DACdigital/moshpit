@@ -1,6 +1,5 @@
 """Gate engine: pure functions, no database. Rules follow docs/spec/data-model.md (Gate policy)."""
 
-import re
 import shlex
 import sqlite3
 from dataclasses import asdict, dataclass, field
@@ -63,14 +62,12 @@ def match_action(pattern: str, action: str | None, *, whole_text: bool = False) 
         return False
     if "(" not in pattern:
         return _tool(action) == pattern
-    pat = pattern.replace(":*", "*")
-    regex = ".*".join(re.escape(part) for part in pat.split("*"))
-    whole = re.fullmatch(regex, action, re.DOTALL) is not None
+    whole = _glob_fullmatch(pattern.replace(":*", "*"), action)
     if _tool(pattern) == "Bash" and _tool(action) == "Bash" and action.endswith(")"):
         # match each simple command, not the whole text, so a heredoc body or a quoted message
         # cannot trigger a rule, and `cd x && git push` still meets the `git push` rule.
-        inner_re = _inner_re(pattern)
-        if any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(action[len("Bash("):-1])):
+        inner = _inner_glob(pattern)
+        if any(_glob_fullmatch(inner, c) for c in command_strings(action[len("Bash("):-1])):
             return True
         if whole_text or any(sep in pattern for sep in ("&&", "||", ";", "|")):
             return whole
@@ -78,9 +75,43 @@ def match_action(pattern: str, action: str | None, *, whole_text: bool = False) 
     return whole
 
 
-def _inner_re(pattern: str) -> str:
-    inner = pattern[pattern.index("(") + 1:-1].replace(":*", "*")
-    return ".*".join(re.escape(part) for part in inner.split("*"))
+def _inner_glob(pattern: str) -> str:
+    return pattern[pattern.index("(") + 1:-1].replace(":*", "*")
+
+
+def _glob_fullmatch(pattern: str, text: str, *, steps: list[int] | None = None) -> bool:
+    """True when `text` equals `pattern` where every `*` stands for any run of characters, none or many, newlines
+    included: the same results as the old `.*`-joined regex under fullmatch with DOTALL. A greedy scan with a single
+    backtrack point and no regex, so a pathological rule (`Bash(*a*a*b*)` on a long text) costs a small multiple of
+    the text length instead of exponential backtracking. `steps`, when a caller passes it, receives the number of
+    scan steps: a test counts them and checks they grow linearly, without a wall-clock assert."""
+    pi = si = 0
+    star_pi = star_si = -1
+    n, m = len(pattern), len(text)
+    count = 0
+    while si < m:
+        count += 1
+        if pi < n and pattern[pi] == text[si]:
+            pi += 1
+            si += 1
+        elif pi < n and pattern[pi] == "*":
+            star_pi = pi
+            star_si = si
+            pi += 1
+        elif star_pi >= 0:
+            pi = star_pi + 1
+            si = star_si + 1
+            star_si += 1
+        else:
+            if steps is not None:
+                steps[0] = count
+            return False
+    while pi < n and pattern[pi] == "*":
+        count += 1
+        pi += 1
+    if steps is not None:
+        steps[0] = count
+    return pi == n
 
 
 def match_every_command(pattern: str, action: str | None) -> bool:
@@ -93,9 +124,9 @@ def match_every_command(pattern: str, action: str | None) -> bool:
     text = action[len("Bash("):-1]
     if any(x in text for x in ("`", "$(", "<(", ">(", ">", "<<")):
         return False  # substitution, a redirect or a heredoc can hide another command: the human decides
-    inner_re = _inner_re(pattern)
+    inner = _inner_glob(pattern)
     cmds = [w for w in simple_commands(action[len("Bash("):-1]) if not (w and w[0] == "cd" and len(w) <= 2)]
-    return bool(cmds) and all(any(re.fullmatch(inner_re, c, re.DOTALL) for c in command_strings(" ".join(
+    return bool(cmds) and all(any(_glob_fullmatch(inner, c) for c in command_strings(" ".join(
         shlex.quote(x) for x in w))) for w in cmds)
 
 
