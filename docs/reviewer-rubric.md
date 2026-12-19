@@ -5,7 +5,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 ## Verdict
 
 - The first line is `Verdict: approve` or `Verdict: changes requested`. In `moshpit_review_report`, the value for changes requested is `changes`.
-- Any blocking finding means `Verdict: changes requested`.
+- A blocking or should-fix finding means `Verdict: changes requested`; only nits, or nothing, means approve.
 
 ## Before you start
 
@@ -30,7 +30,7 @@ Use only these words:
 - **should-fix**: a real problem that is not blocking. It is fixed in this PR. It becomes a follow-up item only if it is outside the PR's scope or was there before the PR.
 - **nit**: style or taste. Keep nits few.
 
-In `moshpit_review_report`, blocking stays blocking; should-fix and nit are sent as advisory.
+In `moshpit_review_report`, blocking stays blocking; should-fix and nit are sent as advisory. Today the tool accepts only the severities blocking and advisory and the verdicts `approve` and `changes`. It rejects `approve` with a blocking finding, but it does not turn advisory findings into `changes`, and the reviewer role file says no blocking finding means `approve`. So a should-fix-only review is sent today as `approve` with advisory findings; the code does not yet follow the rule in Verdict.
 
 There is no limit on review rounds. Say for each finding whether the PR introduced it or it was there before.
 
@@ -39,7 +39,7 @@ There is no limit on review rounds. Say for each finding whether the PR introduc
 - Each blocking finding names the test that should have caught it. For a rule violation with no possible test, name the rule and the check that should enforce it (script, lint or review item).
 - Where possible, a blocking finding comes as a minimal failing test: the file, the test code, and the expected failure.
 - Say what the user sees when it fails, not only what the code does.
-- One finding, one clear sentence, with file and line.
+- One finding, one clear sentence, with file and line. Number the findings (1, 2, 3, ...) so that the Round N lines can point at them.
 
 ## Re-reviews
 
@@ -48,9 +48,9 @@ There is no limit on review rounds. Say for each finding whether the PR introduc
 
 ## Posting
 
-- A review worker sends the full review to the lead. The review has the verdict line (see Verdict), a short summary, and each finding with file and line and a severity word.
+- A review worker sends the full review to the lead. The review has the verdict line (see Verdict), a short summary, and each numbered finding with file and line and a severity word.
 - Only the lead posts reviews or comments. The lead posts the review on the PR as a COMMENT review. Not approve, not request changes.
-- A fix worker writes a "Round N" section in its PR body: one line per finding, with the commit sha (and the test) or "not changed: <reason>". That section is the record.
+- A fix worker writes a "Round N" section in its PR body, keeping the earlier text: one line per numbered finding, with the commit sha (and the test) or "not changed: <reason>". That section is the record. A Qwen fix worker sends these lines in its `[done]` message, and the lead adds them to the body (see the worker brief rules).
 - When the delta review confirms a finding is fixed, the lead replies "Fixed in <sha>" on its inline thread, if it has one, and resolves it. Unconfirmed threads stay open.
 - The lead never resolves a thread a human started. It replies, and the human resolves it.
 - Workers never comment, review, approve or merge.
