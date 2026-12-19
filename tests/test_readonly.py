@@ -810,6 +810,26 @@ def test_a_quoted_extended_glob_character_is_plain_text_in_the_walk():
     assert _ro._simple_commands("grep '^a#b~c' f") == [["grep", "^a#b~c", "f"]]
 
 
+def test_add_program_is_not_stopped_by_a_stale_temp_file_and_leaves_none_behind(tmp_path):
+    path = os.path.join(tmp_path, _ro.PROGRAMS_FILE)
+    for stale in (path + ".tmp", f"{path}.{os.getpid()}.tmp"):
+        open(stale, "w").write("old")
+    assert _ro.add_program(tmp_path, "nl") is True
+    assert _ro.load_programs(tmp_path) == (_ro.DEFAULT_PROGRAMS | {"nl"}, None)
+    assert sorted(os.listdir(tmp_path)) == sorted([_ro.PROGRAMS_FILE, _ro.PROGRAMS_FILE + ".tmp",
+                                                   f"{_ro.PROGRAMS_FILE}.{os.getpid()}.tmp"])  # the stale ones stay
+
+
+def test_add_program_removes_its_temp_file_when_the_replace_fails(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(_ro.os, "replace", boom)
+    with pytest.raises(OSError):
+        _ro.add_program(tmp_path, "nl")
+    assert os.listdir(tmp_path) == []
+
+
 # The programs file: its size and its kind.
 def test_a_programs_file_over_64_kib_is_refused(tmp_path):
     (tmp_path / _ro.PROGRAMS_FILE).write_text('{"added": ["nl"]}' + " " * _ro.MAX_PROGRAMS_FILE)
