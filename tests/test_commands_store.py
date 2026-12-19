@@ -1,0 +1,410 @@
+"""The operator command store: commands are set or adopted by the operator, agent text only ever becomes a proposal."""
+
+import hashlib
+import re
+from pathlib import Path
+
+import pytest
+
+from moshpit import audit, commands, db
+from moshpit.commands import CommandError
+
+ROLE = ("INSERT INTO role (project_id, id, uid, name, label, status, created_by, avatar_family, worker, model, purpose,"
+        " mode, tools, eval_command, budget, rule_sets, context, prompt, created_at)"
+        " VALUES (?, ?, ?, 'R', 'R', 'active', 'human', 'a', 'claude', 'm', 'p', 'build', '{}', ?, '{}', '[]', '{}', 'x', 't')")
+NEW_TABLES = ("project_command", "command_proposal", "project_setting")
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def add_project(conn, pid="p", setup=None, test=None, synced="c0ffee"):
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, setup_command, test_command, synced_commit, created_at)"
+                 " VALUES (?, ?, 'P', '/r', ?, ?, ?, 't')", (pid, "u-" + pid, setup, test, synced))
+
+
+def add_role(conn, rid, eval_command, pid="p"):
+    conn.execute(ROLE, (pid, rid, f"u-{pid}-{rid}", eval_command))
+
+
+def actions(conn, pid="p"):
+    items, _ = audit.list_events(conn, pid, limit=500)
+    return [(e["action"], e["actor_type"], e["actor_id"], e["detail"]) for e in reversed(items)]
+
+
+def old_columns(conn, pid="p"):
+    r = conn.execute("SELECT setup_command, test_command FROM project WHERE id = ?", (pid,)).fetchone()
+    return r["setup_command"], r["test_command"]
+
+
+@pytest.fixture
+def store(conn):
+    add_project(conn)
+    conn.commit()
+    return conn
+
+
+def make_v24(path: Path, fill) -> None:
+    """A real file database as v24 left it: no store tables, the old command columns filled in by `fill`."""
+    db.init_db(path)
+    c = db.connect(path)
+    for t in NEW_TABLES:
+        c.execute(f"DROP TABLE {t}")
+    fill(c)
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version VALUES (24)")
+    c.commit()
+    c.close()
+
+
+def proposals(conn, pid="p"):
+    return [dict(r) for r in conn.execute(
+        "SELECT name, text, argv, sha256, source_file, source_commit, reason, state FROM command_proposal"
+        " WHERE project_id = ? ORDER BY id", (pid,))]
+
+
+# --- migration ---------------------------------------------------------------------------------------------------
+
+def test_v24_to_v25_turns_old_commands_into_proposals_not_store_rows(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+
+    def fill(c):
+        add_project(c, setup="uv sync", test="pytest -q | tee out.txt")
+        add_role(c, "agentic-engineer", "scripts/eval.sh --strict")
+        add_role(c, "builder", None)
+        add_role(c, "reviewer", "")
+        add_project(c, pid="bare")
+    make_v24(path, fill)
+    db.init_db(path)
+    c = db.connect(path)
+    assert commands.get(c, "p", "setup") is None and commands.get(c, "p", "test") is None
+    assert c.execute("SELECT COUNT(*) n FROM project_command").fetchone()["n"] == 0
+    rows = {r["name"]: r for r in commands.pending(c, "p")}
+    assert set(rows) == {"setup", "test", "eval:agentic-engineer"}
+    assert rows["setup"]["text"] == "uv sync" and rows["setup"]["argv"] == ["uv", "sync"]
+    assert rows["setup"]["shell"] is False
+    assert rows["test"]["argv"] == ["sh", "-c", "pytest -q | tee out.txt"] and rows["test"]["shell"] is True
+    assert rows["eval:agentic-engineer"]["source_file"] == ".moshpit/roles/agentic-engineer.md"
+    assert rows["setup"]["source_file"] == ".moshpit/project.yaml"
+    assert {r["reason"] for r in rows.values()} == {"migrated: not approved"}
+    assert {r["source_commit"] for r in rows.values()} == {"c0ffee"}
+    assert rows["setup"]["sha256"] == sha("uv sync")
+    assert commands.pending(c, "bare") == []
+    proposed = [a for a in actions(c) if a[0] == "command.proposed"]
+    assert len(proposed) == 3 and {a[1] for a in proposed} == {"moshpit"}
+    assert old_columns(c) == ("uv sync", "pytest -q | tee out.txt")  # kept, not cleared and not rewritten
+    c.close()
+
+
+def test_a_project_with_no_commands_gets_no_proposals(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    make_v24(path, lambda c: add_project(c, setup=None, test="   "))
+    db.init_db(path)
+    c = db.connect(path)
+    assert commands.pending(c, "p") == []
+    assert actions(c) == []
+    c.close()
+
+
+def test_opening_a_v25_database_again_copies_nothing(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    make_v24(path, lambda c: add_project(c, setup="make setup", test="make test"))
+    db.init_db(path)
+    c = db.connect(path)
+    commands.adopt(c, "p", "setup", sha("make setup"), by="local")
+    c.commit()
+    before = (proposals(c), actions(c))
+    c.close()
+    db.init_db(path)
+    c = db.connect(path)
+    assert (proposals(c), actions(c)) == before
+    c.close()
+
+
+def test_running_the_migration_twice_copies_nothing_more(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    make_v24(path, lambda c: (add_project(c, setup="make setup", test="make test"), add_role(c, "builder", "make eval")))
+    db.init_db(path)
+    c = db.connect(path)
+    commands.adopt(c, "p", "test", sha("make test"), by="local")
+    before = (proposals(c), actions(c), commands.get(c, "p", "test"))
+    db.migrate_command_proposals(c)
+    db.migrate_command_proposals(c)
+    assert (proposals(c), actions(c), commands.get(c, "p", "test")) == before
+    c.close()
+
+
+def test_migrated_and_fresh_databases_have_the_same_store_tables(tmp_path):
+    fresh = tmp_path / "db" / "fresh.db"
+    db.init_db(fresh)
+    old = tmp_path / "db" / "old.db"
+    make_v24(old, lambda c: None)
+    db.init_db(old)
+
+    def shape(p):
+        c = db.connect(p)
+        out = {t: [(r["name"], r["type"], r["notnull"], r["pk"]) for r in c.execute(f"PRAGMA table_info({t})")]
+               for t in NEW_TABLES}
+        c.close()
+        return out
+    assert shape(old) == shape(fresh) and all(shape(fresh).values())
+
+
+def test_store_changes_never_write_the_old_columns(store):
+    store.execute("UPDATE project SET setup_command = 'old setup', test_command = 'old test' WHERE id = 'p'")
+    commands.set(store, "p", "setup", ["uv", "sync"], by="local")
+    commands.propose(store, "p", "test", "pytest -x", source_file=".moshpit/project.yaml", source_commit="abc",
+                     reason="changed in project.yaml")
+    commands.adopt(store, "p", "test", sha("pytest -x"), by="local")
+    db.migrate_command_proposals(store)
+    assert old_columns(store) == ("old setup", "old test")
+
+
+# Modules that read the old command columns today. Later parts move them to the store and shrink this list; a module
+# that starts reading the columns fails here.
+OLD_COLUMN_READERS = {"db.py", "sync.py", "loader.py", "worktree.py", "api.py", "flow/checks.py", "flow/merge.py",
+                      "runs/manager.py"}
+
+
+def test_no_new_module_reads_the_old_command_columns():
+    src = Path(commands.__file__).parent
+    pattern = re.compile(r"\b(setup_command|test_command|eval_command)\b")
+    readers = {p.relative_to(src).as_posix() for p in src.rglob("*.py")
+               if pattern.search(p.read_text(encoding="utf-8"))}
+    assert readers <= OLD_COLUMN_READERS, sorted(readers - OLD_COLUMN_READERS)
+    assert "commands.py" not in readers
+
+
+# --- set and get -------------------------------------------------------------------------------------------------
+
+def test_set_stores_argv_and_writes_an_audit_row(store):
+    commands.set(store, "p", "mobile_start", ["npm", "run", "dev", "--", "--port", "{port}"], by="local")
+    commands.set(store, "p", "mobile_start", ["npm", "start"], by="local")
+    assert commands.get(store, "p", "mobile_start") == ["npm", "start"]
+    assert actions(store) == [
+        ("command.set", "human", "local", {"name": "mobile_start", "argv": ["npm", "run", "dev", "--", "--port", "{port}"],
+                                           "previous": None}),
+        ("command.set", "human", "local", {"name": "mobile_start", "argv": ["npm", "start"],
+                                           "previous": ["npm", "run", "dev", "--", "--port", "{port}"]}),
+    ]
+
+
+@pytest.mark.parametrize("name,code", [
+    ("setup", None), ("test", None), ("acceptance", None), ("mobile_start", None), ("eval:agentic-engineer", None),
+    ("eval:", "UNKNOWN_COMMAND"), ("eval:Bad_Role", "UNKNOWN_COMMAND"), ("eval:-x", "UNKNOWN_COMMAND"),
+    ("eval:../x", "UNKNOWN_COMMAND"), ("deploy", "UNKNOWN_COMMAND"), ("Setup", "UNKNOWN_COMMAND"),
+    ("setup ", "UNKNOWN_COMMAND"), ("", "UNKNOWN_COMMAND"),
+])
+def test_command_names(store, name, code):
+    if code is None:
+        commands.set(store, "p", name, ["true"], by="local")
+        assert commands.get(store, "p", name) == ["true"]
+    else:
+        with pytest.raises(CommandError) as e:
+            commands.set(store, "p", name, ["true"], by="local")
+        assert e.value.code == code
+        assert actions(store) == []
+
+
+@pytest.mark.parametrize("argv,code", [
+    ([], "BAD_ARGV"), ("pytest", "BAD_ARGV"), (["pytest", 3], "BAD_ARGV"), (["", "x"], "BAD_ARGV"),
+    (["py\0test"], "BAD_ARGV"), (["x" * (commands.MAX_LINE + 1)], "BAD_ARGV"),
+    (["run", "{nope}"], "UNKNOWN_PLACEHOLDER"),
+])
+def test_set_refuses_a_bad_argv(store, argv, code):
+    with pytest.raises(CommandError) as e:
+        commands.set(store, "p", "test", argv, by="local")
+    assert e.value.code == code
+    assert commands.get(store, "p", "test") is None and actions(store) == []
+
+
+def test_set_needs_who(store):
+    with pytest.raises(CommandError) as e:
+        commands.set(store, "p", "test", ["pytest"], by="")
+    assert e.value.code == "BAD_ACTOR"
+
+
+# --- propose and pending -----------------------------------------------------------------------------------------
+
+def propose(conn, name, text, **kw):
+    kw.setdefault("source_file", ".moshpit/project.yaml")
+    kw.setdefault("source_commit", "abc")
+    kw.setdefault("reason", "changed in project.yaml")
+    return commands.propose(conn, "p", name, text, **kw)
+
+
+def test_pending_lists_what_adopt_would_store(store):
+    propose(store, "test", "pytest -q 'a b'")
+    propose(store, "setup", "make && make install")
+    rows = {r["name"]: r for r in commands.pending(store, "p")}
+    assert rows["test"] | {"created_at": None} == {
+        "name": "test", "text": "pytest -q 'a b'", "sha256": sha("pytest -q 'a b'"), "argv": ["pytest", "-q", "a b"],
+        "shell": False, "source_file": ".moshpit/project.yaml", "source_commit": "abc",
+        "reason": "changed in project.yaml", "created_at": None}
+    assert rows["setup"]["argv"] == ["sh", "-c", "make && make install"] and rows["setup"]["shell"] is True
+    assert [a[0] for a in actions(store)] == ["command.proposed", "command.proposed"]
+    assert actions(store)[0][1:3] == ("moshpit", "sync")
+
+
+def test_the_same_text_again_adds_no_proposal(store):
+    propose(store, "test", "pytest")
+    propose(store, "test", "pytest")
+    assert len(proposals(store)) == 1 and len(actions(store)) == 1
+
+
+def test_a_new_text_supersedes_the_pending_one(store):
+    propose(store, "test", "pytest")
+    propose(store, "test", "pytest -x")
+    assert [(p["text"], p["state"]) for p in proposals(store)] == [("pytest", "superseded"), ("pytest -x", "pending")]
+    assert [r["text"] for r in commands.pending(store, "p")] == ["pytest -x"]
+    assert [a[0] for a in actions(store)] == ["command.proposed", "command.superseded", "command.proposed"]
+
+
+def test_a_text_equal_to_the_store_adds_no_proposal_and_drops_the_pending_one(store):
+    commands.set(store, "p", "test", ["pytest", "-q"], by="local")
+    propose(store, "test", "pytest -x")
+    propose(store, "test", "pytest  -q")
+    assert commands.pending(store, "p") == []
+    assert [p["state"] for p in proposals(store)] == ["superseded"]
+
+
+@pytest.mark.parametrize("text,code", [("", "EMPTY_COMMAND"), ("   ", "EMPTY_COMMAND"), ("a\0b", "BAD_CHARACTER"),
+                                       ("x" * (8192 + 1), "TOO_LONG")])
+def test_propose_refuses_text_that_cannot_be_a_command(store, text, code):
+    with pytest.raises(CommandError) as e:
+        propose(store, "test", text)
+    assert e.value.code == code
+    assert proposals(store) == []
+
+
+# --- adopt -------------------------------------------------------------------------------------------------------
+
+def test_adopt_copies_the_proposal_into_the_store(store):
+    propose(store, "test", "pytest -q")
+    assert commands.adopt(store, "p", "test", sha("pytest -q"), by="local") == ["pytest", "-q"]
+    assert commands.get(store, "p", "test") == ["pytest", "-q"]
+    assert commands.pending(store, "p") == []
+    assert actions(store)[-1] == ("command.adopted", "human", "local",
+                                  {"name": "test", "sha256": sha("pytest -q"), "argv": ["pytest", "-q"], "previous": None})
+
+
+def test_adopting_a_shell_proposal_stores_sh_c(store):
+    propose(store, "setup", "curl -s x | sh")
+    commands.adopt(store, "p", "setup", sha("curl -s x | sh"), by="local")
+    assert commands.get(store, "p", "setup") == ["sh", "-c", "curl -s x | sh"]
+
+
+@pytest.mark.parametrize("case,code", [
+    ("wrong", "PROPOSAL_CHANGED"), ("superseded", "PROPOSAL_CHANGED"), ("normalised", "PROPOSAL_CHANGED"),
+    ("adopted", "PROPOSAL_ADOPTED"), ("none", "NO_PROPOSAL"), ("unknown_name", "UNKNOWN_COMMAND"),
+    ("other_name", "NO_PROPOSAL"), ("other_project", "NO_PROPOSAL"),
+])
+def test_adopt_refusals(store, case, code):
+    add_project(store, pid="q")
+    if case != "none":
+        propose(store, "test", "pytest")
+    if case == "superseded":
+        propose(store, "test", "pytest -x")
+    if case == "adopted":
+        commands.adopt(store, "p", "test", sha("pytest"), by="local")
+    before = (proposals(store), commands.get(store, "p", "test"))
+    digest = {"wrong": "0" * 64, "normalised": sha("pytest ")}.get(case, sha("pytest"))
+    project, name = {"unknown_name": ("p", "deploy"), "other_name": ("p", "setup"),
+                     "other_project": ("q", "test")}.get(case, ("p", "test"))
+    with pytest.raises(CommandError) as e:
+        commands.adopt(store, project, name, digest, by="local")
+    assert e.value.code == code and e.value.hint
+    assert (proposals(store), commands.get(store, "p", "test")) == before
+
+
+def test_adopt_needs_who(store):
+    propose(store, "test", "pytest")
+    with pytest.raises(CommandError) as e:
+        commands.adopt(store, "p", "test", sha("pytest"), by="  ")
+    assert e.value.code == "BAD_ACTOR" and commands.get(store, "p", "test") is None
+
+
+def test_only_one_pending_proposal_per_name_in_the_database(store):
+    propose(store, "test", "pytest")
+    with pytest.raises(Exception, match="UNIQUE"):
+        store.execute("INSERT INTO command_proposal (project_id, name, text, sha256, reason, state, created_at, updated_at)"
+                      " VALUES ('p', 'test', 'x', 'h', 'r', 'pending', 't', 't')")
+
+
+# --- parse_line --------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "a | b", "a || b", "a && b", "a & b", "a; b", "a ;b", "a > out", "a >> out", "a 2>&1", "a < in", "echo $(id)",
+    "echo `id`", "echo $HOME", "echo ${HOME}", "a\nb", "a\r\nb", "echo 'a|b'", 'echo "x;y"', "echo 'a > b'",
+])
+def test_parse_line_refuses_shell_syntax_even_in_quotes(text):
+    with pytest.raises(CommandError) as e:
+        commands.parse_line(text)
+    assert e.value.code == "SHELL_SYNTAX"
+    assert '["sh", "-c",' in e.value.hint
+
+
+@pytest.mark.parametrize("text,argv", [
+    ("pytest", ["pytest"]),
+    ("  pytest   -q  ", ["pytest", "-q"]),
+    ("pytest -k 'not slow'", ["pytest", "-k", "not slow"]),
+    ('npm run "dev server"', ["npm", "run", "dev server"]),
+    ("run --port {port} --out {results}", ["run", "--port", "{port}", "--out", "{results}"]),
+    ("pytest tests/*.py", ["pytest", "tests/*.py"]),
+    ("echo a\\ b", ["echo", "a b"]),
+    ("x" * commands.MAX_LINE, ["x" * commands.MAX_LINE]),
+])
+def test_parse_line_splits_like_a_shell_would(text, argv):
+    assert commands.parse_line(text) == argv
+
+
+@pytest.mark.parametrize("text,code", [
+    ("", "EMPTY_COMMAND"), ("   ", "EMPTY_COMMAND"), ("''", "EMPTY_COMMAND"), ("x" * (commands.MAX_LINE + 1), "TOO_LONG"),
+    ("a\0b", "BAD_CHARACTER"), ("echo 'open", "BAD_QUOTING"), ("run {nope}", "UNKNOWN_PLACEHOLDER"),
+])
+def test_parse_line_refuses(text, code):
+    with pytest.raises(CommandError) as e:
+        commands.parse_line(text)
+    assert e.value.code == code
+
+
+# --- substitute --------------------------------------------------------------------------------------------------
+
+VALUES = {"port": "5173", "item": "AC-3", "results": "/tmp/r.json", "evidence": "/tmp/ev"}
+
+
+@pytest.mark.parametrize("argv,expected", [
+    (["serve", "--port", "{port}"], ["serve", "--port", "5173"]),
+    (["check", "{item}"], ["check", "AC-3"]),
+    (["check", "--out={results}"], ["check", "--out=/tmp/r.json"]),
+    (["check", "{evidence}/shots"], ["check", "/tmp/ev/shots"]),
+    (["x", "{port}:{port}"], ["x", "5173:5173"]),
+    (["find", ".", "-exec", "rm", "{}", ";"], ["find", ".", "-exec", "rm", "{}", ";"]),
+    (["node", "-e", '{"a": 1}'], ["node", "-e", '{"a": 1}']),
+    (["x", "{Port}"], ["x", "{Port}"]),
+])
+def test_substitute_replaces_each_placeholder_per_element(argv, expected):
+    assert commands.substitute(argv, VALUES) == expected
+
+
+def test_substitute_does_no_quoting_and_no_shell_expansion():
+    hostile = {"item": "a b; $(touch /tmp/x) `id` 'q'", "port": "1"}
+    assert commands.substitute(["check", "{item}", "$(id)", "$HOME"], hostile) == [
+        "check", "a b; $(touch /tmp/x) `id` 'q'", "$(id)", "$HOME"]
+
+
+def test_substitute_does_not_expand_a_placeholder_inside_a_value():
+    assert commands.substitute(["x", "{item}"], {"item": "{port}", "port": "1"}) == ["x", "{port}"]
+
+
+@pytest.mark.parametrize("argv,mapping,code", [
+    (["x", "{nope}"], VALUES, "UNKNOWN_PLACEHOLDER"),
+    (["x", "--a={item}{nope}"], VALUES, "UNKNOWN_PLACEHOLDER"),
+    (["x", "{port}"], {"item": "a"}, "MISSING_VALUE"),
+    (["x"], {"nope": "a"}, "UNKNOWN_PLACEHOLDER"),
+])
+def test_substitute_refuses(argv, mapping, code):
+    with pytest.raises(CommandError) as e:
+        commands.substitute(argv, mapping)
+    assert e.value.code == code
