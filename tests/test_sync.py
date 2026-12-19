@@ -14,7 +14,7 @@ def test_sync_fills_tables(conn, repo):
     sync_project(conn, repo)
     p = conn.execute("SELECT * FROM project").fetchone()
     assert p["id"] == "demo" and p["synced_commit"] == head_commit(repo)
-    assert p["max_parallel_agents"] == 30 and p["queue_at"] == 0.85
+    assert p["max_parallel_agents"] == 6 and p["queue_at"] == 0.85
     assert p["autonomy"] == "supervised" and p["lead_role"] == "lead"
     assert p["current_phase"] == "discovery"
     assert count(conn, "phase") == 3 and count(conn, "role") == 16

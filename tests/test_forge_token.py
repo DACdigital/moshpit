@@ -14,11 +14,11 @@ TOKEN = "FAKE-file-token"
 
 
 @pytest.fixture
-def env(tmp_path, conn):
+def env(tmp_path, conn, data_dir):
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
     conn.commit()
-    write_token(tmp_path, "acme", TOKEN)
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {
+    write_token(data_dir, "acme", TOKEN)
+    (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {
         "push": {"remote": "git@github.com:acme/repo.git", "key": "~/k"},
         "forge": {"kind": "github", "host": "github.com", "token": "acme",
                   "approved": {"by": "Owner", "at": "2026-12-18"}}}}))
@@ -26,10 +26,10 @@ def env(tmp_path, conn):
     class E:
         pass
     e = E()
-    e.conn, e.dir, e.project = conn, tmp_path, {"id": "p", "main_branch": "main", "repo_path": "/r"}
+    e.conn, e.dir, e.project = conn, data_dir, {"id": "p", "main_branch": "main", "repo_path": "/r"}
     e.task = {"id": "T-1", "title": "t", "description": "d", "branch": "task/T-1"}
     e.mode = lambda: forge_config.forge_mode(conn, e.project)
-    e.path = tmp_path / "forge" / "acme.token"
+    e.path = data_dir / "forge" / "acme.token"
     return e
 
 

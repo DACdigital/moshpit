@@ -8,7 +8,7 @@ from moshpit.api import create_app
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     with TestClient(app) as c:
         yield c
 

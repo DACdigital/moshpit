@@ -423,8 +423,9 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")
-    assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == data
-    assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == data
+    from moshpit.workers.claude import OUTSIDE_DENY
+    assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == OUTSIDE_DENY
+    assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls ~/work", (data,)) is None
     monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
     from moshpit.workers.claude import sandbox_settings
@@ -804,3 +805,99 @@ def test_a_rule_pattern_covers_a_command_up_to_a_word_boundary_only():
     assert not tool_allowed(rules, "Bash", {"command": "git difftool -y -x ./script HEAD~1"})
     assert tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytest -q"})
     assert not tool_allowed(["Bash(pytest*)"], "Bash", {"command": "pytester"})
+
+
+def _build_hook(tmp_path, mode, **kw):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, mode=mode, **kw))
+        await collect(a, h)
+
+    asyncio.run(go())
+    return sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0]
+
+
+def _read_guard_rows(tmp_path):
+    """Command -> the reason constant the agent must be told. Every reason constant needs a row."""
+    from moshpit.workers import claude as c
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    deep = tmp_path / "deep"
+    for _ in range(60):  # a symlink to a 60-deep dir: each word walks about 60 components
+        deep = deep / "d"
+    deep.mkdir(parents=True)
+    (tmp_path / "dl").symlink_to(deep)
+    return {
+        "ls " + " ".join(f"f{i}" for i in range(600)): c.TOO_MANY_PATHS,  # 600 words in its own workdir
+        "ls " + " ".join(f"dl/f{i}" for i in range(120)): c.TOO_MANY_PATHS,  # 120 words, over the step budget
+        "cat loop/x": c.PATH_UNCHECKABLE,  # symlink loop
+        "cat " + "a/" * 70 + "x": c.PATH_UNCHECKABLE,  # too many components
+        "cat ~nosuchuserFAKE/x": c.PATH_UNCHECKABLE,
+        "cat /elsewhere/secret": c.OUTSIDE_DENY,  # the only row that says "Outside your workdir"
+        "IFS=$'\\n'": c.NEEDS_PARSER_DENY,
+        "cat a\x01b": c.CONTROL_CHAR_DENY,
+        "echo " + "a" * 8200: c.COMMAND_TOO_LONG_DENY,
+    }
+
+
+def test_the_bash_hook_tells_the_agent_the_reason_the_read_guard_refused(tmp_path):
+    from moshpit.workers import claude as c
+    rows = _read_guard_rows(tmp_path)
+    assert set(rows.values()) == set(c.READ_DENY_REASONS), "a reason constant with no row"
+    hook = _build_hook(tmp_path, "build", deny_read=("/elsewhere",))
+    for cmd, reason in rows.items():
+        out = _decide(hook, cmd)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny", cmd[:30]
+        assert out["permissionDecisionReason"] == reason, cmd[:30]
+        assert ("Outside your workdir" in out["permissionDecisionReason"]) == (reason == c.OUTSIDE_DENY)
+
+
+def test_the_read_guard_never_returns_a_word_or_path_only_a_reason_constant(tmp_path):
+    from moshpit.workers import claude as c
+    for cmd in _read_guard_rows(tmp_path):
+        assert c.bash_reads_denied(cmd, ("/elsewhere",), str(tmp_path)) in c.READ_DENY_REASONS, cmd[:30]
+
+
+HOSTILE = {
+    "backslashes": "\\" * 1_000_000,
+    "escaped-space": "a\\ " * 340_000,
+    "nested-quotes": "'\"" * 500_000,
+    "dollar-paren": "$(" * 500_000,
+    "git-then-backslashes": "git status; " + "\\" * 1_000_000,
+}
+
+
+@pytest.mark.parametrize("mode", ["build", "plan"])
+@pytest.mark.parametrize("kind", HOSTILE)
+def test_the_hook_denies_a_huge_command_at_once_in_every_role(tmp_path, mode, kind):
+    hook = _build_hook(tmp_path, mode)
+    out = _decide(hook, HOSTILE[kind])
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _reason(out) == _cap_message()
+
+
+def _cap_message():
+    from moshpit.shellwords import MAX_COMMAND
+    return f"Command is longer than {MAX_COMMAND} characters (the limit). Write the script to a file and run the file."
+
+
+def _reason(out):
+    return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+
+@pytest.mark.parametrize("mode", ["build", "plan"])
+def test_the_cap_boundary_in_a_role_allows_8192_and_denies_8193_with_the_message(tmp_path, mode):
+    from moshpit.shellwords import MAX_COMMAND
+    hook = _build_hook(tmp_path, mode)
+    at_cap = "echo " + "a" * (MAX_COMMAND - 5)
+    over = "echo " + "a" * (MAX_COMMAND - 4)
+    assert (len(at_cap), len(over)) == (8192, 8193)
+    assert _reason(_decide(hook, at_cap)) != _cap_message()
+    if mode == "build":
+        assert _decide(hook, at_cap) == {"continue_": True}
+    out = _decide(hook, over)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _reason(out) == _cap_message()
+
+

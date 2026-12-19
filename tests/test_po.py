@@ -166,7 +166,7 @@ def test_decision_numbers_follow_hand_written_entries(tmp_path, repo):
     from moshpit.sync import sync_project
     from moshpit.template import write_template
     write_template(repo, "Demo", "demo")
-    path = tmp_path / "po.db"
+    path = tmp_path / "db" / "po.db"
     db.init_db(path)
     c = db.connect(path)
     sync_project(c, repo)
