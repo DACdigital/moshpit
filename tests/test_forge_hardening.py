@@ -127,6 +127,47 @@ def test_one_trailing_newline_is_fine(tmp_path, data):
     assert read_token_file(tmp_path, "acme") == "FAKE-token"
 
 
+def _fstat_with_uid(monkeypatch, kind, uid):
+    """Make os.fstat report another owner for a directory (kind "dir") or a regular file (kind "file") only."""
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    real = os.fstat
+    test = stat_mod.S_ISDIR if kind == "dir" else stat_mod.S_ISREG
+
+    def fake(fd):
+        st = real(fd)
+        if not test(st.st_mode):
+            return st
+        fields = {n: getattr(st, n) for n in dir(st) if n.startswith("st_")}
+        fields["st_uid"] = uid
+        return SimpleNamespace(**fields)
+
+    monkeypatch.setattr(forge_config.os, "fstat", fake)
+
+
+def test_a_token_file_of_another_owner_is_refused(tmp_path, monkeypatch):
+    write_token(tmp_path, "acme", "FAKE-token")
+    _fstat_with_uid(monkeypatch, "file", os.getuid() + 1)
+    with pytest.raises(TokenFileError) as e:
+        read_token_file(tmp_path, "acme")
+    assert "the token file is not owned" in str(e.value)
+
+
+def test_a_token_directory_of_another_owner_is_refused(tmp_path, monkeypatch):
+    write_token(tmp_path, "acme", "FAKE-token")
+    _fstat_with_uid(monkeypatch, "dir", os.getuid() + 1)
+    with pytest.raises(TokenFileError) as e:
+        read_token_file(tmp_path, "acme")
+    assert "the token directory is not owned" in str(e.value)
+
+
+def test_a_token_with_a_nul_byte_is_refused(tmp_path):
+    put(tmp_path, b"FAKE-to\x00ken\n")
+    with pytest.raises(TokenFileError, match="NUL"):
+        read_token_file(tmp_path, "acme")
+
+
 def test_a_file_with_another_hard_link_is_refused(tmp_path):
     p = put(tmp_path, b"FAKE-token")
     os.link(p, tmp_path / "other-name")
