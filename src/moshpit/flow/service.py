@@ -1664,8 +1664,8 @@ class FlowService:
             given = a["answer"] if isinstance(a["answer"], dict) else {}
             pairs = [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
                 [("; ".join(qs), po.answer_text(a["answer"]))]
-        else:
-            pairs = [(pl["question"], po.answer_text(a["answer"]))]
+        else:  # a batch question keeps its number, so a run that starts later can tell which question it is
+            pairs = [((f"Q-{pl['number']}: " if pl.get("number") else "") + pl["question"], po.answer_text(a["answer"]))]
         by = "human" if a["decider_kind"] == "human" else "lead (autonomous)"
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
         ids = []
@@ -2155,10 +2155,18 @@ class FlowService:
             return self.stuck_answered(c, a)
         if a["gate"] == "stuck" and a["status"] == "rejected" and a["payload"].get("number") and a["run_id"]:
             note = (a["decision_note"] or "").strip()
+            pl, p = a["payload"], self.project(c, a["project_id"])
+            d = self._add_decision(c, p, f"Q-{pl['number']}: {pl['question']}",  # a run that starts later reads it
+                                   "Not answered" + (f": {note}" if note else "") + ". Go with the suggested answer: "
+                                   + str(pl.get("suggested_answer") or ""), by="human" if a["decider_kind"] == "human"
+                                   else "lead (autonomous)", asked_by=a["agent_id"] or "moshpit", approval_id=a["id"],
+                                   note=note)
+            c.commit()
+            publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
             self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],
-                        f"Q-{a['payload']['number']} ({a['payload']['question'][:300]}) is not answered"
+                        f"Q-{pl['number']} ({pl['question'][:300]}) is not answered"
                         + (f": {note}" if note else "") + ". Go with your suggested answer.")
-            return {"question": "rejected"}
+            return {"question": "rejected", "decision": d["id"]}
         if a["status"] == "rejected" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
             return self.discovery_rejected(c, a)  # the note goes to both agents, the stage goes back to working
         if a["status"] != "approved":

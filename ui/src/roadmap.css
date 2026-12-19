@@ -1,4 +1,7 @@
 /* Roadmap screen. Phone first: one column, 44px touch targets. */
+.draft { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.draft h2, .draft h3, .draft p, .draft ul { margin: 0; }
+.draft ul { padding-left: 20px; }
 .roadmap .phase { display: flex; flex-direction: column; gap: 8px; }
 .roadmap .phase-h, .roadmap .item-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .roadmap .phase-h h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
