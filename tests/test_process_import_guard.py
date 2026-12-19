@@ -226,6 +226,21 @@ PATTERNS = {
     "shutil.os": "import shutil\nshutil.os.system(c)\n",
     "pathlib.os": "import pathlib\npathlib.os.system(c)\n",
     "tempfile._os": "import tempfile\ntempfile._os.system(c)\n",
+    "from shutil import os as": "from shutil import os as o\no.system(c)\n",
+    "from tempfile import _os": "from tempfile import _os\n_os.system(c)\n",
+    "loop._make_subprocess_transport": "loop._make_subprocess_transport(p, ['sh'], False, None, None, None, 0)\n",
+    "from asyncio.unix_events import _UnixSubprocessTransport":
+        "from asyncio.unix_events import _UnixSubprocessTransport\n",
+    "unix_events._UnixSubprocessTransport": "import asyncio.unix_events as u\nu._UnixSubprocessTransport(loop, ['sh'])\n",
+    "code": "import code\ncode.InteractiveInterpreter().runsource(c)\n",
+    "from code import": "from code import InteractiveConsole\n",
+    "pdb": "import pdb\npdb.run(c)\n",
+    "timeit": "import timeit\ntimeit.timeit(c)\n",
+    "pickle": "import pickle\npickle.loads(b)\n",
+    "from pickle import loads": "from pickle import loads\n",
+    "operator.attrgetter": "import operator\nimport os\noperator.attrgetter('system')(os)(c)\n",
+    "from operator import attrgetter": "from operator import attrgetter as g\nimport os\ng('system')(os)(c)\n",
+    "operator.methodcaller": "import operator\nimport os\noperator.methodcaller('system', c)(os)\n",
 }
 
 
