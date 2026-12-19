@@ -2,13 +2,19 @@
 Your move never says "All quiet" while a task is stalled or stuck, and a card button never leads to the screen
 the card is shown on."""
 
+import inspect
+import re
+from pathlib import Path
+
 import pytest
 
+from moshpit.events import EventBus
 from moshpit.flow import next_action
-from moshpit.gates import tasks
+from moshpit.gates import approvals, questions, tasks
+from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from tests.flow_env import GOOD_ADD, PLAN, builder
+from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
 
 OLD = "2020-01-01T00:00:00+00:00"
 
@@ -86,36 +92,176 @@ def test_the_card_is_never_all_quiet_while_a_task_is_stalled_or_stuck(conn, pid,
     assert tid in act["title"] and "Fix the thing" in act["title"]
 
 
-def _discovery_start(conn):
-    conn.execute("UPDATE project SET current_phase = 'discovery' WHERE id = 'demo'")
+def _agent(conn, role):
+    return conn.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = ? LIMIT 1", (role,)).fetchone()["id"]
 
 
-def _plan(conn):
-    pass
+def _phase(conn, phase):
+    conn.execute("UPDATE project SET current_phase = ? WHERE id = 'demo'", (phase,))
 
 
-def _dispatch(conn):
-    _task(conn, "ready")
+def _risky(conn):
+    approvals.raise_gate(conn, EventBus(), "demo", "risky", "Allow Bash(rm x)", agent_id=_agent(conn, "backend-dev"),
+                         payload={"command": "rm x"})
 
 
-def _idle(conn):
-    _task(conn, "done")
+def _question(conn):
+    items = questions.check_batch([{"question": "q?", "why": "w", "suggested_answer": "s"}])
+    questions.raise_batch(conn, EventBus(), "demo", items, role="analyst", agent_id=_agent(conn, "analyst"),
+                          run_id=None, task_id=None)
 
 
-def _stuck(conn):
-    _task(conn, "stuck")
+def _sign(conn):
+    _phase(conn, "discovery")
+    approvals.raise_gate(conn, EventBus(), "demo", "phase", "Sign discovery", payload={"phase_id": "discovery"})
 
 
-def _design_start(conn):
-    conn.execute("UPDATE project SET current_phase = 'design' WHERE id = 'demo'")
+def _approve(conn):
+    approvals.raise_gate(conn, EventBus(), "demo", "dependency", "Add left-pad", payload={"package": "left-pad"})
 
 
-@pytest.mark.parametrize("setup", [_discovery_start, _design_start, _plan, _dispatch, _idle, _stuck])
-def test_a_card_button_never_leads_to_the_screen_the_card_is_shown_on(conn, pid, setup):
+# kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
+CARD_CASES = {
+    "start": (lambda c: _phase(c, "discovery"), "pin"),
+    "start_design": (lambda c: _phase(c, "design"), "pin"),
+    "unblock": (_risky, "pin"),
+    "answer": (_question, "pin"),
+    "sign": (_sign, "pin"),
+    "approve": (_approve, "pin"),
+    "plan": (lambda c: None, "new"),
+    "dispatch": (lambda c: _task(c, "ready"), "new"),
+    "idle": (lambda c: _task(c, "done"), "new"),
+    "stuck": (lambda c: _task(c, "stuck"), "new"),
+}
+# Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
+# whole flow. They go through the same act() as the rest, which is the one place the rule is kept.
+NOT_REACHED = {"send_back", "review_design", "human_done", "wait"}
+
+
+def test_the_table_lists_every_card_kind_next_action_can_return():
+    kinds = set(re.findall(r'act\(\s*"(\w+)"', inspect.getsource(next_action)))
+    assert kinds == set(CARD_CASES) | NOT_REACHED
+
+
+@pytest.mark.parametrize("kind", sorted(CARD_CASES))
+def test_a_card_button_never_leads_to_the_screen_the_card_is_shown_on(conn, pid, kind):
+    setup, _ = CARD_CASES[kind]
     setup(conn)
     conn.commit()
     act = next_action.compute(conn, pid)["action"]
-    if act.get("screen") is None:
-        assert act.get("primary") is None  # no other screen: no button
+    assert act["kind"] == kind
+    if act["screen"] is None:
+        assert act["primary"] is None  # no other screen: no button
     else:
         assert act["screen"] != "home" and act["primary"]
+
+
+def test_a_stuck_task_ranks_above_a_task_that_is_only_stalled(conn, pid):
+    stalled = _task(conn, "review", OLD)  # created first
+    stuck = _task(conn, "stuck")
+    out = next_action.compute(conn, pid)
+    assert [s["id"] for s in out["stalled"]] == [stuck, stalled]
+    assert stuck in out["action"]["title"] and out["action"]["detail"].endswith("1 more task(s) are stalled.")
+
+
+def _to_review(f):
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    return tid
+
+
+def _notices(f, tid):
+    return [t for role, t in f.script.calls if role == "lead" and f"Task {tid} is stuck: its review step failed" in t]
+
+
+def test_three_failed_test_runs_show_the_stuck_card(build_flow):
+    f = build_flow
+    tries = []
+
+    async def bad_builder(client, text, tools):
+        if text.startswith("Task"):
+            tries.append(text)  # a new wrong version each time: an unchanged file commits nothing
+            commit_in(client.options.cwd, {"add.py": BAD_ADD + f"# try {len(tries)}\n"}, f"try {len(tries)}")
+            await tools.done("done?", [])
+
+    f.script.on["backend-dev"] = bad_builder
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.wait_task(tid, "stuck")
+    card = f.get("/next").json()["action"]
+    assert card["kind"] == "stuck" and tid in card["title"] and "3 failed test runs" in card["detail"]
+
+
+def test_a_queued_review_that_raises_marks_the_task_stuck_and_leaves_the_queue(build_api, monkeypatch):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        flow = f.c.app.state.flow
+
+        async def boom(pid, task_id):
+            raise RuntimeError("the reviewer seat is gone")
+
+        monkeypatch.setattr(flow, "start_review", boom)
+        f.c.portal.call(flow.queue_review, "demo", tid)
+        f.wait_task(tid, "stuck")
+        f.until(lambda: len(_notices(f, tid)) == 1, "one notice")
+        f.until(lambda: not flow.review_queue, "left the queue")
+        assert "RuntimeError" in f.get("/next").json()["action"]["detail"]
+
+
+def test_a_second_failure_report_for_a_stuck_task_adds_no_notice_and_no_audit_row(build_flow):
+    f = build_flow
+    _clear_test_command(f)
+    tid = _to_review(f)
+    f.wait_task(tid, "stuck")
+    f.until(lambda: len(_notices(f, tid)) == 1, "the first notice")
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.review_step_failed, "demo", tid, "NO_TEST_COMMAND", "the project has no test_command")
+    rows = f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'review step failed' AND object_id = ?", tid)
+    assert rows[0]["n"] == 1 and len(_notices(f, tid)) == 1
+
+
+def test_a_path_in_the_error_never_reaches_the_card_or_the_lead(build_flow, monkeypatch):
+    f = build_flow
+    home = str(Path.home())
+
+    def boom(*a, **k):
+        raise GateError(409, "SOMETHING", f"it broke at {home}/secret/repo/file.py")
+
+    monkeypatch.setattr("moshpit.flow.checks.run_checks", boom)
+    tid = _to_review(f)
+    f.wait_task(tid, "stuck")
+    f.until(lambda: _notices(f, tid), "notice")
+    assert home not in f.get("/next").json()["action"]["detail"]
+    assert not [t for t in _notices(f, tid) if home in t]
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'review step failed' AND detail LIKE ?", f"%{home}%")
+
+
+def test_a_reviewer_run_that_ends_without_a_report_marks_the_task_stuck(build_flow):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        return  # the run ends and no review is reported
+
+    f.script.on["reviewer"] = reviewer
+    tid = _to_review(f)
+    f.wait_task(tid, "stuck")
+    card = f.get("/next").json()["action"]
+    assert card["kind"] == "stuck" and "without a report" in card["detail"]
+    f.until(lambda: _notices(f, tid), "notice")
+
+
+def test_a_reviewer_that_reports_and_ends_does_not_get_the_task_stuck(build_flow):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "fine", [])
+
+    f.script.on["reviewer"] = reviewer
+    tid = _to_review(f)
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review reported")
+    assert f.task(tid)["status"] == "review" and not _notices(f, tid)
