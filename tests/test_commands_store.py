@@ -107,6 +107,17 @@ def test_a_project_with_no_commands_gets_no_proposals(tmp_path):
     c.close()
 
 
+def test_a_value_that_cannot_be_a_command_is_skipped_and_the_rest_migrate(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    make_v24(path, lambda c: (add_project(c, setup="x" * (commands.MAX_LINE + 1), test="pytest"),
+                              add_project(c, pid="q", setup="make setup")))
+    db.init_db(path)
+    c = db.connect(path)
+    assert [r["name"] for r in commands.pending(c, "p")] == ["test"]
+    assert [r["text"] for r in commands.pending(c, "q")] == ["make setup"]
+    c.close()
+
+
 def test_opening_a_v25_database_again_copies_nothing(tmp_path):
     path = tmp_path / "db" / "v24.db"
     make_v24(path, lambda c: add_project(c, setup="make setup", test="make test"))
@@ -128,6 +139,7 @@ def test_running_the_migration_twice_copies_nothing_more(tmp_path):
     db.init_db(path)
     c = db.connect(path)
     commands.adopt(c, "p", "test", sha("make test"), by="local")
+    commands.set(c, "p", "test", ["make", "check"], by="local")  # the operator changed it after adopting
     before = (proposals(c), actions(c), commands.get(c, "p", "test"))
     db.migrate_command_proposals(c)
     db.migrate_command_proposals(c)
