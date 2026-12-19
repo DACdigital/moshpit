@@ -943,6 +943,50 @@ def test_stated_approve_with_blocking_is_still_refused(build_flow):
     f.until(lambda: len(refused) == 2, "both refused")
 
 
+def test_review_with_missing_or_null_severity_is_blocking(build_flow):
+    """A finding with no severity key, or with severity null, is blocking: a stated approve is refused. It is
+    not the older advisory, which counted as a nit and let the approve through."""
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        for findings in ([{"file": "add.py", "line": 1, "text": "no severity key"}],
+                         [{"severity": None, "file": "add.py", "line": 1, "text": "null severity"}]):
+            try:
+                await tools.review_report("approve", "x", findings)
+            except ValueError as e:
+                refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review")
+    assert len(refused) == 2
+    reviews = f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]
+    assert [r["verdict"] for r in reviews] == ["approve"] and not reviews[0]["findings"]
+
+
+def test_stored_advisory_review_row_still_reads_and_is_labelled(build_flow):
+    """A review row stored with the older severity word advisory still reads: the verdict stands, the finding
+    keeps its severity, and the forge label is Advisory."""
+    from moshpit.integrations import forge
+
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "old word",
+                                  [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    tid = ids[0]
+    reviews = f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    assert reviews[0]["verdict"] == "approve"
+    assert reviews[0]["findings"] == [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}]
+    inline = forge.inline_comments(reviews[0])  # the finding has a file and a line: it is an inline comment
+    assert inline and inline[0]["body"].startswith("**Advisory.**")
+
+
 def test_should_fix_review_goes_back_to_the_builder(build_flow):
     f = build_flow
     tries = []
@@ -969,6 +1013,38 @@ def test_should_fix_review_goes_back_to_the_builder(build_flow):
     assert "missing docstring" in tries[1] and "should-fix" in tries[1]
     reviews = f.until(lambda: (x := f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]) and len(x) == 2 and x, "two reviews")
     assert [r["verdict"] for r in reviews] == ["changes", "approve"]
+
+
+def test_merge_gate_refuses_after_a_should_fix_only_review(build_flow):
+    """The builder fixes the should-fix finding and reports done again; the merge gate still refuses until a
+    new review approves: the latest recorded review is the changes one."""
+    f = build_flow
+    rounds, tries = [], []
+
+    async def reviewer(client, text, tools):
+        rounds.append(text)
+        if len(rounds) == 1:
+            await tools.review_report("approve", "one small thing",
+                                      [{"severity": "should-fix", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        # the second round reports nothing: the task waits in review with the changes review as the latest
+
+    async def backend(client, text, tools):
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\n# second try\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    tid = ids[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tries) == 2, "builder reported done again")
+    f.until(lambda: len(rounds) == 2, "the second review started")
+    assert f.task(tid)["status"] == "review"
+    r = f.post(f"/tasks/{tid}/merge-request")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REVIEW_CHANGES"
 
 
 def test_merge_gate_then_local_merge(build_flow):
