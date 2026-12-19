@@ -165,7 +165,8 @@ def test_the_agent_child_sees_only_the_allow_list(fakes):
 
 def test_the_agent_env_keeps_the_seat_dir_and_the_extra_path(monkeypatch):
     monkeypatch.setenv("MOSHPIT_EXTRA_PATH", "/opt/tools/bin")
-    env = clean_env({"PATH": "/usr/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": "/parent"}, Seat("u", "/seat"))
+    env = clean_env({"PATH": "/usr/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": "/parent", "SOME_OTHER_NAME": "x"}, Seat("u", "/seat"))
+    assert "SOME_OTHER_NAME" not in env  # a name that is not on the list is dropped, whatever it is
     assert env["CLAUDE_CONFIG_DIR"] == "/seat" and env["PATH"] == "/opt/tools/bin:/usr/bin" and env["HOME"] == "/h"
     assert claude.extra_path() == "/opt/tools/bin"
 
