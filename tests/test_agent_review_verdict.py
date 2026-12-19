@@ -75,10 +75,11 @@ def test_parse(body, expected):
     assert verdict.parse(body) == expected
 
 
-def test_description_is_capped():
+def test_longest_description_fits_the_github_limit():
+    # the regex bounds the round (6 digits) and the model (32 chars), so no truncation is needed; GitHub allows 140
     state, description = verdict.parse("Round 999999 (" + "m" * 32 + "): approve")
     assert state == "success"
-    assert len(description) <= verdict.MAX_DESCRIPTION
+    assert len(description) <= 140
 
 
 def _run(body: str) -> subprocess.CompletedProcess:

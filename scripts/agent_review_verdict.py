@@ -9,13 +9,14 @@ N is 1 to 6 ASCII digits, the model is one word of at most 32 characters (letter
 Anything else (extra text, other case, leading space, verdict on a later line) is no verdict.
 
 Prints `state<TAB>description` and exits 0 for a verdict. Prints nothing and exits 1 when there is none.
+The description is at most 56 characters (round number up to 6 digits, model up to 32), far under the 140 GitHub allows.
+Exit 1 is reserved for "no verdict"; the workflow treats any other non-zero exit as a failure.
 """
 import os
 import re
 import sys
 
 VERDICT = re.compile(r"Round ([0-9]{1,6}) \(([A-Za-z0-9._-]{1,32})\): (approve|changes requested)")
-MAX_DESCRIPTION = 140
 
 
 def parse(body: str) -> tuple[str, str] | None:
@@ -28,8 +29,8 @@ def parse(body: str) -> tuple[str, str] | None:
         return None
     number, model, verdict = m.groups()
     if verdict == "approve":
-        return "success", f"approved round {number} ({model})"[:MAX_DESCRIPTION]
-    return "failure", f"round {number}: changes requested"[:MAX_DESCRIPTION]
+        return "success", f"approved round {number} ({model})"
+    return "failure", f"round {number}: changes requested"
 
 
 def main() -> int:

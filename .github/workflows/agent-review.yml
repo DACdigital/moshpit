@@ -1,17 +1,16 @@
 name: agent-review
 
-# Sets the commit status "agent-review" on a PR head. The repo is never cloned, no PR code runs, no third-party actions.
-# The verdict parser is fetched from the default branch (trusted code) and gets the comment text through env only.
+# Sets the commit status "agent-review". The repo is never cloned, no PR code runs, no third-party actions.
+# The verdict is a PR review whose first line is the verdict; the status goes on the commit that review was made on
+# (github.event.review.commit_id), so a push after the review does not inherit it.
+# The verdict parser is fetched from the default branch (trusted code) and gets the review text through env only.
+# Reviews on fork PRs have a read-only token and are skipped: their status is set by hand.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
     types: [submitted]
-  # issue_comment runs with a write token, which is why zizmor flags it. Here it is safe: nothing is checked out,
-  # no PR code runs, the comment text only goes through env, and only OWNER and MEMBER comments are read.
-  issue_comment: # zizmor: ignore[dangerous-triggers]
-    types: [created]
 
 permissions: {}
 
@@ -35,39 +34,45 @@ jobs:
           gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
             -f description="awaiting review"
   verdict:
-    # Only a repository owner or organisation member can set a verdict. A review from a fork PR runs with a
-    # read-only token, so it is skipped; a comment on a fork PR still works (issue_comment runs in the base repo).
+    # Only a repository owner or organisation member can set a verdict, and only on a same-repo PR (a fork PR
+    # review has a read-only token).
     if: >-
-      (github.event_name == 'pull_request_review'
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && contains(fromJSON('["OWNER","MEMBER"]'), github.event.review.author_association))
-      || (github.event_name == 'issue_comment'
-        && github.event.issue.pull_request
-        && contains(fromJSON('["OWNER","MEMBER"]'), github.event.comment.author_association))
+      github.event_name == 'pull_request_review'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(fromJSON('["OWNER","MEMBER"]'), github.event.review.author_association)
+    # One verdict at a time per PR. A queued run is replaced by a newer queued run, which is fine: the later review wins.
+    concurrency:
+      group: agent-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       statuses: write
-      pull-requests: read
+      contents: read
     steps:
-      - name: Read the verdict and set the status on the current head
+      - name: Read the verdict and set the status on the reviewed commit
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-          BODY: ${{ github.event.review.body || github.event.comment.body }}
+          SHA: ${{ github.event.review.commit_id }}
+          BODY: ${{ github.event.review.body }}
         run: |
           set -eu
           script="$RUNNER_TEMP/agent_review_verdict.py"
           gh api -H "Accept: application/vnd.github.raw" \
             "repos/$REPO/contents/scripts/agent_review_verdict.py?ref=$DEFAULT_BRANCH" > "$script"
-          if ! result=$(python3 -I "$script"); then
+          rc=0
+          result=$(python3 -I "$script") || rc=$?
+          if [ "$rc" -eq 1 ]; then
             echo "No verdict on the first line, nothing to do."
             exit 0
           fi
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::verdict parser failed with exit code $rc"
+            exit "$rc"
+          fi
           state=${result%%$'\t'*}
           description=${result#*$'\t'}
-          sha=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)
-          gh api "repos/$REPO/statuses/$sha" -f state="$state" -f context=agent-review \
+          gh api "repos/$REPO/statuses/$SHA" -f state="$state" -f context=agent-review \
             -f description="$description"
