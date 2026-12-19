@@ -1,0 +1,97 @@
+"""The push guard reads the repo's config only when git resolves the repo to its own git dir, and refuses a config
+that lists nothing. A repo git ignores (a v0 repo with extensions.refstorage on git 2.45+) lists nothing, and an
+enclosing repo is found when the task repo has lost its .git."""
+
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from moshpit.integrations import push
+from tests.conftest import run_git
+from tests.test_push import Bus, env  # noqa: F401  (fixture)
+from tests.test_push_task import contained, go, rows, sx, task_commit  # noqa: F401  (fixtures and helpers)
+
+KEY = {"key": "~/.ssh/FAKE"}
+UNREADABLE = "the repo config cannot be read"
+MISMATCH = "git does not resolve the repo to its own git directory"
+
+
+def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
+    """CI runs git 2.45+, which ignores a version-0 repo whose config has extensions.refstorage: `git config --list`
+    then lists nothing and the allow list would see no key. Written with plain file writes, as `git config` cannot."""
+    task_commit(sx)
+    with open(sx.repo / ".git" / "config", "a") as f:
+        f.write("[extensions]\n\trefstorage = files\n[core]\n\tfsmonitor = /tmp/FAKE-hook\n")
+    probe = subprocess.run(["git", "-C", str(sx.repo), "config", "--list"], capture_output=True, text=True)
+    if probe.returncode != 0 or probe.stdout.strip():
+        pytest.skip("this git (before 2.45) still reads a version-0 repo with extensions.refstorage")
+    assert push._config_problem(sx.repo, push._env(KEY)) == UNREADABLE
+    out = go(sx)
+    contained(sx, out)
+    assert rows(sx)
+
+
+def test_an_empty_config_list_with_exit_0_is_refused(sx, monkeypatch):
+    """Whatever the git version: a real repo always lists core.repositoryformatversion, so an empty list is no list."""
+
+    class Empty:
+        returncode, stdout, stderr = 0, "", ""
+
+    real = push._git
+    monkeypatch.setattr(push, "_git", lambda r, *a, env=None: Empty() if a[:2] == ("config", "--list") else real(r, *a, env=env))
+    assert push._config_problem(sx.repo, push._env(KEY)) == UNREADABLE
+    task_commit(sx)
+    out = go(sx)
+    contained(sx, out)
+    assert out["reason"] == UNREADABLE
+
+
+def test_a_repo_that_lost_its_git_dir_inside_a_repo_is_not_pushed_through_the_parent(sx):
+    """The task repo's .git is gone; the temp parent is a repo with the same origin and a task branch. Git would find
+    the parent and push its branch."""
+    parent = sx.dir / "outer"
+    parent.mkdir()
+    run_git(parent, "init", "-q", "-b", "main")
+    run_git(parent, "remote", "add", "origin", push_url_of(sx))
+    (parent / "f.txt").write_text("FAKE\n")
+    run_git(parent, "add", "f.txt")
+    run_git(parent, "commit", "-q", "-m", "outer")
+    run_git(parent, "branch", "task/T-1")
+    inner = parent / "inner"
+    shutil.move(str(sx.repo), str(inner))
+    shutil.rmtree(inner / ".git")
+    sx.project["repo_path"] = str(inner)
+    out = go(sx)
+    contained(sx, out)
+    assert run_git(parent, "rev-parse", "--verify", "task/T-1")  # the parent was a valid target
+
+
+def push_url_of(sx):
+    return run_git(sx.repo, "remote", "get-url", "--push", "origin")
+
+
+def test_a_git_dir_git_does_not_resolve_to_is_refused_with_a_constant_reason(sx, monkeypatch):
+    real = push._git
+
+    def moved(r, *a, env=None):
+        if "--absolute-git-dir" in a:
+            return subprocess.CompletedProcess(a, 0, stdout=str(sx.dir / "elsewhere" / ".git") + "\n", stderr="")
+        return real(r, *a, env=env)
+
+    monkeypatch.setattr(push, "_git", moved)
+    task_commit(sx)
+    out = go(sx)
+    contained(sx, out)
+    assert out["reason"] == MISMATCH
+    assert str(sx.dir) not in out["reason"]
+
+
+def test_the_git_dir_of_a_linked_worktree_is_its_own_per_worktree_dir(sx):
+    task_commit(sx)
+    run_git(sx.repo, "branch", "other")
+    wt = sx.dir / "wt"
+    run_git(sx.repo, "worktree", "add", "-q", str(wt), "other")
+    assert push._repo_problem(wt, push_url_of(sx), push._env(KEY)) is None
+    assert os.path.realpath(run_git(wt, "rev-parse", "--absolute-git-dir")) != os.path.realpath(sx.repo / ".git")

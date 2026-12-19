@@ -97,6 +97,8 @@ HARMLESS = [
 # 2.45+ ignores ("repo version is 0, but v1-only extension found": every later `git config` exits 128), while git
 # before 2.45 refuses the version-1 repo that would make it valid. No repo can carry it on both, so a push cannot
 # be driven through it on both. The key stays in HARMLESS for test_each_harmless_key_is_allowed.
+# So CI never pushes with extensions.refstorage in these tests. The refusal of such a repo (git 2.45+ lists nothing
+# for it) is tested in test_push_repo_identity.py::test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push.
 PUSHABLE = [(k, v) for k, v in HARMLESS if k != "extensions.refstorage"]
 
 
