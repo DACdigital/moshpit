@@ -317,7 +317,7 @@ _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: 
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 
-NEEDS_PARSER_DENY = ("The command mixes a dollar sign, a quote and a backslash, or runs a re-parse (eval, source, "
+NEEDS_PARSER_DENY = ("The command mixes a dollar sign, a single quote and a backslash, or runs a re-parse (eval, source, "
                      "xargs, -exec, sh -c) with a dollar sign or a backslash. The check needs the full shell parser "
                      "for that, which is not built yet. Split the command or write it without them.")
 
@@ -612,9 +612,10 @@ class ClaudeAdapter:
                                                        "permissionDecisionReason": NO_CD_DENY if cd else NO_BUILD_DENY}}
                 hit = bash_reads_denied(command, spec.deny_read, spec.workdir)
                 if hit:
+                    why = hit if hit in (CONTROL_CHAR_DENY, NEEDS_PARSER_DENY, COMMAND_TOO_LONG_DENY) else (
+                        "Outside your workdir: read only files of this project.")
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": "Outside your workdir: read only files "
-                                                                               "of this project."}}
+                                                   "permissionDecisionReason": why}}
             return {"continue_": True}
 
         cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
