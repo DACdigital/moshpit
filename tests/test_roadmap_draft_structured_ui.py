@@ -14,6 +14,7 @@ from moshpit.flow import roadmap_draft
 from tests.test_roadmap_draft_ui import ARCH
 from tests.test_ui_mobile import DIST, BaseUrl, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.waiting import until
 
 IMG = '<img src=x onerror="window.hacked=1">'
@@ -76,23 +77,14 @@ def store(repo, obj):
     assert roadmap_draft.write({"repo_path": str(repo)}, obj) == []
 
 
-# What playwright says when the page is closed while a refresh is still in flight. Nothing else is ignored.
-GONE = ("Response has been disposed", "Target page, context or browser has been closed")
-
-
 def tampered(change):
-    """A route handler that changes the server's roadmap answer with `change(body)`. Only a closed page (the
-    messages in GONE) is ignored; any other error is raised."""
-    from playwright.sync_api import Error
+    """A route handler that changes the server's roadmap answer with `change(body)`. Every error is raised; a page
+    with this route is closed with `close_page`, which drops a refresh still in flight."""
 
     def handler(route):
-        try:
-            body = route.fetch().json()
-            change(body)
-            route.fulfill(content_type="application/json", body=json.dumps(body))
-        except Error as e:
-            if not any(text in str(e) for text in GONE):
-                raise
+        body = route.fetch().json()
+        change(body)
+        route.fulfill(content_type="application/json", body=json.dumps(body))
 
     return handler
 
@@ -278,7 +270,7 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     assert value in page.locator(".dg-detail").inner_text()
     assert page.locator("main.content a").count() == 0
     assert page.evaluate("window.hacked") is None
-    page.close()
+    close_page(page)
 
 
 def test_without_a_structured_draft_the_markdown_blocks_show(app, browser):  # noqa: F811
@@ -411,7 +403,7 @@ def test_a_repeated_after_is_one_arrow(app, browser):  # noqa: F811
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node").first.wait_for()
     assert edges(page) == ["I1>I2", "I1>I4", "I2>I3", "I2>I4", "P1>P2"]
-    page.close()
+    close_page(page)
 
 
 def test_same_column_arrows_stay_out_of_the_node_boxes_and_apart(app, browser):  # noqa: F811

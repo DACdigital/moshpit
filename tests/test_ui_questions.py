@@ -16,6 +16,7 @@ from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
 from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -289,7 +290,7 @@ def test_the_open_questions_screen_in_every_state(browser, serve, batch, plain, 
             loaded(page)
         run(page, path, made)
     finally:
-        page.close()
+        close_page(page)
 
 
 def test_your_move_points_to_the_list(browser, serve):
