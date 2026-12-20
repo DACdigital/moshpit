@@ -262,6 +262,27 @@ def test_check_off_never_blocks_and_never_reads_the_disk(tmp_path, repo, monkeyp
         e.close()
 
 
+def test_the_conftest_fixture_keeps_the_guard_off_for_tests_that_do_not_set_it(tmp_path, repo, monkeypatch):
+    """No setenv here: the autouse fixture in conftest sets MOSHPIT_MIN_FREE_GB=0, so the guard is off for every
+    test that does not ask for it and no unrelated start-path test depends on how full the host disk is."""
+    disk = FakeDisk(0.0)  # a disk that looks full: with the fixture in force it is never even read
+    e = Env(tmp_path, repo, monkeypatch, disk_free=disk)
+    e.sdk.behavior = finish_behavior()
+    tid = e.task()
+
+    async def go():
+        r = await e.mgr.start_run("demo", "A-05", tid)
+        await e.until(lambda: e.run(r["id"])["status"] == "finished", what="finished")
+        return r
+
+    try:
+        assert e.mgr.min_free_bytes == 0  # the fixture is in force
+        r = run(go())
+        assert r["state"] != "queued" and disk.calls == 0  # the run starts and the disk is never read
+    finally:
+        e.close()
+
+
 def test_a_failing_reading_never_blocks_and_is_logged_once(env, caplog):
     e, disk = env
     disk.free_gib = None  # every reading fails
