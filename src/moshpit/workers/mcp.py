@@ -18,7 +18,8 @@ KIND_HELP = ("Set kind: how (a technical choice), what or why (scope and purpose
 
 class RunTools(Protocol):
     async def status(self, text: str) -> str: ...
-    async def ask(self, question: str, options: list[str], recommendation: str | None) -> str: ...
+    async def ask(self, question: str, options: list[str], recommendation: str | None,
+                  kind: str | None = None) -> str: ...
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
                      blocking: bool, kind: str | None = None) -> str: ...
     async def answer(self, approval_id: str, answer: str, reason: str) -> str: ...
@@ -102,14 +103,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
     @tool("moshpit_ask",
           "Ask the human or the lead a question and wait for the answer. If it returns 'still "
-          "waiting', continue with other work or call again with the same question.",
+          "waiting', continue with other work or call again with the same question. " + KIND_HELP,
           {"type": "object", "properties": {
               "question": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
-              "recommendation": {"type": "string"}}, "required": ["question"]})
+              "recommendation": {"type": "string"},
+              "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}}, "required": ["question"]})
     async def ask(args):
         return await guarded(tools.ask, args["question"], args.get("options") or [],
-                             args.get("recommendation"))
+                             args.get("recommendation"), args.get("kind"))
 
     @tool("moshpit_handoff",
           "Save a handoff note for your next fresh session: goal, what is done, state of code and "
