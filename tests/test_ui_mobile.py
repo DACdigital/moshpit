@@ -5,6 +5,7 @@ Skipped when playwright, a browser or ui/dist is missing."""
 import shutil
 import socket
 import threading
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -147,5 +148,48 @@ def test_desktop_keeps_the_sidebar(browser, base_url):
         assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] >= 0
         assert not page.get_by_role("navigation", name="Quick links").is_visible()
         assert not page.get_by_role("button", name="Menu").is_visible()
+    finally:
+        ctx.close()
+
+
+@pytest.fixture(scope="module")
+def long_path_url(tmp_path_factory):
+    """A server whose demo project sits in a folder with a very long name, whatever the temp dir is."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("mobile-long")
+    seed_demo(tmp / "m.db", tmp / ("longfolder" * 12) / "repo")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    t.join(timeout=5)
+
+
+def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url):
+    ctx, page = open_page(browser, long_path_url, f"/p/{DEMO_ID}", PHONE)
+    try:
+        assert page.evaluate("document.querySelector('.page-h .sub').textContent.length") > 100  # the path is on screen
+        assert page.evaluate("innerWidth") == PHONE["width"], "a long path made the phone page wider than the screen"
+        page.get_by_role("button", name="Menu").click()
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'",
+                               timeout=5000)  # the slide-in is done
+        links = page.locator("#side nav a")
+        boxes = [links.nth(i).bounding_box() for i in range(links.count())]
+        assert len(boxes) >= 10
+        for a, b in pairwise(boxes):
+            assert a["y"] + a["height"] <= b["y"] + 0.5, "two menu links overlap"
+        links.last.click()
+        page.wait_for_url("**/audit")
     finally:
         ctx.close()
