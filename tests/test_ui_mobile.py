@@ -166,14 +166,11 @@ def long_path_url(tmp_path_factory):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    app = create_app(tmp / "m.db", ui_dist=DIST)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    url = BaseUrl(f"http://127.0.0.1:{port}")
-    url.app = app
-    yield url
+    yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     t.join(timeout=5)
 
