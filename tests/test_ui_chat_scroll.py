@@ -83,23 +83,41 @@ def browser():
         b.close()
 
 
-def open_chat(browser, base_url, *, late_roles=False):
+ROLES = re.compile(rf"/v1/projects/{DEMO_ID}$")  # the request for the roles and agents; the messages are another one
+
+
+def open_chat(browser, base_url):
     """Open the Discovery chat and wait until it has its final height. The messages draw first; the roles and agents
-    (a second request) add a role tag to every row a moment later, which makes the chat taller. A reader who is
-    then 115 px from the bottom is not at the bottom, and the chat rightly does not follow.
-    late_roles holds that second request back until the messages are drawn, like a slow machine does."""
+    (a second request) add a role tag to every row a moment later, which makes the chat taller."""
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
-    held = []
-    if late_roles:
-        page.route(re.compile(rf"/v1/projects/{DEMO_ID}$"), held.append)
     base_url.login(page)  # the API wants the session cookie, as a person's browser has it
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
-    for route in held:
-        route.continue_()
     page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
     return ctx, page
+
+
+def open_chat_before_the_roles_arrive(browser, base_url):
+    """Like open_chat, but the roles request is held back, like on a slow machine: the messages are drawn without role
+    tags. Returns (ctx, page, release); release() lets the roles in and waits until their tags are drawn."""
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    held = []
+    page.route(ROLES, held.append)
+    base_url.login(page)
+    page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+    page.get_by_text("Earlier message 29").wait_for()
+    until(lambda: held, "the roles request was held", observe=lambda: len(held))
+    assert page.locator(f"{LOG} .rl").count() == 0, "the rows must still be without role tags"
+
+    def release():
+        for route in held:
+            route.continue_()
+        page.unroute(ROLES)  # a later reload must not be held
+        page.locator(f"{LOG} .rl").first.wait_for()
+
+    return ctx, page, release
 
 
 def scroll_to(page, where):
@@ -162,15 +180,32 @@ def test_new_message_moves_the_chat_only_when_the_reader_is_at_the_bottom_and_no
         ctx.close()
 
 
-def test_the_chat_follows_a_new_message_when_the_roles_arrive_after_the_messages(browser, chat):
+def test_the_chat_stays_at_the_bottom_when_the_roles_arrive_late_and_then_follows_a_new_message(browser, chat):
     base_url, say, _ = chat
-    ctx, page = open_chat(browser, base_url, late_roles=True)
+    ctx, page, release = open_chat_before_the_roles_arrive(browser, base_url)
     try:
         scroll_to(page, "top")
         scroll_to(page, "bottom")
+        release()  # every row gets taller
+        assert_follows_to_the_bottom(page)  # the reader was at the bottom and still is
         say("A brand new message")
         page.get_by_text("A brand new message").wait_for(state="attached")
         assert_follows_to_the_bottom(page)
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("focused", [False, True], ids=["scrolled-up", "scrolled-up-typing"])
+def test_the_roles_arriving_late_do_not_move_a_reader_who_is_scrolled_up(browser, chat, focused):
+    base_url, _, _ = chat
+    ctx, page, release = open_chat_before_the_roles_arrive(browser, base_url)
+    try:
+        scroll_to(page, "top")
+        if focused:
+            page.get_by_label("Message").focus()
+        release()
+        next_frames(page)
+        assert top(page) == 0
     finally:
         ctx.close()
 

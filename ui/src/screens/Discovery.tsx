@@ -126,7 +126,7 @@ export default function Discovery() {
   const log = useRef<HTMLDivElement>(null)
   const items = m.data?.items ?? []
   const own = items.filter((i) => i.from === 'human').length
-  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own], own)
+  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own, detail], own)  // detail: the role tags make the rows taller
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
