@@ -158,6 +158,11 @@ def test_a_test_that_misses_its_own_fixture_does_not_say_to_rebase(build_api):
     ([{"outcome": "fail", "exit_code": 127, "log_tail": ""}, {"outcome": "fail", "exit_code": 1, "log_tail": "boom"}], False),
     ([{"outcome": "pass", "exit_code": 0, "log_tail": ""}, {"outcome": "fail", "exit_code": 127, "log_tail": ""}], True),
     ([], False),
+    # the "command not found" branch alone: exit 1 so the 127 clause cannot carry it
+    ([{"outcome": "fail", "exit_code": 1, "log_tail": "sh: 1: foo: command not found"}], True),
+    # a program's own words in the middle of a line are not the shell speaking
+    ([{"outcome": "fail", "exit_code": 1, "log_tail": "ERROR tk init, python3: cannot open display"}], False),
+    ([{"outcome": "fail", "exit_code": 1, "log_tail": "ok\nwarning: sh: 1: x: command not found in a doc string"}], False),
 ])
 def test_the_rebase_hint_needs_every_failure_to_be_about_the_command(results, hint):
     from moshpit.flow import buildstart
@@ -192,8 +197,8 @@ def test_dispatch_alone_into_build_without_a_test_command_shows_the_card_and_tel
     f = build_flow
     _redefine(f)
     f.ok(f.post("/build/dispatch"))
-    assert f.get("/next").json()["action"]["kind"] == "setup" and _rows(f) == 1
-    f.until(lambda: _notices_sent(f), "notice")
+    assert f.get("/next").json()["action"]["kind"] == "setup"
+    f.until(lambda: _notices_sent(f) and _rows(f) == 1, "notice")
 
 
 def test_a_second_check_gives_no_second_notice(build_flow):
@@ -201,8 +206,36 @@ def test_a_second_check_gives_no_second_notice(build_flow):
     _redefine(f)
     for _ in range(3):
         f.ok(f.post("/build/dispatch"))
-    f.until(lambda: _notices_sent(f), "notice")
+    f.until(lambda: _notices_sent(f) and _rows(f) == 1, "notice")
+    f.ok(f.post("/build/dispatch"))
     assert _rows(f) == 1 and len(_notices_sent(f)) == 1
+
+
+def _lead_gives_up(f, monkeypatch, calls):
+    async def gave_up(pid, text):
+        calls.append(text)
+        return True
+
+    monkeypatch.setattr(f.c.app.state.flow, "_ask_lead", gave_up)
+
+
+def _count(f, action):
+    return f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = ?", action)[0]["n"]
+
+
+def test_a_lead_that_never_took_the_notice_is_not_counted_as_told_and_the_next_check_tries_again(build_flow, monkeypatch):
+    f = build_flow
+    _redefine(f)
+    calls = []
+    _lead_gives_up(f, monkeypatch, calls)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _count(f, "could not tell the lead") == 1, "the failed notice is audited")
+    assert _rows(f) == 0 and f.get("/next").json()["action"]["kind"] == "setup"
+    monkeypatch.undo()  # the lead is back
+    f.ok(f.c.post("/v1/projects/demo/sync"))
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the next check told the lead")
+    assert len(calls) == 1 and _count(f, "could not tell the lead") == 1
 
 
 def test_a_sync_that_changes_the_definition_gives_a_new_notice(build_flow):
@@ -211,8 +244,7 @@ def test_a_sync_that_changes_the_definition_gives_a_new_notice(build_flow):
     f.ok(f.post("/build/dispatch"))
     _redefine(f, retire_devops=True)  # the writer role is now another one
     f.ok(f.post("/build/dispatch"))
-    assert _rows(f) == 2
-    f.until(lambda: len(_notices_sent(f)) == 2, "second notice")
+    f.until(lambda: _rows(f) == 2 and len(_notices_sent(f)) == 2, "second notice")
     assert "backend-dev" in _notices_sent(f)[1]
 
 
@@ -220,22 +252,24 @@ def test_a_sync_that_changes_nothing_gives_no_new_notice(build_flow):
     f = build_flow
     _redefine(f)
     f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _rows(f) == 1, "first notice")
     f.ok(f.c.post("/v1/projects/demo/sync"))
     f.ok(f.c.post("/v1/projects/demo/sync"))
     f.ok(f.post("/build/dispatch"))
-    assert _rows(f) == 1
+    assert _rows(f) == 1 and len(_notices_sent(f)) == 1
 
 
 def test_setting_the_command_and_losing_it_again_gives_a_new_notice(build_flow):
     f = build_flow
     _redefine(f)
     f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _rows(f) == 1, "first notice")
     _redefine(f, test_command="python3 check.py")
     f.ok(f.post("/build/dispatch"))  # the command is there: nothing to say
     assert _rows(f) == 1
     _redefine(f)
     f.ok(f.post("/build/dispatch"))
-    assert _rows(f) == 2
+    f.until(lambda: _rows(f) == 2, "second notice")
 
 
 def test_a_test_that_fails_for_its_own_reason_does_not_say_to_rebase(build_api):
