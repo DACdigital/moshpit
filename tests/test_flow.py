@@ -939,7 +939,7 @@ def test_failed_tests_send_the_task_back_then_stuck(tmp_path, repo, monkeypatch)
         # no reviewer for failing code
         assert not [c for c in f.sdk.clients if "reviewer" in c.options.system_prompt["append"]]
         acts = f.get("/audit", params={"limit": 200}).json()["items"]
-        assert any(a["action"] == "changed task status" and a["detail"]["note"] == "2 failed test runs" for a in acts)
+        assert any(a["action"] == "changed task status" and a["detail"]["note"] == "2 failed test runs." for a in acts)
 
 
 def test_review_with_changes_sends_task_back(build_flow):

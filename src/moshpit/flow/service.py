@@ -39,7 +39,9 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
-                "NO_AGENT": "Add an active reviewer agent to the crew"}
+                "NO_AGENT": "Add an active reviewer agent to the crew",
+                "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
+MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
@@ -47,6 +49,13 @@ PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
 EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
+
+
+def _stuck_cause_text(message: str) -> str:
+    """The text of a stuck cause for the card, the lead and the audit log: home paths scrubbed, every URL and every
+    other absolute path replaced. A repo path is already `<repo>/...` (see `clean_error`), which is kept."""
+    message = re.sub(r"\b[a-zA-Z][\w+.-]*://\S+", "<url>", scrub_paths(message))
+    return re.sub(r"(?<![\w>.~-])/[\w.-]+(?:/[\w.-]+)+", "<path>", message)
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -1174,11 +1183,12 @@ class FlowService:
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
         there is no second notice. A message is scrubbed of home paths here, whoever calls."""
-        message = scrub_paths(message)
+        message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
-        action, what = ("builder restart failed", "its builder could not be restarted") if restart else (
-            "review step failed", "its review step failed")
+        action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
+                        "merge_request": ("merge request failed", "its merge request failed")}.get(
+            kind, ("review step failed", "its review step failed"))
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
@@ -1196,6 +1206,10 @@ class FlowService:
         if out:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
+        await self._tell_lead_stuck(pid, tid, what, cause, code)
+
+    async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
+        """The one notice to the lead that a task is stuck. The caller has already marked the task."""
         try:
             await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
         except Exception:  # noqa: BLE001 - the lead being away must not hide the stuck task, which is already marked
@@ -1203,6 +1217,21 @@ class FlowService:
                 audit.record(c, pid, "could not tell the lead", "task", tid, {"code": code}, actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+
+    async def build_start_failed(self, pid: str, tid: str, reason: str) -> None:
+        """The run manager marked a task stuck because its build could not start: the audit row and one notice to the
+        lead. `reason` is the manager's own short text; it is scrubbed here too, whoever calls."""
+        reason = _stuck_cause_text(reason)
+        with self.conn() as c:
+            audit.record(c, pid, "build start failed", "task", tid, {"message": reason}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        await self._tell_lead_stuck(pid, tid, "its build could not start", reason.rstrip(".") + ".", "BUILD_START_FAILED")
+
+    async def tell_lead_of_boot_stuck(self) -> None:
+        """Tasks the run manager marked stuck at server start (a queued start was lost in the restart): tell the lead."""
+        for pid, tid, reason in self.get_mgr().take_boot_stuck():
+            self._spawn(self.build_start_failed(pid, tid, reason))  # not awaited: the server must not wait for the lead
 
     async def run_checks(self, pid: str, tid: str, auto: bool = False) -> dict:
         """Run tests (and the eval) in the task worktree. On failure the task goes back to building (or stuck)."""
@@ -1239,18 +1268,18 @@ class FlowService:
 
     async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again."""
+        gave_up = None
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
             if t["status"] != "review":
                 return "unchanged"
             fails = checks.failed_runs(c, pid, tid)
             if fails >= self.max_test_failures:
-                out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else ""),
-                                             via="checks")
-                c.commit()
-                tasks.publish_task(self.bus, pid, out)
-                return "stuck"
+                gave_up = f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else "")
+        if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
+            await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
+            return "stuck"
+        with self.conn() as c:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
                                          note="sent back to the builder", via="checks")
             c.commit()
@@ -1618,10 +1647,15 @@ class FlowService:
                                       f"({e.code}):\n\n{e.message}\n\nRebase on main or fix it, rerun the tests, and "
                                       "call moshpit_done again.")
                 return
-            with self.conn() as c:
-                audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
-                             actor_type="moshpit", actor_id="moshpit")
-                c.commit()
+            if e.code in MERGE_WAITS:  # nothing failed: a person or another request is on it, or scenarios are pending
+                with self.conn() as c:
+                    audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                return
+            await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
+        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
+            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
 
     def review_of(self, c, pid: str, tid: str) -> list[dict]:
         return [dict(r) | {"findings": json.loads(r["findings"])} for r in c.execute(
@@ -1687,6 +1721,9 @@ class FlowService:
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
                                  actor_id="moshpit")
                     c.commit()
+                    if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
+                        raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
+                                        f"{merge_check_message(merged, p['main_branch'])}")
                     raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
                                     + merged.get("log_tail", "")[-800:])
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
