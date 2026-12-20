@@ -19,7 +19,6 @@ import logging
 import os
 import re
 import stat
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -169,8 +168,8 @@ def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, kno
         raise mirror.MirrorUnavailable(e.category if e.category in mirror.MESSAGES else "unreadable") from None
     except gitsafe.ArgRefused:
         raise RemoteUnavailable("bad_ref") from None
-    except subprocess.TimeoutExpired:  # its text holds the whole argv
-        log.warning("mirror remote call timed out")
+    except (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge):  # a limit of the runner: fixed text, no argv in it
+        log.warning("mirror remote call hit a runner limit")
         raise RemoteFailed(None, "00000000") from None
     if r.returncode != 0:
         digest = hashlib.sha256(((r.stderr or "") + (r.stdout or "")).encode("utf-8", "replace")).hexdigest()[:8]

@@ -412,6 +412,20 @@ def test_a_hung_remote_call_is_killed_and_reported_without_its_command_line(made
     assert str(key) not in caplog.text + str(e.value) + repr(vars(e.value)) and "fake.invalid" not in caplog.text
 
 
+def test_a_remote_that_floods_output_is_cut_and_reported_without_its_command_line(made, data, key, tmp_path,
+                                                                                  monkeypatch, caplog):
+    prog = tmp_path / "bin" / "ssh"
+    prog.parent.mkdir()
+    prog.write_text("#!/bin/sh\nhead -c 9000000 /dev/zero >&2\nexit 1\n")  # stderr goes straight to the runner's pipe: over its cap
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    with caplog.at_level(logging.DEBUG), pytest.raises(mirror_remote.RemoteFailed) as e:
+        mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key)
+    assert e.value.exit_code is None and e.value.category == "remote_failed"
+    assert str(key) not in caplog.text + str(e.value) + repr(vars(e.value)) and "fake.invalid" not in caplog.text
+
+
 def test_a_failure_while_writing_the_known_hosts_file_leaves_no_tmp_and_no_path_in_the_error(data, tmp_path):
     (data / "known_hosts").mkdir(mode=0o700)
     (data / "known_hosts" / PID).mkdir()  # the final name is taken by a directory: the replace fails
