@@ -203,6 +203,16 @@ ALLOWED_CALLS = [
 ]
 
 
+@pytest.mark.parametrize("protocols", [("file",), ("ssh",), ("file", "ssh"), ("ext",), ("",)])
+def test_no_other_call_takes_a_protocol(protocols):
+    for sub, refs in (("log", []), ("rev-parse", []), ("cat-file", ["main"])):
+        with pytest.raises(gitsafe.ArgRefused):
+            gitsafe.guard_call("mirror", [sub, *(["-p"] if sub == "cat-file" else [])], refs=refs,
+                               protocols=protocols)
+    with pytest.raises(gitsafe.ArgRefused):
+        gitsafe.guard_call("agent", ["rev-parse", "HEAD"], protocols=protocols, operation="read_head")
+
+
 def test_the_import_fetch_is_allowed_with_the_file_protocol_and_only_then():
     refs = ["file:///abs/work/clone", f"{SHA}:refs/moshpit/incoming/{SHA[:12]}"]
     gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=refs, protocols=("file",))
@@ -352,6 +362,14 @@ REFUSED_CALLS = {
     "a path that starts with a dash": ("mirror", None, ["log", "--oneline"], ["main"], ["-x"]),
     "a path that is empty": ("mirror", None, ["log", "--oneline"], ["main"], [""]),
     "a path with a NUL": ("mirror", None, ["log", "--oneline"], ["main"], ["a\0b"]),
+    "a path with a subcommand that takes none: rev-parse": ("mirror", None, ["rev-parse"], ["main"], ["a.txt"]),
+    "a path with a subcommand that takes none: cat-file": ("mirror", None, ["cat-file", "-p"], ["main"], ["a.txt"]),
+    "a path with a subcommand that takes none: ls-remote": ("remote", None, ["ls-remote"], [URL], ["a.txt"]),
+    "a path with a subcommand that takes none: update-ref": ("mirror", None, ["update-ref"], [], ["a.txt"]),
+    "a path with a subcommand that takes none: read_head": ("agent", "read_head", ["rev-parse"], [], ["a.txt"]),
+    "a path with an absolute spelling": ("mirror", None, ["log", "--oneline"], ["main"], ["/etc/passwd"]),
+    "a path with a dotdot": ("mirror", None, ["log", "--oneline"], ["main"], ["../x"]),
+    "a path with a pathspec magic colon": ("mirror", None, ["log", "--oneline"], ["main"], [":(exclude)x"]),
     "a path that is a double dash": ("mirror", None, ["log", "--oneline"], ["main"], ["--"]),
 }
 

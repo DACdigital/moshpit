@@ -99,6 +99,24 @@ def test_a_scratch_the_caller_names_must_be_empty(mirror, tmp_path, monkeypatch)
     assert (dirty / "left-over").exists()  # the runner never empties what it did not make for itself
 
 
+def test_a_scratch_owned_by_someone_else_is_refused(mirror, tmp_path, monkeypatch):
+    mine = tmp_path / "theirs"
+    mine.mkdir(mode=0o700)
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        st = real(path, *a, **k)
+        if str(path) != str(mine):
+            return st
+        fields = list(st)
+        fields[stat.ST_UID] += 1
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(gitsafe.os, "lstat", lstat)
+    with pytest.raises(gitsafe.ScratchRefused):
+        gitsafe.run_mirror(mirror, "rev-parse", scratch=mine)
+
+
 def test_an_empty_scratch_the_caller_names_is_used_and_left_empty(mirror, tmp_path, monkeypatch):
     mine = tmp_path / "mine"
     mine.mkdir(mode=0o700)
@@ -119,6 +137,15 @@ def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=tmp_path / "k", known_hosts=_known_hosts(tmp_path),
                            timeout=bad)
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, True, "10", 1.5])
+def test_a_host_call_needs_a_real_output_cap(bad, mirror, tmp_path):
+    with pytest.raises(gitsafe.ArgRefused):
+        gitsafe.run_mirror(mirror, "rev-parse", max_output=bad)
+    with pytest.raises(gitsafe.ArgRefused):
+        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=tmp_path / "k", known_hosts=_known_hosts(tmp_path),
+                           max_output=bad)
 
 
 def test_a_timeout_kills_the_whole_process_group(mirror, tmp_path, monkeypatch):
@@ -215,6 +242,19 @@ def test_a_sandbox_timeout_is_a_runner_error_with_fixed_text(tmp_path, monkeypat
     assert e.value.__cause__ is None and e.value.__suppress_context__
 
 
+def test_a_sandbox_value_error_is_a_runner_error_without_its_text(tmp_path, monkeypatch):
+    repo = _worktree_repo(tmp_path)
+
+    def boom(cmd, **kw):
+        raise ValueError(f"{FAKE_PATH} is not allowed")
+
+    monkeypatch.setattr(sandbox, "run_project_command", boom)
+    with pytest.raises(gitsafe.AgentRepoRefused) as e:
+        gitsafe.run_agent(repo, "rev-parse", "HEAD", operation="read_head")
+    assert FAKE_PATH not in str(e.value) and FAKE_PATH not in repr(e.value)
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+
+
 @pytest.mark.parametrize("limit,exc", [("timeout", gitsafe.RunnerTimeout), ("output", gitsafe.OutputTooLarge)])
 def test_a_sandbox_limit_maps_to_its_runner_error(limit, exc, tmp_path, monkeypatch):
     repo = _worktree_repo(tmp_path)
@@ -230,6 +270,17 @@ def test_a_sandbox_result_without_an_exit_code_and_without_a_limit_is_an_error(t
     monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, **kw: sandbox.RunResult(None))
     with pytest.raises(gitsafe.RunnerError):
         gitsafe.run_agent(repo, "rev-parse", "HEAD", operation="read_head")
+
+
+def test_a_git_that_cannot_start_is_a_runner_error_without_the_path(mirror, monkeypatch):
+    def boom(argv, **kw):
+        raise FileNotFoundError(2, "No such file", FAKE_PATH)
+
+    monkeypatch.setattr(sandbox, "run_host_group", boom)
+    with pytest.raises(gitsafe.RunnerError) as e:
+        gitsafe.run_mirror(mirror, "rev-parse")
+    assert FAKE_PATH not in str(e.value) and FAKE_PATH not in repr(e.value)
+    assert e.value.__cause__ is None and e.value.__suppress_context__
 
 
 def test_a_failing_ssh_error_names_neither_the_url_nor_the_key_path(mirror, tmp_path, monkeypatch, caplog):
