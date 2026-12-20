@@ -464,6 +464,7 @@ class RunManager:
         self.disk_free: Callable[[Path], int] = disk_free or (lambda p: shutil.disk_usage(p).free)
         self._disk_low = False  # the last observed state: ok until a reading says low
         self._disk_read_error = False  # a failing reading is logged once per run of errors
+        self._disk_lock = threading.Lock()  # guards the state above: the overview route reconciles on a worker thread
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
@@ -1177,24 +1178,28 @@ class RunManager:
         """One reading of the disk, reconciled with the state: (low, free). low: True when the good reading is
         below the floor, False when it is at or above it, None when the check is off or the reading failed.
         free: the bytes the reading saw, None when it failed. A change of state is said on the bus once; a
-        failed reading is logged once per run of errors and changes nothing."""
+        failed reading is logged once per run of errors and changes nothing. The lock makes the compare, the
+        store and the publish one step: the start paths and the recheck loop reconcile on the event loop, the
+        overview route reconciles on a worker thread, and both must see a change once."""
         if self.min_free_bytes <= 0:
             return None, None  # the check is off: the disk is never read, nothing is said
         try:
-            free = self.disk_free(self.data_dir)
+            free = self.disk_free(self.data_dir)  # the read is the slow part: it stays outside the lock
         except OSError:
-            if not self._disk_read_error:
-                self._disk_read_error = True
-                log.warning("free disk space could not be read; the disk check is skipped")
+            with self._disk_lock:
+                if not self._disk_read_error:
+                    self._disk_read_error = True
+                    log.warning("free disk space could not be read; the disk check is skipped")
             return None, None
-        self._disk_read_error = False  # a good reading ends the run of errors
-        low = free < self.min_free_bytes
-        if low != self._disk_low:
-            self._disk_low = low
-            if self.bus:
-                self.bus.publish({"project_id": None, "run_id": None, "kind": "disk",
-                                  "level": "low" if low else "ok", "free_bytes": free,
-                                  "min_free_bytes": self.min_free_bytes, "at": db.now()})
+        with self._disk_lock:
+            self._disk_read_error = False  # a good reading ends the run of errors
+            low = free < self.min_free_bytes
+            if low != self._disk_low:
+                self._disk_low = low
+                if self.bus:
+                    self.bus.publish({"project_id": None, "run_id": None, "kind": "disk",
+                                      "level": "low" if low else "ok", "free_bytes": free,
+                                      "min_free_bytes": self.min_free_bytes, "at": db.now()})
         return low, free
 
     def disk_block(self) -> str | None:
