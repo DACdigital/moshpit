@@ -274,7 +274,25 @@ class _Rec:
         return call
 
 
-def test_a_lead_run_retries_through_its_tool_and_a_worker_run_cannot(f, monkeypatch):
+def test_a_worker_run_that_calls_the_tool_anyway_is_refused(f, stepless):
+    out = []
+
+    async def dev(client, text, tools):
+        if text.startswith("Task"):
+            try:
+                await tools.retry_review("T-1")
+            except Exception as e:  # noqa: BLE001 - the test records what kind of refusal it was
+                out.append(type(e).__name__)
+
+    f.script.on["backend-dev"] = dev
+    tid = _first_task(f)
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: out, "the tool was called")
+    assert out == ["PermissionError"] and not stepless and _count(f, "review retried") == 0
+
+
+def test_a_lead_run_retries_through_its_tool(f, monkeypatch):
     """End to end: the first step fails, the lead is told, and its tool sends the task through the step again."""
     seen = []
 
