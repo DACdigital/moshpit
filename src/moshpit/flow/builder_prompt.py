@@ -1,0 +1,92 @@
+"""The prompt of every builder start, in one place.
+
+The run manager builds it for a start with no prompt (the dispatcher, the assign button, a handoff to a fresh
+session) and wraps the text of a start that has one (a send-back, a queued restart, a stalled restart, a manual start).
+It names the task, gives its scenarios, and, when the task's newest review asked for changes, that review's findings.
+Everything is read from the database when the run starts, so a start that waited in the queue, or survived a server
+stop, gets the same text as one made at once.
+"""
+
+import json
+import sqlite3
+
+from moshpit.privacy import scrub_paths
+
+MAX_FINDINGS_CHARS = 8000
+MAX_SCENARIOS_CHARS = 4000
+MERGE_MAIN = ("Before you work: run `git merge origin/main` in your branch, fix any conflicts, then go on. "
+              "Your branch may be behind main.")
+_ORDER = {"blocking": 0, "should-fix": 1, "nit": 2, "advisory": 3}
+
+
+def _cut_lines(lines: list[str], limit: int) -> tuple[list[str], int]:
+    """The lines that fit in `limit` characters, and how many were left out."""
+    kept, used = [], 0
+    for line in lines:
+        if used + len(line) + 1 > limit:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    return kept, len(lines) - len(kept)
+
+
+def _scenarios(c: sqlite3.Connection, pid: str, item: str | None) -> str:
+    if not item:
+        return ""
+    from moshpit.flow import acceptance
+    s = acceptance.get_set(c, pid, item)
+    if not s or s["status"] not in ("review", "approved") or not s["scenarios"] or not s["path"]:
+        return ""
+    title = c.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()
+    text = acceptance.render(item, title["title"] if title else item, s["scenarios"], s["uncovered"], s["note"])
+    kept, left = _cut_lines(text.splitlines(), MAX_SCENARIOS_CHARS)
+    return f"Acceptance scenarios (file {s['path']}):\n\n" + "\n".join(kept) + ("\n(cut; read the file)" if left else "")
+
+
+def _findings(c: sqlite3.Connection, pid: str, tid: str) -> tuple[bool, str]:
+    """(a review exists, the findings section). The section comes from the newest review row only, and only when
+    that review asked for changes: an approve after a changes review leaves no old findings behind."""
+    row = c.execute("SELECT verdict, summary, findings FROM review WHERE project_id = ? AND task_id = ?"
+                    " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+    if not row:
+        return False, ""
+    if row["verdict"] != "changes":
+        return True, ""
+    try:
+        found = [f for f in json.loads(row["findings"]) if isinstance(f, dict)]
+    except ValueError:
+        found = []
+    found.sort(key=lambda f: _ORDER.get(str(f.get("severity")), 0))  # the severest first; the sort keeps report order
+    lines = []
+    for f in found:
+        where = f"{f.get('file') or ''}{':' + str(f['line']) if f.get('line') else ''}"
+        lines.append(scrub_paths(f"- [{f.get('severity')}] {where} {f.get('text') or ''}".replace("  ", " ")))
+    kept, left = _cut_lines(lines, MAX_FINDINGS_CHARS)
+    head = f"Review findings (the last review asked for changes): {scrub_paths(row['summary'] or '')}".rstrip()
+    tail = [f"({left} more findings were cut: ask for them with the review tool or read the review)"] if left else []
+    return True, "\n".join([head, *kept, *tail])
+
+
+def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, decisions: str = "",
+                   handoff: str | None = None) -> str:
+    """`note` is the reason of this start (a send-back, a restart, a manual text); `handoff` the note of an earlier
+    session. A task that is still ready gets no merge line and no findings: it is a first build."""
+    pid, tid = task["project_id"], task["id"]
+    parts = [f"Task {tid}: {task['title']}", f"Branch: {task['branch']}"]
+    if task.get("description"):
+        parts.append(task["description"])
+    scenarios = _scenarios(c, pid, task.get("item_id"))
+    if scenarios:
+        parts.append(scenarios)
+    reviewed, findings = _findings(c, pid, tid)
+    if note:
+        parts.append(scrub_paths(note))
+    if findings:
+        parts.append(findings)
+    if decisions:
+        parts.append(decisions)
+    if handoff:
+        parts.append("You continue earlier work of another session. Its handoff note:\n\n" + handoff)
+    if reviewed or handoff or task.get("status") != "ready":
+        parts.append(MERGE_MAIN)
+    return "\n\n".join(parts)

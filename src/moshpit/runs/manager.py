@@ -24,6 +24,7 @@ from moshpit import audit, db, models, seats
 from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
+from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
@@ -530,7 +531,11 @@ class RunManager:
             c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (agent_id, project_id, task_id))
             c.commit()
         decisions = decisions_block(project["repo_path"])
-        text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
+        if task["status"] in ("ready", "building"):  # a builder start: the one prompt, with the findings from the db
+            with self._db() as c:
+                text = builder_prompt(c, task, prompt, decisions)
+        else:  # the reviewer's start, with the text its caller made
+            text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
         entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
@@ -1988,7 +1993,11 @@ class RunManager:
         if task:
             with self._db() as c:
                 repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (live.project_id,)).fetchone()[0]
-            prompt = build_prompt(task, note, decisions_block(repo))
+            if task["status"] in ("ready", "building"):  # a builder: the one prompt, with the findings from the db
+                with self._db() as c:
+                    prompt = builder_prompt(c, task, None, decisions_block(repo), handoff=note)
+            else:  # a reviewer
+                prompt = build_prompt(task, note, decisions_block(repo))
         elif live.lead:  # the lead: a fresh digest plus its own note
             with self._db() as c:
                 prompt = lead_prompt(c, live.project_id, note)

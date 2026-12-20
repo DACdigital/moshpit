@@ -1582,9 +1582,7 @@ class FlowService:
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
         self._spawn(self._post_review(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean}))
         if verdict == "changes":
-            text = f"Review of {tid}: {summary}\n" + "\n".join(
-                f"- [{f['severity']}] {f['file'] or ''}{':' + str(f['line']) if f['line'] else ''} {f['text']}" for f in clean)
-            self._spawn(self._send_back(pid, tid, text))
+            self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
             return "ok. The task goes back to the builder."
         if self.auto_merge_request:
             self._spawn(self._auto_merge_request(pid, tid))
