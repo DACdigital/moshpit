@@ -9,6 +9,7 @@ import pytest
 from moshpit.flow import checks
 from moshpit.gates.errors import GateError
 from moshpit.privacy import short_reason
+from tests.flow_env import make_api
 from tests.test_flow import manual  # noqa: F401  (fixture)
 from tests.test_merge_stall import PID, _ask, _lead_notices, ready  # noqa: F401  (fixture)
 
@@ -123,3 +124,16 @@ def test_every_stuck_exit_tells_the_lead_once_and_leaks_no_path_or_url(ready, mo
     assert len(_lead_notices(f, tid)) == 1
     text = _all_text(f, flow)
     assert FAKE_PATH not in text and FAKE_URL not in text and "fakeproj" not in text and "fake.example" not in text
+
+
+def test_a_task_lost_in_the_restart_is_told_to_the_lead_once_at_app_start(ready, tmp_path, repo, monkeypatch):
+    """The startup hook is wired into the app, not only called by hand: the task recover() leaves stuck when the
+    app installs is told to the lead once after the app starts, through the app's own on_startup list."""
+    f, flow, tid = ready  # the first app: a project at Build with one task, in the DB the restarted app opens
+    restarted, f2 = make_api(tmp_path, repo, monkeypatch, existing_project=True, auto_review=False)
+    _mark_building(f, flow, tid)  # the start was lost: the task building, its agent starting with the start queued
+    f2.c.app.state.runs.recover()  # the restarted app's install: the task goes stuck, the boot list holds the loss
+    assert f2.task(tid)["status"] == "stuck"
+    with restarted:  # the app starts: its on_startup list runs the hook that tells the lead
+        f2.until(lambda: _lead_notices(f2, tid), "the lead is told")
+        assert len(_lead_notices(f2, tid)) == 1
