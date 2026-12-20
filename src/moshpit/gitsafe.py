@@ -533,7 +533,7 @@ def check_mirror(mirror: Path | str) -> Path:
     return p
 
 
-MAX_OUTPUT = sandbox.DEFAULT_MAX_OUTPUT  # bytes per stream, host calls
+MAX_OUTPUT = 4_000_000  # bytes per stream, host calls: the sandbox's own default (a test pins it; sandbox imports us)
 
 
 def _empty_dir(d: Path) -> None:

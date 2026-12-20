@@ -188,6 +188,17 @@ def test_a_mirror_call_is_capped_too(mirror, monkeypatch):
         gitsafe.run_mirror(mirror, "cat-file", "-p", refs=["main"], max_output=10, timeout=30)
 
 
+def test_the_default_cap_is_the_sandbox_default():
+    assert gitsafe.MAX_OUTPUT == sandbox.DEFAULT_MAX_OUTPUT
+
+
+def test_importing_the_sandbox_first_works():
+    """sandbox and gitsafe import each other's names: either one may be the first import."""
+    r = subprocess.run(["python", "-I", "-c", "import moshpit.sandbox, moshpit.gitsafe"], capture_output=True,
+                       text=True, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(Path(gitsafe.__file__).parents[1])})
+    assert r.returncode == 0, r.stderr
+
+
 def test_output_under_the_cap_is_returned_whole(mirror):
     r = gitsafe.run_mirror(mirror, "rev-parse", "--is-bare-repository", max_output=1000)
     assert (r.returncode, r.stdout.strip()) == (0, "true")
