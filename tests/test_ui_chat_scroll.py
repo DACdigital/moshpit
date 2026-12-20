@@ -13,7 +13,6 @@ import pytest
 
 from moshpit import db
 from moshpit.events import append_run_event
-from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import WAIT_S, until
 
@@ -57,9 +56,7 @@ def chat(tmp_path):
 
     for i in range(30):  # enough to scroll
         say(f"Earlier message {i}")
-    base = BaseUrl(f"http://127.0.0.1:{port}")
-    base.app = app
-    yield base, say, say_as_human
+    yield f"http://127.0.0.1:{port}", say, say_as_human
     server.should_exit = True
     t.join(timeout=5)
     conn.close()
@@ -91,7 +88,6 @@ def open_chat(browser, base_url):
     (a second request) add a role tag to every row a moment later, which makes the chat taller."""
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
-    base_url.login(page)  # the API wants the session cookie, as a person's browser has it
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
     page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
@@ -105,7 +101,6 @@ def open_chat_before_the_roles_arrive(browser, base_url):
     page = ctx.new_page()
     held = []
     page.route(ROLES, held.append)
-    base_url.login(page)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
     until(lambda: held, "the roles request was held", observe=lambda: len(held))
