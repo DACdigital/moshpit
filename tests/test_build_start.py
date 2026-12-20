@@ -126,6 +126,118 @@ def test_a_test_command_that_main_has_but_the_branch_lacks_says_to_rebase(one_fa
     assert card["kind"] == "stuck" and "rebase the task branch on main" in card["detail"]
 
 
+def _stuck_with(build_api, command, files=None):
+    """A task whose only test run fails with `command` as main's test command: its stuck card text."""
+    client, f = build_api(max_test_failures=1)
+    with client:
+        with f.c.app.state.flow.conn() as c:
+            c.execute("UPDATE project SET test_command = ? WHERE id = 'demo'", (command,))
+            c.commit()
+        f.script.on["backend-dev"] = builder(files or {"add.py": "x = 1\n"})
+        tid = f.plan_and_approve_specs(PLAN)[0]
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+        f.wait_task(tid, "stuck")
+        return f.get("/next").json()["action"]["detail"]
+
+
+def test_a_command_that_is_not_found_alone_says_to_rebase(build_api):
+    assert "rebase the task branch on main" in _stuck_with(build_api, "no_such_command_here")
+
+
+def test_a_test_that_misses_its_own_fixture_does_not_say_to_rebase(build_api):
+    own = "python3 -c \"open('fixture.json')\""  # exit 1, FileNotFoundError: the test's own file
+    assert "rebase" not in _stuck_with(build_api, own)
+
+
+@pytest.mark.parametrize("results,hint", [
+    ([{"outcome": "fail", "exit_code": 127, "log_tail": "sh: 1: x: not found"}], True),
+    ([{"outcome": "fail", "exit_code": 2, "log_tail": "python3: can't open file 'check.py'"}], True),
+    ([{"outcome": "fail", "exit_code": 2, "log_tail": "sh: 0: cannot open run.sh: No such file"}], True),
+    ([{"outcome": "fail", "exit_code": 1, "log_tail": "FileNotFoundError: No such file or directory: 'a.json'"}], False),
+    ([{"outcome": "fail", "exit_code": 127, "log_tail": ""}, {"outcome": "fail", "exit_code": 1, "log_tail": "boom"}], False),
+    ([{"outcome": "pass", "exit_code": 0, "log_tail": ""}, {"outcome": "fail", "exit_code": 127, "log_tail": ""}], True),
+    ([], False),
+])
+def test_the_rebase_hint_needs_every_failure_to_be_about_the_command(results, hint):
+    from moshpit.flow import buildstart
+    assert buildstart.missing_in_branch(results) is hint
+
+
+def _notices_sent(f):
+    return [t for role, t in f.script.calls if role == "lead" and FIX in t]
+
+
+def _rows(f):
+    return f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'build needs test_command'")[0]["n"]
+
+
+def _redefine(f, *, retire_devops=False, test_command=None):
+    """Change the project files the way a person would, commit, and ask moshpit to sync them."""
+    from tests.conftest import run_git
+    y = f.repo / ".moshpit" / "project.yaml"
+    lines = [x for x in y.read_text().splitlines() if not x.startswith("test_command:")]
+    if test_command:
+        lines.append(f"test_command: {test_command}")
+    y.write_text("\n".join(lines) + "\n")
+    if retire_devops:
+        r = f.repo / ".moshpit" / "roles" / "devops.md"
+        r.write_text(r.read_text().replace("status: active", "status: retired", 1))
+    run_git(f.repo, "add", ".")
+    run_git(f.repo, "commit", "-q", "-m", "change the definition", "--allow-empty")
+    f.ok(f.c.post("/v1/projects/demo/sync"))
+
+
+def test_dispatch_alone_into_build_without_a_test_command_shows_the_card_and_tells_the_lead(build_flow):
+    f = build_flow
+    _redefine(f)
+    f.ok(f.post("/build/dispatch"))
+    assert f.get("/next").json()["action"]["kind"] == "setup" and _rows(f) == 1
+    f.until(lambda: _notices_sent(f), "notice")
+
+
+def test_a_second_check_gives_no_second_notice(build_flow):
+    f = build_flow
+    _redefine(f)
+    for _ in range(3):
+        f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _notices_sent(f), "notice")
+    assert _rows(f) == 1 and len(_notices_sent(f)) == 1
+
+
+def test_a_sync_that_changes_the_definition_gives_a_new_notice(build_flow):
+    f = build_flow
+    _redefine(f)
+    f.ok(f.post("/build/dispatch"))
+    _redefine(f, retire_devops=True)  # the writer role is now another one
+    f.ok(f.post("/build/dispatch"))
+    assert _rows(f) == 2
+    f.until(lambda: len(_notices_sent(f)) == 2, "second notice")
+    assert "backend-dev" in _notices_sent(f)[1]
+
+
+def test_a_sync_that_changes_nothing_gives_no_new_notice(build_flow):
+    f = build_flow
+    _redefine(f)
+    f.ok(f.post("/build/dispatch"))
+    f.ok(f.c.post("/v1/projects/demo/sync"))
+    f.ok(f.c.post("/v1/projects/demo/sync"))
+    f.ok(f.post("/build/dispatch"))
+    assert _rows(f) == 1
+
+
+def test_setting_the_command_and_losing_it_again_gives_a_new_notice(build_flow):
+    f = build_flow
+    _redefine(f)
+    f.ok(f.post("/build/dispatch"))
+    _redefine(f, test_command="python3 check.py")
+    f.ok(f.post("/build/dispatch"))  # the command is there: nothing to say
+    assert _rows(f) == 1
+    _redefine(f)
+    f.ok(f.post("/build/dispatch"))
+    assert _rows(f) == 2
+
+
 def test_a_test_that_fails_for_its_own_reason_does_not_say_to_rebase(build_api):
     client, f = build_api(max_test_failures=1)
     with client:
