@@ -148,6 +148,33 @@ def test_a_command_that_is_not_found_alone_says_to_rebase(build_api):
     assert "rebase the task branch on main" in _stuck_with(build_api, "no_such_command_here")
 
 
+def test_an_interpreter_that_links_outside_the_sandbox_does_not_say_to_rebase(build_api):
+    """The branch has the tool (a venv python); it points at a file the sandbox cannot see, so the shell says 127."""
+    import os
+    from tests.flow_env import run_git
+
+    async def link_builder(client, text, tools):
+        if text.startswith("Task"):
+            wt = client.options.cwd
+            os.symlink("/nonexistent/pyenv/bin/python", os.path.join(wt, "tool"))
+            run_git(wt, "add", ".")
+            run_git(wt, "commit", "-q", "-m", "work")
+            await tools.done("implemented", [])
+
+    client, f = build_api(max_test_failures=1)
+    with client:
+        with f.c.app.state.flow.conn() as c:
+            c.execute("UPDATE project SET test_command = './tool -m pytest' WHERE id = 'demo'")
+            c.commit()
+        f.script.on["backend-dev"] = link_builder
+        tid = f.plan_and_approve_specs(PLAN)[0]
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+        f.wait_task(tid, "stuck")
+        detail = f.get("/next").json()["action"]["detail"]
+        assert "rebase" not in detail and "1 failed test runs" in detail
+
+
 def test_a_test_that_misses_its_own_fixture_does_not_say_to_rebase(build_api):
     own = "python3 -c \"open('fixture.json')\""  # exit 1, FileNotFoundError: the test's own file
     assert "rebase" not in _stuck_with(build_api, own)
@@ -159,7 +186,7 @@ def test_a_test_that_misses_its_own_fixture_does_not_say_to_rebase(build_api):
     ([{"outcome": "fail", "exit_code": 2, "log_tail": "sh: 0: cannot open run.sh: No such file"}], True),
     ([{"outcome": "fail", "exit_code": 1, "log_tail": "FileNotFoundError: No such file or directory: 'a.json'"}], False),
     ([{"outcome": "fail", "exit_code": 127, "log_tail": ""}, {"outcome": "fail", "exit_code": 1, "log_tail": "boom"}], False),
-    ([{"outcome": "pass", "exit_code": 0, "log_tail": ""}, {"outcome": "fail", "exit_code": 127, "log_tail": ""}], True),
+    ([{"outcome": "pass", "exit_code": 0, "log_tail": ""}, {"outcome": "fail", "exit_code": 127, "log_tail": "sh: 1: x: not found"}], True),
     ([], False),
     # the "command not found" branch alone: exit 1 so the 127 clause cannot carry it
     ([{"outcome": "fail", "exit_code": 1, "log_tail": "sh: 1: foo: command not found"}], True),
@@ -167,9 +194,33 @@ def test_a_test_that_misses_its_own_fixture_does_not_say_to_rebase(build_api):
     ([{"outcome": "fail", "exit_code": 1, "log_tail": "ERROR tk init, python3: cannot open display"}], False),
     ([{"outcome": "fail", "exit_code": 1, "log_tail": "ok\nwarning: sh: 1: x: command not found in a doc string"}], False),
 ])
-def test_the_rebase_hint_needs_every_failure_to_be_about_the_command(results, hint):
+def test_the_rebase_hint_needs_every_failure_to_be_about_the_command(results, hint, tmp_path):
     from moshpit.flow import buildstart
-    assert buildstart.missing_in_branch(results) is hint
+    assert buildstart.missing_in_branch(results, "x --flag", tmp_path) is hint
+
+
+def _run127(log):
+    return [{"outcome": "fail", "exit_code": 127, "log_tail": log}]
+
+
+def test_exit_127_says_rebase_only_when_the_output_names_the_test_command_and_the_branch_lacks_it(tmp_path):
+    from moshpit.flow import buildstart
+    assert buildstart.missing_in_branch(_run127("sh: 1: scripts/t.sh: not found"), "scripts/t.sh -q", tmp_path) is True
+    # exit 127 from a tool the command runs inside, not the command itself
+    assert buildstart.missing_in_branch(_run127("sh: 1: scripts/t.sh: inner: not found"), "scripts/t.sh", tmp_path) is False
+    assert buildstart.missing_in_branch(_run127("scripts/t.sh: 3: pytest: not found"), "scripts/t.sh", tmp_path) is False
+    # no output at all: nothing says the command was not found
+    assert buildstart.missing_in_branch(_run127(""), "scripts/t.sh", tmp_path) is False
+
+
+def test_exit_127_for_a_command_the_branch_has_does_not_say_rebase(tmp_path):
+    """A venv python that links to a file outside the sandbox is in the branch (as a link) and still gives 127."""
+    from moshpit.flow import buildstart
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "python").symlink_to("/nonexistent/pyenv/bin/python")
+    log = "sh: 1: .venv/bin/python: not found"
+    assert buildstart.missing_in_branch(_run127(log), ".venv/bin/python -m pytest", tmp_path) is False
+    assert buildstart.missing_in_branch(_run127(log), ".venv/bin/python -m pytest", tmp_path / "other") is True
 
 
 def _notices_sent(f):
