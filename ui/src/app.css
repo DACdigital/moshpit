@@ -72,7 +72,7 @@
 .page-h { display: flex; align-items: baseline; gap: 14px; margin: 0 0 16px; flex-wrap: wrap; }
 .page-h h1 { margin: 0; font: 400 38px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
 [data-theme="neon"] .page-h h1 { text-shadow: 0 0 18px rgba(255,46,154,.35); }
-.page-h .sub { font: 600 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.page-h .sub { font: 600 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .page-h .grow { flex: 1; }
 h2.sec { margin: 24px 0 10px; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); display: flex; align-items: baseline; gap: 10px; }
 h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
