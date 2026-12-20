@@ -200,17 +200,30 @@ REFS_TAKERS = {
 }
 
 
-def _subs():
-    for mode, table in (("mirror", gitsafe._SUBS_MIRROR), ("remote", gitsafe._SUBS_REMOTE)):
-        for name, sub in table.items():
-            yield mode, name, sub
-    for op, table in gitsafe._SUBS_AGENT.items():
-        for name, sub in table.items():
-            yield f"agent:{op}", name, sub
+SUB_ROWS = (
+    [("mirror", n) for n in ("rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "hash-object", "write-tree",
+                             "mktree", "commit-tree", "update-ref", "merge-tree", "gc", "for-each-ref", "symbolic-ref",
+                             "fsck")]
+    + [("remote", "ls-remote"), ("remote", "push"), ("agent:read_head", "rev-parse"), ("agent:worktree", "worktree"),
+       ("agent:worktree", "branch")]
+)
 
 
-@pytest.mark.parametrize("mode,name,sub", list(_subs()), ids=[f"{m} {n}" for m, n, _ in _subs()])
-def test_a_subcommand_takes_refs_only_when_it_names_a_grammar_for_them(mode, name, sub):
+def _sub(mode: str, name: str):
+    if mode.startswith("agent:"):
+        return gitsafe._SUBS_AGENT[mode.split(":", 1)[1]][name]
+    return {"mirror": gitsafe._SUBS_MIRROR, "remote": gitsafe._SUBS_REMOTE}[mode][name]
+
+
+def test_the_table_above_lists_every_subcommand_of_every_mode():
+    every = {("mirror", n) for n in gitsafe._SUBS_MIRROR} | {("remote", n) for n in gitsafe._SUBS_REMOTE}
+    every |= {(f"agent:{op}", n) for op, t in gitsafe._SUBS_AGENT.items() for n in t}
+    assert every == set(SUB_ROWS)
+
+
+@pytest.mark.parametrize("mode,name", SUB_ROWS, ids=[f"{m} {n}" for m, n in SUB_ROWS])
+def test_a_subcommand_takes_refs_only_when_it_names_a_grammar_for_them(mode, name):
+    sub = _sub(mode, name)
     takes = (mode, name) in REFS_TAKERS or (mode == "agent:read_head" and name == "rev-parse")
     probe = {"ls-remote": [URL, "refs/heads/task/a"], "push": [URL, f"{SHA}:refs/heads/task/a"]}.get(name, ["main"])
     if takes:
