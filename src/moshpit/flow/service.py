@@ -888,14 +888,16 @@ class FlowService:
             return
         if last and last["action"] == "build needs test_command" and json.loads(last["detail"] or "{}").get("text") == text:
             return  # the same words were sent: a sync that changed nothing that matters does not repeat them
-        if (pid, text) in self._build_notices:
-            return  # the same notice is on its way
-        self._build_notices.add((pid, text))
         self._later(self._tell_build_start, pid, text)
 
     async def _tell_build_start(self, pid: str, text: str) -> None:
         """Send the Build-start notice and write the memory row only when the lead took it. A lead that never took
-        it leaves an audit row saying so and no memory, so the next check tries again."""
+        it leaves an audit row saying so and no memory, so the next check tries again. The in-flight key is taken
+        here, before the first await, and released in the finally: a callback that never runs cannot leak it."""
+        key = (pid, text)
+        if key in self._build_notices:
+            return  # the same notice is on its way
+        self._build_notices.add(key)
         try:
             try:
                 gave_up = await self._ask_lead(pid, f"Build cannot check its work: the project has no test_command. {text}")
@@ -910,7 +912,7 @@ class FlowService:
                                  actor_type="moshpit", actor_id="moshpit")
                 c.commit()
         finally:
-            self._build_notices.discard((pid, text))
+            self._build_notices.discard(key)
 
     async def start_planning(self, pid: str, note: str | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
