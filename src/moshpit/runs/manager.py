@@ -1711,6 +1711,23 @@ class RunManager:
             await self.adapter.stop(live.run_handle, "stopped")
 
     async def _finish(self, live: _Live) -> None:
+        try:
+            await self._finish_steps(live)
+        finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
+                try:  # a reviewer that ended without a report: the task must not sit in review unseen
+                    self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
+                                                  live.exit_reason or "completed")
+                except Exception:  # noqa: BLE001
+                    log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
+            on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
+            if on_end:
+                try:
+                    on_end()
+                except Exception:  # the run has ended; a failing hook must not undo that
+                    log.exception("run end hook failed after %s", live.run_id)
+
+    async def _finish_steps(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
         status = {"completed": "finished", "handoff": "finished", "stopped": "interrupted",
                   "interrupted": "interrupted"}.get(reason, "failed")
@@ -1760,11 +1777,6 @@ class RunManager:
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
-        if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
-            try:  # last, and guarded: a broken hook must never skip the transcript, the handoff or the drain above
-                self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id, reason)
-            except Exception:  # noqa: BLE001
-                log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
 
     async def _stick_failed_start(self, live: _Live) -> None:
         """The run crashed before its first event: its task leaves building (see `_stick_task`)."""
