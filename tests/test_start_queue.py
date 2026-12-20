@@ -45,7 +45,8 @@ def write(f, query, *args):
 
 def stop_live_runs(f):
     for r in f.sql("SELECT id FROM run WHERE status = 'running'"):  # the planner's run lingers in the fixture
-        f.ok(f.post(f"/runs/{r['id']}/stop"))
+        resp = f.post(f"/runs/{r['id']}/stop")
+        assert resp.status_code == 202 or resp.json()["error"]["code"] == "RUN_NOT_ACTIVE", resp.text  # it may end itself
     f.until(lambda: not f.sql("SELECT 1 FROM run WHERE status = 'running'"), "no run is live")
 
 
@@ -145,9 +146,7 @@ def test_a_queued_start_is_made_right_away_when_nothing_is_live(flow):
     f = flow
     tid = ready_and_dispatched(f, ONE_ITEM)[0]
     flow_svc = f.c.app.state.flow
-    for r in f.sql("SELECT id FROM run WHERE status = 'running'"):  # the planner's run lingers in the fixture
-        f.ok(f.post(f"/runs/{r['id']}/stop"))
-    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE status = 'running'"), "no run is live")
+    stop_live_runs(f)
     f.c.portal.call(flow_svc.queue_start, "demo", tid, "review", "reviewer", {})
     f.until(lambda: rows(f) == [], "queue empty")
     assert "dropped queued start" in [a["action"] for a in f.get("/audit").json()["items"]]
