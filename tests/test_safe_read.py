@@ -549,6 +549,21 @@ def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
         os.kill(_call_within.pid, 0)
 
 
+def test_a_child_that_dies_without_a_result_is_reported(monkeypatch):
+    """A child that closes the pipe without sending anything (a crash in start-up, or a kill from outside) must not
+    leave the helper waiting on recv(): it fails with the child's exit code, and the child is gone afterwards."""
+
+    def dying_child(conn, fn, args, kw):
+        conn.close()  # the pipe ends with nothing sent: the parent's reader sees EOF instead of a result
+        os._exit(0)  # leave the forked child at once, as the real _child does in its finally block
+
+    monkeypatch.setattr(sys.modules[__name__], "_child", dying_child)
+    with pytest.raises(pytest.fail.Exception, match="the child died without a result"):
+        _call_within(1, lambda: "never-answers")
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps running in the background
+        os.kill(_call_within.pid, 0)
+
+
 def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
     kind, val = _call_within(5, _grow_for_ever)  # a child still growing after 5 s is killed: the test fails then
     assert kind == "err" and isinstance(val, MemoryError)
