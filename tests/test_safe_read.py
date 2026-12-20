@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import termios
 from pathlib import Path
 
@@ -510,6 +511,19 @@ def test_the_helper_kills_a_read_that_never_ends():
         _call_within(1, _read_zero_for_ever)
     with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps reading in the background
         os.kill(_call_within.pid, 0)
+
+
+def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
+    """Start-up is not part of the result budget: on a loaded runner a fork, the statm read and setrlimit can take
+    seconds, and the clock must start when the child is ready, not when the parent called proc.start()."""
+    real_child = _child
+
+    def slow_child(conn, fn, args, kw):
+        select.select([], [], [], 2)  # a bounded wait in the child: it stands in for a slow start-up
+        real_child(conn, fn, args, kw)
+
+    monkeypatch.setattr(sys.modules[__name__], "_child", slow_child)
+    assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
 
 
 def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
