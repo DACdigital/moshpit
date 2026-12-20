@@ -680,23 +680,32 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
     f.until(lambda: queued(f) == [], "queue empty")
 
 
-def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_row(acc):
+def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_row(acc, monkeypatch):
     from moshpit.flow import acceptance as acc_mod, start_queue
+    from moshpit.runs.manager import RunError
     f = acc
     flow = f.c.app.state.flow
+    repo = f.sql("SELECT repo_path FROM project WHERE id = 'demo'")[0]["repo_path"]
+
+    async def refuse(*a, **k):  # refused, not busy, and the message names the repo
+        raise RunError(500, "BROKEN", f"cannot start in {repo}/worktree")
+
+    monkeypatch.setattr(flow, "_start", refuse)
     with flow.conn() as c:
         acc_mod.claim(c, "demo", "R-1")  # writing
         start_queue.enqueue(c, "demo", start_queue.item_key("R-1"), "scenarios", "po-agent", {"item": "R-1", "note": ""})
-        c.execute("UPDATE agent SET setup = '{\"mcp_servers\": [\"nope\"]}' WHERE role_id = 'po-agent'")  # refused, not busy
         c.commit()
     for strike in (1, 2):
         f.c.portal.call(flow.drain_start_queue)
         assert [q["failures"] for q in queued(f)] == [strike]
+        assert repo not in f.sql("SELECT last_error FROM start_queue")[0]["last_error"]
     f.c.portal.call(flow.drain_start_queue)
     assert queued(f) == []
-    assert f.sql("SELECT status FROM scenario_set WHERE item_id = 'R-1'")[0]["status"] == "skipped"
-    audit = [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
-    assert "acceptance flow skipped" in audit and f.po_calls == []
+    skipped = f.sql("SELECT status, note FROM scenario_set WHERE item_id = 'R-1'")[0]
+    assert skipped["status"] == "skipped" and repo not in skipped["note"] and "<repo>/worktree" in skipped["note"]
+    rows_ = f.sql("SELECT detail FROM audit_event WHERE action = 'acceptance flow skipped' AND object_id = 'R-1'")
+    assert len(rows_) == 1 and repo not in rows_[0]["detail"]
+    assert f.po_calls == []
 
 
 def test_a_queued_scenario_start_for_an_item_no_longer_written_is_dropped(acc):
