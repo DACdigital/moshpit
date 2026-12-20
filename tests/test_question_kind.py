@@ -126,3 +126,24 @@ def test_the_lead_message_for_a_crew_question_says_to_answer_it(conn, pid):
     text = approval_message(conn, pid, a["id"])
     assert f"moshpit_answer({a['id']}" in text and "moshpit_decide" not in text
     assert "moshpit_escalate" in text
+
+
+def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
+    import asyncio
+
+    f = flow_env
+    gate = f.c.app.state.gate_client
+    count = lambda: f.get("/approvals?status=open").json()["crew_answered"]  # noqa: E731
+    assert count() == 0
+    answered, rejected = po_ask(f, "Which lib?", "how"), po_ask(f, "Which cache?", "what", blocking=False)
+    for_human = po_ask(f, "May we store passports?", "legal")
+    assert [a["mode"] for a in (answered, rejected, for_human)] == ["lead", "lead", "human"]
+    assert count() == 0                                           # raised, not decided
+    asyncio.run(gate.answer(answered["id"], "Use date-fns", "it is already a dependency", "A-01", project_id="demo"))
+    assert count() == 1
+    asyncio.run(gate.decide(rejected["id"], "reject", "leave it to the plan", "A-01", project_id="demo"))
+    assert count() == 2                                           # a rejection by the lead is a decision too
+    f.ok(f.decide(for_human["id"], "answer", answer="No"))
+    assert count() == 2                                           # a human answer is not the crew's
+    f.ok(f.post(f"/approvals/{rejected['id']}/reverse", {"note": "the PO overrules"}))
+    assert count() == 1                                           # overruled by the human: no longer the crew's

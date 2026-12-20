@@ -267,9 +267,29 @@ def s_reason(page, path, made):
     assert "Needs you because: not classified" in plain
 
 
+def s_crew_count(page, path, made):
+    page.get_by_text("0 answered by the crew").wait_for()
+    conn = db.connect(path)
+    try:
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = ?", (DEMO_ID,))
+        lead = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = "
+                            "(SELECT lead_role FROM project WHERE id = ?) LIMIT 1", (DEMO_ID, DEMO_ID)).fetchone()["id"]
+        crew = questions.raise_batch(conn, EventBus(), DEMO_ID, questions.check_batch([{"question": "Which test runner?", "why": "CI needs it.", "suggested_answer": "pytest", "kind": "how"}]),
+                                     role="backend-dev", agent_id=made[0]["agent_id"], run_id=None, task_id=None)[0]
+        assert crew["mode"] == "lead"
+        approvals.decide(conn, EventBus(), DEMO_ID, crew["id"], "answer", decider_kind="lead", decider_id=lead,
+                         note="the plan says 8080", answer="8080")
+    finally:
+        conn.close()
+    page.reload()
+    page.get_by_text("1 answered by the crew").wait_for()
+    assert page.locator("article.pass").count() == 3  # the crew's answer is not on the list
+
+
 ONE = [{**BATCH[0], "question": HOSTILE}]
 REASONS = [{**BATCH[0], "kind": "legal"}, BATCH[1]]
 STATES = [  # id, batch, older questions without a number, what to do
+    ("crew_answered_count", BATCH, (), s_crew_count),
     ("reason_for_the_human", REASONS, (), s_reason),
     ("answer_one", BATCH, (), s_answer_one),
     ("reject", BATCH, (), s_reject),
