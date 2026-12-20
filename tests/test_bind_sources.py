@@ -320,7 +320,7 @@ def test_home_named_through_a_symlinked_home_var_is_still_home(world, monkeypatc
 @pytest.mark.parametrize("where", ["home", "secret", "data", "root", "elsewhere/worktrees/x", "plain dir",
                                    "sibling repo", "sibling repo worktree", "home .git", "own repo, another worktree",
                                    "gitdir is a link", "registry link, file names the link",
-                                   "registry link, file names its target"])
+                                   "registry link, file names its target", "registry dir link"])
 def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(world, where):
     """No symlink at all: the `.git` file of the project's worktree names HOME, a secret, the data dir, the root, a
     `worktrees/<id>` dir whose `commondir` leads elsewhere, a plain dir that is no git dir, another repo's git dir
@@ -328,11 +328,12 @@ def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(wo
     project does not list as a worktree, the git dir of one it does. Every one is refused and nothing of it is bound:
     only the git dir the project repo records for this worktree is accepted. A symlink anywhere is refused too: a
     `.git` file naming a link to the worktree's own git dir, and a `worktrees/<id>` of the project that is a link to
-    another repo's git dir (whose `gitdir` file points back at the worktree), named either by the link or its target."""
+    another repo's git dir (whose `gitdir` file points back at the worktree), named either by the link or its target,
+    or the project's whole `worktrees` dir that is a link to another repo's."""
     cwd = None
     proj = _project(world)
     other = world.tmp / "other"
-    if where in ("sibling repo", "sibling repo worktree") or where.startswith("registry link"):
+    if where in ("sibling repo", "sibling repo worktree") or where.startswith("registry"):
         init_repo(other)
         (other / "secret.txt").write_text(SECRET)
         run_git(other, "add", ".")
@@ -354,6 +355,15 @@ def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(wo
         link = proj / ".git" / "worktrees" / "evil"
         link.symlink_to(foreign)
         gitdir = link if where.endswith("the link") else foreign
+    elif where == "registry dir link":
+        cwd = world.tmp / "stray"  # listed only in the other repo's registry, which the link below lends the project
+        cwd.mkdir()
+        run_git(other, "worktree", "add", "-q", "-b", "x", str(world.tmp / "other-wt"), "main")
+        gitdir = other / ".git" / "worktrees" / "other-wt"
+        (gitdir / "gitdir").write_text(f"{cwd / '.git'}\n")
+        registry = proj / ".git" / "worktrees"
+        registry.rename(proj / ".git" / "worktrees-was")
+        registry.symlink_to(other / ".git" / "worktrees")
     elif where == "home .git":
         run_git(world.home, "init", "-q", "-b", "main")
         gitdir = world.home / ".git"
@@ -387,6 +397,16 @@ def test_a_git_file_outside_the_project_is_refused_by_the_runner_with_the_fixed_
     r = sandbox.run_project_command(["true"], kind="test", cwd=world.wt, timeout=5, repo=proj)
     assert r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED and not world.ran
     assert str(other) not in r.reason
+
+
+@pytest.mark.parametrize("kind", ["deps", "render"])
+def test_a_git_file_with_no_project_repo_given_is_refused_by_the_runner_with_the_fixed_text(world, kind):
+    """deps and render run with no project repo: a `.git` file in their working dir names a git dir that nothing can
+    check, so the runner refuses it, and nothing runs."""
+    (world.wt / ".git").write_text("gitdir: /etc\n")
+    r = sandbox.run_project_command(["true"], kind=kind, cwd=world.wt, timeout=5)
+    assert r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED and not world.ran
+    assert "/etc" not in r.reason
 
 
 def test_a_linked_worktree_binds_its_common_dir_and_git_file(world, tmp_path):

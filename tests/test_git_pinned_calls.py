@@ -95,6 +95,22 @@ def test_a_registry_entry_that_links_to_another_repos_git_dir_is_refused(planted
         gitsafe.pinned(repo, stray)
 
 
+def test_a_registry_dir_that_links_to_another_repos_registry_is_refused(planted, tmp_path):
+    """The project's whole `worktrees` dir is a symlink to another repo's, where a `gitdir` file points back at a dir
+    the project does not list: pinned git must not run there with that repo's git dir."""
+    repo, wt, marker = planted
+    stray = tmp_path / "stray"
+    stray.mkdir()
+    other = init_repo(tmp_path / "foreign")
+    run_git(other, "worktree", "add", "-q", "-b", "x", str(tmp_path / "foreign-wt"), "main")
+    (other / ".git" / "worktrees" / "foreign-wt" / "gitdir").write_text(f"{stray / '.git'}\n")
+    registry = repo / ".git" / "worktrees"
+    registry.rename(repo / ".git" / "worktrees-was")
+    registry.symlink_to(other / ".git" / "worktrees")
+    with pytest.raises(ValueError):
+        gitsafe.pinned(repo, stray)
+
+
 def test_the_worktree_manager_calls_are_pinned(planted):
     repo, wt, marker = planted
     mgr = WorktreeManager(repo, wt.parent / ".wts", "main", None)
