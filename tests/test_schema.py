@@ -105,23 +105,43 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_25():
-    assert db.SCHEMA_VERSION == 25
+def test_schema_version_is_26():
+    assert db.SCHEMA_VERSION == 26
 
 
-def test_v24_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
-    path = tmp_path / "db" / "v24.db"
+def test_v25_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
+    path = tmp_path / "db" / "v25.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("DROP TABLE start_queue")
     c.execute("DELETE FROM schema_version")
-    c.execute("INSERT INTO schema_version (version) VALUES (24)")
+    c.execute("INSERT INTO schema_version (version) VALUES (25)")
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     c.commit()
     c.close()
     db.init_db(path)
     c = db.connect(path)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 25
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert c.execute("SELECT COUNT(*) n FROM start_queue").fetchone()["n"] == 0
+    assert c.execute("SELECT name FROM project WHERE id = 'p'").fetchone()["name"] == "P"
+
+
+def test_v24_database_gets_lead_silent_off_and_keeps_its_discovery_row(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    conn.execute("ALTER TABLE discovery DROP COLUMN lead_silent")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (24)")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    conn.execute("INSERT INTO discovery (project_id, stage, updated_at) VALUES ('p', 'ready', 't')")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    row = c.execute("SELECT * FROM discovery WHERE project_id = 'p'").fetchone()
+    assert row["stage"] == "ready" and row["lead_silent"] == 0
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
 def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):

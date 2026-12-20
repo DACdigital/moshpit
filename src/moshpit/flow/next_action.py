@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import design, discovery, plan, stall
+from moshpit.flow import buildstart, design, discovery, discovery_next, plan, stall
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -89,6 +89,7 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
             hint = _stuck_cause(c, pid, t["id"])
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "minutes": int(idle_s // 60),
                     "hint": hint})
+    out.sort(key=lambda x: x["status"] != "stuck")  # stuck first, then creation order (the sort is stable)
     return out
 
 
@@ -173,6 +174,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if design.read_screens(p["repo_path"], versions):
                 return act("review_design", f"Review design v{versions}", "Pin comments, ask for changes or approve.",
                            "design", "Review")
+        setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
+        if setup and not stuck_or_stalled:
+            return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not conn.execute(
                 "SELECT 1 FROM roadmap_item WHERE project_id = ? LIMIT 1", (pid,)).fetchone() and not conn.execute(
                 "SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
@@ -210,8 +214,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
-            return act("idle", "Reply in the Discovery chat", "The analyst and the architect are waiting for you.",
-                       "discovery", "Open")
+            n = discovery_next.for_project(conn, p, mgr)
+            if n["actor"] == "human":
+                return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
+            return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
+                       waiting_on="agents")
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 
