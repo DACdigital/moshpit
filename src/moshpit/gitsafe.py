@@ -29,8 +29,9 @@ def registered_gitdir(repo: Path | str, cwd: Path | str | None = None) -> Path:
     """The git dir of `cwd` as the main repo `repo` records it: `<repo>/.git` for the main checkout (`cwd` None or the
     repo), else the `<repo>/.git/worktrees/<id>` whose `gitdir` file points back at `cwd`. Read from the main repo's
     registry, never from the worktree's own `.git` file; the dirs are compared by identity (device and inode), so
-    another spelling of a path is no way round. A `.git` or a `worktrees/<id>` that is a symlink is never accepted: it
-    could lead to another repo's git dir. Raises ValueError for a dir the repo does not list as a worktree."""
+    another spelling of a path is no way round. A `.git`, a `worktrees` or a `worktrees/<id>` that is a symlink is never
+    accepted: it could lead to another repo's git dir. Raises ValueError for a dir the repo does not list as a
+    worktree."""
     repo = Path(repo).resolve()
     common = repo / ".git"
     if common.is_symlink() or not common.is_dir():
@@ -42,7 +43,10 @@ def registered_gitdir(repo: Path | str, cwd: Path | str | None = None) -> Path:
         want = os.stat(here)
     except OSError:
         raise ValueError(f"{here} is not a worktree of {repo}") from None
-    for d in sorted((common / "worktrees").glob("*")):
+    registry = common / "worktrees"
+    if registry.is_symlink():  # a link could lend the project another repo's list of worktrees
+        raise ValueError(f"{here} is not a worktree of {repo}")
+    for d in sorted(registry.glob("*")):
         if d.is_symlink():
             continue
         try:
