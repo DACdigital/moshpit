@@ -936,7 +936,7 @@ class RunManager:
         c.execute("UPDATE task SET worktree_path = ?, base_commit = ? WHERE project_id = ? AND id = ?",
                   (str(wt.path), wt.head, project["id"], task["id"]))
         audit.record(c, project["id"], "created worktree", "task", task["id"],
-                     {"path": str(wt.path), "branch": wt.branch}, actor_id=actor_id)
+                     {"path": str(wt.path), "branch": wt.branch}, actor_type="moshpit", actor_id=actor_id)
         c.commit()
         return {**task, "worktree_path": str(wt.path), "base_commit": wt.head}
 
@@ -2438,6 +2438,11 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def retry_review(self, task_id: str) -> str:
+        self._lead_only()
+        await self._flow().retry_review(self.lv.project_id, task_id, by="lead", actor_id=self.lv.agent_id)
+        return f"ok. {task_id} is back in review: the checks and the reviewer run again."
 
     async def proposal_applied(self, proposal_id: str, note: str) -> str:
         self._lead_only()

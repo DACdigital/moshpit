@@ -21,6 +21,7 @@ class RunTools(Protocol):
     async def brief_amend(self, proposal_id: str, section: str, text: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
+    async def retry_review(self, task_id: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
     async def handoff(self, note: str) -> str: ...
     async def done(self, summary: str, commits: list[str]) -> str: ...
@@ -62,7 +63,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"], "po-agent": ["scenarios_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
-LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied"]
+LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
@@ -193,7 +194,16 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def proposal_applied(args):
             return await guarded(tools.proposal_applied, args["proposal_id"], args["note"])
 
-        all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied]
+        @tool("moshpit_retry_review",
+              "Lead only: send a task whose review step failed through the step again (the tests, then the reviewer). "
+              "Give the task id and nothing else. It is refused unless the task is stuck on its review step, and you "
+              "may use it twice per task; after that a person decides.",
+              {"task_id": str})
+        async def retry_review(args):
+            return await guarded(tools.retry_review, args["task_id"])
+
+        all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+                      retry_review]
 
     wanted = ROLE_TOOLS.get(role_id or "", [])
 
