@@ -1141,7 +1141,9 @@ class FlowService:
         passed = all(r["outcome"] == "pass" for r in results)
         restarted = None
         if not passed and auto:
-            rebase = buildstart.missing_in_branch(results)  # main's command needs a file this branch lacks
+            with self.conn() as c:
+                command, wt = self.project(c, pid).get("test_command") or "", tasks.get(c, pid, tid).get("worktree_path")
+            rebase = buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
             restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
                                                          f"{buildstart.REBASE}, then run the tests again.\n" if rebase else "")
                                               + "tests failed:\n" + "\n".join(
