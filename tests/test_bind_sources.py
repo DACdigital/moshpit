@@ -365,9 +365,10 @@ def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(wo
 
 
 def test_a_git_file_outside_the_project_is_refused_by_the_runner_with_the_fixed_text(world):
+    proj = _project(world)
     other = init_repo(world.tmp / "other")
     (world.wt / ".git").write_text(f"gitdir: {other / '.git'}\n")
-    r = sandbox.run_project_command(["true"], kind="test", cwd=world.wt, timeout=5, repo=_project(world))
+    r = sandbox.run_project_command(["true"], kind="test", cwd=world.wt, timeout=5, repo=proj)
     assert r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED and not world.ran
     assert str(other) not in r.reason
 
