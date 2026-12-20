@@ -5,6 +5,7 @@ the card is shown on."""
 import inspect
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from moshpit.events import EventBus
 from moshpit.flow import next_action
 from moshpit.gates import approvals, questions, tasks
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
@@ -224,6 +226,36 @@ def test_a_second_failure_report_for_a_stuck_task_adds_no_notice_and_no_audit_ro
     f.c.portal.call(flow.review_step_failed, "demo", tid, "NO_TEST_COMMAND", "the project has no test_command")
     rows = f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'review step failed' AND object_id = ?", tid)
     assert rows[0]["n"] == 1 and len(_notices(f, tid)) == 1
+
+
+def test_a_silent_lead_on_a_failed_review_step_leaves_the_discovery_stage_alone(build_flow, monkeypatch):
+    f = build_flow
+    _clear_test_command(f)
+    flow = f.c.app.state.flow
+    mgr = flow.get_mgr()
+
+    async def busy(pid, run_id, text):
+        raise RunError(409, "TURN_RUNNING", "busy")
+
+    monkeypatch.setattr(mgr, "lead_runs", lambda pid=None: [("demo", "A-01.1")])
+    monkeypatch.setattr(mgr, "send_message", busy)
+    flow.max_tries, flow.poll_s = 3, 0.001
+    gave_up = threading.Event()
+    ask = flow._ask_lead
+
+    async def ask_then_signal(pid, text):
+        try:
+            return await ask(pid, text)
+        finally:
+            gave_up.set()
+
+    monkeypatch.setattr(flow, "_ask_lead", ask_then_signal)
+    tid = _to_review(f)
+    f.wait_task(tid, "stuck")
+    assert gave_up.wait(10), "the lead was never asked"
+    assert f.task(tid)["status"] == "stuck"
+    assert f.sql("SELECT lead_silent FROM discovery WHERE project_id = 'demo'")[0]["lead_silent"] == 0
+    assert f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'lead did not answer'")[0]["n"] == 0
 
 
 def test_a_path_in_the_error_never_reaches_the_card_or_the_lead(build_flow, monkeypatch):
