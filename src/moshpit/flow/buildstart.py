@@ -1,12 +1,16 @@
 """Build needs a test_command: the words for the card and the notices, and the role that can write the setting."""
 
+import re
 import sqlite3
 
 from moshpit.flow.plan import DEFAULT_ROLE, NOT_BUILDERS
 
 FIX = "Set test_command in project.yaml"
 REBASE = "rebase the task branch on main"
-MISSING_FILE = ("No such file", "can't open file", "cannot open")
+# What the shell or python itself prints when the command cannot start; exit 127 is checked apart. Anchored to the
+# start of a line and to the program's name, so a test that prints "cannot open display" does not match.
+COMMAND_MISSING = re.compile(r"^(?:(?:ba|da|z)?sh|python[\d.]*)\b[^\n]*?: (?:cannot open |can't open file|[^\n]*command not found)",
+                             re.M)
 
 
 def writer_role(c: sqlite3.Connection, pid: str) -> str | None:
@@ -35,7 +39,14 @@ def setup_text(c: sqlite3.Connection, pid: str) -> str | None:
     return fix_text(c, pid) + "."
 
 
+def _command_level(r: dict) -> bool:
+    """The run failed because the command itself could not start: exit 127, or the shell or python could not open
+    the script or program it was told to run. A test that runs and misses its own fixture is not this."""
+    return r.get("exit_code") == 127 or bool(COMMAND_MISSING.search(r.get("log_tail", "")))
+
+
 def missing_in_branch(results: list[dict]) -> bool:
-    """A failed run whose command could not find a file: main's test command in a branch cut before it existed."""
-    return any(r["outcome"] != "pass" and (r.get("exit_code") == 127 or any(m in r.get("log_tail", "") for m in MISSING_FILE))
-               for r in results)
+    """Every failed run is command-level: main's test command in a branch cut before the command existed.
+    One failure of another kind (a test failing for its own reason, or an eval) means no hint."""
+    failed = [r for r in results if r["outcome"] != "pass"]
+    return bool(failed) and all(_command_level(r) for r in failed)

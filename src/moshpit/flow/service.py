@@ -846,13 +846,18 @@ class FlowService:
         project definition (the audit row is the memory; a sync of project.yaml starts a new count). The home card
         shows the same words whenever the project is in Build, whichever way it got there."""
         text = buildstart.setup_text(c, pid)
+        # The memory is the newest of two audit rows: "needs" (with the words sent) or "has" (the command was seen).
+        last = c.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND action IN "
+                         "('build needs test_command', 'build has test_command') ORDER BY id DESC LIMIT 1",
+                         (pid,)).fetchone()
         if not text:
+            if last and last["action"] == "build needs test_command":  # the command arrived: the next loss is news
+                audit.record(c, pid, "build has test_command", "project", pid, {}, actor_type="moshpit",
+                             actor_id="moshpit")
+                c.commit()
             return
-        last_sync = c.execute("SELECT COALESCE(MAX(id), 0) FROM audit_event WHERE project_id = ? AND action = "
-                              "'synced project definition'", (pid,)).fetchone()[0]
-        if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'build needs test_command' AND id > ?",
-                     (pid, last_sync)).fetchone():
-            return
+        if last and last["action"] == "build needs test_command" and json.loads(last["detail"] or "{}").get("text") == text:
+            return  # the same words were sent: a sync that changed nothing that matters does not repeat them
         audit.record(c, pid, "build needs test_command", "project", pid, {"text": text}, actor_type="moshpit",
                      actor_id="moshpit")
         c.commit()
