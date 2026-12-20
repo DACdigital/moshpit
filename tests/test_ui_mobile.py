@@ -5,6 +5,7 @@ Skipped when playwright, a browser or ui/dist is missing."""
 import shutil
 import socket
 import threading
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -201,7 +202,7 @@ def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url)
         links = page.locator("#side nav a")
         boxes = [links.nth(i).bounding_box() for i in range(links.count())]
         assert len(boxes) >= 10
-        for a, b in zip(boxes, boxes[1:]):
+        for a, b in pairwise(boxes):
             assert a["y"] + a["height"] <= b["y"] + 0.5, "two menu links overlap"
         links.last.click()
         page.wait_for_url("**/audit")
