@@ -3,6 +3,7 @@ per state change, and queued runs start by themselves when space comes back. The
 real one."""
 
 import logging
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,19 +17,19 @@ GIB = 1024 ** 3
 
 class FakeDisk:
     """The free space on the data disk: a number of GiB the test moves, or None for a reading that fails.
-    `fail_at` is the 1-based call number that raises OSError, whatever the free space says: one failed reading
-    at a known point of the flow."""
+    `fail_from` is the 1-based call number from which every reading raises OSError, until the test clears it:
+    a run of failed readings, wherever in the flow they land and whatever the free space says."""
 
     def __init__(self, free_gib: float | None = 100.0):
         self.free_gib = free_gib
         self.calls = 0
         self.paths: list = []
-        self.fail_at: int | None = None
+        self.fail_from: int | None = None
 
     def __call__(self, path):
         self.calls += 1
         self.paths.append(path)
-        if self.free_gib is None or self.calls == self.fail_at:
+        if self.free_gib is None or (self.fail_from is not None and self.calls >= self.fail_from):
             raise OSError("free space unreadable")
         return int(self.free_gib * GIB)
 
@@ -67,11 +68,11 @@ def env(tmp_path, repo, monkeypatch):
     (None, 20 * GIB),          # unset: the default floor is 20 GiB
     ("20", 20 * GIB),
     ("0", 0),                  # 0 turns the check off
-    ("-5", 20 * GIB),          # negative: not a number of GB, so the default
+    ("-5", 20 * GIB),          # negative: not a number of GiB, so the default
     ("abc", 20 * GIB),         # garbage: the default
     ("nan", 20 * GIB),         # not a number: the default, it would crash the int() below
     ("inf", 20 * GIB),         # not a size: the default
-    ("2.5", int(2.5 * GIB)),   # a fraction of a GB is fine
+    ("2.5", int(2.5 * GIB)),   # a fraction of a GiB is fine
 ])
 def test_min_free_gb_env_is_parsed_like_the_other_limits(tmp_path, repo, monkeypatch, value, expected):
     e, _ = make_env(tmp_path, repo, monkeypatch, min_free=value)
@@ -200,22 +201,28 @@ def test_the_disk_timer_stops_when_the_queue_empties_while_the_disk_stays_low(en
     assert "disk" not in e.mgr._timers  # nothing waits anymore: the recheck timer stopped
 
 
-def test_a_failed_reading_inside_the_recheck_loop_keeps_the_timer_alive(env):
-    """The loop stops only on a reading that succeeded and is at or above the floor: one failed reading while the
-    disk is low must not end the timer, or the queued run would wait forever. The readings in order: the start's
-    gate (1), the loop's first drain (2), the loop's own check (3, which fails once); then the disk recovers and
-    the run starts by itself, with no new start_run call."""
+def test_failed_readings_inside_the_recheck_loop_keep_the_timer_alive(env):
+    """The loop stops only on a reading that succeeded and is at or above the floor: failed readings while the
+    disk is low must not end the timer, or the queued run would wait forever. Every reading from the loop's first
+    drain on fails, so the failures land in the drain or in the loop's own check, whatever readings the flow adds;
+    the seat is paused, so no failed reading in the drain can launch the run and the only thing that can end the
+    timer is its own stop condition. Then the test clears the failures and the pause: the next drain launches the
+    run by itself, with no new start_run call."""
     e, disk = env
     e.sdk.behavior = finish_behavior()
     disk.free_gib = 5  # under the 20 GiB floor
-    disk.fail_at = 3  # the loop's own check after its first drain fails once
+    disk.fail_from = 2  # the start's own gate (1) reads low; every reading from the loop's drain on fails
     tid = e.task()
 
     async def go():
         r = await e.mgr.start_run("demo", "A-05", tid)
         assert r["state"] == "queued"
-        await e.until(lambda: disk.calls >= 3, what="the failed reading inside the loop")
+        seat_key = e.mgr.queue[0].seat_key
+        e.mgr.seats[seat_key] = {"windows": {}, "paused_until": e.now + 9999}  # the paused seat holds the run back
+        await e.until(lambda: disk.calls >= 4, what="the loop outlives failed readings")  # the old stop ends it at 3
+        disk.fail_from = None  # the readings succeed again, and say the disk is ok
         disk.free_gib = 100  # space comes back; nobody calls the manager, the timer finds it
+        e.mgr.seats[seat_key]["paused_until"] = 0  # the seat is free: the next drain launches the run
 
         def status():  # the run row appears only when the run launches
             rows = e.q("SELECT status FROM run WHERE project_id='demo' AND id=?", r["id"])
@@ -225,7 +232,7 @@ def test_a_failed_reading_inside_the_recheck_loop_keeps_the_timer_alive(env):
         return r
 
     r = run(go())
-    assert e.run(r["id"])["status"] == "finished"  # the timer outlived the failed reading
+    assert e.run(r["id"])["status"] == "finished"  # the timer outlived the failed readings
 
 
 # a run that is already live keeps running ----------------------------------------------------------------
@@ -417,3 +424,54 @@ def test_disk_status_says_the_ok_event_when_space_comes_back_after_the_queue_emp
     assert second == first
     assert [ev["level"] for ev in disk_events(after_first)] == ["ok"]  # the look says the change once
     assert disk_events(after_second) == []  # the state holds: nothing is repeated
+
+
+# one change of state, two looks at once: it is said once --------------------------------------------------------------------
+
+def test_two_concurrent_looks_at_one_change_of_state_say_it_once(env):
+    """The overview route reconciles the disk on a worker thread while the start paths and the recheck loop
+    reconcile it on the event loop: two looks at the same change of state must say it once, not once per look.
+    The stub holds both looks until both have read the disk, so the change from low to ok is open to both at
+    the same time; exactly one event is said and both looks agree on the state."""
+    e, disk = env
+    disk.free_gib = 5  # under the 20 GiB floor: the state starts low, and is said
+    gate = threading.Barrier(2, timeout=10)
+
+    async def go():
+        q = e.bus.subscribe()
+        e.mgr.disk_status()  # the low state is established and said once
+        await e.settle()  # the bus delivers through call_soon: give the event a turn to arrive
+        assert [ev["level"] for ev in disk_events(drain(q))] == ["low"]
+        disk.free_gib = 100  # space comes back; the change is open to both looks
+        real_free = e.mgr.disk_free
+
+        def both_have_read(path):
+            free = real_free(path)
+            try:
+                gate.wait()  # both callers have read the disk; neither has reconciled yet
+            except threading.BrokenBarrierError:
+                pass
+            return free
+
+        e.mgr.disk_free = both_have_read
+        results: list = []
+        errors: list = []
+
+        def look():
+            try:
+                results.append(e.mgr.disk_status())
+            except Exception as err:  # noqa: BLE001
+                errors.append(err)
+
+        threads = [threading.Thread(target=look) for _ in range(2)]
+        for t in threads:
+            t.start()
+        await e.until(lambda: len(results) + len(errors) == 2, what="both looks finished")
+        await e.settle()  # the bus delivers through call_soon: give the events a turn to arrive
+        return [r["low"] for r in results], [r["free_bytes"] for r in results], disk_events(drain(q)), errors
+
+    lows, frees, said, errors = run(go())
+    assert not errors, errors  # neither look failed
+    assert lows == [False, False]  # both looks saw the same recovered state
+    assert frees == [100 * GIB, 100 * GIB]
+    assert [ev["level"] for ev in said] == ["ok"]  # the change is said once, not once per look
