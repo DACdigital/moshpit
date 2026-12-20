@@ -1209,18 +1209,18 @@ class FlowService:
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again."""
+        gave_up = None
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
             if t["status"] != "review":
                 return "unchanged"
             fails = checks.failed_runs(c, pid, tid)
             if fails >= self.max_test_failures:
-                out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else ""),
-                                             via="checks")
-                c.commit()
-                tasks.publish_task(self.bus, pid, out)
-                return "stuck"
+                gave_up = f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else "")
+        if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
+            await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
+            return "stuck"
+        with self.conn() as c:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
                                          note="sent back to the builder", via="checks")
             c.commit()

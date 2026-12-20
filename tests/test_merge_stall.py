@@ -135,3 +135,16 @@ def test_no_exit_of_the_merge_request_leaves_the_task_without_a_next_step(ready,
         f.until(lambda: _lead_notices(f, tid), "the lead is told")
     else:
         assert not _lead_notices(f, tid)
+
+
+# a task sent back too often ----------------------------------------------------------------------------------
+
+def test_a_task_sent_back_too_often_sticks_with_its_cause_and_one_lead_notice(ready, monkeypatch):
+    f, flow, tid = ready
+    monkeypatch.setattr(checks, "failed_runs", lambda c, pid, tid: flow.max_test_failures)
+    for _ in range(2):  # the second send back finds it stuck: no second notice
+        f.c.portal.call(lambda: flow._send_back(PID, tid, "tests failed", stuck_note="rebase on main"))
+    cause = _stuck_cause(f, tid)
+    assert f"{flow.max_test_failures} failed test runs" in cause and "rebase on main" in cause
+    f.until(lambda: _lead_notices(f, tid), "the lead is told")
+    assert len(_lead_notices(f, tid)) == 1
