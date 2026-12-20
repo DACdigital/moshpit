@@ -607,8 +607,10 @@ class FlowService:
                                      for x in chk["checks"] if x["id"] != "verdict"]
         return "\n".join([*lines, "", self.next_line(c, project["id"], ("lead",))])
 
-    async def _ask_lead(self, pid: str, text: str) -> None:
-        """Message the live lead, or start one whose first prompt is the digest plus `text`."""
+    async def _ask_lead(self, pid: str, text: str) -> bool:
+        """Message the live lead, or start one whose first prompt is the digest plus `text`.
+        Returns True when it gave up because the lead never took the message. It writes nothing then: only a caller
+        that waits for an answer (the verdict ask) says so on the Discovery stage."""
         mgr = self.get_mgr()
         for _ in range(self.max_tries):
             live = mgr.lead_runs(pid)
@@ -619,18 +621,15 @@ class FlowService:
                     await mgr.start_lead(pid, prompt)
                 except RunError as e:
                     raise GateError(e.status, e.code, e.message)
-                return
+                return False
             try:
                 await mgr.send_message(pid, live[0][1], text)
-                return
+                return False
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
                     raise
                 await asyncio.sleep(self.poll_s)
-        with self.conn() as c:  # gave up: the stage line says so and the human decides
-            discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
-            audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries}, actor_id=self.actor)
-            c.commit()
+        return True
 
     async def _start_verdict(self, pid: str) -> None:
         """Each agent gets the other's challenge once, then the lead is asked for the verdict."""
@@ -646,7 +645,12 @@ class FlowService:
                 await self._deliver(pid, role, (
                     f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):\n\n"
                     f"{v['text']}\n\nUpdate your document if the challenge is right. This is the only round. {line}"))
-        await self._ask_lead(pid, lead_text)
+        if await self._ask_lead(pid, lead_text):  # gave up: the stage line says so and the human decides
+            with self.conn() as c:
+                discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
+                audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries},
+                             actor_id=self.actor)
+                c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
         with self.conn() as c:

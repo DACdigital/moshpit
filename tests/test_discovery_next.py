@@ -308,7 +308,7 @@ def test_ask_lead_giving_up_shows_lead_did_not_answer(flow, monkeypatch):
     s = flow.c.app.state.flow
     project_state(flow, stage="verdict", **DONE)
     make_lead_busy(s, monkeypatch)
-    asyncio.run(s._ask_lead(PID, "judge"))
+    asyncio.run(s._start_verdict(PID))
     assert project_state(flow)["lead_silent"] is True
     n = nxt(flow)
     assert n == {"actor": "human", "text": "Lead did not answer. Waiting for you: Send back or Sign", "can_act": True}
