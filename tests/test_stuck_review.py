@@ -3,6 +3,7 @@ Your move never says "All quiet" while a task is stalled or stuck, and a card bu
 the card is shown on."""
 
 import inspect
+import json
 import re
 from pathlib import Path
 
@@ -250,6 +251,63 @@ def test_the_helper_scrubs_a_path_whoever_calls_it(build_api):
         f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", tid, "X", f"broke at {home}/secret/x.py")
         assert home not in f.get("/next").json()["action"]["detail"]
         assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'review step failed' AND detail LIKE ?", f"%{home}%")
+
+
+@pytest.mark.parametrize("flow_has", ["raises", "no_method"])
+def test_a_broken_end_of_run_hook_never_stops_the_run_from_finishing(build_api, caplog, flow_has):
+    client, f = build_api(auto_review=False)
+    with client:
+        async def reviewer(client, text, tools):
+            raise RuntimeError("the reviewer process died")
+
+        f.script.on["reviewer"] = reviewer
+        tid = _to_review(f)
+        f.wait_task(tid, "review")  # the builder is done; from here the run manager gets a flow with a bad hook
+        runs = f.c.app.state.runs
+        if flow_has == "raises":
+            def boom(self, *a):
+                raise RuntimeError("hook broke")
+            runs.flow = type("F", (), {"on_review_run_ended": boom})()
+        else:
+            runs.flow = type("Bare", (), {})()  # no on_review_run_ended at all
+        with caplog.at_level("ERROR", logger="moshpit.runs"):
+            f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
+            f.until(lambda: "end-of-run hook" in caplog.text, "the failure is logged")
+        rid = f.until(lambda: next((json.loads(r["detail"])["run"] for r in f.sql(
+            "SELECT detail FROM audit_event WHERE action = 'started review' AND object_id = ?", tid)), None), "started")
+        f.until(lambda: f.get(f"/runs/{rid}").json()["status"] == "failed", "the run ended")
+
+
+def test_a_reviewer_run_that_is_stopped_sticks_the_task_and_says_it_was_stopped(build_api):
+    client, f = build_api(auto_review=False)
+    with client:
+        gate = {}
+
+        async def reviewer(client, text, tools):
+            import asyncio
+            gate["ev"] = asyncio.Event()
+            await gate["ev"].wait()
+
+        f.script.on["reviewer"] = reviewer
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
+        rid = f.until(lambda: next((json.loads(r["detail"])["run"] for r in f.sql(
+            "SELECT detail FROM audit_event WHERE action = 'started review' AND object_id = ?", tid)), None), "started")
+        f.until(lambda: "ev" in gate, "the reviewer is running")
+        f.ok(f.post(f"/runs/{rid}/stop"), 202)
+        f.wait_task(tid, "stuck")
+        detail = f.get("/next").json()["action"]["detail"]
+        assert "stopped" in detail and "without a report" not in detail
+
+
+def test_a_deleted_task_in_the_end_of_run_hook_is_logged_not_raised(build_flow, caplog):
+    f = build_flow
+    flow = f.c.app.state.flow
+    with caplog.at_level("ERROR", logger="moshpit.flow.service"):
+        f.c.portal.call(flow.on_review_run_ended, "demo", "T-999", "R-1", "crashed")
+        f.until(lambda: any(r.name == "moshpit.flow.service" and "T-999" in r.getMessage() for r in caplog.records),
+                "logged by the flow, not left to the event loop")
 
 
 def test_a_reviewer_that_stops_talking_without_a_report_raises_the_unblock_card(build_flow):
