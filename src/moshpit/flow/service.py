@@ -22,7 +22,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.privacy import expand_home, neutral_actor, scrub_paths
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -46,6 +46,13 @@ PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
 EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
+
+
+def _stuck_cause_text(message: str) -> str:
+    """The text of a stuck cause for the card, the lead and the audit log: home paths scrubbed, every URL and every
+    other absolute path replaced. A repo path is already `<repo>/...` (see `clean_error`), which is kept."""
+    message = re.sub(r"\b[a-zA-Z][\w+.-]*://\S+", "<url>", scrub_paths(message))
+    return re.sub(r"(?<![\w>.~-])/[\w.-]+(?:/[\w.-]+)+", "<path>", message)
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -1147,7 +1154,7 @@ class FlowService:
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
         there is no second notice. A message is scrubbed of home paths here, whoever calls."""
-        message = short_reason(scrub_paths(message))  # one line, no path, no URL, no token: it reaches card and lead
+        message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
         action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
@@ -1185,7 +1192,7 @@ class FlowService:
     async def build_start_failed(self, pid: str, tid: str, reason: str) -> None:
         """The run manager marked a task stuck because its build could not start: the audit row and one notice to the
         lead. `reason` is the manager's own short text; it is scrubbed here too, whoever calls."""
-        reason = short_reason(scrub_paths(reason))
+        reason = _stuck_cause_text(reason)
         with self.conn() as c:
             audit.record(c, pid, "build start failed", "task", tid, {"message": reason}, actor_type="moshpit",
                          actor_id="moshpit")
