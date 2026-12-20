@@ -534,6 +534,21 @@ def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
     assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
 
 
+def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
+    """The start timeout is a bound, not a courtesy: a child alive but silent past it fails the test with the start
+    message instead of hanging the suite, and the child is gone afterwards, reaped and not a zombie."""
+
+    def silent_child(conn, fn, args, kw):
+        select.select([], [], [], 5)  # a bounded wait in the child: it stays alive but never sends the ready marker
+
+    monkeypatch.setattr(sys.modules[__name__], "START_TIMEOUT", 0.5)
+    monkeypatch.setattr(sys.modules[__name__], "_child", silent_child)
+    with pytest.raises(pytest.fail.Exception, match="the child did not start within"):
+        _call_within(1, lambda: "never-starts")
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps running in the background
+        os.kill(_call_within.pid, 0)
+
+
 def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
     kind, val = _call_within(5, _grow_for_ever)  # a child still growing after 5 s is killed: the test fails then
     assert kind == "err" and isinstance(val, MemoryError)
