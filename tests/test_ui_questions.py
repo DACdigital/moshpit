@@ -260,8 +260,17 @@ def s_empty(page, path, made):
     assert page.locator("article.pass").count() == 0
 
 
+def s_reason(page, path, made):
+    cards = page.locator("article.pass")
+    legal, plain = cards.nth(0).inner_text(), cards.nth(1).inner_text()
+    assert "Needs you because: it is a legal matter: only the owner may decide it" in legal
+    assert "Needs you because: not classified" in plain
+
+
 ONE = [{**BATCH[0], "question": HOSTILE}]
+REASONS = [{**BATCH[0], "kind": "legal"}, BATCH[1]]
 STATES = [  # id, batch, older questions without a number, what to do
+    ("reason_for_the_human", REASONS, (), s_reason),
     ("answer_one", BATCH, (), s_answer_one),
     ("reject", BATCH, (), s_reject),
     ("second_answer_refused", BATCH, (), s_second_answer_refused),

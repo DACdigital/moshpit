@@ -2331,7 +2331,7 @@ class _Tools:
         self.m._event(self.lv, None, "system", {"event": "status", "text": text})
         return "ok"
 
-    async def ask(self, question: str, options: list[str], recommendation: str | None) -> str:
+    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None) -> str:
         lv = self.lv
         late = getattr(self, "late_answers", {})
         if question in late:  # answered after a timeout (and sent as a message too): no second gate
@@ -2345,7 +2345,7 @@ class _Tools:
         if task is None:
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
-                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation}))
+                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
             lv.asks[question] = task
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:
@@ -2378,12 +2378,12 @@ class _Tools:
         asyncio.get_running_loop().create_task(self.m.deliver(lv.project_id, lv.run_id, text))
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool) -> str:
+                     blocking: bool, kind: str | None = None) -> str:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
-                                 context, options, recommendation, blocking) if self.m.flow else None
+                                 context, options, recommendation, blocking, kind) if self.m.flow else None
         if out is None:
             raise RuntimeError("the project flow is not available")
         if "known" in out:

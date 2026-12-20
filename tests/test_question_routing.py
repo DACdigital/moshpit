@@ -74,10 +74,11 @@ def test_a_gate_rule_cannot_auto_approve_a_reserved_or_unclassified_question(con
     assert res.outcome == "pending" and res.approval["mode"] == "human"
 
 
-def test_a_question_without_a_kind_key_is_routed_as_before(conn, pid):
-    """The kind key is set by the routing change that follows; until then a question behaves as it always did."""
+def test_a_question_without_a_kind_key_goes_to_the_human(conn, pid):
+    """Every question is classified when it is raised: no kind is "not classified", the human's."""
     set_rules(conn, pid, ("question", "human", None, None), autonomy="autonomous")
-    assert ask(conn, pid, "question").approval["mode"] == "lead"
+    a = ask(conn, pid, "question").approval
+    assert a["mode"] == "human" and a["payload"]["kind"] is None
 
 
 @pytest.mark.parametrize("gate", QUESTION_GATES)

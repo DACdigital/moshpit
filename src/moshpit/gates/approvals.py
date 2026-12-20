@@ -18,7 +18,7 @@ from moshpit import audit, db
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.routing import classify
+from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_question
 from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
@@ -172,12 +172,21 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
+    payload.pop("human_reason", None)  # only moshpit says why the human is needed: never a caller
+    crew_question = is_crew_question(gate, payload)
+    if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
+        payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None)
     if human_only(gate, payload):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
+    if crew_question:
+        decision, why = settle_question(conn, project_id, decision, kind=payload["kind"], role=role,
+                                        lead_role=policy.lead_role, autonomy=autonomy)
+        if why:
+            payload["human_reason"] = why
     if task_id:
         tasks.get(conn, project_id, task_id)
     who = {"actor_type": "agent", "actor_id": agent_id} if agent_id else {"actor_type": "moshpit", "actor_id": "moshpit"}
