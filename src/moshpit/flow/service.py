@@ -1248,7 +1248,8 @@ class FlowService:
         with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
         the commit (the helper is async and has its own connection). No commit here."""
         n = start_queue.fail(c, row, why)
-        fixed = code in REVIEW_FIXES and row["kind"] != "scenarios"
+        # A code with a known fix cannot change by trying again. NO_TEST_COMMAND has its fix text in `buildstart`.
+        fixed = (code in REVIEW_FIXES or code == "NO_TEST_COMMAND") and row["kind"] != "scenarios"
         if n < start_queue.MAX_FAILURES and not fixed:
             return None
         start_queue.remove(c, row)
