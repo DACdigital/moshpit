@@ -2354,12 +2354,12 @@ class _Tools:
         asyncio.get_running_loop().create_task(self.m.deliver(lv.project_id, lv.run_id, text))
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool) -> str:
+                     blocking: bool, kind: str | None = None) -> str:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
-                                 context, options, recommendation, blocking) if self.m.flow else None
+                                 context, options, recommendation, blocking, kind) if self.m.flow else None
         if out is None:
             raise RuntimeError("the project flow is not available")
         if "known" in out:

@@ -18,7 +18,7 @@ from moshpit import audit, db
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.routing import classify
+from moshpit.gates.routing import classify, settle_question
 from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
@@ -178,6 +178,11 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                            amount=payload.get("requested") if gate == "budget" else None)
     if human_only(gate, payload):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
+    if gate in ANSWERABLE and "question" in payload and "kind" in payload:
+        decision, why = settle_question(conn, project_id, decision, kind=payload["kind"], role=role,
+                                        lead_role=policy.lead_role, autonomy=autonomy)
+        if why:
+            payload["human_reason"] = why
     if task_id:
         tasks.get(conn, project_id, task_id)
     who = {"actor_type": "agent", "actor_id": agent_id} if agent_id else {"actor_type": "moshpit", "actor_id": "moshpit"}

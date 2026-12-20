@@ -24,7 +24,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor, scrub_paths
 from moshpit.digest import lead_prompt
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals, routing, tasks
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post
 from moshpit.runs.manager import RunError
@@ -1995,7 +1995,8 @@ class FlowService:
     # PO questions (M5) -----------------------------------------------------------------------
 
     def ask_po(self, pid: str, agent_id: str, run_id: str, task_id: str | None, role: str, question: str,
-               context: str, options: list[str], recommendation: str | None, blocking: bool) -> dict:
+               context: str, options: list[str], recommendation: str | None, blocking: bool,
+               kind: str | None = None) -> dict:
         """A business question for the PO. Returns {known: decision} when it was answered before, else
         {approval} (open), {auto: True} (a gate rule approved it) or {denied: reason}."""
         q, ctx, opts = po.check_question(question, context, options)
@@ -2020,7 +2021,7 @@ class FlowService:
                 c.commit()
                 return {"approval": {**open_, "payload": pl}, "folded": True}
             payload = {"question": q, "context": ctx, "options": opts, "recommendation": (recommendation or "").strip()[:2000],
-                       "blocking": bool(blocking)}
+                       "blocking": bool(blocking), "kind": routing.known_kind(kind)}
             res = approvals.raise_gate(c, self.bus, pid, "question", f"PO: {q}"[:200], role=role, task_id=task_id,
                                        agent_id=agent_id, run_id=run_id, payload=payload)
         if res.outcome == "denied":
