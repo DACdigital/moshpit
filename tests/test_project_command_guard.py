@@ -28,9 +28,10 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may
 # use one.
-RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group"}
+RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
-                           ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group")}
+                           ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
+                           ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
 DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
@@ -233,6 +234,9 @@ PATTERNS = {
     "spawn_group": "from moshpit import sandbox\nsandbox.spawn_group(c, cwd='.', stdout=None)\n",
     "spawn_group from": "from moshpit.sandbox import spawn_group\nspawn_group(c, cwd='.', stdout=None)\n",
     "_run_group": "from moshpit import sandbox as s\ns._run_group(['sh', '-c', c], cwd='.', env=None, timeout=1, max_output=1)\n",
+    "run_host_group": "from moshpit import sandbox\nsandbox.run_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
+    "run_host_group from": "from moshpit.sandbox import run_host_group\nrun_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
+    "run_host_group alias": "from moshpit import sandbox as s\ns.run_host_group(['sh'], cwd='.', env={}, timeout=1, max_output=1)\n",
     "_run_group relative": "from . import sandbox\nsandbox._run_group(['sh'], cwd='.', env=None, timeout=1, max_output=1)\n",
     "import_module": "import importlib\nimportlib.import_module('subprocess')\n",
     "__import__": "__import__('os').system(c)\n",

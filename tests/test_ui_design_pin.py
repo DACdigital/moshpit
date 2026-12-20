@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from moshpit import db
-from tests.test_ui_mobile import DIST, BaseUrl, browser  # noqa: F401  (the browser fixture)
+from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
@@ -42,21 +42,17 @@ def app(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    application = create_app(tmp_path / "m.db", ui_dist=DIST)
-    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    base = BaseUrl(f"http://127.0.0.1:{port}")
-    base.app = application
-    yield base
+    yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     t.join(timeout=5)
 
 
 def test_saving_a_pin_posts_the_screen_id_and_the_pin_shows_on_that_screen(app, browser):  # noqa: F811
     page = browser.new_page()
-    app.login(page)  # the API wants the session cookie, as a person's browser has it
     posted = []
     page.on("request", lambda r: posted.append(r.post_data_json) if r.method == "POST" and r.url.endswith("/design/comments") else None)
     page.goto(f"{app}/#/p/{DEMO_ID}/design")
