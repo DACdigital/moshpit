@@ -87,6 +87,7 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
             hint = _stuck_cause(c, pid, t["id"])
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "minutes": int(idle_s // 60),
                     "hint": hint})
+    out.sort(key=lambda x: x["status"] != "stuck")  # stuck first, then creation order (the sort is stable)
     return out
 
 
