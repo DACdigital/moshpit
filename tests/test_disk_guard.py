@@ -397,14 +397,17 @@ def test_disk_status_says_the_ok_event_when_space_comes_back_after_the_queue_emp
         q = e.bus.subscribe()
         r = await e.mgr.start_run("demo", "A-05", tid)
         assert r["state"] == "queued"
+        await e.settle()  # the bus delivers through call_soon: give the event a turn to arrive
         started = disk_events(drain(q))  # the start said the disk is low
         await e.mgr.kill_all()  # the queue empties while the disk stays low; the timer stops with it
         await e.settle()
         assert not e.mgr.queue
         disk.free_gib = 100  # space comes back; only the overview looks now
         first = e.mgr.disk_status()
+        await e.settle()
         after_first = drain(q)
         second = e.mgr.disk_status()
+        await e.settle()
         after_second = drain(q)
         return started, first, second, after_first, after_second
 
