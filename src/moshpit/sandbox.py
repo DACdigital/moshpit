@@ -28,7 +28,7 @@ NO_BIND_FD = ("this bubblewrap cannot bind an open fd (--bind-fd, bubblewrap 0.8
               "runs without it")
 
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
-KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render")
+KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render", "git")
 NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
 # There is no sandboxed network yet: a command that asks for one fails closed, and never falls back to the host
 # network or to a sandbox bound by path.
@@ -119,13 +119,34 @@ class _Capture(threading.Thread):
         return b"".join(self.buf).decode(errors="replace")
 
 
+def _feed(proc: subprocess.Popen, data: bytes) -> None:
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(data)
+        proc.stdin.close()
+    except (OSError, ValueError):  # the child exited first
+        pass
+
+
+def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
+                   input_data: bytes | None = None) -> RunResult:
+    """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
+    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given."""
+    return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data)
+
+
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
-               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = ()) -> RunResult:
+               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = (),
+               input_data: bytes | None = None) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
-    `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own."""
-    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
-                            stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True, pass_fds=tuple(pass_fds))
+    `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own. `input_data` is written to
+    stdin, which is then closed (else stdin is /dev/null)."""
+    stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL if input_devnull else None
+    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=stdin,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                            pass_fds=tuple(pass_fds))
+    if input_data is not None:
+        threading.Thread(target=_feed, args=(proc, input_data), daemon=True).start()
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:
@@ -156,6 +177,8 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
     proc.wait()
     for r in readers:
         r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
+    if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
+        limit = "output"
     reason = {"timeout": f"timed out after {int(timeout)}s",
               "output": f"output over {max_output} bytes", None: ""}[limit]
     return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)

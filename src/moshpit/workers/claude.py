@@ -38,6 +38,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
+from moshpit import gitsafe
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
@@ -317,6 +318,11 @@ def sandbox_status() -> dict:
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
     refused = project_sandbox.network_refusal()
     notes = [f"{refused}: setup commands and package installs do not run"] if refused else []
+    try:
+        gitsafe.require_git()
+    except gitsafe.GitTooOld as e:
+        return {"ok": False, "enabled": sandbox_enabled(), "missing": [], "notes": notes,
+                "message": e.reason + ". No agent run starts until it can."}
     if not sandbox_enabled():
         return {"ok": False, "enabled": False, "missing": [], "notes": notes,
                 "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "
@@ -483,7 +489,12 @@ def _loopback_host(host: str) -> bool:
 
 def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
-    Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts."""
+    Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts.
+    So does a git older than the runner's floor (the sandbox switch does not matter for that)."""
+    try:
+        gitsafe.require_git()
+    except gitsafe.GitTooOld as e:
+        raise SandboxUnavailable(e.reason) from None
     rules = [rule for p in deny_read if p.startswith("/") for rule in read_deny_rules(p)]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
     if not sandbox_enabled():
