@@ -776,7 +776,7 @@ def test_decide_reports_an_unreadable_accepted_file_in_the_reply_and_phases_on(m
 def test_decide_answers_a_po_question_when_allowed(mc):
     f, m = mc
     f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
-    q = raise_human_gate(f, "question", {"blocking": False, "question": "Which colour?"})
+    q = raise_human_gate(f, "question", {"blocking": False, "question": "Which colour?", "kind": "what"})
     done = m.ok("decide", project_id="demo", approval_id=q["id"], outcome="answer", answer="Blue", reason="Brand colour")
     assert done["status"] == "answered" and done["answer"] == "Blue"
 

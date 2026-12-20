@@ -461,6 +461,28 @@ def test_status_ask_handoff_validation_and_decide(env):
     assert env.gate.calls[0][2]["question"] == "how big?"
 
 
+def test_moshpit_ask_sends_its_kind_to_the_gate(env):
+    results = []
+
+    async def behavior(client, text):
+        yield init_msg()
+        t = tools_of(client)
+        results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    env.gate.decisions = {"stuck": Decision(True, updated_input={"answer": "small"})}
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: len(results) == 2)
+
+    run(go())
+    assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
+
+
 def test_ask_times_out_then_returns_the_answer(env):
     env.mgr.ask_wait_s = 0.05
     results = []
@@ -803,6 +825,26 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     assert r2["context_used"] == pytest.approx(0.25)  # uses maxTokens of that reading (400... fraction of 100/400)
     assert any(e.get("event") == "handoff" for e in env.events("A-05.1", "system"))
     assert env.agent("A-05")["status"] == "done"
+
+
+def test_a_handoff_of_a_builder_carries_the_review_findings_and_the_note(env):
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    tid = env.task(status="building")
+    env.conn.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
+                     " VALUES ('demo', 'r1', ?, NULL, 'changes', 'sum', ?, '2026-01-01T00:00:00Z')",
+                     (tid, json.dumps([{"severity": "blocking", "file": "add.py", "line": 1, "text": "handle zero"}])))
+    env.conn.commit()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id='A-05.2' AND status='finished'"))
+
+    run(go())
+    fresh = env.client(1).prompts[0]
+    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge origin/main" in fresh
 
 
 def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):

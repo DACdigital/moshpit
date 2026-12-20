@@ -48,6 +48,12 @@ def known_kind(kind: object) -> str | None:
     return kind if isinstance(kind, str) and (kind in AGENT_KINDS or kind in OWNER_RESERVED) else None
 
 
+def is_crew_question(gate: str, payload: dict) -> bool:
+    """A question gate, or a stuck gate that asks a question (moshpit_ask has a `question`, AskUserQuestion has
+    `questions`). A stuck gate with neither is an agent that gave up, not a question."""
+    return gate == "question" or (gate == "stuck" and bool(payload.get("question") or payload.get("questions")))
+
+
 SUPERVISED_REASON = "the project is supervised, so the human answers every question"
 LEAD_ASKED_REASON = "the lead asked it, so no agent seat can answer it"
 NO_LEAD_REASON = "no lead agent is available to answer it"

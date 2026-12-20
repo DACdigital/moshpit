@@ -24,6 +24,7 @@ from moshpit import audit, db, models, seats
 from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
+from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
@@ -453,6 +454,7 @@ class RunManager:
         # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
         self._launching_tasks: dict[tuple[str, str], int] = {}
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
+        self._boot_stuck: list[tuple[str, str, str]] = []  # tasks `recover` marked stuck: the flow tells the lead
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
@@ -530,7 +532,11 @@ class RunManager:
             c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (agent_id, project_id, task_id))
             c.commit()
         decisions = decisions_block(project["repo_path"])
-        text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
+        if task["status"] in ("ready", "building"):  # a builder start: the one prompt, with the findings from the db
+            with self._db() as c:
+                text = builder_prompt(c, task, prompt, decisions)
+        else:  # the reviewer's start, with the text its caller made
+            text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
         entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
@@ -554,6 +560,17 @@ class RunManager:
             return None
         return gate_tasks.apply_transition(c, e_pid, task_id, "stuck", actor_type="moshpit", actor_id="moshpit",
                                            note=f"start failed: {_short_reason(reason)}", via="moshpit")
+
+    def _tell_lead_stuck(self, pid: str, task: dict | None, reason: str) -> None:
+        """A start failure marked `task` stuck: the flow writes the audit row and tells the lead once. `task` is None
+        when nothing moved (the task had moved on), and then nobody is told."""
+        if task and self.flow is not None:
+            self.flow._later(self.flow.build_start_failed, pid, task["id"], _short_reason(reason))
+
+    def take_boot_stuck(self) -> list[tuple[str, str, str]]:
+        """The tasks `recover` marked stuck at start, once: (project, task, reason). The flow tells the lead."""
+        out, self._boot_stuck = self._boot_stuck, []
+        return out
 
     def _has_run_row(self, pid: str, run_id: str) -> bool:
         with self._db() as c:
@@ -1260,6 +1277,7 @@ class RunManager:
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         self._publish_task(e.project_id, stuck)
+        self._tell_lead_stuck(e.project_id, stuck, message)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
             self._start_error[(e.project_id, e.run_id)] = message
         else:
@@ -1804,6 +1822,7 @@ class RunManager:
                     stuck = self._stick_task(c, live.project_id, live.task_id, live.agent_id, why)
                     c.commit()
                 self._publish_task(live.project_id, stuck)
+                self._tell_lead_stuck(live.project_id, stuck, why)
                 return
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
@@ -1988,7 +2007,11 @@ class RunManager:
         if task:
             with self._db() as c:
                 repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (live.project_id,)).fetchone()[0]
-            prompt = build_prompt(task, note, decisions_block(repo))
+            if task["status"] in ("ready", "building"):  # a builder: the one prompt, with the findings from the db
+                with self._db() as c:
+                    prompt = builder_prompt(c, task, None, decisions_block(repo), handoff=note)
+            else:  # a reviewer
+                prompt = build_prompt(task, note, decisions_block(repo))
         elif live.lead:  # the lead: a fresh digest plus its own note
             with self._db() as c:
                 prompt = lead_prompt(c, live.project_id, note)
@@ -2184,6 +2207,7 @@ class RunManager:
                 t = self._stick_task(c, a["project_id"], a["task_id"], a["id"], "the queued start was lost in a restart")
                 if t:
                     stuck.append((a["project_id"], t))
+                    self._boot_stuck.append((a["project_id"], t["id"], "the queued start was lost in a restart"))
             # No run is live now: no agent may stay starting, running or waiting (a queued start is lost too).
             # Its latest run says where it goes back to. Tasks are left as they are.
             back = {"interrupted": "paused", "failed": "failed"}
@@ -2307,7 +2331,7 @@ class _Tools:
         self.m._event(self.lv, None, "system", {"event": "status", "text": text})
         return "ok"
 
-    async def ask(self, question: str, options: list[str], recommendation: str | None) -> str:
+    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None) -> str:
         lv = self.lv
         late = getattr(self, "late_answers", {})
         if question in late:  # answered after a timeout (and sent as a message too): no second gate
@@ -2321,7 +2345,7 @@ class _Tools:
         if task is None:
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
-                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation}))
+                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
             lv.asks[question] = task
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:

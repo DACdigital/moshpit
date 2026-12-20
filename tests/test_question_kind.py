@@ -154,3 +154,71 @@ def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
                                        "payload": {"question": "Which port?", "kind": "how"}}), 201)
     asyncio.run(gate.answer(stuck["id"], "8080", "the plan says so", "A-01", project_id="demo"))
     assert stuck["mode"] == "lead" and count() == 2               # a numbered batch question is
+
+
+# every path that raises a question or a stuck gate with a question, as the caller sends it
+QUESTION_PATHS = [
+    ("moshpit_ask", "stuck", {"question": "Which index?", "options": [], "recommendation": None}),
+    ("AskUserQuestion", "stuck", {"questions": [{"question": "Which index?", "options": []}]}),
+    ("question gate through POST /approvals", "question", {"question": "Which index?"}),
+    ("stuck gate through POST /approvals", "stuck", {"question": "Which index?"}),
+    ("question gate without a text", "question", {}),
+]
+
+
+@pytest.mark.parametrize("label,gate,payload", QUESTION_PATHS, ids=[p[0] for p in QUESTION_PATHS])
+def test_a_question_without_a_kind_key_goes_to_the_human_as_not_classified(conn, pid, label, gate, payload):
+    autonomous(conn, pid)
+    a = approvals.raise_gate(conn, EventBus(), pid, gate, "Q", agent_id=DEV, payload=payload).approval
+    assert a["mode"] == "human" and a["status"] == "open"
+    assert a["payload"]["kind"] is None and a["payload"]["human_reason"] == NOT_CLASSIFIED
+
+
+@pytest.mark.parametrize("label,gate,payload", QUESTION_PATHS, ids=[p[0] for p in QUESTION_PATHS])
+def test_a_question_with_a_how_kind_goes_to_the_lead_on_every_path(conn, pid, label, gate, payload):
+    autonomous(conn, pid)
+    a = approvals.raise_gate(conn, EventBus(), pid, gate, "Q", agent_id=DEV, payload={**payload, "kind": "how"}).approval
+    assert a["mode"] == "lead" and a["payload"]["kind"] == "how" and "human_reason" not in a["payload"]
+
+
+def test_a_stuck_gate_without_a_question_is_not_a_crew_question(conn, pid):
+    autonomous(conn, pid)
+    a = approvals.raise_gate(conn, EventBus(), pid, "stuck", "Stuck", agent_id=DEV,
+                             payload={"reason": "task too big"}).approval
+    assert "kind" not in a["payload"] and "human_reason" not in a["payload"]
+
+
+@pytest.mark.parametrize("kind", ["how", 123, None, "nonsense", ["how"]])
+def test_a_caller_cannot_set_the_human_reason_or_an_unknown_kind(conn, pid, kind):
+    autonomous(conn, pid)
+    a = approvals.raise_gate(conn, EventBus(), pid, "question", "Q", agent_id=DEV,
+                             payload={"question": "Which index?", "kind": kind, "human_reason": "x"}).approval
+    assert a["payload"].get("human_reason") != "x"
+    assert a["payload"]["kind"] == (kind if kind == "how" else None)
+    assert a["mode"] == ("lead" if kind == "how" else "human")
+    assert ("human_reason" in a["payload"]) == (kind != "how")
+
+
+def test_post_approvals_stores_neither_a_sent_reason_nor_an_unknown_kind(flow_env):
+    f = flow_env
+    a = f.ok(f.post("/approvals", {"gate": "question", "title": "Q", "agent_id": "A-06",
+                                   "payload": {"question": "Which index?", "kind": 123, "human_reason": "x"}}), 201)
+    assert a["payload"]["kind"] is None and a["payload"]["human_reason"] == NOT_CLASSIFIED and a["mode"] == "human"
+    b = f.ok(f.post("/approvals", {"gate": "question", "title": "Q", "agent_id": "A-06",
+                                   "payload": {"question": "Which index?", "kind": "how", "human_reason": "x"}}), 201)
+    assert b["mode"] == "lead" and b["payload"]["kind"] == "how" and "human_reason" not in b["payload"]
+
+
+@pytest.mark.parametrize("gate,payload", [("question", {"question": "Which index?"}),
+                                          ("stuck", {"question": "Which index?"})])
+def test_an_operator_deny_rule_keeps_a_how_question_denied(conn, pid, gate, payload):
+    set_rules(conn, pid, (gate, "deny", None, None), autonomy="autonomous")
+    res = approvals.raise_gate(conn, EventBus(), pid, gate, "Q", agent_id=DEV, payload={**payload, "kind": "how"})
+    assert res.outcome == "denied" and res.approval is None
+    assert approvals.list_approvals(conn, pid, None) == []
+
+
+def test_ask_po_with_an_unknown_kind_stores_no_kind_and_says_not_classified(flow_env):
+    f = flow_env
+    a = po_ask(f, "Which colour is the button?", "nonsense")
+    assert a["payload"]["kind"] is None and a["payload"]["human_reason"] == NOT_CLASSIFIED and a["mode"] == "human"
