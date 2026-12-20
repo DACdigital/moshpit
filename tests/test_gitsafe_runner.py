@@ -4,6 +4,7 @@ every program a test plants touches a marker file or is a stub."""
 
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -602,6 +603,32 @@ def test_agent_mode_uses_the_worktree_registry_not_the_worktrees_dot_git(tmp_pat
     assert words["GIT_COMMON_DIR"] == str((repo / ".git").resolve())
     with pytest.raises(ValueError):
         gitsafe.run_agent(repo, "status", cwd=tmp_path)
+
+
+def test_agent_mode_tells_the_sandbox_which_repo_the_worktree_belongs_to(tmp_path, monkeypatch):
+    """The sandbox accepts a worktree's `.git` file only when it names the git dir the project repo records, so the
+    runner must pass that repo along (without it, every agent-mode call in a worktree is refused)."""
+    from tests.conftest import init_repo, run_git
+    repo = init_repo(tmp_path / "proj")
+    wt = tmp_path / "wt"
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(wt), "main")
+    seen = {}
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda cmd, **kw: (seen.update(kw), sandbox.RunResult(0))[1])
+    gitsafe.run_agent(repo, "status", cwd=wt)
+    assert seen["repo"] == repo.resolve()
+
+
+@pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
+def test_agent_mode_runs_in_a_worktree_through_the_real_sandbox(tmp_path, monkeypatch):
+    from tests.conftest import init_repo, run_git
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    repo = init_repo(tmp_path / "proj")
+    wt = tmp_path / "wt"
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(wt), "main")
+    r = gitsafe.run_agent(repo, "rev-parse", "--abbrev-ref", "HEAD", cwd=wt, data_dir=tmp_path / "data")
+    assert (r.returncode, r.stdout.strip()) == (0, "task/T-1")
 
 
 def test_agent_mode_without_a_sandbox_raises_and_runs_no_host_git(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { errText, isMissing, type PhaseInfo } from './api'
 import { Icon } from './lib/avatar'
+import { formatStamp } from './lib/time'
 import { PHASE_FUN } from './store'
 
 export function Empty({ icon = 'disc', title, children, action }: { icon?: string; title: string; children?: ReactNode; action?: ReactNode }) {
@@ -131,6 +132,14 @@ export function ago(ts?: string | null): string {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`
   return `${Math.floor(s / 86400)} d ago`
+}
+
+/** The exact time ("19 Dec 22:41", local time). The relative time is the hover text. */
+export function Time({ ts, className }: { ts?: string | null; className?: string }) {
+  if (!ts) return null
+  const ms = Date.parse(ts)
+  if (Number.isNaN(ms)) return <>{ts}</>
+  return <time className={className} dateTime={new Date(ms).toISOString()} title={ago(ts)}>{formatStamp(ts)}</time>
 }
 
 export function Toast({ text, kind = 'ok', onDone }: { text: string; kind?: 'ok' | 'err'; onDone: () => void }) {

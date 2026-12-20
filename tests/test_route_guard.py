@@ -100,3 +100,30 @@ def test_an_unclassed_api_route_is_protected_anyway(app):
     c = TestClient(app, base_url=BASE, anonymous=True)
     assert c.get("/health2").status_code == 401
     assert c.get("/some/static/looking/path").status_code == 200  # the SPA fallback is still public
+
+
+def test_an_unknown_v1_path_is_protected_not_public(app):
+    """Everything under /v1 is human, also a path no route serves: removing that rule would make it public."""
+    c = TestClient(app, base_url=BASE, anonymous=True)
+    for method in ("GET", "HEAD"):
+        assert c.request(method, "/v1/does-not-exist").status_code == 401, method
+    assert c.get("/v1").status_code == 401
+
+
+def test_a_route_that_cannot_say_if_it_matches_is_an_api_route(tmp_path):
+    """Default deny: when a route raises while matching, the path is not served as a static file."""
+    from starlette.responses import PlainTextResponse
+
+    from moshpit.session import Session, SessionGate
+
+    class Broken:
+        def matches(self, scope):
+            raise RuntimeError("cannot say")
+
+    async def static(scope, receive, send):
+        await PlainTextResponse("static file")(scope, receive, send)
+
+    gate = SessionGate(static, Session(tmp_path), router=type("R", (), {"routes": [Broken()]})())
+    c = TestClient(gate, base_url=BASE)
+    assert c.get("/looks/static").status_code == 401
+    assert SessionGate(static, Session(tmp_path), router=type("R", (), {"routes": []})())._api_route({}) is False

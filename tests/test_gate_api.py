@@ -16,7 +16,7 @@ def lead_conn(client):
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path / "api.db")) as c:
+    with TestClient(create_app(tmp_path / "db" / "api.db")) as c:
         yield c
 
 

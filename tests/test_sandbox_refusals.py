@@ -57,13 +57,10 @@ def test_the_ui_gets_the_reason_from_the_health_and_overview_routes(tmp_path, mo
         assert "bubblewrap" in c.get("/v1/overview").json()["sandbox"]["message"]
 
 
-def test_a_missing_user_mode_network_tool_is_shown_but_does_not_stop_agents(monkeypatch):
-    monkeypatch.setattr(sandbox, "user_net_tool", lambda: None)
+def test_the_network_being_off_is_shown_but_does_not_stop_agents():
     s = claude.sandbox_status()
     assert s["ok"] is True  # agents and project tests still run
-    assert any("pasta" in n and "slirp" not in n for n in s["notes"])
-    monkeypatch.setattr(sandbox, "user_net_tool", lambda: ("pasta", "/usr/bin/pasta"))
-    assert claude.sandbox_status()["notes"] == []
+    assert s["notes"] == ["sandboxed network not available yet: setup commands and package installs do not run"]
 
 
 # the switch is dev-only: it refuses forge mode ----------------------------------------------------------

@@ -1,0 +1,78 @@
+"""POST /v1/fs/choose-folder: the folder dialog on the moshpit computer, and the FsError handler."""
+
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from moshpit import folder_dialog, pathguard
+
+router = APIRouter(prefix="/v1/fs")
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")  # the same set as the session gate; any port
+
+
+def _host_name(host: str) -> str:
+    return host if host.endswith("]") else host.rsplit(":", 1)[0]
+
+
+def _foreign_host(request: Request) -> bool:
+    """True when the Host header is not a loopback name. A page on evil.example rebound to 127.0.0.1 sends a Host and
+    an Origin that agree, so the Origin check alone would pass it."""
+    return _host_name(request.headers.get("host", "")) not in LOOPBACK_HOSTS
+
+
+def _from_own_ui(request: Request) -> bool:
+    """True only for a request from moshpit's own UI. The route has no body and opens a window on the desktop, so a
+    no-cors POST from any other web page must not reach it.
+
+    Allowed: an Origin equal to the origin this server was reached on (scheme://host:port), or no Origin and
+    `Sec-Fetch-Site` same-origin/none (a browser always sends one or the other). A `Sec-Fetch-Site` of cross-site or
+    same-site is refused whatever the Origin. Same rule and code (FOREIGN_ORIGIN) as the session gate; when that
+    gate lands it covers this route and this check can go. The Vite dev server rewrites its own Origin to the API's
+    (ui/vite.config.ts), so it passes too. The Host must be loopback (see `_foreign_host`).
+    """
+    h = request.headers
+    site = h.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        return False
+    origin = h.get("origin")
+    if origin is None:
+        return site is not None
+    host = h.get("host")
+    return bool(host) and origin == f"{request.url.scheme}://{host}"
+
+
+@router.post("/choose-folder")
+def choose_folder(request: Request):
+    """Open the OS folder dialog on the server's desktop. The chosen path gets the same check as a typed one.
+
+    Returns `{cancelled, path}`. Errors: FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
+    FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
+    """
+    if _foreign_host(request):
+        return JSONResponse({"error": {"code": "FOREIGN_HOST", "message": "moshpit answers on its loopback address only",
+                                       "details": []}}, status_code=403)
+    if not _from_own_ui(request):
+        return JSONResponse({"error": {"code": "FOREIGN_ORIGIN", "message": "this request must come from the moshpit UI",
+                                       "details": []}}, status_code=403)
+    try:
+        pathguard.allowed_roots()  # a bad fs.roots refuses before any dialog opens
+        path = folder_dialog.choose_folder()
+        if path is None:
+            return {"cancelled": True, "path": None}
+        real = pathguard.check_dir(path, request.app.state.runs.data_dir, db_path=request.app.state.db_path)
+    except (folder_dialog.DialogError, pathguard.FsError) as e:
+        return _error(e)
+    return {"cancelled": False, "path": str(real)}
+
+
+def _error(e: folder_dialog.DialogError | pathguard.FsError) -> JSONResponse:
+    return JSONResponse({"error": {"code": e.code, "message": e.message, "details": []}}, status_code=e.status)
+
+
+def install(app: FastAPI) -> None:
+    @app.exception_handler(pathguard.FsError)
+    async def _fs_error(_: Request, e: pathguard.FsError):
+        return _error(e)
+
+    app.include_router(router)

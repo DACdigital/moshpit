@@ -6,6 +6,7 @@ from pathlib import Path
 
 from moshpit import db
 from moshpit.loader import LoadError
+from moshpit.pathguard import FsError, check_dir
 from moshpit.safe_read import read_text_safe
 from moshpit.sync import ProjectExists, sync_project
 from moshpit.template import TemplateError, write_template
@@ -108,11 +109,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "login":
         return login(args.port, args.db)
     repo = args.repo.expanduser().resolve()
+    path = args.db or db.default_db_path()
+    try:
+        # the same guard and the same denied set as a registration over the API (pathguard.denied_dirs)
+        check_dir(str(repo), None, db_path=path)
+    except FsError as e:
+        print(f"error: {e.message} ({e.code})", file=sys.stderr)
+        return 1
     try:
         if not (repo / ".moshpit").exists():
             write_template(repo, args.name or repo.name)
             print(f"wrote {repo / '.moshpit'}")
-        path = args.db or db.default_db_path()
         db.init_db(path)
         conn = db.connect(path)
         pid = sync_project(conn, repo)

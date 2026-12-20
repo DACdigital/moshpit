@@ -6,12 +6,16 @@ it turns can_use_tool calls into events and waits for answer(). See worker-adapt
 
 import asyncio
 import contextlib
+import errno
 import fnmatch
+import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
+import stat
 import tempfile
 import uuid
 from datetime import datetime
@@ -35,12 +39,14 @@ from claude_agent_sdk import (
 )
 
 from moshpit import sandbox as project_sandbox
-from moshpit.db import now
-from moshpit.shellwords import simple_commands
+from moshpit.db import default_db_path, now
+from moshpit.privacy import minimal_env, short_reason
+from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
-from moshpit.workers.readonly import (build_classes, command_shape, listed_only, read_only_bash, resolved_denied,
-                                      rule_allows, rule_pattern_match, uses_cd)
+from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
+                                      command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
+                                      rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
     Capabilities,
@@ -53,6 +59,8 @@ from moshpit.workers.base import (
     WorkerEvent,
 )
 
+log = logging.getLogger(__name__)
+
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")  # held to the workdir by the permission callback
 GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
@@ -63,14 +71,15 @@ SANDBOX_DOMAINS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "
                    "objects.githubusercontent.com"]
 SUMMARY_LIMIT = 500
 STOP_GRACE_S = 5.0
-_env_lock = asyncio.Lock()
 
 
 # Isolation -----------------------------------------------------------------------------------
 
 def clean_env(base: Mapping[str, str], seat: Seat | None = None) -> dict[str, str]:
-    """Env for a worker: no ANTHROPIC_*, no CLAUDE_* except CLAUDE_CONFIG_DIR of the seat user."""
-    env = {k: v for k, v in base.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_", "CLAUDECODE")) and k != "CDPATH"}
+    """Env for a worker, built from scratch: the names of privacy.BASE_ENV, CLAUDE_CONFIG_DIR (the seat's, which holds
+    the CLI login: the CLI authenticates from that dir, so no ANTHROPIC_* or other CLAUDE_* name is passed) and the
+    ENABLE_CLAUDEAI_MCP_SERVERS switch set here. Nothing else, so no SSH_AUTH_SOCK, GIT_*, GH_*, cloud or forge name."""
+    env = minimal_env(base)
     # Defence in depth only: the CLI returns to the project directory after each Bash call. The boundary is the
     # `builtin cd -- <workdir> || exit 1` line that `in_root` puts before a read-only role's command.
     env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
@@ -97,20 +106,151 @@ def extra_path() -> str:
     return os.environ.get("MOSHPIT_EXTRA_PATH", "").strip(os.pathsep)
 
 
-@contextlib.asynccontextmanager
-async def scrubbed_process_env(seat: Seat | None):
-    """The SDK merges os.environ into the child env and options.env cannot remove keys, so the
-    parent env is scrubbed while the child starts, then restored."""
-    async with _env_lock:
-        saved = dict(os.environ)
-        cleaned = clean_env(saved, seat)
-        os.environ.clear()
-        os.environ.update(cleaned)
+PACKAGE_DIR = Path(__file__).resolve().parent
+WRAPPER = PACKAGE_DIR / "cli_env.sh"
+_staged: dict[str, str] | None = None  # {"path", "sha256"} of the staged copy, set by stage_wrapper
+# Names the SDK itself sets for the CLI (subprocess_cli.py connect()); their values come from the SDK, not from us.
+SDK_NAMES = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE",
+             "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "CLAUDE_AGENT_SDK_CLIENT_APP",
+             "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP", "PWD")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_cli_path: str | None = None
+
+
+def resolve_cli() -> str:
+    """The absolute path of the real CLI, found the way the SDK finds it (bundled, then PATH) and cached."""
+    global _cli_path
+    if _cli_path is None:
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
         try:
-            yield
+            found = SubprocessCLITransport(prompt="", options=ClaudeAgentOptions())._find_cli()
+        except Exception as e:
+            raise RuntimeError("the claude CLI was not found") from e
+        _cli_path = str(Path(found).resolve())
+    return _cli_path
+
+
+def _uid() -> int:
+    return os.getuid()
+
+
+def _stage_dir_ok(d: Path) -> None:
+    """The staging dir is a real dir (not a symlink) of this user with mode 0700, or this raises, naming the condition."""
+    try:
+        st = d.lstat()
+    except FileNotFoundError:
+        raise RuntimeError("the CLI wrapper dir is missing") from None
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError("the CLI wrapper dir is a symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError("the CLI wrapper dir is not a directory")
+    if st.st_uid != _uid():
+        raise RuntimeError("the CLI wrapper dir is not owned by this user")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        raise RuntimeError(f"the CLI wrapper dir has mode {stat.S_IMODE(st.st_mode):04o}, not 0700")
+
+
+def stage_wrapper(data_dir: Path | str | None = None) -> str:
+    """Copy the packaged cli_env.sh to <data dir>/cli/cli_env.sh (mode 0500, dir 0700, both this user's) and record the
+    SHA-256 of what was installed. The SDK executes this copy, never the packaged file: git checks the package file out
+    group-writable under umask 002, so its own mode proves nothing. The source must be the real file of this package
+    (no symlink, not elsewhere). Refuses a dir that exists with another owner or mode, or that is a symlink."""
+    global _staged
+    try:
+        src_st = WRAPPER.lstat()
+    except OSError:
+        raise RuntimeError("the packaged CLI wrapper is missing") from None
+    if stat.S_ISLNK(src_st.st_mode):
+        raise RuntimeError("the packaged CLI wrapper is a symlink")
+    if not stat.S_ISREG(src_st.st_mode) or WRAPPER.resolve() != PACKAGE_DIR.resolve() / "cli_env.sh":
+        raise RuntimeError("the packaged CLI wrapper is not the file of the moshpit package")
+    body = WRAPPER.read_bytes()
+    base = Path(data_dir) if data_dir is not None else default_db_path().parent
+    base.mkdir(parents=True, exist_ok=True)
+    d = base / "cli"
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    _stage_dir_ok(d)
+    target = d / WRAPPER.name
+    try:
+        mode = target.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise RuntimeError("the CLI wrapper target is not a regular file (a directory or another kind of file)")
+    except FileNotFoundError:
+        pass
+    # Written under a unique name in the same 0700 dir, then renamed over the target: the rename is atomic and
+    # replaces an older copy (or a link in its place) without following it, so two servers on one data dir never see
+    # a half-written or a missing copy and never fight over the name.
+    tmp = d / f".{WRAPPER.name}.{os.getpid()}.{uuid.uuid4().hex}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+    try:
+        try:
+            os.write(fd, body)
+            os.fchmod(fd, 0o500)
         finally:
-            os.environ.clear()
-            os.environ.update(saved)
+            os.close(fd)
+        os.rename(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("the CLI wrapper cannot be put in place") from None
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _staged = {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
+    cli_wrapper()
+    return str(target)
+
+
+def cli_wrapper() -> str:
+    """The staged wrapper, after the checks that run before EVERY exec; it stages first if nothing was staged yet.
+    Fails closed, and the message names the condition: dir (symlink, owner, mode), copy (missing, symlink, not a
+    regular file, owner, mode, hash differing from the installed file)."""
+    if _staged is None:
+        stage_wrapper()
+    assert _staged is not None
+    target = Path(_staged["path"])
+    _stage_dir_ok(target.parent)
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise RuntimeError("the staged CLI wrapper is missing") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise RuntimeError("the staged CLI wrapper is a symlink") from None
+        raise RuntimeError("the staged CLI wrapper cannot be opened") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError("the staged CLI wrapper is not a regular file")
+        if st.st_uid != _uid():
+            raise RuntimeError("the staged CLI wrapper is not owned by this user")
+        if stat.S_IMODE(st.st_mode) != 0o500:
+            raise RuntimeError(f"the staged CLI wrapper has mode {stat.S_IMODE(st.st_mode):04o}, not 0500")
+        with os.fdopen(os.dup(fd), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+    finally:
+        os.close(fd)
+    if digest != _staged["sha256"]:
+        raise RuntimeError("the staged CLI wrapper differs from the installed one (hash mismatch)")
+    return str(target)
+
+
+def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """(cli_path, options.env) for ClaudeAgentOptions. The SDK starts the CLI with {**os.environ, **options.env} and
+    cannot remove a name, and moshpit never writes os.environ (a coroutine or a thread that reads one of its own
+    MOSHPIT_* settings meanwhile would see it gone). So the SDK starts the wrapper, which rebuilds the env from the
+    names of `env` and SDK_NAMES with `env -i` and execs the real CLI: every other name is absent in the CLI. The
+    wrapper's two inputs travel in options.env, so they never touch os.environ and are not passed on."""
+    cli = resolve_cli()
+    if not cli.startswith("/"):
+        raise RuntimeError("the path of the claude CLI must be absolute")
+    names = sorted({*env, *SDK_NAMES})
+    if not all(_NAME.fullmatch(n) for n in names):
+        raise ValueError("an environment name for the CLI is not a plain name")
+    return cli_wrapper(), {**env, "MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": " ".join(names)}
 
 
 # Allow list ----------------------------------------------------------------------------------
@@ -175,7 +315,8 @@ def forge_mode_refusal() -> str | None:
 def sandbox_status() -> dict:
     """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
-    notes = [] if project_sandbox.user_net_tool() else [project_sandbox.NO_USER_NET]
+    refused = project_sandbox.network_refusal()
+    notes = [f"{refused}: setup commands and package installs do not run"] if refused else []
     if not sandbox_enabled():
         return {"ok": False, "enabled": False, "missing": [], "notes": notes,
                 "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "
@@ -194,19 +335,60 @@ def sandbox_status() -> dict:
     return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
 
 
+_HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
+CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
+
+
+NEEDS_PARSER_DENY = ("The command mixes a dollar sign, a single quote and a backslash, or runs a re-parse (eval, source, "
+                     "xargs, -exec, sh -c) with a dollar sign or a backslash. The check needs the full shell parser "
+                     "for that, which is not built yet. Split the command or write it without them.")
+
+_REPARSE = re.compile(r"\b(?:eval|source|xargs)\b|(?:^|[\s;&|(`])\.\s|-exec")
+_SHELL_WORD = re.compile(r"\b(?:ba|z|da)?sh\b")
+_DASH_C = re.compile(r"(?:^|\s)-[A-Za-z]*c\b")
+
+
+def _needs_parser(command: str) -> bool:
+    """Refuse without parsing, on the raw string: (1) a dollar sign, a single quote and a backslash anywhere, in any
+    order; (2) a re-parse (eval, source, `. file`, xargs, -exec, sh/bash/zsh/dash -c) with a dollar sign or a
+    backslash anywhere. Bash joins text before it reads it (`$\\<newline>'`, `eval` rebuilding a quote), so any
+    reading of the text fails open; this fails closed. It refuses harmless commands (`IFS=$'\\n'`) until the full
+    shell parser. The re-parse words are also looked for with quotes and backslashes removed (`e"v"al`). Linear."""
+    has_d, has_b = "$" in command, "\\" in command
+    if has_d and has_b and "'" in command:
+        return True
+    if not (has_d or has_b):
+        return False
+    for text in (command, re.sub(r"[\\'\"]", "", command)):
+        if _REPARSE.search(text) or (_SHELL_WORD.search(text) and _DASH_C.search(text)):
+            return True
+    return False
+
+
 def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | None = None) -> str | None:
     """A denied path named in a Bash command, after expanding ~ and $HOME and collapsing `/./` and `//`, and a
     denied path that a word of the command resolves to (`..`, symlinks, `~`; a loop or an error is a refusal, see
     `resolved_denied`). Only a first check: the sandbox is what really holds Bash to the workdir, since a command
     can build a path the text does not show."""
+    if len(command) > MAX_COMMAND:  # the cap is on what the agent sent, before any expansion
+        return COMMAND_TOO_LONG_DENY
+    if any(c < " " and c not in "\t\n" or c == "\x7f" for c in command):  # HOME_MARK must never collide
+        return CONTROL_CHAR_DENY
+    if _needs_parser(command):  # raw string, before any stripping: fail closed until the full shell parser
+        return NEEDS_PARSER_DENY
     home = str(Path.home())
-    text = command.replace("${HOME}", home).replace("$HOME", home)
+    # Expansion grows the text: `~/` (2 characters) becomes the home path plus `/`. Bound the expanded text for the
+    # worst case, so a command within the cap is never refused for its expanded size.
+    expanded_limit = MAX_COMMAND * max(1, (len(home) + 2) // 2)
+    text = _HOME_VAR.sub(lambda _: home, command)
     text = text.replace("~/", home + "/").replace("~ ", home + " ")
     text = re.sub(r"/(?:\.?/)+", "/", text)
     for p in deny_read:
         if p and p.rstrip("/") in text:
-            return p
-    return resolved_denied(text, deny_read, workdir)
+            log.warning("read guard: denied path %r", p)
+            return OUTSIDE_DENY
+    shell_text = _HOME_VAR.sub(HOME_MARK, command)  # as sent: parsed within the cap
+    return resolved_denied(text, deny_read, workdir, limit=expanded_limit, shell_text=shell_text)
 
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
@@ -236,10 +418,22 @@ def _remote_git_args(args: list[str]) -> bool:
     return False
 
 
+COMMAND_TOO_LONG_DENY = (f"Command is longer than {MAX_COMMAND} characters (the limit). "
+                         "Write the script to a file and run the file.")
+# Every reason `bash_reads_denied` can return. The hook passes it to the agent unchanged.
+READ_DENY_REASONS = (OUTSIDE_DENY, TOO_MANY_PATHS, PATH_UNCHECKABLE, CONTROL_CHAR_DENY, NEEDS_PARSER_DENY,
+                     COMMAND_TOO_LONG_DENY)
+
+
 def bash_uses_remote(command: str) -> bool:
     """True when a Bash command fetches, pulls or otherwise reaches a git remote, anywhere in a chain
-    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count."""
-    for words in simple_commands(command):
+    (`cd x && git fetch`) or inside `sh -c '...'`. Quoted text such as a commit message does not count.
+    A command past MAX_COMMAND is not parsed and counts as a hit: it fails closed."""
+    try:
+        parsed = simple_commands(command)
+    except CommandTooLong:
+        return True
+    for words in parsed:
         for i, w in enumerate(words):
             if w == "git" or w.endswith("/git"):
                 if _remote_git_args(words[i + 1:]):
@@ -403,12 +597,12 @@ class ClaudeAdapter:
     async def usage(self, seat: Seat | None, timeout_s: float = 30.0) -> dict | None:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
+        cli_path, cli_env = cli_launch(clean_env(os.environ, seat))
         opts = ClaudeAgentOptions(cwd=tempfile.gettempdir(), model="haiku", strict_mcp_config=True,
-                                  setting_sources=[], env=clean_env({}, seat), max_turns=1)
+                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
         client = self._factory(opts)
         try:
-            async with scrubbed_process_env(seat):
-                await asyncio.wait_for(client.connect(), timeout_s)
+            await asyncio.wait_for(client.connect(), timeout_s)
             if hasattr(client, "get_usage"):
                 resp = await asyncio.wait_for(client.get_usage(), timeout_s)
             else:
@@ -433,6 +627,11 @@ class ClaudeAdapter:
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
             if (hook_input or {}).get("tool_name") == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
+                if len(command) > MAX_COMMAND:
+                    # Every parse below is capped; this refuses first, in O(1), so no command of an agent can
+                    # hold the event loop. Write a long script to a file with the edit tools instead.
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": REMOTE_GIT_DENY}}
@@ -450,12 +649,17 @@ class ClaudeAdapter:
                 hit = bash_reads_denied(command, spec.deny_read, spec.workdir)
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": "Outside your workdir: read only files "
-                                                                               "of this project."}}
+                                                   "permissionDecisionReason": hit}}
             return {"continue_": True}
 
+        cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
+                                        **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
+                                        # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
+                                        **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}
+                                           if spec.mode == "plan" or spec.main_checkout else {})})
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
+            cli_path=cli_path,
             model=spec.model,
             system_prompt={"type": "preset", "preset": "claude_code", "append": spec.system_append},
             mcp_servers=servers,
@@ -476,11 +680,7 @@ class ClaudeAdapter:
             disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
-            env={**clean_env({}, spec.seat), **spec.env,
-                 **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
-                 # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
-                 **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"} if spec.mode == "plan" or spec.main_checkout
-                    else {})},
+            env=cli_env,
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
@@ -510,8 +710,7 @@ class ClaudeAdapter:
             raise RuntimeError(f"session {session_id} already has a process")  # one process per session
         sess = _Session(spec, session_id)
         sess.client = self._factory(self.build_options(sess, resume))
-        async with scrubbed_process_env(spec.seat):
-            await sess.client.connect()
+        await sess.client.connect()
         self._sessions[spec.run_id] = sess
         if spec.prompt:
             self._start_turn(sess, spec.prompt)
@@ -605,7 +804,7 @@ class ClaudeAdapter:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            self._emit(sess, "error", kind="crashed", message=f"{type(e).__name__}: {e}")
+            self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}"))
             await self._close(sess, "crashed")
 
     async def _context(self, sess: _Session) -> dict | None:
@@ -694,7 +893,7 @@ class ClaudeAdapter:
         if tool in READ_TOOLS:
             path = read_target(tool, tool_input)
             if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message="Outside your workdir: read only files of this project.")
+                return PermissionResultDeny(message=OUTSIDE_DENY)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))

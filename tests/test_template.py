@@ -21,7 +21,7 @@ def test_template_writes_valid_definition_and_commits(repo):
     assert d.project.name == "Demo App"
     assert [p.id for p in d.project.phases] == ["discovery", "design", "build"]
     assert d.project.current_phase == "discovery"
-    assert d.project.limits.max_parallel_agents == 30
+    assert d.project.limits.max_parallel_agents == 6
     assert d.project.limits.queue_at == 0.85
     assert set(d.roles) == ROLES
     assert set(d.rule_sets) == {"process", "security", "mobile"}
@@ -111,7 +111,7 @@ def test_discovery_phase_architect_and_question_bank(repo):
     assert (b.avatar_family.base, b.avatar_family.color, b.avatar_family.glyph, b.avatar_family.prop) == ("arch", "violet", "layers", "setsquare")
     assert b.tools.allow == ["Read", "Grep", "Glob", "WebFetch"] and "Bash(git push*)" in b.tools.deny
     disc = d.project.discovery
-    assert disc.type == "generic" and disc.max_task_hours == 40
+    assert disc.type == ["generic"] and disc.max_task_hours == 40
     assert (disc.overhead.pm, disc.overhead.qa, disc.overhead.risk) == (0.20, 0.15, 0.15)
     import yaml
     bank = yaml.safe_load((repo / ".moshpit/discovery/question-bank.yaml").read_text())["types"]

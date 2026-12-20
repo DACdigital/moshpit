@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 26
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -135,9 +135,10 @@ def init_db(path: Path | str) -> None:
         if current > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {current} is newer than this moshpit ({SCHEMA_VERSION})")
         if current < SCHEMA_VERSION:
-            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"))
+            schema = read_text_safe(resources.files("moshpit").joinpath("schema.sql"), follow_symlinks=True)  # a package file, may be linked
             conn.executescript(schema)
             _add_columns(conn)
+            migrate_project_types(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
@@ -152,7 +153,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v5 adds project.mcp_can_decide and approval.draft_answer. v7 adds after_items to milestone and roadmap_item.
     v8 adds project.sandbox_hosts. v9 adds task.owns. v10 adds roadmap_item.human_done and item_mark.
     v11 adds dispatch_state and dispatch_hold (new tables only). v12 adds run.model and the local run
-    metering columns. v20 adds the run context token and window columns. v22 adds project.gates_uncommitted."""
+    metering columns. v20 adds the run context token and window columns. v22 adds project.gates_uncommitted.
+    v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types).
+    v25 adds discovery.lead_silent. v26 adds start_queue (a new table only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -173,7 +176,11 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("run", "context_tokens", "INTEGER"),  # v20: absolute tokens and the window they were read against
                                 ("run", "context_peak_tokens", "INTEGER"), ("run", "context_window", "INTEGER"),
                                 ("run", "context_peak_window", "INTEGER"),
-                                ("project", "gates_uncommitted", "INTEGER NOT NULL DEFAULT 0")):  # v22
+                                ("project", "gates_uncommitted", "INTEGER NOT NULL DEFAULT 0"),  # v22
+                                ("task", "pr_number", "INTEGER"),  # v23: the pull request of the forge flow
+                                ("task", "pr_url", "TEXT"), ("task", "forge_state", "TEXT"),
+                                ("task", "forge_error", "TEXT"), ("task", "forge_claimed_at", "TEXT"),
+                                ("discovery", "lead_silent", "INTEGER NOT NULL DEFAULT 0")):  # v25
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
@@ -195,6 +202,15 @@ def _add_columns(conn: sqlite3.Connection) -> None:
               SELECT project_id, section, uid, complete, updated_at, created_at FROM brief_section_v2;
             DROP TABLE brief_section_v2;
         """)
+
+
+def migrate_project_types(conn: sqlite3.Connection) -> None:
+    """v24: discovery.project_type holds a JSON list of ids. An old single id becomes a list of one; an empty,
+    null or unknown value becomes ["generic"]. Safe to run again: a value that is already a list is rewritten as is.
+    (The column keeps its old declaration, so a fresh and an old database have the same shape.)"""
+    from moshpit.project_types import dump_stored, parse_stored
+    for pid, value in conn.execute("SELECT project_id, project_type FROM discovery").fetchall():
+        conn.execute("UPDATE discovery SET project_type = ? WHERE project_id = ?", (dump_stored(parse_stored(value)), pid))
 
 
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:

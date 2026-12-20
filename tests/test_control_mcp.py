@@ -1,12 +1,18 @@
 """The control MCP server at /mcp: token, tools, deciding rules, audit. Fake SDK, no network."""
 
+import ast
+import errno
+import inspect
 import json
 import os
 import stat
+import textwrap
+from pathlib import Path
 
 import pytest
 
 from moshpit import control_mcp
+from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
 
 HOST = {"Host": "127.0.0.1:8765"}  # the transport only accepts local host names
@@ -95,6 +101,513 @@ def test_token_from_env(tmp_path, monkeypatch):
     assert control_mcp.token_ok("Bearer from-env", "from-env")
     assert not control_mcp.token_ok("Bearer from-env2", "from-env")
     assert not control_mcp.token_ok(None, "from-env")
+
+
+def test_a_missing_token_file_is_made_with_mode_600_and_a_64_hex_token(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    token = control_mcp.load_token(data)
+    f = data / "mcp.token"
+    assert len(token) == 64 and int(token, 16) >= 0
+    assert f.read_text().strip() == token
+    assert stat.S_IMODE(os.stat(f).st_mode) == 0o600
+
+
+def test_an_existing_empty_token_file_is_replaced_with_mode_600(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    f = data / "mcp.token"
+    f.write_text("")
+    os.chmod(f, 0o644)
+    token = control_mcp.load_token(data)
+    assert len(token) == 64 and int(token, 16) >= 0
+    assert f.read_text().strip() == token
+    assert stat.S_IMODE(os.stat(f).st_mode) == 0o600
+
+
+def test_an_existing_non_empty_token_file_is_returned_unchanged(tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    f = data / "mcp.token"
+    f.write_text("a" * 64 + "\n")
+    assert control_mcp.load_token(data) == "a" * 64
+    assert f.read_text() == "a" * 64 + "\n"  # the read path does not rewrite the operator's file
+
+
+# Token-path states. A row sets the state up and returns (outcome, verify):
+#   "made"    a new 64-hex token is written to a 0600 regular file
+#   "same"    the token that is already there comes back, the file is not rewritten
+#   "refused" RuntimeError, and nothing was written through or over what is at the path
+# verify(token, exc) checks what the row cares about. Nothing may hang: a FIFO must not be opened.
+
+TOKEN = "b" * 64
+
+
+def _row_missing(data, tmp, mp, request):
+    return "made", lambda token, exc: None
+
+
+def _row_empty(data, tmp, mp, request):
+    (data / "mcp.token").write_text("")
+    os.chmod(data / "mcp.token", 0o644)
+    return "made", lambda token, exc: None
+
+
+def _row_hardlinked_empty(data, tmp, mp, request):
+    other = data / "other"
+    other.write_text("")
+    os.link(other, data / "mcp.token")
+    ino = os.stat(other).st_ino
+
+    def verify(token, exc):
+        assert other.read_text() == "" and os.stat(other).st_ino == ino  # the other name is untouched
+        assert os.stat(data / "mcp.token").st_ino != ino
+    return "made", verify
+
+
+def _row_dangling_link(data, tmp, mp, request):
+    (data / "mcp.token").symlink_to(tmp / "target")
+    return "refused", lambda token, exc: None if not (tmp / "target").exists() else pytest.fail("target created")
+
+
+def _row_live_link_to_empty_file(data, tmp, mp, request):
+    target = tmp / "target"
+    target.write_text("")
+    os.chmod(target, 0o644)
+    (data / "mcp.token").symlink_to(target)
+
+    def verify(token, exc):
+        assert target.read_text() == "" and stat.S_IMODE(os.stat(target).st_mode) == 0o644
+    return "refused", verify
+
+
+def _row_link_to_dev_null(data, tmp, mp, request):
+    (data / "mcp.token").symlink_to("/dev/null")
+    return "refused", lambda token, exc: None
+
+
+def _row_fifo(data, tmp, mp, request):
+    os.mkfifo(data / "mcp.token")  # opening it with no writer blocks forever
+    return "refused", lambda token, exc: None
+
+
+def _row_socket(data, tmp, mp, request):
+    import socket
+    mp.chdir(data)  # a relative bind keeps the path under the AF_UNIX length limit
+    s = socket.socket(socket.AF_UNIX)
+    request.addfinalizer(s.close)
+    s.bind("mcp.token")
+    return "refused", lambda token, exc: None
+
+
+def _row_directory(data, tmp, mp, request):
+    (data / "mcp.token").mkdir()
+    return "refused", lambda token, exc: None
+
+
+def _row_existing_valid_token(data, tmp, mp, request):
+    (data / "mcp.token").write_text(TOKEN + "\n")
+    return "same", lambda token, exc: None
+
+
+def _row_link_planted_right_after_the_unlink(data, tmp, mp, request):
+    f = data / "mcp.token"
+    f.write_text("")
+    victim = tmp / "victim"
+    real_unlink = os.unlink
+
+    def unlink_then_plant(path, *a, **kw):
+        real_unlink(path, *a, **kw)
+        if os.fspath(path) == os.fspath(f):
+            os.symlink(victim, f)  # the race: someone links the name between our unlink and our create
+    mp.setattr(os, "unlink", unlink_then_plant)
+
+    def verify(token, exc):
+        assert not victim.exists()  # nothing was written through the link
+    return "refused", verify
+
+
+def _row_other_server_wins_the_create(data, tmp, mp, request):
+    f = data / "mcp.token"
+    real_link = os.link
+
+    def link_after_a_rival_wrote(src, dst, *a, **kw):
+        if os.fspath(dst) == os.fspath(f):
+            f.write_text(TOKEN + "\n")  # a second server got there first
+        return real_link(src, dst, *a, **kw)
+    mp.setattr(os, "link", link_after_a_rival_wrote)
+    return "same", lambda token, exc: None
+
+
+def _row_strict_umask(data, tmp, mp, request):
+    old = os.umask(0o277)  # the open mode 0600 would become 0400: only fchmod gives 0600
+    request.addfinalizer(lambda: os.umask(old))
+    return "made", lambda token, exc: None
+
+
+def _row_open_fails_with_a_raw_oserror(data, tmp, mp, request):
+    def deny(path, *a, **kw):
+        raise PermissionError(13, "Permission denied", os.fspath(path))
+    mp.setattr(os, "open", deny)
+
+    def verify(token, exc):
+        text = str(exc.value)
+        assert "Permission denied" not in text and "Errno" not in text and str(tmp) not in text
+    return "refused", verify
+
+
+def _row_double_unlink_race(data, tmp, mp, request):
+    f = data / "mcp.token"
+    f.write_text("")
+    real_unlink = os.unlink
+
+    def other_server_unlinks_first(path, *a, **kw):
+        if os.fspath(path) == os.fspath(f):
+            real_unlink(path, *a, **kw)  # the rival's unlink won; ours now finds nothing
+        return real_unlink(path, *a, **kw)
+    mp.setattr(os, "unlink", other_server_unlinks_first)
+    return "made", lambda token, exc: None
+
+
+def _row_mkdir_denied(data, tmp, mp, request):
+    data.rmdir()  # mkdir(exist_ok=True) swallows an error on a dir that exists, so the dir must be missing
+
+    def deny(path, *a, **kw):
+        raise PermissionError(13, "Permission denied", os.fspath(path))
+    mp.setattr(os, "mkdir", deny)
+    return "refused", lambda token, exc: None
+
+
+def _row_data_dir_is_a_file(data, tmp, mp, request):
+    data.rmdir()
+    data.write_text("not a directory")
+    return "refused", lambda token, exc: None if data.read_text() == "not a directory" else pytest.fail("data file changed")
+
+
+def _row_lstat_denied(data, tmp, mp, request):
+    f = data / "mcp.token"
+    real_lstat = os.lstat
+
+    def deny(path, *a, **kw):
+        if os.fspath(path) == os.fspath(f):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *a, **kw)
+    mp.setattr(os, "lstat", deny)
+    return "refused", lambda token, exc: None
+
+
+def _plant_at_the_race(data, mp, plant):
+    """Run `plant(f)` right before our os.link, so the link meets an existing name (EEXIST)."""
+    f = data / "mcp.token"
+    real_link = os.link
+
+    def link_after_a_plant(src, dst, *a, **kw):
+        if os.fspath(dst) == os.fspath(f):
+            plant(f)
+        return real_link(src, dst, *a, **kw)
+    mp.setattr(os, "link", link_after_a_plant)
+
+
+def _row_fifo_planted_at_the_race(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, os.mkfifo)  # the read after EEXIST must not block on it
+    return "refused", lambda token, exc: None
+
+
+def _row_directory_planted_at_the_race(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, os.mkdir)
+    return "refused", lambda token, exc: None
+
+
+def _row_live_link_planted_at_the_race(data, tmp, mp, request):
+    target = tmp / "target"
+    target.write_text(TOKEN + "\n")  # a link to a non-empty file: a following read would return TOKEN
+    _plant_at_the_race(data, mp, lambda f: os.symlink(target, f))
+    return "refused", lambda token, exc: None if target.read_text() == TOKEN + "\n" else pytest.fail("target changed")
+
+
+def _row_eexist_empty(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, lambda f: f.write_text(""))  # the winner's file is empty: never accepted as a token
+    return "refused", lambda token, exc: None
+
+
+def _row_eexist_whitespace(data, tmp, mp, request):
+    _plant_at_the_race(data, mp, lambda f: f.write_text("  \n\t\n"))
+    return "refused", lambda token, exc: None
+
+
+def _row_existing_whitespace_at_start(data, tmp, mp, request):
+    (data / "mcp.token").write_text(" \n")
+    return "made", lambda token, exc: None
+
+
+TOKEN_ROWS = {
+    "eexist-empty": _row_eexist_empty,
+    "eexist-whitespace": _row_eexist_whitespace,
+    "existing-whitespace-at-start": _row_existing_whitespace_at_start,
+    "missing": _row_missing,
+    "empty": _row_empty,
+    "hardlinked-empty": _row_hardlinked_empty,
+    "dangling-link": _row_dangling_link,
+    "live-link-to-empty-file": _row_live_link_to_empty_file,
+    "link-to-dev-null": _row_link_to_dev_null,
+    "fifo": _row_fifo,
+    "socket": _row_socket,
+    "directory": _row_directory,
+    "existing-valid-token": _row_existing_valid_token,
+    "link-planted-after-unlink": _row_link_planted_right_after_the_unlink,
+    "other-server-wins-the-create": _row_other_server_wins_the_create,
+    "strict-umask": _row_strict_umask,
+    "open-fails-with-oserror": _row_open_fails_with_a_raw_oserror,
+    "double-unlink-race": _row_double_unlink_race,
+    "mkdir-denied": _row_mkdir_denied,
+    "data-dir-is-a-file": _row_data_dir_is_a_file,
+    "lstat-denied": _row_lstat_denied,
+    "eexist-fifo": _row_fifo_planted_at_the_race,
+    "eexist-directory": _row_directory_planted_at_the_race,
+    "eexist-live-link-to-token": _row_live_link_planted_at_the_race,
+}
+
+
+@pytest.mark.parametrize("row", list(TOKEN_ROWS))
+def test_load_token_over_every_state_of_the_token_path(row, tmp_path, monkeypatch, request):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()  # first: the umask row must not make the parent unwritable
+    f = data / "mcp.token"
+    outcome, verify = TOKEN_ROWS[row](data, tmp_path, monkeypatch, request)
+    before = os.lstat(f).st_mode if os.path.lexists(f) else None
+    if outcome == "refused":
+        with pytest.raises(RuntimeError) as exc:
+            control_mcp.load_token(data)
+        if before is not None and not stat.S_ISREG(before):
+            assert os.lstat(f).st_mode == before  # the refused thing is still what it was
+        text = str(exc.value)  # a fixed message: no host path, no errno text, in every refused row
+        assert str(tmp_path) not in text and "Errno" not in text and "Permission denied" not in text
+        assert exc.value.__suppress_context__ is True and exc.value.__cause__ is None  # `from None`: no chained detail
+        verify(None, exc)
+    else:
+        token = control_mcp.load_token(data)
+        if outcome == "same":
+            assert token == TOKEN and f.read_text() == TOKEN + "\n"
+        else:
+            assert len(token) == 64 and int(token, 16) >= 0
+            assert f.read_text() == token + "\n"
+        assert stat.S_ISREG(os.lstat(f).st_mode)
+        if outcome == "made":
+            assert stat.S_IMODE(os.lstat(f).st_mode) == 0o600
+        verify(token, None)
+    if os.path.isdir(data):  # every row, success or refused: no temp file left behind
+        assert [n for n in os.listdir(data) if n.startswith(".mcp.token.")] == []
+
+
+def test_token_ok_never_accepts_an_empty_expected_token():
+    for expected in ("", " ", "\n", "  \t"):
+        for header in ("Bearer ", "Bearer  ", f"Bearer {expected}", "Bearer x", None, ""):
+            assert not control_mcp.token_ok(header, expected)
+
+
+# Fault injection over every OS entry point load_token uses. The keys are the call names as they appear in the source
+# of load_token and _create_token_file. Each row makes ONE of them raise OSError(EACCES, <fake host path>) and expects
+# the fixed RuntimeError: no path, no errno text, no chained context. The guard test below fails when the source
+# calls anything that is neither in this table nor in PURE_CALLS, so a new OS call needs a row.
+
+FAKE_PATH = "/fake/host/path/mcp.token"
+
+
+def _eacces(*a, **kw):
+    raise PermissionError(errno.EACCES, "Permission denied", FAKE_PATH)
+
+
+def _under(data, path):
+    return os.fspath(path).startswith(os.fspath(data))
+
+
+def _patch_path_method(mp, data, name):
+    real = getattr(Path, name)
+
+    def wrapper(self, *a, **kw):
+        if _under(data, self):
+            _eacces()
+        return real(self, *a, **kw)
+    mp.setattr(Path, name, wrapper)
+
+
+def _patch_os(mp, data, name):
+    real = getattr(os, name)
+
+    def wrapper(path, *a, **kw):
+        if _under(data, path):
+            _eacces()
+        return real(path, *a, **kw)
+    mp.setattr(os, name, wrapper)
+
+
+def _fault_is_file(data, mp):
+    _patch_path_method(mp, data, "is_file")
+
+
+def _fault_read_start(data, mp):
+    (data / "mcp.token").write_text(TOKEN + "\n")
+    mp.setattr(control_mcp, "read_text_safe", _eacces)
+
+
+def _fault_read_start_read_error(data, mp):
+    (data / "mcp.token").write_text(TOKEN + "\n")
+
+    def fail(*a, **kw):
+        raise ReadError(f"{FAKE_PATH}: Errno 13 Permission denied")
+    mp.setattr(control_mcp, "read_text_safe", fail)
+
+
+def _fault_mkdir(data, mp):
+    data.rmdir()
+    _patch_path_method(mp, data, "mkdir")
+
+
+def _fault_lstat(data, mp):
+    _patch_os(mp, data, "lstat")
+
+
+def _fault_unlink_existing(data, mp):
+    (data / "mcp.token").write_text("")
+    _patch_os(mp, data, "unlink")
+
+
+def _fault_unlink_tmp(data, mp):
+    _patch_os(mp, data, "unlink")  # the cleanup of the temp file in `finally`
+
+
+def _fault_os_open(data, mp):
+    _patch_os(mp, data, "open")
+
+
+def _fault_fdopen(data, mp):
+    real = os.fdopen
+
+    def fail(fd, *a, **kw):
+        os.close(fd)
+        _eacces()
+    mp.setattr(os, "fdopen", fail)
+    assert real
+
+
+def _fault_fchmod(data, mp):
+    mp.setattr(os, "fchmod", _eacces)
+
+
+def _fault_write(data, mp):
+    real = os.fdopen
+
+    class Out:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self.inner.__exit__(*a)
+
+        def fileno(self):
+            return self.inner.fileno()
+
+        def write(self, *a):
+            _eacces()
+    mp.setattr(os, "fdopen", lambda *a, **kw: Out(real(*a, **kw)))
+
+
+def _fault_link(data, mp):
+    mp.setattr(os, "link", _eacces)
+
+
+def _fault_eexist_read(data, mp):
+    f = data / "mcp.token"
+    real_link = os.link
+
+    def rival(src, dst, *a, **kw):
+        f.write_text(TOKEN + "\n")
+        return real_link(src, dst, *a, **kw)
+    mp.setattr(os, "link", rival)
+    mp.setattr(control_mcp, "read_text_safe", _eacces)
+
+
+# call name in the source -> list of (row id, setup, leftover temp file allowed)
+FAULTS = {
+    "f.is_file": [("is_file", _fault_is_file, False)],
+    "read_text_safe": [("read-start", _fault_read_start, False),
+                       ("read-start-read-error", _fault_read_start_read_error, False),
+                       ("read-after-eexist", _fault_eexist_read, False)],
+    "f.parent.mkdir": [("mkdir", _fault_mkdir, False)],
+    "os.lstat": [("lstat", _fault_lstat, False)],
+    "os.unlink": [("unlink-existing", _fault_unlink_existing, False), ("unlink-tmp", _fault_unlink_tmp, True)],
+    "os.open": [("open", _fault_os_open, False)],
+    "os.fdopen": [("fdopen", _fault_fdopen, False)],
+    "os.fchmod": [("fchmod", _fault_fchmod, False)],
+    "out.write": [("write", _fault_write, False)],
+    "os.link": [("link", _fault_link, False)],
+}
+# calls with no OS access: allowed without a row
+PURE_CALLS = {"os.environ.get", "?.strip", "Path", "stat.S_ISREG", "contextlib.suppress", "secrets.token_hex",
+              "f.with_name", "out.fileno", "_create_token_file", "log.warning", "RuntimeError"}
+# the only calls allowed in load_token outside its one try: they touch no file
+OUTSIDE_TRY_CALLS = {"os.environ.get", "?.strip", "Path"}
+
+FAULT_ROWS = [(call, row, setup, leftover) for call, rows in FAULTS.items() for row, setup, leftover in rows]
+
+
+@pytest.mark.parametrize("call,row,setup,leftover", FAULT_ROWS, ids=[r[1] for r in FAULT_ROWS])
+def test_load_token_maps_every_os_failure_to_the_fixed_message(call, row, setup, leftover, tmp_path, monkeypatch):
+    monkeypatch.delenv(control_mcp.TOKEN_ENV, raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    setup(data, monkeypatch)
+    with pytest.raises(RuntimeError) as exc:
+        control_mcp.load_token(data)
+    text = str(exc.value) + repr(exc.value)
+    assert "fake" not in text and "Errno" not in text and "Permission denied" not in text and str(tmp_path) not in text
+    assert "13" not in text and "EACCES" not in text
+    assert exc.value.__suppress_context__ is True and exc.value.__cause__ is None
+    monkeypatch.undo()
+    if not leftover and data.is_dir():
+        assert [n for n in os.listdir(data) if n.startswith(".mcp.token.")] == []
+
+
+def _dotted(n):
+    if isinstance(n, ast.Name):
+        return n.id
+    if isinstance(n, ast.Attribute):
+        base = _dotted(n.value)
+        return f"{base or '?'}.{n.attr}"
+    return None
+
+
+def _call_names(fn, skip_try=False):
+    """Names of every call in `fn`; with skip_try, only those outside every ast.Try node."""
+    names = set()
+
+    def walk(node):
+        if skip_try and isinstance(node, ast.Try):
+            return
+        if isinstance(node, ast.Call):
+            names.add(_dotted(node.func) or "?")
+        for child in ast.iter_child_nodes(node):
+            walk(child)
+
+    walk(ast.parse(textwrap.dedent(inspect.getsource(fn))))
+    return names
+
+
+def test_every_call_in_load_token_has_a_fault_row_or_is_pure():
+    calls = _call_names(control_mcp.load_token) | _call_names(control_mcp._create_token_file)
+    unknown = sorted(calls - set(FAULTS) - PURE_CALLS)
+    assert unknown == [], f"load_token calls something with no fault row: {unknown}"
+    assert set(FAULTS) <= calls, "a fault row names a call that is no longer in the source"
+    assert PURE_CALLS <= calls, f"PURE_CALLS names a call that is no longer in the source: {sorted(PURE_CALLS - calls)}"
+    outside = _call_names(control_mcp.load_token, skip_try=True)
+    assert outside <= OUTSIDE_TRY_CALLS, f"load_token calls outside its try: {sorted(outside - OUTSIDE_TRY_CALLS)}"
 
 
 def test_tool_list(mc):

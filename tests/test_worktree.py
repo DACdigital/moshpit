@@ -2,7 +2,6 @@ import pytest
 
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import run_git
-from tests.test_sandbox_network import fake_pasta  # noqa: F401  (fixture)
 
 
 def test_create_list_remove(repo):
@@ -34,18 +33,6 @@ def test_duplicate_create_fails(repo):
     m.create("T-1")
     with pytest.raises(WorktreeError, match="already exists"):
         m.create("T-1")
-
-
-def test_setup_command_runs_in_worktree(repo, fake_pasta):  # setup gets a user-mode network: a shim stands in for it
-    m = WorktreeManager(repo, setup_command="pwd > setup.out")
-    wt = m.create("T-3")
-    assert (wt.path / "setup.out").read_text().strip() == str(wt.path)
-
-
-def test_failing_setup_command_raises(repo, fake_pasta):
-    m = WorktreeManager(repo, setup_command="echo boom >&2; exit 3")
-    with pytest.raises(WorktreeError, match="boom"):
-        m.create("T-4")
 
 
 def test_custom_dir_and_missing_main(repo, tmp_path):

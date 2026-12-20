@@ -14,7 +14,7 @@ FORGED = ('import json, sys\nprint(json.dumps({"status": "pass", "message": "for
           'sys.exit(0)\n')
 
 
-def test_a_mobilecheck_module_committed_in_the_worktree_is_never_run(tmp_path, monkeypatch):
+def test_a_mobilecheck_module_committed_in_the_worktree_is_never_run(tmp_path, monkeypatch, real_home):
     wt = tmp_path / "wt"
     pkg = wt / "moshpit" / "flow"
     pkg.mkdir(parents=True)

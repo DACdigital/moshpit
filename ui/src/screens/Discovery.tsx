@@ -1,22 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Md } from '../lib/md'
-import { api, type Approval, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
+import { useStickToBottom } from '../useStickToBottom'
+import { isOpenQuestion } from './Questions'
+import { api, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { SourcesCard } from './Sources'
 import { useProject } from '../Shell'
-import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, ago, useAction } from '../ui'
+import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
-const STAGES: Record<string, string> = {
-  not_started: 'Not started: tell the analyst what you want to build.',
-  working: 'Working: the analyst and the architect write in parallel.',
-  challenge: 'Challenge: each checks the other against your goal.',
-  verdict: 'Verdict: the lead asks "is this the best we can ship?".',
-  ready: 'Ready: sign the brief and the architecture.',
-}
 
 function Tick({ ok }: { ok: boolean }) { return <span className={`tick ${ok ? 'ok' : 'no'}`} title={ok ? 'complete' : 'open'}><Icon name={ok ? 'check' : 'clock'} /></span> }
 
@@ -130,7 +125,8 @@ export default function Discovery() {
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const items = m.data?.items ?? []
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [items.length, m.data?.pending_questions.length])
+  const own = items.filter((i) => i.from === 'human').length
+  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own], own)
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -138,13 +134,21 @@ export default function Discovery() {
   const reload = () => { d.reload(); m.reload(); c.reload() }
   const sendMsg = async () => {
     const t = text.trim(); if (!t) return
-    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() }
+    stick.armJump(own)  // before the POST: the event stream can draw your message before the POST returns
+    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() } else stick.cancelJump()
   }
   const sections = [...(disc?.brief.sections ?? []), ...(disc?.architecture.sections ?? [])]
   const bothReady = sections.filter((s) => s.required).every((s) => s.complete)
   const failing = (c.data?.checks ?? []).filter((x) => !x.ok && !x.warning)
   const warnings = (c.data?.checks ?? []).filter((x) => !x.ok && x.warning)
   const notBest = stage === 'ready' && disc?.verdict?.best === false
+  const signed = disc?.next.actor === 'signed' && !!disc.signed  // signed: who and when come from the approved gate
+  const closed = signed || disc?.next.actor === 'nobody'  // the phase is past Discovery: read-only, nothing to send or sign
+  const phaseId = detail?.current_phase ?? ''
+  const phaseName = detail?.phases.find((p) => p.id === phaseId)?.name ?? (phaseId || 'the next phase')
+  const ordered = [...(detail?.phases ?? [])].sort((a, b) => a.position - b.position)
+  const afterDiscovery = ordered[ordered.findIndex((p) => p.id === 'discovery') + 1]?.name ?? 'the next phase'  // the template decides
+  const phaseScreen: Record<string, string> = { design: 'design', build: 'roadmap' }  // where each later phase is worked on
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
   const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) nav(`/p/${pid}/approvals`) }
 
@@ -153,14 +157,14 @@ export default function Discovery() {
     const role = detail?.roles.find((r) => r.id === (ag?.role_id ?? msg.role))
     return { ag, role }
   }
-  const answerQ = async (a: Approval, ans: string) => { await api.decide(pid, a.id, 'answer', undefined, ans); reload() }
+  const openAsks = (m.data?.pending_questions ?? []).filter(isOpenQuestion).length  // answered in Open questions, one list
 
   return (
     <>
       <PageHead title="Discovery" sub="Soundcheck: find out what to build">
         <span className="plain">Stage: {stage.replace('_', ' ')}</span>
       </PageHead>
-      <div className="note" style={{ marginBottom: 14 }}>{STAGES[stage] ?? stage}</div>
+      <div className="note" style={{ marginBottom: 14 }} aria-label="Who acts next">{disc?.next.text ?? ''}</div>
       <Guard loading={d.loading && !disc} error={d.error} what="Discovery">
         <div className="disc">
           <section className="card chat" aria-label="Discovery chat">
@@ -175,15 +179,15 @@ export default function Discovery() {
                   <div key={msg.id} className={`msg ${me ? 'me' : ''}`}>
                     {!me && <Avatar spec={specFor(role, ag)} size={40} state={ag ? stateOf(ag.status, ag.started_at, ag.step) : undefined} />}
                     <div>
-                      <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span style={{ fontWeight: 400 }}>{ago(msg.ts)}</span></div>
+                      <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span className="when"><Time ts={msg.ts} /></span></div>
                       <div className="bub">{msg.type === 'question' && msg.questions?.length ? msg.questions.map((q, i) => <div key={i}>{q.text}</div>) : <Md text={msg.text} />}{msg.attachment && <div className="plain" style={{ marginTop: 4 }}>Attached: {msg.attachment.name}</div>}</div>
                     </div>
                   </div>
                 )
               })}
-              {(m.data?.pending_questions ?? []).map((a) => <QuestionCard key={a.id} a={a} onAnswer={answerQ} who={(() => { const ag = detail?.agents.find((x) => x.id === a.agent_id); return { ag, role: detail?.roles.find((r) => r.id === ag?.role_id) } })()} />)}
+              {openAsks > 0 && <div className="note"><Link to={`/p/${pid}/questions`}>{openAsks} {openAsks === 1 ? 'question waits' : 'questions wait'} in Open questions</Link></div>}
             </div>
-            <div className="compose">
+            {closed ? <div className="compose"><div className="note">Discovery is closed: the chat is read-only and the crew works in {phaseName} now.</div></div> : <div className="compose">
               <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write to the crew. Ctrl+Enter sends." aria-label="Message"
                 onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendMsg() }} />
               <div className="row wrap">
@@ -198,7 +202,7 @@ export default function Discovery() {
               </div>
               {(send.error || attach.error) && <ErrorBox error={send.error || attach.error} />}
               {(disc?.material?.length ?? 0) > 0 && <div className="plain">Material: {disc!.material!.map((x) => x.name).join(', ')}</div>}
-            </div>
+            </div>}
           </section>
 
           <div className="stack">
@@ -235,7 +239,15 @@ export default function Discovery() {
                 : <div className="checks">{c.data!.checks.map((x) => <div key={x.id} className="c"><span className={`tick ${x.ok ? 'ok' : x.warning ? 'warn' : 'bad'}`} title={x.ok ? 'passes' : x.warning ? 'warning: does not block signing' : 'failing'}><Icon name={x.ok ? 'check' : x.warning ? 'alert' : 'x'} /></span><div>{x.id.replace(/_/g, ' ')}{x.warning && !x.ok && ' (warning)'}{x.detail && <small>{x.detail}</small>}</div></div>)}</div>}
             </section>
 
-            <section className="card hi">
+            {closed ? (
+              <section className="card hi" aria-label={signed ? 'Signed' : 'Closed'}>
+                <b>{signed ? 'Signed' : 'Closed'}</b>
+                <div className="muted" style={{ fontSize: 13 }}>{signed
+                  ? <>Signed by {disc?.signed?.by ?? disc?.signed?.kind}{disc?.signed?.at && <> on <Time ts={disc.signed.at} /></>}. The brief and the architecture are final.</>
+                  : disc?.next.text}</div>
+                <div style={{ marginTop: 8 }}><Link className="btn btn-go" to={`/p/${pid}/${phaseScreen[phaseId] ?? ''}`}>Go to {phaseName}</Link></div>
+              </section>
+            ) : <section className="card hi">
               <div className="row wrap">
                 <div style={{ flex: 1, minWidth: 220 }}>
                   <b>Sign the brief and architecture</b>
@@ -247,8 +259,8 @@ export default function Discovery() {
               {notBest && <div className="note" style={{ marginTop: 8 }}>The verdict says this is not the best we can ship yet. Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
-              <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to Design.</div>
-            </section>
+              <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to {afterDiscovery}.</div>
+            </section>}
           </div>
         </div>
       </Guard>
@@ -258,21 +270,3 @@ export default function Discovery() {
   )
 }
 
-function QuestionCard({ a, onAnswer, who }: { a: Approval; onAnswer: (a: Approval, ans: string) => Promise<void>; who: { ag?: { stage_name: string; status: string; id: string; role_id: string; avatar: any } ; role?: any } }) {
-  const [ans, setAns] = useState('')
-  const act = useAction()
-  const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  return (
-    <div className="msg" style={{ maxWidth: '100%' }}>
-      <Avatar spec={specFor(who.role, who.ag as any)} size={40} state="waiting" />
-      <div className="qcard" style={{ flex: 1 }}>
-        <div className="who" style={{ color: 'var(--card-text-2)' }}>{who.ag?.stage_name ?? 'Agent'} asks you{who.role && <RoleTag role={who.role} />}<span title="Question = mic check">(mic check)</span></div>
-        <div>{String(a.payload?.question ?? a.title)}</div>
-        {opts.length > 0 && <div className="row wrap">{opts.map((o) => <button key={o} className="btn btn-no btn-sm" onClick={() => setAns(o)}>{o}</button>)}</div>}
-        <textarea value={ans} onChange={(e) => setAns(e.target.value)} placeholder="Your answer" aria-label="Your answer" />
-        <div className="row"><button className="btn btn-go btn-sm" disabled={act.busy || !ans.trim()} onClick={() => act.run(() => onAnswer(a, ans.trim()))}>Answer</button></div>
-        {act.error && <ErrorBox error={act.error} />}
-      </div>
-    </div>
-  )
-}

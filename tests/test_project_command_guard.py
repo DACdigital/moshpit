@@ -24,14 +24,17 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
     ("integrations/forge.py", "default_runner"): "argv built by forge.py for gh or glab",
     ("workers/claude.py", "check"): "the agent CLI's own `auth status`",
     ("gitsafe.py", "_spawn"): "the hardened runner: its argv is built by _build and starts with git",
+    ("folder_dialog.py", "_popen"): "the desktop folder dialog (gdbus, zenity, kdialog) with a fixed argv",
 }
 FIXED_PROGRAMS = {"git"}
-# The runner's own low-level starters: only the mobile check driver (which runs inside the sandbox) may use one.
+# The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may
+# use one.
 RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group"}
-RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group")}
+RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
+                           ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
-DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "_posixsubprocess", "ctypes",
+DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
                      "concurrent.futures", "moshpit.sandbox"}
 
 
@@ -93,8 +96,14 @@ def _kind(q: str | None, attr: str) -> str | None:
         return "subprocess"
     if mod in ("asyncio", "asyncio.subprocess") and name in ASYNC_CALLS:
         return "asyncio-subprocess"
-    if mod == "os" and OS_START.match(name):
+    if mod in ("os", "posix", "nt") and OS_START.match(name):
         return "os"
+    if OS_START.match(name) and mod.split(".")[-1] in ("os", "_os"):  # `shutil.os.system`
+        return "os"
+    if mod == "anyio" and name in ("run_process", "open_process"):
+        return "anyio-process"
+    if q == "anyio.to_process" or q.startswith("anyio.to_process."):
+        return "anyio-process"
     if q == "pty" or q.startswith("pty."):
         return "pty"
     if q.split(".")[0] == "multiprocessing" or q.startswith("concurrent.futures.ProcessPoolExecutor"):
@@ -228,6 +237,21 @@ PATTERNS = {
     "_run_group relative": "from . import sandbox\nsandbox._run_group(['sh'], cwd='.', env=None, timeout=1, max_output=1)\n",
     "import_module": "import importlib\nimportlib.import_module('subprocess')\n",
     "__import__": "__import__('os').system(c)\n",
+    "anyio.run_process": "import anyio\nasync def f():\n    await anyio.run_process(c)\n",
+    "anyio.open_process": "import anyio\nasync def f():\n    await anyio.open_process(c)\n",
+    "from anyio import run_process": "from anyio import run_process\nasync def f():\n    await run_process(c)\n",
+    "from anyio import open_process": "from anyio import open_process\nasync def f():\n    await open_process(c)\n",
+    "anyio.to_process.run_sync": "import anyio\nasync def f():\n    await anyio.to_process.run_sync(g)\n",
+    "from anyio import to_process": "from anyio import to_process\nasync def f():\n    await to_process.run_sync(g)\n",
+    "from anyio.to_process import run_sync": "from anyio.to_process import run_sync\nasync def f():\n    await run_sync(g)\n",
+    "import_module os": "import importlib\nimportlib.import_module('os').system(c)\n",
+    "import_module posix": "import importlib\nimportlib.import_module('posix').system(c)\n",
+    "import_module nt": "import importlib\nimportlib.import_module('nt').system(c)\n",
+    "__import__ nt": "__import__('nt').system(c)\n",
+    "shutil.os": "import shutil\nshutil.os.system(c)\n",
+    "pathlib.os": "import pathlib\npathlib.os.system(c)\n",
+    "tempfile._os": "import tempfile\ntempfile._os.system(c)\n",
+    "unlisted function in the forge file": "import subprocess\ndef other(argv):\n    return subprocess.run(argv)\n",
     "non-git argv": "import subprocess\nsubprocess.run(['make', 'test'])\n",
     "unlisted function in the agent CLI file": "import asyncio\nasync def other():\n    await asyncio.create_subprocess_exec('x')\n",
 }
@@ -235,7 +259,33 @@ PATTERNS = {
 
 @pytest.mark.parametrize("name", sorted(PATTERNS))
 def test_the_guard_flags(name):
-    assert violations(PATTERNS[name], "workers/claude.py" if name.startswith("unlisted") else "mod.py"), name
+    rel = "integrations/forge.py" if name.endswith("forge file") else (
+        "workers/claude.py" if name.startswith("unlisted") else "mod.py")
+    assert violations(PATTERNS[name], rel), name
+
+
+def test_shell_true_is_flagged_even_in_a_fixed_tool_file_with_a_literal_git_argv():
+    """The literal git argv is allowed there; shell=True on the same call is not."""
+    fine = "import subprocess\ndef g():\n    return subprocess.run(['git', 'status'])\n"
+    shell = "import subprocess\ndef g():\n    return subprocess.run(['git', 'status'], shell=True)\n"
+    assert violations(fine, "flow/gitio.py") == []
+    assert any("shell=True" in b for b in violations(shell, "flow/gitio.py"))
+
+
+def test_the_listed_forge_call_is_allowed_in_its_function_only():
+    src = "import subprocess\ndef default_runner(argv, *, env):\n    return subprocess.run(argv, env=env)\n"
+    assert violations(src, "integrations/forge.py") == []
+    assert violations(src, "integrations/gitlab.py")  # the listing names the file too
+
+
+CHROME_POPEN = ("import subprocess\ndef _run_chrome(chrome, url):\n"
+                "    return subprocess.Popen([chrome, '--headless=new', url], start_new_session=True)\n")
+
+
+@pytest.mark.parametrize("rel", ["flow/render.py", "flow/render_driver.py", "flow/mockup_server.py"])
+def test_a_direct_popen_of_chrome_in_the_render_is_refused(rel):
+    """Chrome starts only in the render sandbox, from the driver, through the runner's spawn_group."""
+    assert violations(CHROME_POPEN, rel)
 
 
 def test_the_guard_lets_the_allowed_ones_through():
@@ -247,7 +297,9 @@ def test_the_guard_lets_the_allowed_ones_through():
     driver = "from moshpit import sandbox\ndef drive(job):\n    return sandbox.spawn_group(job, cwd='.', stdout=None)\n"
     assert violations(driver, "flow/mobilecheck.py") == []
     assert violations(driver.replace("drive", "other"), "flow/mobilecheck.py")  # only the driver
-    assert violations(driver, "flow/render.py")  # and only in mobilecheck.py
+    assert violations(driver, "flow/render.py")  # and only in the two drivers
+    assert violations(driver, "flow/render_driver.py") == []  # the render driver, inside the render sandbox
+    assert violations(driver.replace("drive", "other"), "flow/render_driver.py")
     hints = "import subprocess\ndef f(p: subprocess.Popen) -> subprocess.CompletedProcess: ...\n"
     assert violations(hints, "x.py") == []  # a type hint starts nothing
     own = "def _run_group(c): ...\n_run_group(1)\n"

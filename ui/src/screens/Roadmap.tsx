@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { api, type ReorderBody, type RoadmapItem, type RoadmapPhase } from '../api'
+import { api, type ReorderBody, type RoadmapDraft, type RoadmapItem, type RoadmapPhase } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import '../roadmap.css'
+import StructuredDraft from './RoadmapDraft'
 import { Empty, ErrorBox, Guard, PageHead } from '../ui'
 
 const LANE: Record<RoadmapPhase['lane'], string> = { now: 'Now', next: 'Next', later: 'Later', done: 'Done' }
@@ -25,6 +26,8 @@ export default function Roadmap() {
   const q = useAsync(() => (pid ? api.roadmapView(pid) : Promise.resolve({ phases: [] })), [pid, rev], tick)
   if (!pid) return <Navigate to="/" replace />
   const phases = q.data?.phases ?? []
+  const draft = q.data?.draft ?? null
+  const structured = q.data?.draft_structured ?? null
 
   const ask = (m: Move) => { setMove(m); setReason(''); setErr(null); setDone(null); setWarn([]) }
   const save = async () => {
@@ -54,13 +57,36 @@ export default function Roadmap() {
       {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
-          ? <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>
+          ? (structured && structured.phases.length > 0
+            ? <StructuredDraft draft={structured} />
+            : draft
+            ? <Draft draft={draft} />
+            : <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>)
           : <div className="stack roadmap">{phases.map((p, i) => (
             <PhaseCard key={p.id} p={p} first={i === 0} last={i === phases.length - 1} move={move} reason={reason} busy={busy} err={err}
               setReason={setReason} ask={ask} cancel={() => setMove(null)} save={save} onDrop={onDrop} />
           ))}</div>}
       </Guard>
     </>
+  )
+}
+
+/** The architect's draft. The server sends plain-text blocks; they are shown as text nodes, never as markup. */
+function Draft({ draft }: { draft: RoadmapDraft }) {
+  const items = draft.blocks.reduce<(typeof draft.blocks)[]>((groups, b) => {
+    const last = groups[groups.length - 1]
+    if (b.kind === 'bullet' && last && last[0].kind === 'bullet') last.push(b)
+    else groups.push([b])
+    return groups
+  }, [])
+  return (
+    <section className="card draft" aria-label="Draft roadmap">
+      <div className="phase-h"><h2>Roadmap</h2><span className="pill">Draft</span></div>
+      <p className="muted">From discovery. The planner replaces it when the roadmap is written.</p>
+      {items.map((g, i) => g[0].kind === 'bullet'
+        ? <ul key={i}>{g.map((b, j) => <li key={j}>{b.text}</li>)}</ul>
+        : g[0].kind === 'heading' ? <h3 key={i}>{g[0].text}</h3> : <p key={i}>{g[0].text}</p>)}
+    </section>
   )
 }
 
