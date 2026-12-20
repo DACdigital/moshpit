@@ -368,6 +368,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             sync_project(conn, p["repo_path"], actor_id=app.state.actor)
         except LoadError as e:
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
+        flow = getattr(app.state, "flow", None)
+        if flow:  # a sync can add or activate agents: a start that waited for one can go now
+            flow.kick_start_queue()
         return project_detail(conn, pid, app.state.runs.data_dir)
 
     @app.get("/v1/projects/{pid}/agents")

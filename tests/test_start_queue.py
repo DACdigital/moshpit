@@ -43,6 +43,12 @@ def write(f, query, *args):
         c.commit()
 
 
+def stop_live_runs(f):
+    for r in f.sql("SELECT id FROM run WHERE status = 'running'"):  # the planner's run lingers in the fixture
+        f.ok(f.post(f"/runs/{r['id']}/stop"))
+    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE status = 'running'"), "no run is live")
+
+
 def rows(f):
     return f.sql("SELECT task_id, kind, role, failures FROM start_queue ORDER BY queued_at, task_id")
 
@@ -261,24 +267,25 @@ def test_a_drain_that_starts_something_asks_the_dispatcher_for_a_pass(build_api)
         f.until(lambda: f.task("T-91")["status"] in ("building", "review"), "started by the pass the drain asked for")
 
 
-def fail_builder_row(f, tid):
-    """A builder_restart row for a task in building, with an agent of the wrong role: refused, not busy."""
-    wrong = f.sql("SELECT id FROM agent WHERE role_id = 'reviewer' AND def_status = 'active'")[0]["id"]
-    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
-    with f.c.app.state.flow.conn() as c:
-        from moshpit.flow import start_queue
-        start_queue.enqueue(c, "demo", tid, "builder_restart", "backend-dev", {"prompt": "again", "agent_id": wrong})
-        c.commit()
-
-
 def test_two_drains_at_once_count_a_failure_once(flow):
     """A run end and an enqueue can ask for a drain together. The second waits for the first and does not count the
     failure the first just counted."""
     import asyncio
+
+    from moshpit.flow import start_queue
+    from moshpit.gates.errors import GateError
     f = flow
     tid = ready_and_dispatched(f, ONE_ITEM)[0]
-    fail_builder_row(f, tid)
     svc = f.c.app.state.flow
+
+    async def refuses_slowly(pid, task_id):  # a start that takes a moment, then fails for a reason that is not busy
+        await asyncio.sleep(0)
+        raise GateError(409, "BROKEN", "the start is broken")
+
+    svc.start_review = refuses_slowly
+    with svc.conn() as c:
+        start_queue.enqueue(c, "demo", tid, "review", "reviewer", {})
+        c.commit()
 
     async def both():
         await asyncio.gather(svc.drain_start_queue(), svc.drain_start_queue())

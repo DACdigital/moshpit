@@ -109,18 +109,18 @@ def test_schema_version_is_25():
     assert db.SCHEMA_VERSION == 25
 
 
-def test_v24_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
-    path = tmp_path / "db" / "v24.db"
+def test_a_database_from_before_the_start_queue_gets_the_table_and_keeps_its_data(tmp_path):
+    path = tmp_path / "db" / "before.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("DROP TABLE start_queue")
     c.execute("DELETE FROM schema_version")
-    c.execute("INSERT INTO schema_version (version) VALUES (24)")
+    c.execute("INSERT INTO schema_version (version) VALUES (?)", (db.SCHEMA_VERSION - 1,))
     c.commit()
     c.close()
     db.init_db(path)
     c = db.connect(path)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 25
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert c.execute("SELECT COUNT(*) n FROM start_queue").fetchone()["n"] == 0
 
 

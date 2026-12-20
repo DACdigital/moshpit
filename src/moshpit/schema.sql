@@ -439,7 +439,7 @@ CREATE TABLE IF NOT EXISTS dispatch_hold (
   PRIMARY KEY (project_id, task_id)
 );
 
--- An agent start the flow made and the run manager refused as busy (schema 25). One row per (project, task, kind);
+-- An agent start the flow made and the run manager refused as busy. One row per (project, task, kind);
 -- an item id is stored as 'item:<id>'. It is tried again when a run ends, at server start and when an agent is added.
 CREATE TABLE IF NOT EXISTS start_queue (
   project_id TEXT NOT NULL REFERENCES project(id),

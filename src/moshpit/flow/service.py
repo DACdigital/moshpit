@@ -118,6 +118,7 @@ class FlowService:
         self._watch: asyncio.Task | None = None
         self._watch_q = None
         self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
+        self._just_failed: set[tuple[str, str, str]] = set()  # rows the last drain counted a failure for
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
@@ -1096,7 +1097,9 @@ class FlowService:
         start_queue.remove(c, row)
         pid, key = row["project_id"], row["task_id"]
         if key.startswith("item:"):
-            self._skip_acceptance(c, pid, key.removeprefix("item:"), f"the scenario writer could not start: {why}")
+            item = key.removeprefix("item:")
+            acceptance.release(c, pid, item)  # the claim ("writing") is let go, then the item is skipped with the cause
+            self._skip_acceptance(c, pid, item, f"the scenario writer could not start: {why}")
             return
         try:
             t = tasks.get(c, pid, key)
@@ -1118,16 +1121,26 @@ class FlowService:
     async def drain_start_queue(self) -> None:
         """Try every queued start once. A busy refusal stays queued and is not counted; a start that is no longer
         wanted is dropped with an audit row; any other error counts, and the third gives the start up."""
+        waited = self._start_lock.locked()  # another drain is running: two triggers that came together
         async with self._start_lock:
+            skip = self._just_failed if waited else set()  # the drain before us counted these: not twice
             with self.conn() as c:
                 rows = start_queue.pending(c)
             started: set[str] = set()
+            self._just_failed = set()
             for row in rows:
+                key = (row["project_id"], row["task_id"], row["kind"])
+                if key in skip:
+                    continue
                 try:
                     if await self._start_queued(row):
                         started.add(row["project_id"])
                 except Exception:  # noqa: BLE001 - one bad row must not stop the others
                     log.exception("start queue: %s of %s failed", row["kind"], row["task_id"])
+                with self.conn() as c:
+                    now = c.execute("SELECT failures FROM start_queue WHERE project_id = ? AND task_id = ? AND kind = ?", key).fetchone()
+                if (now["failures"] if now else 0) > row["failures"]:
+                    self._just_failed.add(key)
             for pid in started:
                 self.dispatcher.wake(pid)  # a freed agent may let a ready task go
 

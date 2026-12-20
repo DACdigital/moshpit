@@ -36,6 +36,7 @@ def pending(c, pid: str | None = None) -> list[dict]:
     out = []
     for r in c.execute(sql + " ORDER BY queued_at, rowid", args):
         row = dict(r)
+        row["payload_raw"] = row["payload"]  # what remove() compares, so a row queued again meanwhile is kept
         try:
             row["payload"] = json.loads(row["payload"])
         except ValueError:
@@ -50,8 +51,9 @@ def is_queued(c, pid: str, key: str, kind: str) -> bool:
 
 
 def remove(c, row: dict) -> None:
-    c.execute("DELETE FROM start_queue WHERE project_id = ? AND task_id = ? AND kind = ?",
-              (row["project_id"], row["task_id"], row["kind"]))
+    """Delete the row as it was read. A row queued again meanwhile (a newer payload) stays for the next drain."""
+    c.execute("DELETE FROM start_queue WHERE project_id = ? AND task_id = ? AND kind = ? AND payload = ?",
+              (row["project_id"], row["task_id"], row["kind"], row["payload_raw"]))
 
 
 def fail(c, row: dict, why: str) -> int:
