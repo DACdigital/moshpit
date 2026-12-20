@@ -187,7 +187,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
-  stage: string; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
+  stage: string; next: { actor: string; text: string; can_act: boolean }; signed?: { by?: string | null; kind?: string | null; at?: string | null } | null; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
