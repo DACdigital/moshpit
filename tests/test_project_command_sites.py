@@ -4,6 +4,7 @@ moshpit's stored project config, never from the worktree's project.yaml."""
 import asyncio
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +27,10 @@ class Recorder:
 
     def kinds(self):
         return [kw["kind"] for _, kw in self.calls]
+
+    def repos(self):
+        """The project repo each run names: a worktree's `.git` file is checked against it before anything is bound."""
+        return [Path(kw["repo"]) if kw.get("repo") else None for _, kw in self.calls]
 
 
 @pytest.fixture
@@ -69,6 +74,7 @@ def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
     assert rec.calls and rec.calls[0][0] == "stored-test-cmd" and rec.kinds()[0] == "test"
     cwd = rec.calls[0][1]["cwd"]  # a scratch checkout of the tested commit, next to the task worktree
     assert cwd.parent == wt.parent and cwd.name.startswith("_test-T-1-")
+    assert rec.repos()[0] == repo
 
 
 def test_merge_check_routes_through_the_runner(tmp_path, repo, rec):
@@ -77,12 +83,14 @@ def test_merge_check_routes_through_the_runner(tmp_path, repo, rec):
     out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": "stored-merge-cmd"},
                                   task, timeout=20)
     assert out["ok"] and rec.kinds() == ["merge_check"] and rec.calls[0][0] == "stored-merge-cmd"
+    assert rec.repos() == [repo]
 
 
 def test_setup_routes_through_the_runner(repo, rec, monkeypatch):
     monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     WorktreeManager(repo, setup_command="stored-setup-cmd").create("T-5")
     assert rec.kinds() == ["setup"] and rec.calls[0][0] == "stored-setup-cmd"
+    assert rec.repos() == [repo]
 
 
 def test_acceptance_routes_through_the_runner(tmp_path, rec):
@@ -91,6 +99,7 @@ def test_acceptance_routes_through_the_runner(tmp_path, rec):
     spec = {"item": "I-1", "pid": "p", "command": "stored-acc {item}", "scenarios": [{"id": "s1"}], "viewports": ["phone"]}
     acceptance.run({"repo_path": str(tmp_path)}, spec, wt, tmp_path / "data", task_id="T-1", commit="c", timeout=20)
     assert rec.kinds() == ["acceptance"] and "stored-acc" in rec.calls[0][0]
+    assert rec.repos() == [tmp_path]
 
 
 def test_deps_install_routes_through_the_runner(tmp_path, rec, monkeypatch):
@@ -111,8 +120,9 @@ def test_mobile_check_routes_through_the_runner(tmp_path, rec, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/usr/bin/chrome-fake")
     spec = {"config": {"start_command": "stored-start {port}", "url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"], "warnings": []}
-    mobilecheck.run_project(spec, tmp_path, timeout=20)
+    mobilecheck.run_project(spec, tmp_path, repo=tmp_path / "proj", timeout=20)
     assert rec.kinds() == ["mobile"] and "stored-start" in str(rec.calls[0])
+    assert rec.repos() == [tmp_path / "proj"]
 
 
 def test_an_agent_edit_of_the_worktree_project_yaml_does_not_change_what_runs(tmp_path, repo, conn):

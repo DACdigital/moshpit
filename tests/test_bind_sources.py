@@ -137,15 +137,24 @@ def _via_deps_relative(w, p):
     return _deps(w, p, relative=True)
 
 
-def _via_git_file(w, p):
-    """The `.git` file of a worktree names the git dir; its common dir is bound read-only. A gitdir that is no git
-    dir (no HEAD, no objects) is refused, so the `normal` target is made one."""
-    if p == w.normal:
-        (p / "HEAD").write_text("ref: refs/heads/main\n")
-        (p / "objects").mkdir(exist_ok=True)
-    (w.wt / ".git").write_text(f"gitdir: {p}\n")
+def _project(w) -> Path:
+    """The project repo, with `w.wt` as one of its linked worktrees (made once)."""
+    if not hasattr(w, "proj"):
+        w.proj = init_repo(w.tmp / "proj")
+        w.wt.rmdir()
+        run_git(w.proj, "worktree", "add", "-q", "-b", "t", str(w.wt), "main")
+    return w.proj
+
+
+def _via_git_file(w, p, cwd=None):
+    """The `.git` file of a project's linked worktree names the git dir; only the git dir the project repo records for
+    that worktree is accepted, and its common dir is bound read-only. `normal` keeps the file git wrote."""
+    proj = _project(w)
+    cwd = cwd or w.wt
+    if p != w.normal:
+        (cwd / ".git").write_text(f"gitdir: {p}\n")
     try:
-        return False, build(cwd=w.wt, kind="test")
+        return False, build(cwd=cwd, kind="test", repo=proj)
     except sandbox.BindRefused:
         return True, []
 
@@ -308,11 +317,36 @@ def test_home_named_through_a_symlinked_home_var_is_still_home(world, monkeypatc
     assert os.path.realpath(link / ".ssh") == str(world.home / ".ssh")
 
 
-@pytest.mark.parametrize("where", ["home", "secret", "data", "root", "elsewhere/worktrees/x", "plain dir"])
+@pytest.mark.parametrize("where", ["home", "secret", "data", "root", "elsewhere/worktrees/x", "plain dir",
+                                   "sibling repo", "sibling repo worktree", "home .git", "own repo, another worktree"])
 def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(world, where):
-    """No symlink at all: the `.git` file names HOME, a secret, the data dir, the root, a `worktrees/<id>` dir whose
-    `commondir` leads elsewhere, or a plain dir outside HOME that is no git dir. None of it is bound."""
-    if where == "root":
+    """No symlink at all: the `.git` file of the project's worktree names HOME, a secret, the data dir, the root, a
+    `worktrees/<id>` dir whose `commondir` leads elsewhere, a plain dir that is no git dir, another repo's git dir
+    (one with a committed secret), a linked worktree's git dir of that other repo, a repo at HOME, or, from a dir the
+    project does not list as a worktree, the git dir of one it does. Every one is refused and nothing of it is bound:
+    only the git dir the project repo records for this worktree is accepted."""
+    cwd = None
+    proj = _project(world)
+    other = world.tmp / "other"
+    if where in ("sibling repo", "sibling repo worktree"):
+        init_repo(other)
+        (other / "secret.txt").write_text(SECRET)
+        run_git(other, "add", ".")
+        run_git(other, "commit", "-q", "-m", "secret")
+    if where == "sibling repo":
+        gitdir = other / ".git"
+    elif where == "sibling repo worktree":
+        run_git(other, "worktree", "add", "-q", "-b", "x", str(world.tmp / "other-wt"), "main")
+        gitdir = other / ".git" / "worktrees" / "other-wt"
+    elif where == "home .git":
+        run_git(world.home, "init", "-q", "-b", "main")
+        gitdir = world.home / ".git"
+    elif where == "own repo, another worktree":
+        run_git(proj, "worktree", "add", "-q", "-b", "u", str(world.tmp / "proj-wt2"), "main")
+        gitdir = proj / ".git" / "worktrees" / "proj-wt2"
+        cwd = world.tmp / "stray"  # not a worktree of the project: its `.git` borrows the one of proj-wt2
+        cwd.mkdir()
+    elif where == "root":
         gitdir = Path("/")
     elif where == "plain dir":
         gitdir = world.tmp / "plain"
@@ -323,17 +357,29 @@ def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(wo
         (gitdir / "commondir").write_text(os.path.relpath(world.home, gitdir) + "\n")
     else:
         gitdir = target_of(world, where)
-    refused, sources = _via_git_file(world, gitdir)
-    assert not any(Path(s).is_relative_to(world.home) or Path(s).is_relative_to(world.data) for s in sources)
+    refused, sources = _via_git_file(world, gitdir, cwd=cwd)
+    assert refused, (where, sources)
+    assert not any(Path(s).is_relative_to(world.home) or Path(s).is_relative_to(world.data)
+                   or Path(s).is_relative_to(other) for s in sources)
     assert "/" not in sources and str(gitdir) not in sources, sources
+
+
+def test_a_git_file_outside_the_project_is_refused_by_the_runner_with_the_fixed_text(world):
+    other = init_repo(world.tmp / "other")
+    (world.wt / ".git").write_text(f"gitdir: {other / '.git'}\n")
+    r = sandbox.run_project_command(["true"], kind="test", cwd=world.wt, timeout=5, repo=_project(world))
+    assert r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED and not world.ran
+    assert str(other) not in r.reason
 
 
 def test_a_linked_worktree_binds_its_common_dir_and_git_file(world, tmp_path):
     repo = init_repo(tmp_path / "proj")
     wt = tmp_path / "proj-wt"
     run_git(repo, "worktree", "add", "-q", "-b", "t", str(wt), "main")
-    sources = build(cwd=wt, kind="test")
+    sources = build(cwd=wt, kind="test", repo=repo)
     assert str(repo / ".git") in sources and str(wt / ".git") in sources and str(wt) in sources
+    r = sandbox.run_project_command(["true"], kind="test", cwd=wt, timeout=5, repo=repo)
+    assert r.limit is None and str(repo / ".git") in world.ran[0]
 
 
 # A swap between the check and the spawn ------------------------------------------------------------------------------
