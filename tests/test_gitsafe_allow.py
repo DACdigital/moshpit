@@ -7,8 +7,8 @@ import pytest
 
 from moshpit import gitsafe
 
-MODES = [("mirror", None), ("remote", None), ("agent", "read"), ("agent", "worktree")]
-MODE_IDS = ["mirror", "remote", "agent-read", "agent-worktree"]
+MODES = [("mirror", None), ("remote", None), ("agent", "read_head"), ("agent", "worktree")]
+MODE_IDS = ["mirror", "remote", "agent-read_head", "agent-worktree"]
 
 # ---------------------------------------------------------------- 1. the bypass table (every spelling, every mode)
 
@@ -159,7 +159,7 @@ def test_the_seam_cannot_be_given_ext_or_any_other_protocol():
 
 
 def test_the_url_of_a_mirror_or_agent_call_is_not_a_thing():
-    for mode, op in (("mirror", None), ("agent", "read")):
+    for mode, op in (("mirror", None), ("agent", "read_head")):
         with pytest.raises(gitsafe.ArgRefused):
             gitsafe.guard_call(mode, ["rev-parse"], refs=["ssh://git@fake.invalid/x.git"], operation=op)
 
@@ -192,10 +192,31 @@ ALLOWED_CALLS = [
     ("mirror", None, ["merge-tree", "--write-tree", "-z"], [SHA, SHA], []),
     ("mirror", None, ["gc", "--quiet", "--prune=1.day.ago"], [], []),
     ("mirror", None, ["for-each-ref", "--format=%(refname)"], ["refs/heads/"], []),
-    ("agent", "read", ["status", "--porcelain"], [], []),
-    ("agent", "read", ["rev-parse", "--verify"], ["refs/heads/main^{commit}"], []),
-    ("agent", "read", ["rev-parse", "--abbrev-ref", "HEAD"], [], []),
+    ("mirror", None, ["symbolic-ref", "HEAD"], [], []),
+    ("mirror", None, ["fsck", "--strict"], [], []),
+    ("mirror", None, ["mktree"], [], []),
+    ("agent", "read_head", ["rev-parse", "--verify"], ["refs/heads/main^{commit}"], []),
+    ("agent", "read_head", ["rev-parse", "--abbrev-ref", "HEAD"], [], []),
+    ("agent", "worktree", ["worktree", "add", "-b", "task/T-1", "/abs/work/wt", "main"], [], []),
+    ("agent", "worktree", ["worktree", "remove", "/abs/work/wt"], [], []),
+    ("agent", "worktree", ["branch", "-D", "task/T-1"], [], []),
 ]
+
+
+def test_the_import_fetch_is_allowed_with_the_file_protocol_and_only_then():
+    refs = ["file:///abs/work/clone", f"{SHA}:refs/moshpit/incoming/{SHA[:12]}"]
+    gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=refs, protocols=("file",))
+    for protocols in ((), ("ssh",), ("file", "ssh")):
+        with pytest.raises(gitsafe.ArgRefused):
+            gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=refs, protocols=protocols)
+    for bad in (["ext::sh -c evil", refs[1]], ["/abs/work/clone", refs[1]], [refs[0], f"+{refs[1]}"],
+                [refs[0], f"{SHA}:refs/heads/main"], [refs[0]], [*refs, "x"], ["file:///abs/../etc", refs[1]]):
+        with pytest.raises(gitsafe.ArgRefused):
+            gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=bad, protocols=("file",))
+    for args in (["fetch"], ["fetch", "--depth=1"], ["fetch", "--no-tags", "--upload-pack=/abs/evil.sh"],
+                 ["fetch", "--no-tags", "-o", "x"], ["fetch", "--no-tags", "--filter=blob:none"]):
+        with pytest.raises(gitsafe.ArgRefused):
+            gitsafe.guard_call("mirror", args, refs=refs, protocols=("file",))
 
 
 @pytest.mark.parametrize("mode,op,args,refs,paths", ALLOWED_CALLS,
@@ -209,7 +230,7 @@ def test_every_call_the_callers_make_is_allowed(mode, op, args, refs, paths):
 REFUSED_CALLS = {
     # a subcommand that is not in the mode's list
     "mirror: clone": ("mirror", None, ["clone"], [], []),
-    "mirror: fetch": ("mirror", None, ["fetch"], [], []),
+    "mirror: fetch without protocols": ("mirror", None, ["fetch", "--no-tags"], ["file:///a", f"{SHA}:refs/moshpit/incoming/x"], []),
     "mirror: push": ("mirror", None, ["push"], [], []),
     "mirror: ls-remote": ("mirror", None, ["ls-remote"], [], []),
     "mirror: worktree": ("mirror", None, ["worktree", "add"], [], []),
@@ -217,10 +238,13 @@ REFUSED_CALLS = {
     "remote: rev-parse": ("remote", None, ["rev-parse"], [], []),
     "remote: log": ("remote", None, ["log"], [], []),
     "remote: update-ref": ("remote", None, ["update-ref"], [], []),
-    "agent read: log": ("agent", "read", ["log"], [], []),
-    "agent read: worktree": ("agent", "read", ["worktree", "add"], [], []),
-    "agent read: update-ref": ("agent", "read", ["update-ref"], [], []),
+    "agent read_head: log": ("agent", "read_head", ["log"], [], []),
+    "agent read_head: status": ("agent", "read_head", ["status"], [], []),
+    "agent read_head: worktree": ("agent", "read_head", ["worktree", "remove", "/abs/wt"], [], []),
+    "agent read_head: branch -D": ("agent", "read_head", ["branch", "-D", "task/a"], [], []),
+    "agent read_head: update-ref": ("agent", "read_head", ["update-ref"], [], []),
     "agent worktree: status": ("agent", "worktree", ["status"], [], []),
+    "agent worktree: rev-parse": ("agent", "worktree", ["rev-parse"], [], []),
     "agent worktree: push": ("agent", "worktree", ["push"], [], []),
     "a bad sub: uppercase": ("mirror", None, ["Log"], [], []),
     "a bad sub: empty": ("mirror", None, [""], [], []),
@@ -298,18 +322,21 @@ REFUSED_CALLS = {
     "push: a tag refspec": ("remote", None, ["push"], [URL, "refs/tags/v1:refs/tags/v1"], []),
     "push: two colons": ("remote", None, ["push"], [URL, "a:b:c"], []),
     "push: a second URL as a refspec": ("remote", None, ["push"], [URL, URL], []),
-    "agent read: status -uall": ("agent", "read", ["status", "-uall"], [], []),
-    "agent read: status --ignored": ("agent", "read", ["status", "--ignored"], [], []),
-    "agent read: status a positional": ("agent", "read", ["status", "/abs/x"], [], []),
-    "agent read: rev-parse --show-toplevel": ("agent", "read", ["rev-parse", "--show-toplevel"], [], []),
+    "agent read_head: rev-parse --show-toplevel": ("agent", "read_head", ["rev-parse", "--show-toplevel"], [], []),
+    "agent read_head: rev-parse a path": ("agent", "read_head", ["rev-parse", "/abs/x"], [], []),
+    "agent worktree: worktree remove --force": ("agent", "worktree", ["worktree", "remove", "--force", "/abs/wt"], [], []),
+    "agent worktree: worktree add a relative path": ("agent", "worktree", ["worktree", "add", "-b", "task/a", "wt", "main"], [], []),
+    "agent worktree: worktree add a path with ..": ("agent", "worktree", ["worktree", "add", "-b", "task/a", "/abs/../wt", "main"], [], []),
+    "agent worktree: worktree add a base with a dash": ("agent", "worktree", ["worktree", "add", "-b", "task/a", "/abs/wt", "--upload-pack=x"], [], []),
+    "agent worktree: worktree add refs": ("agent", "worktree", ["worktree", "add", "-b", "task/a", "/abs/wt", "main"], ["main"], []),
     "agent worktree: worktree --force": ("agent", "worktree", ["worktree", "add", "--force"], [], []),
     "agent worktree: worktree --detach": ("agent", "worktree", ["worktree", "add", "--detach"], [], []),
     "agent worktree: worktree add a bad branch": ("agent", "worktree", ["worktree", "add", "-b", "../x"], [], []),
     "agent worktree: branch -d lowercase": ("agent", "worktree", ["branch", "-d", "task/a"], [], []),
     "agent worktree: branch -D a non-task": ("agent", "worktree", ["branch", "-D", "main"], [], []),
     "agent worktree: branch -m": ("agent", "worktree", ["branch", "-m", "task/a", "task/b"], [], []),
-    "agent: no operation": ("agent", None, ["status"], [], []),
-    "agent: an unknown operation": ("agent", "sync", ["status"], [], []),
+    "agent: no operation": ("agent", None, ["rev-parse"], [], []),
+    "agent: an unknown operation": ("agent", "sync", ["rev-parse"], [], []),
     "an unknown mode": ("shell", None, ["log"], [], []),
     # refs and paths (they are placed by the runner, so their own rules apply)
     "a ref that starts with a dash": ("mirror", None, ["rev-parse"], ["-x"], []),

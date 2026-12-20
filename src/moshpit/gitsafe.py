@@ -10,8 +10,9 @@ Their callers are unchanged and so is their behaviour.
 
 The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one every host git call moves to. Its rules:
 - the env is built from nothing (`fixed_env`), never filtered from the parent's;
-- every call carries the fixed `-c` options (`fixed_options`) and the arguments a caller passes are guarded
-  (`guard_args`): no option that picks another repo, another config or another program;
+- every call carries the fixed `-c` options (`fixed_options`) and the call is checked against an allow list
+  (`guard_call`): per mode (and per operation in agent mode) a closed set of subcommands, and per subcommand the
+  exact options, values and words it takes. What is not listed is refused;
 - `mirror` and `remote` run on the host and only on the moshpit-owned mirror, which is checked on every call
   (`check_mirror`); `remote` also reaches the network through one pinned ssh (`ssh_command`);
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
@@ -124,9 +125,6 @@ MODES = ("mirror", "remote", "agent")
 FIXED_C = ("core.fsmonitor=", "core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false", "core.pager=cat",
            "credential.helper=", "core.attributesFile=/dev/null", "protocol.allow=never")
 
-# Long options a caller may never pass. A prefix of one counts too: git accepts an unambiguous abbreviation.
-FORBIDDEN_LONG = ("upload-pack", "receive-pack", "exec", "exec-path", "config-env", "git-dir", "work-tree",
-                  "namespace", "textconv", "filters", "ext-diff")
 DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
 _SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*\Z")
 _VERSION = re.compile(r"git version (\d+)\.(\d+)")
@@ -190,40 +188,195 @@ def fixed_options(protocols: Sequence[str] = ()) -> list[str]:
     return out
 
 
-def guard_args(args: Sequence[str]) -> None:
-    """Refuse what a caller may not pass: it must start with a plain subcommand and no argument may name another repo,
-    config or program (`-c`, `-C`, `--upload-pack`, `--exec`, `--config-env`, `--git-dir`, `--work-tree`,
-    `--namespace`, `--textconv`, `--filters`, `--ext-diff`, or an abbreviation of a long one). `hash-object` must say
-    `--no-filters`. Raises ArgRefused."""
-    if not args or not isinstance(args[0], str) or not _SUBCOMMAND.match(args[0]):
-        raise ArgRefused("the first argument must be a git subcommand")
-    for a in args:
-        if not isinstance(a, str) or "\0" in a:
-            raise ArgRefused("an argument is not a plain string")
-    for a in args[1:]:
-        if a == "--":
-            raise ArgRefused("pass paths as `paths`, not after a `--`")
-        if a.startswith("--"):
-            name = a[2:].split("=", 1)[0]
-            if any(f.startswith(name) for f in FORBIDDEN_LONG):
-                raise ArgRefused(f"{a.split('=', 1)[0]} is not allowed")
-        elif a.startswith(("-c", "-C")):
-            raise ArgRefused(f"{a[:2]} is not allowed")
-    if args[0] == "hash-object" and "--no-filters" not in args:
-        raise ArgRefused("hash-object runs only with --no-filters")
+# ---- the allow list. A call is allowed when its subcommand is in the mode's closed set and every token after it is
+# listed for that subcommand: an exact flag, an exact `--name=value` or `-x value` whose value fits its pattern, or a
+# positional word that fits its pattern. There is no "refuse these" set and no prefix rule: a token that is not listed
+# is refused, so a new git option is refused until a row names it. Refs, paths, remote URLs and refspecs are placed by
+# the runner and checked by their own rule per subcommand.
+
+# Every pattern below is a grammar of what may appear (a name is dotted segments, a dot never first, last or doubled,
+# and a name never starts with `-`): there is no "except" clause anywhere, so a spelling nobody thought of is refused.
+_SHA = r"[0-9a-f]{40}"
+_SEG = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*"   # one name segment: a ref part, a task id
+_PSEG = r"\.?[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*"                    # one path segment (`.git` fine, `..` no)
+_WORD = rf"{_SEG}(?:/{_SEG})*/?"
+_TASK_ID = _SEG
+_NUM = re.compile(r"[0-9]{1,4}")
+_FORMAT = re.compile(r"[%A-Za-z0-9()_,.:][%A-Za-z0-9()_,.: -]{0,79}")
+_MESSAGE = re.compile(r"[ -,.-~][ -~]{0,199}")   # printable ASCII, not starting with `-`
+_SHA_RE = re.compile(_SHA)
+_REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
+_LOCAL_REF = re.compile(r"refs/(?:heads|moshpit)/" + _WORD)
+_HEAD = re.compile(r"HEAD")
+_PRUNE = re.compile(r"(?:now|[0-9]{1,3}\.(?:days?|hours?|minutes?)\.ago)")
+_USER = r"[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"
+_HOST = r"[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*"
+_USEG = r"[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)*"
+_SSH_URL = re.compile(rf"ssh://(?:{_USER}@)?{_HOST}(?::[0-9]{{1,5}})?(?:/{_USEG})+")
+_SCP_URL = re.compile(rf"{_USER}@{_HOST}:{_SEG}(?:/{_SEG})*")
+_FILE_URL = re.compile(rf"file://(?:/{_PSEG})+")
+_TASK_PATTERN = re.compile(rf"refs/heads/task/(?:\*|{_TASK_ID})")
+_PUSH_SPEC = re.compile(rf"(?:{_SHA}|refs/heads/task/{_TASK_ID}):refs/heads/task/{_TASK_ID}")
+_IMPORT_SPEC = re.compile(rf"{_SHA}:refs/moshpit/incoming/{_TASK_ID}")
+_BRANCH = re.compile(rf"task/{_TASK_ID}")
+_ABS_PATH = re.compile(rf"(?:/{_PSEG})+")
+_PATH = re.compile(rf"\.?[A-Za-z0-9_+][A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*(?:/{_PSEG})*")  # first char never `-`
+_MAX_TOKEN = 500
 
 
-def _check_names(kind: str, names: Sequence[str]) -> None:
-    for n in names:
-        if not isinstance(n, str) or n.startswith("-") or "\0" in n or not n:
-            raise ArgRefused(f"a {kind} may not be empty or start with '-'")
+def _refs_names(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    for r in refs:
+        if not _REFNAME.fullmatch(r):
+            raise ArgRefused("a ref is not a plain ref name")
 
 
-def _build(prog: str, args: Sequence[str], refs: Sequence[str], paths: Sequence[str],
-           protocols: Sequence[str]) -> list[str]:
-    guard_args(args)
-    _check_names("ref", refs)
-    _check_names("path", paths)
+def _refs_none(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    if refs:
+        raise ArgRefused("this call takes no refs")
+
+
+def _url_ok(url: str, protocols: Sequence[str]) -> bool:
+    if _SSH_URL.fullmatch(url) or _SCP_URL.fullmatch(url):
+        return "ssh" in protocols
+    return "file" in protocols and bool(_FILE_URL.fullmatch(url))
+
+
+def _refs_ls_remote(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    if not refs or not _url_ok(refs[0], protocols) or not all(_TASK_PATTERN.fullmatch(p) for p in refs[1:]):
+        raise ArgRefused("ls-remote takes an allowed remote URL and task branch patterns")
+
+
+def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(_PUSH_SPEC.fullmatch(s) for s in refs[1:]):
+        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
+
+
+def _refs_import(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    if len(refs) != 2 or not _FILE_URL.fullmatch(refs[0]) or not _IMPORT_SPEC.fullmatch(refs[1]):
+        raise ArgRefused("an import takes one file:// URL and `<sha>:refs/moshpit/incoming/<id>`")
+
+
+class _Sub:
+    """What one subcommand accepts after its name."""
+
+    def __init__(self, *, flags: Sequence[str] = (), eq: dict[str, re.Pattern] | None = None,
+                 sep: dict[str, re.Pattern] | None = None, words: Sequence[re.Pattern] = (), need: Sequence[str] = (),
+                 refs=_refs_names, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = (),
+                 protocols: tuple[str, ...] = ()) -> None:
+        self.flags, self.eq, self.sep = frozenset(flags), eq or {}, sep or {}
+        self.words, self.need, self.refs, self.paths = tuple(words), frozenset(need), refs, paths
+        self.shapes, self.protocols = tuple(tuple(s) for s in shapes), protocols
+
+    def check(self, rest: Sequence[str]) -> None:
+        if self.shapes:  # a fixed token sequence: every token has its own pattern
+            if not any(len(s) == len(rest) and all(p.fullmatch(t) for p, t in zip(s, rest, strict=True))
+                       for s in self.shapes):
+                raise ArgRefused("the arguments are not an allowed shape for this subcommand")
+            return
+        seen: set[str] = set()
+        words = 0
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            i += 1
+            if t in self.flags:
+                seen.add(t)
+            elif t in self.sep:
+                if i >= len(rest) or not self.sep[t].fullmatch(rest[i]):
+                    raise ArgRefused(f"{t} needs an allowed value")
+                i += 1
+            elif t.startswith("-"):
+                name, eq, value = t.partition("=")
+                if not eq or name not in self.eq or not self.eq[name].fullmatch(value):
+                    raise ArgRefused("an option is not allowed here")
+            elif words < len(self.words) and self.words[words].fullmatch(t):
+                words += 1
+            else:
+                raise ArgRefused("an argument is not allowed here")
+        if not self.need <= seen:
+            raise ArgRefused(f"this call needs {', '.join(sorted(self.need - seen))}")
+
+
+_DIFF_FLAGS = ("--stat", "--name-only", "--name-status", "--no-color", "-p")
+_SUBS_MIRROR: dict[str, _Sub] = {
+    "rev-parse": _Sub(flags=("--verify", "--quiet", "--is-bare-repository", "--abbrev-ref"), words=(_HEAD,)),
+    "cat-file": _Sub(flags=("-p", "-t", "-s", "-e")),
+    "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat"),
+                eq={"--format": _FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True),
+    "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _FORMAT}),
+    "diff": _Sub(flags=_DIFF_FLAGS, paths=True),
+    "diff-tree": _Sub(flags=("-r", "--name-only", "--name-status", "--root")),
+    "hash-object": _Sub(flags=("--no-filters", "-w", "--stdin"), need=("--no-filters",), refs=_refs_none),
+    "write-tree": _Sub(refs=_refs_none),
+    "mktree": _Sub(refs=_refs_none),
+    "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}),
+    "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE)),
+    "merge-tree": _Sub(flags=("--write-tree", "-z")),
+    "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}, refs=_refs_none),
+    "for-each-ref": _Sub(eq={"--format": _FORMAT}),
+    "symbolic-ref": _Sub(words=(_HEAD,), refs=_refs_none),
+    "fsck": _Sub(flags=("--strict",), refs=_refs_none),
+    "fetch": _Sub(flags=("--no-tags",), need=("--no-tags",), refs=_refs_import, protocols=("file",)),
+}
+_SUBS_REMOTE: dict[str, _Sub] = {
+    "ls-remote": _Sub(flags=("--refs",), refs=_refs_ls_remote),
+    "push": _Sub(refs=_refs_push),
+}
+# Agent mode: the operation (the spec 4.1 table) picks the subcommands, and below, the mounts.
+_SUBS_AGENT: dict[str, dict[str, _Sub]] = {
+    "read_head": {
+        "rev-parse": _Sub(flags=("--verify", "--quiet", "--abbrev-ref"), words=(_HEAD,)),
+    },
+    "worktree": {
+        "worktree": _Sub(shapes=(
+            (re.compile("add"), re.compile("-b"), _BRANCH, _ABS_PATH, _REFNAME),
+            (re.compile("remove"), _ABS_PATH),
+        ), refs=_refs_none),
+        "branch": _Sub(shapes=((re.compile("-D"), _BRANCH),), refs=_refs_none),
+    },
+}
+OPERATIONS = tuple(_SUBS_AGENT)
+
+
+def allowed_subcommands(mode: str, operation: str | None = None) -> tuple[str, ...]:
+    """The closed set of subcommands a mode (and, in agent mode, an operation) runs. Raises ArgRefused for an unknown
+    mode or operation."""
+    if mode == "mirror":
+        return tuple(_SUBS_MIRROR)
+    if mode == "remote":
+        return tuple(_SUBS_REMOTE)
+    if mode == "agent" and operation in _SUBS_AGENT:
+        return tuple(_SUBS_AGENT[operation])
+    raise ArgRefused("unknown mode or operation")
+
+
+def guard_call(mode: str, args: Sequence[str], *, refs: Sequence[str] = (), paths: Sequence[str] = (),
+               protocols: Sequence[str] = (), operation: str | None = None) -> None:
+    """Allow a call or refuse it. `args` are the subcommand and its options; `refs` and `paths` are what the runner
+    places after them. Anything not on the mode's list is refused (see the allow list above). Raises ArgRefused."""
+    table = _SUBS_AGENT.get(operation or "") if mode == "agent" else {"mirror": _SUBS_MIRROR, "remote": _SUBS_REMOTE}.get(mode)
+    if table is None:
+        raise ArgRefused("unknown mode or operation")
+    if not args or any(not isinstance(a, str) or len(a) > _MAX_TOKEN for a in (*args, *refs, *paths)):
+        raise ArgRefused("an argument is not a plain string")
+    sub = table.get(args[0]) if _SUBCOMMAND.fullmatch(args[0]) else None
+    if sub is None:
+        raise ArgRefused("this subcommand is not allowed here")
+    if mode == "remote":
+        protocols = ("ssh", *EXTRA_PROTOCOLS)
+    if mode != "remote" and tuple(protocols) != sub.protocols:
+        raise ArgRefused("this call does not take these protocols")
+    sub.check(args[1:])
+    sub.refs(refs, protocols)
+    if paths and not sub.paths:
+        raise ArgRefused("this call takes no paths")
+    if not all(_PATH.fullmatch(p) for p in paths):
+        raise ArgRefused("a path is not a plain relative path")
+
+
+def _build(prog: str, mode: str, args: Sequence[str], refs: Sequence[str], paths: Sequence[str],
+           protocols: Sequence[str], operation: str | None = None) -> list[str]:
+    guard_call(mode, args, refs=refs, paths=paths, protocols=protocols, operation=operation)
     sub, rest = args[0], list(args[1:])
     if sub in DIFF_LIKE:
         rest = ["--no-textconv", "--no-ext-diff", *rest]
@@ -237,7 +390,8 @@ def ssh_command(key: Path | str, known_hosts: Path | str) -> str:
     """The value of GIT_SSH_COMMAND: ssh without a config file, with the deploy key only, no agent, no prompt, and the
     host key checked against one pinned known_hosts file. moshpit never reads the key."""
     words = [SSH, "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}"]
+             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+             "-o", "GlobalKnownHostsFile=/dev/null"]
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -341,7 +495,7 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
                timeout: float | None = 120, protocols: Sequence[str] = ()) -> subprocess.CompletedProcess:
     """`git <args> <refs> -- <paths>` on the moshpit mirror, on the host, with the fixed env and options. `protocols`
     may name "file" (the import by sha). Raises ArgRefused, GitTooOld or MirrorRefused before anything starts."""
-    argv = _build("git", args, refs, paths, protocols)
+    argv = _build("git", "mirror", args, refs, paths, protocols)
     require_git()
     m = check_mirror(mirror)
     sc = Path(scratch) if scratch else default_scratch()
@@ -354,7 +508,7 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
                timeout: float | None = 300) -> subprocess.CompletedProcess:
     """Like `run_mirror`, plus the network over the one pinned ssh (and the test seam's protocols). `known_hosts` must
     be a regular 0600 file that a human wrote; without it no call runs. Raises HostKeyNotTrusted."""
-    argv = _build("git", args, refs, paths, ("ssh", *EXTRA_PROTOCOLS))
+    argv = _build("git", "remote", args, refs, paths, ("ssh", *EXTRA_PROTOCOLS))
     require_git()
     m = check_mirror(mirror)
     kh = Path(known_hosts)
@@ -368,22 +522,33 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
     return _spawn(argv, fixed_env("remote", m, sc, ssh_command=ssh_command(key, kh)), sc, input, text, timeout)
 
 
-def run_agent(repo: Path | str, *args: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
-              cwd: Path | str | None = None, data_dir: Path | str | None = None, timeout: float = 120,
-              protocols: Sequence[str] = (), ro: Sequence[Path | str] = (),
-              rw: Sequence[Path | str] = ()) -> subprocess.CompletedProcess:
+def agent_mounts(operation: str, repo: Path) -> dict:
+    """What the sandbox shows for an agent-mode `operation` (spec 4.1 table): `cwd_rw`, and the `ro` and `rw` trees.
+    The caller names the operation and nothing else: a read gets nothing writable."""
+    if operation == "read_head":
+        return {"cwd_rw": False, "ro": [repo], "rw": []}
+    if operation == "worktree":
+        return {"cwd_rw": True, "ro": [repo], "rw": [repo / ".git"]}
+    raise ArgRefused("unknown mode or operation")
+
+
+def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
+              cwd: Path | str | None = None, data_dir: Path | str | None = None,
+              timeout: float = 120) -> subprocess.CompletedProcess:
     """`git <args>` on the agent repo `repo` (or one of its worktrees, `cwd`), inside the project-command sandbox:
-    no network, no secrets, only the project's own paths. The git dir comes from the main repo's registry. Git runs
-    under `env -i` with the fixed env, so what the sandbox sets is not what git sees. Writes need the git dir in `rw`.
+    no network, no secrets. `operation` (one of OPERATIONS) picks the subcommands that are allowed and the mounts
+    (`agent_mounts`); a caller never names a mount. The git dir comes from the main repo's registry. Git runs under
+    `env -i` with the fixed env, so what the sandbox sets is not what git sees.
     Raises ArgRefused, GitTooOld, SandboxUnavailable, ValueError (a cwd that is no worktree of `repo`)."""
-    argv = _build("/usr/bin/git", args, refs, paths, protocols)
+    argv = _build("/usr/bin/git", "agent", args, refs, paths, (), operation)
     require_git()
     gitdir, common = _locate(repo, cwd)
     here = Path(repo if cwd is None else cwd).resolve()
     env = fixed_env("agent", gitdir, "/tmp", common_dir=common)
     cmd = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
+    mounts = agent_mounts(operation, Path(repo).resolve())
     r = sandbox.run_project_command(cmd, kind="git", cwd=here, timeout=timeout, data_dir=data_dir, network="none",
-                                    ro=ro, rw=rw, repo=Path(repo).resolve())  # a worktree's `.git` must be the one `repo` records
+                                    repo=Path(repo).resolve(), **mounts)  # a worktree's `.git` must be the one `repo` records
     if r.limit == "unavailable":
         raise SandboxUnavailable(r.reason)
     if r.limit or r.returncode is None:
