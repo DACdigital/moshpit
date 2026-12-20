@@ -1043,9 +1043,14 @@ class FlowService:
             await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
 
     def _cause_of(self, pid: str, e: Exception) -> str:
-        """The short, path-free reason of a failure: what the card and the lead may show."""
-        with self.conn() as c:
-            return clean_error(e, self.project(c, pid)["repo_path"])
+        """The short, path-free reason of a failure: what the card and the lead may show. When the project row is gone
+        there is no repo path to hide, so the text falls back to the code alone: a failure must still be reported."""
+        try:
+            with self.conn() as c:
+                repo = self.project(c, pid)["repo_path"]
+        except GateError:
+            return str(getattr(e, "code", type(e).__name__))
+        return clean_error(e, repo)
 
     async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended

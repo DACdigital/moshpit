@@ -270,13 +270,16 @@ def test_a_review_start_refused_for_a_reason_that_is_not_busy_after_a_build_is_s
         flow = f.c.app.state.flow
 
         async def refuse(pid, task_id):
-            raise GateError(409, "NO_WORKTREE", "the worktree is gone")
+            raise GateError(409, "NO_WORKTREE", f"the worktree {repo}/wt is gone")
 
+        repo = _repo(f)
         monkeypatch.setattr(flow, "start_review", refuse)
         tid = _to_review(f)
         f.wait_task(tid, "stuck")
         f.until(lambda: len(_notices(f, tid)) == 1, "one notice")
         assert f.sql("SELECT 1 FROM start_queue") == []
+        card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
+        assert repo not in card + notice + audit and "<repo>/wt" in card
 
 
 def _give_up_three_times(f, tid):
@@ -349,6 +352,55 @@ def test_a_builder_restart_that_gives_up_says_so_and_shows_no_repo_path(build_ap
         assert "its builder could not be restarted" in notice and "review step" not in notice
         assert "builder restart failed" in audit and "review step failed" not in audit
         assert "BROKEN" in audit  # the code is kept, separately from the text
+
+
+def _refuse_start_run(f, monkeypatch, code):
+    """A task in review, sent back to its builder, whose restart is refused with the repo path in the message."""
+    flow = f.c.app.state.flow
+    repo = _repo(f)
+
+    async def refuse(*a, **k):
+        raise RunError(500, code, f"cannot start in {repo}/worktree")
+
+    monkeypatch.setattr(flow.get_mgr(), "start_run", refuse)
+    return flow, repo
+
+
+def test_a_refused_builder_restart_stores_a_cleaned_cause_at_park_time(build_api, monkeypatch):
+    """The first refusal is parked with one failure counted: the stored last error has no repo path."""
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        flow, repo = _refuse_start_run(f, monkeypatch, "BROKEN")
+        assert f.c.portal.call(flow._send_back, "demo", tid, "tests failed") == "builder_queued"
+        row = f.sql("SELECT kind, failures, last_error FROM start_queue")[0]
+        assert row["kind"] == "builder_restart" and row["failures"] == 1
+        assert repo not in row["last_error"] and "<repo>/worktree" in row["last_error"]
+        assert "BROKEN:" not in row["last_error"]  # not led by a code
+
+
+def test_a_builder_restart_refused_with_a_known_fix_is_stuck_at_once_with_a_cleaned_text(build_api, monkeypatch):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        flow, repo = _refuse_start_run(f, monkeypatch, "NO_WORKTREE")
+        f.c.portal.call(flow._send_back, "demo", tid, "tests failed")
+        f.wait_task(tid, "stuck")  # at the first refusal, no drain
+        f.until(lambda: any(role == "lead" and tid in t and "its builder could not be restarted" in t
+                            for role, t in f.script.calls), "the lead was told, in builder words")
+        card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
+        assert repo not in card + notice + audit and "<repo>/worktree" in card
+        assert "Start the task again" in card and f.sql("SELECT 1 FROM start_queue") == []
+
+
+def test_the_cause_of_a_failure_falls_back_to_the_code_when_the_project_row_is_gone(build_flow):
+    f = build_flow
+    flow = f.c.app.state.flow
+    assert flow._cause_of("gone", GateError(409, "SOME_CODE", "message with /some/path")) == "SOME_CODE"
+    assert flow._queue_cause("gone", RunError(500, "RUN_CODE", "message")) == "RUN_CODE"
+    assert flow._cause_of("gone", RuntimeError("x")) == "RuntimeError"
 
 
 def test_a_second_failure_report_for_a_stuck_task_adds_no_notice_and_no_audit_row(build_flow):
