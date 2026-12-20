@@ -257,7 +257,14 @@ def _repo_symlink_to_dir(data):
     return PID, {"repo_path": link}
 
 
+def _data_dir_is_a_symlink(data):
+    link = data.parent / "datalink"
+    link.symlink_to(data)
+    return PID, {"data_dir": link}
+
+
 CREATE_ROWS = [
+    ("data-dir-symlink", "symlink", _data_dir_is_a_symlink),
     ("exists", "exists", _exists),
     ("leftover-tmp", "leftover_tmp", _leftover),
     ("data-dir-under-repo", "path_overlap", _dir_under_repo),
@@ -270,11 +277,16 @@ CREATE_ROWS = [
 @pytest.mark.parametrize("name,category,arrange", CREATE_ROWS, ids=[r[0] for r in CREATE_ROWS])
 def test_create_refuses_what_it_must_and_changes_nothing(name, category, arrange, data, tmp_path):
     pid, kw = arrange(data)
-    before = sorted(str(p.relative_to(data)) for p in data.rglob("*"))
-    err = _refusal(lambda: mirror.create(data, pid, MAIN, **kw))
+    data_arg = kw.pop("data_dir", data)
+
+    def listing():  # the lock file is the one expected leftover of a refused create
+        return sorted(str(p.relative_to(data)) for p in data.rglob("*") if p.suffix != ".lock")
+
+    before = listing()
+    err = _refusal(lambda: mirror.create(data_arg, pid, MAIN, **kw))
     assert err.category == category
     _no_host_path(err, tmp_path)
-    assert sorted(str(p.relative_to(data)) for p in data.rglob("*")) == before  # nothing created or removed
+    assert listing() == before  # nothing created or removed
 
 
 def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):
@@ -405,6 +417,7 @@ def test_repo_lock_is_taken_before_the_flock(made, data):
 def test_a_lock_file_that_is_a_symlink_is_refused(made, data, tmp_path):
     target = tmp_path / "elsewhere.lock"
     target.write_text("")
+    mirror.lock_path(data, PID).unlink()  # the one create left
     mirror.lock_path(data, PID).symlink_to(target)
     err = _refusal(lambda: mirror.locks(data, PID).__enter__())
     assert err.category == "symlink"

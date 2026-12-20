@@ -1,0 +1,282 @@
+"""The moshpit-owned push mirror: a bare repo per project under `<data dir>/mirrors/`, which agents cannot write.
+
+This module makes the mirror, checks it on every open, and holds its locks. It does not read the DB, the agent clone
+or any config; the caller passes the data dir, the project id and the main branch name. Git runs only through
+`gitsafe` (mirror mode), which checks the path again.
+
+Files (all under `<data dir>/mirrors/`, a 0700 dir):
+- `<id>.git`    the bare repo, 0700, with a fixed config and no hooks dir;
+- `<id>.check`  JSON `{config_sha256, main_branch}`: what the mirror must still look like;
+- `<id>.lock`   the file lock. It lives outside the mirror dir on purpose (the dir is bound read-only into a sandbox
+                during a sync, and `flock` works on a read-only fd).
+
+Lock order, always: `REPO_LOCK` first, then the flock. Both are taken by `locks`, and released in the reverse order,
+also when the body raises. Never take them one by one.
+
+A refusal is a `MirrorUnavailable` with a fixed `category` and a fixed text. The text never holds a path; callers use
+the category and never parse text.
+"""
+
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from moshpit import gitsafe
+from moshpit.flow.gitio import REPO_LOCK
+
+# The one config a mirror has. `check` compares the file with its hash, so a changed config (a filter, a hook path, an
+# include, a remote) refuses the mirror.
+CONFIG = (b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n\tlogallrefupdates = true\n"
+          b"[gc]\n\tauto = 0\n")
+CONFIG_SHA256 = hashlib.sha256(CONFIG).hexdigest()
+
+MESSAGES = {
+    "bad_project_id": "the project id is not allowed in a mirror path",
+    "bad_main_branch": "the main branch name is not allowed",
+    "missing": "the project has no mirror",
+    "symlink": "the mirror or a file of it is a symlink",
+    "owner_or_mode": "the mirror has the wrong owner or mode",
+    "config_hash": "the mirror config or its check file does not match",
+    "main_branch_changed": "the project's main branch is not the one the mirror was made for",
+    "commondir": "the mirror has a commondir file",
+    "alternates": "the mirror has an alternates file",
+    "grafts": "the mirror has a grafts file",
+    "shallow": "the mirror has a shallow file",
+    "attributes": "the mirror has an attributes file",
+    "replace": "the mirror has a replace ref",
+    "unreadable": "the mirror or a file of it cannot be read",
+    "exists": "the project already has a mirror",
+    "leftover_tmp": "an unfinished mirror build is in the way",
+    "path_overlap": "the data dir and the project repo overlap",
+}
+CATEGORIES = tuple(MESSAGES)
+
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
+_SMALL = 4096  # the config and the check file are tiny; a bigger one is not ours
+
+
+class MirrorUnavailable(Exception):
+    """The mirror may not be used (or made). `state` is `missing` or `refused`; `category` is a key of MESSAGES."""
+
+    def __init__(self, category: str):
+        super().__init__(MESSAGES[category])
+        self.category = category
+        self.state = "missing" if category == "missing" else "refused"
+
+
+@dataclass(frozen=True)
+class Status:
+    state: str  # ok | refused | missing
+    category: str | None
+
+
+def _project_id(pid: str) -> str:
+    if not isinstance(pid, str) or not _ID.match(pid):
+        raise MirrorUnavailable("bad_project_id")
+    return pid
+
+
+def _branch(name: str) -> str:
+    if not isinstance(name, str) or not _BRANCH.match(name) or ".." in name or name.endswith(".lock"):
+        raise MirrorUnavailable("bad_main_branch")
+    return name
+
+
+def _data(data_dir: Path | str) -> Path:
+    p = Path(data_dir)
+    if not p.is_absolute():
+        raise MirrorUnavailable("unreadable")
+    return p
+
+
+def mirror_path(data_dir: Path | str, pid: str) -> Path:
+    return _data(data_dir) / "mirrors" / f"{_project_id(pid)}.git"
+
+
+def lock_path(data_dir: Path | str, pid: str) -> Path:
+    return _data(data_dir) / "mirrors" / f"{_project_id(pid)}.lock"
+
+
+def _check_path(data_dir: Path | str, pid: str) -> Path:
+    return _data(data_dir) / "mirrors" / f"{_project_id(pid)}.check"
+
+
+def _read_small(path: Path, absent: str) -> bytes:
+    """A regular file's bytes, opened without following a symlink. `absent` is the category when it is not there."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise MirrorUnavailable(absent) from None
+    except OSError as e:
+        raise MirrorUnavailable("symlink" if e.errno == errno.ELOOP else "unreadable") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise MirrorUnavailable("unreadable")
+        data = os.read(fd, _SMALL + 1)
+    except OSError:
+        raise MirrorUnavailable("unreadable") from None
+    finally:
+        os.close(fd)
+    if len(data) > _SMALL:
+        raise MirrorUnavailable("unreadable")
+    return data
+
+
+def _check(data_dir: Path | str, pid: str, main_branch: str) -> Path:
+    """The mirror path when every check passes. Raises MirrorUnavailable. Callers that need the answer to stay true
+    for a while hold `locks` (see `opened`)."""
+    m = mirror_path(data_dir, pid)
+    _branch(main_branch)
+    try:
+        gitsafe.check_mirror(m)
+    except gitsafe.MirrorRefused as e:
+        raise MirrorUnavailable(e.category if e.category in MESSAGES else "unreadable") from None
+    if hashlib.sha256(_read_small(m / "config", "config_hash")).hexdigest() != CONFIG_SHA256:
+        raise MirrorUnavailable("config_hash")
+    raw = _read_small(_check_path(data_dir, pid), "config_hash")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        recorded_hash, recorded_main = doc["config_sha256"], doc["main_branch"]
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+        raise MirrorUnavailable("unreadable") from None
+    if not isinstance(recorded_hash, str) or not isinstance(recorded_main, str):
+        raise MirrorUnavailable("unreadable")
+    if recorded_main != main_branch:
+        raise MirrorUnavailable("main_branch_changed")
+    if recorded_hash != CONFIG_SHA256 or _read_small(m / "HEAD", "config_hash") != _head(main_branch):
+        raise MirrorUnavailable("config_hash")
+    return m
+
+
+def _head(main_branch: str) -> bytes:
+    return f"ref: refs/heads/{main_branch}\n".encode()
+
+
+def status(data_dir: Path | str, pid: str, main_branch: str) -> Status:
+    """The recorded state of the mirror: `ok`, `missing`, or `refused` with the category. Never raises for a mirror
+    problem, takes no lock and starts no git."""
+    try:
+        _check(data_dir, pid, main_branch)
+    except MirrorUnavailable as e:
+        return Status(e.state, e.category)
+    return Status("ok", None)
+
+
+@contextmanager
+def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
+    """REPO_LOCK, then the file lock of the project's mirror; released in the reverse order, also on an exception.
+    The mirrors dir must exist (`create` makes it)."""
+    path = lock_path(data_dir, pid)
+    with REPO_LOCK:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except FileNotFoundError:
+            raise MirrorUnavailable("missing") from None
+        except OSError as e:
+            raise MirrorUnavailable("symlink" if e.errno == errno.ELOOP else "unreadable") from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                raise MirrorUnavailable("owner_or_mode")
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def opened(data_dir: Path | str, pid: str, main_branch: str) -> Iterator[Path]:
+    """Under the locks, check the mirror and give its path. This is how every later caller opens it."""
+    with locks(data_dir, pid):
+        yield _check(data_dir, pid, main_branch)
+
+
+def _real_dir(p: Path) -> None:
+    """Every part of `p` is a real directory (lstat, no symlink), the way `gitsafe.check_mirror` walks a path."""
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            mode = os.lstat(cur).st_mode
+        except FileNotFoundError:
+            raise MirrorUnavailable("missing") from None
+        except OSError:
+            raise MirrorUnavailable("unreadable") from None
+        if stat.S_ISLNK(mode):
+            raise MirrorUnavailable("symlink")
+        if not stat.S_ISDIR(mode):
+            raise MirrorUnavailable("unreadable")
+
+
+def _ensure_mirrors_dir(data: Path) -> Path:
+    mirrors = data / "mirrors"
+    if not os.path.lexists(mirrors):
+        os.mkdir(mirrors, 0o700)
+        os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
+    return mirrors
+
+
+def _write_new(path: Path, content: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, content)
+    finally:
+        os.close(fd)
+
+
+def create(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path | str | None = None) -> Path:
+    """Make the mirror: an empty bare repo, built by hand (no `git init`, so no template hooks) in a tmp dir, then
+    renamed. Refuses when the mirror exists, when a tmp build is left over, and when the data dir and `repo_path` (the
+    agent clone) lie inside each other: the clone's own paths must never reach the data dir. Returns the path."""
+    final = mirror_path(data_dir, pid)
+    _branch(main_branch)
+    data = _data(data_dir)
+    _real_dir(data)
+    if repo_path is not None:
+        d, r = data.resolve(), Path(repo_path).resolve()
+        if d == r or d.is_relative_to(r) or r.is_relative_to(d):
+            raise MirrorUnavailable("path_overlap")
+    mirrors = _ensure_mirrors_dir(data)
+    tmp = mirrors / f"{pid}.git.tmp"
+    check = _check_path(data, pid)
+    check_tmp = mirrors / f"{pid}.check.tmp"
+    with locks(data, pid):
+        if os.path.lexists(final):
+            raise MirrorUnavailable("exists")
+        if os.path.lexists(tmp):
+            raise MirrorUnavailable("leftover_tmp")
+        try:
+            os.mkdir(tmp, 0o700)
+            os.chmod(tmp, 0o700)
+            for sub in ("objects", "objects/info", "objects/pack", "refs", "refs/heads", "refs/tags"):
+                os.mkdir(tmp / sub, 0o700)
+            _write_new(tmp / "config", CONFIG)
+            _write_new(tmp / "HEAD", _head(main_branch))
+            if os.path.lexists(check_tmp):
+                os.unlink(check_tmp)  # ours, left by a crash: the build is under the lock
+            _write_new(check_tmp, json.dumps({"config_sha256": CONFIG_SHA256, "main_branch": main_branch}).encode())
+            os.replace(check_tmp, check)  # a `.check` with no mirror is only a note: it is replaced here
+            os.rename(tmp, final)
+        except BaseException as e:
+            shutil.rmtree(tmp, ignore_errors=True)
+            if os.path.lexists(check_tmp):
+                os.unlink(check_tmp)
+            if isinstance(e, OSError):
+                raise MirrorUnavailable("unreadable") from None  # an OSError text names a path
+            raise
+    return final
