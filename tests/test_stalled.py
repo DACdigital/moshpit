@@ -235,6 +235,32 @@ def test_an_old_restart_does_not_count_after_the_task_moved_on(flow, monkeypatch
     assert f.task(tid)["status"] == "stuck"
 
 
+@pytest.mark.parametrize("first,second", [("review", "building"), ("building", "review")])
+def test_a_restart_counts_only_in_the_phase_it_was_made_in(flow, monkeypatch, first, second):
+    """A restart made in one status is not counted in the other: the counter looks for the move into the status the
+    task is in now, whichever it is. Restarted in `first`, moved on to `second`, stalled there: restarted, not stuck."""
+    from moshpit.gates import tasks
+    f, queued = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    monkeypatch.setattr(svc, "queue_start", lambda *a, **k: queued.append(a))
+
+    def move(*statuses):
+        with svc.conn() as c:
+            for s in statuses:
+                tasks.apply_transition(c, "demo", tid, s, actor_type="moshpit", actor_id="t")
+            c.commit()
+
+    move(*(("building", "review") if first == "review" else ("building",)))
+    pass_now(f)
+    assert restarts(f, tid) == 1 and f.task(tid)["status"] == first
+    move(second)
+    pass_now(f)
+    assert f.task(tid)["status"] == second  # not stuck
+    assert restarts(f, tid) == 2 and len(queued) == 2
+
+
 def test_a_failed_queue_start_leaves_no_restart_row_and_the_next_pass_restarts(flow, monkeypatch):
     f, queued = flow, []
     svc = f.c.app.state.flow
