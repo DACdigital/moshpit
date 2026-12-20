@@ -159,7 +159,7 @@ def fake(monkeypatch):
     calls = []
     out = {"status": "pass", "message": "", "findings": []}
 
-    def run_project(spec, worktree, timeout=0):
+    def run_project(spec, worktree, repo=None, timeout=0):
         calls.append(spec)
         return out
     monkeypatch.setattr(mobilecheck, "run_project", run_project)

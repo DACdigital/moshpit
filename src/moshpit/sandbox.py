@@ -310,8 +310,8 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
     try:
         want = gitsafe.registered_gitdir(repo, cwd)
         want_st = os.lstat(want)  # a link there is its own inode: it never matches the no-follow open below
-    except (OSError, ValueError) as e:
-        raise BindRefused(f"{cwd}: {e}") from None
+    except (OSError, ValueError):
+        raise BindRefused(f"{cwd} is not a worktree that the project repo {repo} lists") from None
     gitdir = os.path.normpath(os.path.join(cwd, line.split(":", 1)[1].strip()))
     fd = _open_nofollow(gitdir)
     if fd is None:
