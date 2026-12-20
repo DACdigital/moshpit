@@ -396,6 +396,14 @@ async def dispatch(pid: str, request: Request):
     return await _flow(request).dispatch(pid)
 
 
+@router.post("/tasks/{tid}/retry-review")
+async def retry_review(pid: str, tid: str, request: Request):
+    """Send a task whose review step failed through the step again. The task id is the only input: any body is
+    ignored, and the command that runs is the project's test_command."""
+    f = _flow(request)
+    return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
+
+
 class Reason(BaseModel):
     reason: str = ""
 

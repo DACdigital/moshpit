@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, sources, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor, scrub_paths
@@ -1074,17 +1074,60 @@ class FlowService:
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
         try:
             await self._wait_run_end(pid, run_id)
-            out = await self.run_checks(pid, tid, auto=True)
-            if out["passed"]:
-                try:
-                    await self.start_review(pid, tid)
-                except GateError as e:
-                    if e.code == "NOT_IN_REVIEW":
-                        raise
-                    if e.code not in start_queue.BUSY_CODES:
-                        raise  # not a busy refusal: the one place a failed review step goes (below)
-                    self.park_start(pid, tid, "review", "reviewer", {}, e)
+            await self._check_and_review(pid, tid)
         except Exception as e:  # noqa: BLE001 - any failure of the step must show, never only reach a log
+            await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
+
+    async def _check_and_review(self, pid: str, tid: str) -> None:
+        """The review step: run the checks, and when they pass start the reviewer (or queue it for a free one).
+        A builder's done goes through it, and so does a retry."""
+        out = await self.run_checks(pid, tid, auto=True)
+        if out["passed"]:
+            try:
+                await self.start_review(pid, tid)
+            except GateError as e:
+                if e.code not in start_queue.BUSY_CODES:
+                    raise  # not a busy refusal: the one place a failed review step goes
+                self.park_start(pid, tid, "review", "reviewer", {}, e)
+
+    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
+        """Send a task whose review step failed through the step again. The one function behind the card button, the
+        route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
+        test_command, never a caller's text. It refuses any task the review step did not stick (409 NOT_STUCK_REVIEW),
+        a review that is running (409 REVIEW_RUNNING), a missing test_command (409 NO_TEST_COMMAND, the task stays
+        stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
+        lead = by == "lead"
+        actor = {"actor_type": "agent", "actor_id": actor_id or "lead"} if lead else \
+                {"actor_type": "human", "actor_id": actor_id or self.actor}
+        with self.conn() as c:
+            db.begin_write(c)  # the checks below and the move out of stuck are one step: two retries cannot both pass
+            self.project(c, pid)
+            t = tasks.get(c, pid, tid)
+            if t["status"] == "review" or (pid, tid) in self.checking:
+                raise GateError(409, "REVIEW_RUNNING", f"the review of {tid} is already running")
+            if not retry.review_step_stuck(c, pid, tid):
+                raise GateError(409, "NOT_STUCK_REVIEW", f"{tid} is not stuck on its review step: only that is retried")
+            if lead and retry.lead_retries(c, pid, tid) >= retry.LEAD_CAP:
+                raise GateError(409, "RETRY_LIMIT", f"the lead already retried the review of {tid} "
+                                f"{retry.LEAD_CAP} times; a person decides now")
+            if not (self.project(c, pid).get("test_command") or "").strip():
+                raise GateError(409, "NO_TEST_COMMAND", buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
+            tasks.apply_transition(c, pid, tid, "building", note="review retried", via="retry review", **actor)
+            out = tasks.apply_transition(c, pid, tid, "review", note="review retried", via="retry review", **actor)
+            closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
+                                                      note="the review was retried", **actor)
+            audit.record(c, pid, "review retried", "task", tid, {"by": by}, **actor)
+            c.commit()
+        tasks.publish_task(self.bus, pid, out)
+        for a in closed:
+            approvals.publish(self.bus, "decided", a)
+        self._spawn(self._retry_step(pid, tid))
+        return {"task": tid, "status": "review"}
+
+    async def _retry_step(self, pid: str, tid: str) -> None:
+        try:
+            await self._check_and_review(pid, tid)
+        except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
             await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
 
     def _cause_of(self, pid: str, e: Exception) -> str:
@@ -1119,7 +1162,7 @@ class FlowService:
             out = None
             if t["status"] in ("review", "building"):
                 out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=cause, via="review step")
+                                             note=cause, via="builder restart" if restart else retry.VIA)
             c.commit()
         if out:
             tasks.publish_task(self.bus, pid, out)
@@ -1150,7 +1193,9 @@ class FlowService:
         passed = all(r["outcome"] == "pass" for r in results)
         restarted = None
         if not passed and auto:
-            rebase = buildstart.missing_in_branch(results)  # main's command needs a file this branch lacks
+            with self.conn() as c:
+                command, wt = self.project(c, pid).get("test_command") or "", tasks.get(c, pid, tid).get("worktree_path")
+            rebase = buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
             restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
                                                          f"{buildstart.REBASE}, then run the tests again.\n" if rebase else "")
                                               + "tests failed:\n" + "\n".join(
