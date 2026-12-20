@@ -198,7 +198,8 @@ def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url)
         assert page.evaluate("innerWidth") == PHONE["width"], "a long path made the phone page wider than the screen"
         page.get_by_role("button", name="Menu").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
-        page.wait_for_timeout(250)  # the slide-in
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'",
+                               timeout=5000)  # the slide-in is done
         links = page.locator("#side nav a")
         boxes = [links.nth(i).bounding_box() for i in range(links.count())]
         assert len(boxes) >= 10
