@@ -1555,6 +1555,28 @@ def test_broadcast_skips_the_asking_run(env):
     run(go())
 
 
+def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
+    """Every end path ends with the flow's hook (it drains the start queue), also when a step before it raises."""
+    class FakeFlow:
+        ends = 0
+
+        def on_run_end(self):
+            self.ends += 1
+
+    flow = env.mgr.flow = FakeFlow()
+
+    def boom(*a, **k):
+        raise RuntimeError("the end handling failed")
+
+    async def go():
+        await start_hanging(env)()
+        env.mgr._keep_or_report = boom
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: ("demo", "A-05.1") not in env.mgr.live)
+        await env.until(lambda: flow.ends == 1)
+    run(go())
+
+
 def test_failed_handoff_reports_the_queued_messages(env):
     async def go():
         await start_hanging(env)()
