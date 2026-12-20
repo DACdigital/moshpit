@@ -1,0 +1,441 @@
+"""A task in building or review that nothing works on is stalled: shown at once on Home, restarted once through the
+start queue, stuck the second time. A draft spec that blocks tasks raises a card. One stalled pass runs at server start
+and when the last live run ends; there is no timer."""
+
+import threading
+
+import pytest
+
+from tests.flow_env import GOOD_ADD, commit_in
+from tests.waiting import hold_open, until
+
+ONE_ITEM = {"milestones": [{"id": "M1", "name": "Core", "items": [
+    {"id": "R-1", "title": "Add", "spec": "1. add works.",
+     "tasks": [{"title": "Add", "owns": ["add.py"], "description": "a", "role": "backend-dev"}]}]}]}
+TWO_ITEMS = {"milestones": [{"id": "M1", "name": "Core", "items": [
+    {"id": "R-1", "title": "Add", "spec": "1. add works.",
+     "tasks": [{"title": "Add", "owns": ["add.py"], "description": "a", "role": "backend-dev"}]},
+    {"id": "R-2", "title": "Sub", "spec": "1. sub works.", "after": ["R-1"],
+     "tasks": [{"title": "Sub", "owns": ["sub.py"], "description": "b", "role": "backend-dev", "covers": "1"},
+               {"title": "Mul", "owns": ["mul.py"], "description": "c", "role": "backend-dev"}]}]}]}
+
+
+@pytest.fixture
+def flow(build_api):
+    client, f = build_api()
+    with client:
+        yield f
+
+
+def write(f, query, *args):
+    with f.c.app.state.flow.conn() as c:
+        c.execute(query, args)
+        c.commit()
+
+
+NOT_LEAD = ("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+            " JOIN project p ON p.id = r.project_id WHERE r.status = 'running' AND a.role_id != p.lead_role")
+
+
+def stop_live_runs(f):
+    """Stop every run that will end. The lead's run (a notice starts it) lives for ever and is left alone."""
+    for r in f.sql(NOT_LEAD):  # the planner's run lingers in the fixture
+        f.ok(f.post(f"/runs/{r['id']}/stop"))
+    f.until(lambda: not f.sql(NOT_LEAD), "no run is live")
+
+
+def ready_task(f, plan=ONE_ITEM):
+    ids = f.plan_and_approve_specs(plan)
+    f.until(lambda: all(f.task(t)["status"] == "ready" for t in ids), "ready")
+    return ids
+
+
+def stalled_ids(f):
+    return [s["id"] for s in f.get("/next").json()["stalled"]]
+
+
+def pass_now(f):
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.stalled_pass)
+
+
+# 1. the invariant ------------------------------------------------------------------------------
+
+# (status, a review of this round exists, a start is queued, a gate is open, expected: stalled)
+INVARIANT = [
+    ("building", False, False, False, True),
+    ("building", False, True, False, False),   # a start is queued for it
+    ("building", False, False, True, False),   # a gate waits for a person
+    ("review", False, False, False, True),     # no review is running or reported
+    ("review", True, False, False, False),     # reported: the merge steps own it from here (time rule only)
+    ("review", False, True, False, False),
+    ("ready", False, False, False, False),
+    ("done", False, False, False, False),
+    ("cancelled", False, False, False, False),
+]
+
+
+@pytest.mark.parametrize("status,reviewed,queued,gated,expected", INVARIANT)
+def test_the_invariant_table(flow, status, reviewed, queued, gated, expected):
+    f = flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = ? WHERE project_id = 'demo' AND id = ?", status, tid)
+    if reviewed:
+        write(f, "INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
+                 " VALUES ('demo', 'u1', ?, NULL, 'approve', 's', '[]', '2999-01-01T00:00:00Z')", tid)
+    if queued:
+        write(f, "INSERT INTO start_queue (project_id, task_id, kind, role, payload, failures, queued_at)"
+                 " VALUES ('demo', ?, 'review', 'reviewer', '{}', 0, '2026-01-01T00:00:00Z')", tid)
+    if gated:
+        write(f, "INSERT INTO approval (project_id, id, uid, gate, title, task_id, status, configured_mode, mode, payload,"
+                 " created_at) VALUES ('demo', 'AP-X', 'ux', 'merge', 't', ?, 'open', 'human', 'human', '{}',"
+                 " '2026-01-01T00:00:00Z')", tid)
+    assert (tid in stalled_ids(f)) is expected
+
+
+def test_a_task_with_a_live_run_is_not_stalled(flow):
+    f, release = flow, threading.Event()
+
+    async def hold(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["backend-dev"] = hold
+    tid = ready_task(f)[0]
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.task(tid)["status"] == "building" and f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'",
+                                                                  f.task(tid)["agent_id"]), "builder live")
+    assert tid not in stalled_ids(f)
+    release.set()
+
+
+# 2. restart once, then stuck -------------------------------------------------------------------
+
+def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
+    f, release, starts = flow, threading.Event(), []
+
+    async def hold(client, text, tools):
+        starts.append(text)
+        await hold_open(release)
+
+    f.script.on["backend-dev"] = hold
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    pass_now(f)
+    f.until(lambda: len(starts) == 1, "restarted once")
+    assert "restarted stalled task" in [a["action"] for a in f.get("/audit").json()["items"]]
+    release.set()
+    stop_live_runs(f)  # a fake run waits for more messages when its turn is over; its end is the last run end
+    t = f.wait_task(tid, "stuck")  # the pass that comes with it finds the task stalled again
+    assert len(starts) == 1  # not restarted a second time
+    notes = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'changed task status'", tid)]
+    assert any("stalled again" in n for n in notes)
+    assert f.get("/next").json()["action"]["kind"] == "stuck"
+    assert t["status"] == "stuck"
+    f.until(lambda: any(role == "lead" and tid in text and "stalled again after one restart" in text
+                        for role, text in f.script.calls), "the lead was told")
+
+
+def stall_twice(f, monkeypatch, kind):
+    """A stalled task of `kind` (building or review) whose restart starts nothing (the start is taken and dropped),
+    so the next pass finds it stalled again and marks it stuck. Returns the id."""
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    monkeypatch.setattr(f.c.app.state.flow, "queue_start", lambda *a, **k: None)
+    write(f, "UPDATE task SET status = ? WHERE project_id = 'demo' AND id = ?", kind, tid)
+    pass_now(f)  # the first stall: restarted
+    assert f.sql("SELECT 1 FROM audit_event WHERE object_id = ? AND action = 'restarted stalled task'", tid)
+    pass_now(f)  # the second: stuck
+    return tid
+
+
+@pytest.mark.parametrize("kind,action,retryable", [("building", "builder restart failed", False),
+                                                  ("review", "review step failed", True)])
+def test_stalled_again_goes_through_the_one_failed_step_helper(flow, monkeypatch, kind, action, retryable):
+    """The lead is told, the audit row carries its own code, the stuck task is published, and the stuck marking says
+    whether the retry-review button applies: a stalled review is a review step that stopped, a stalled builder is not."""
+    from moshpit.flow import retry, service
+    f, published = flow, []
+    real = service.tasks.publish_task
+    monkeypatch.setattr(service.tasks, "publish_task", lambda bus, pid, t: (published.append((t["id"], t["status"])),
+                                                                          real(bus, pid, t)))
+    tid = stall_twice(f, monkeypatch, kind)
+    assert f.task(tid)["status"] == "stuck"
+    assert (tid, "stuck") in published
+    f.until(lambda: any(role == "lead" and tid in text and "stalled again after one restart" in text
+                        for role, text in f.script.calls), "the lead was told")
+    row = f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = ?", tid, action)
+    assert row and "STALLED_AGAIN" in row[0]["detail"]
+    with f.c.app.state.flow.conn() as c:
+        assert retry.review_step_stuck(c, "demo", tid) is retryable
+
+
+def test_a_stalled_review_is_started_through_the_queue(build_api):
+    """A task in review that no review run belongs to (the server died after the build, before the review started):
+    the pass at the end of the last live run finds it and starts the review through the queue. A reviewer run that
+    ends without a report is not this case: that already marks the task stuck."""
+    client, f = build_api()
+    reviews = []
+
+    async def reviewer(client, text, tools):
+        reviews.append(text)  # the run lingers: its turn ends without a report
+
+    async def backend(client, text, tools):
+        commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+        await tools.done("implemented", [])
+
+    async def process_died(pid, tid, run_id):
+        return None  # the step that checks the build and starts the review never ran
+
+    with client:
+        f.c.app.state.flow._after_build = process_died
+        f.script.on["reviewer"] = reviewer
+        f.script.on["backend-dev"] = backend
+        tid = ready_task(f)[0]
+        f.ok(f.post("/build/dispatch"))
+        f.until(lambda: f.task(tid)["status"] == "review", "in review, with no review started")
+        assert not reviews
+        # the builder's and the planner's runs end: the last end is the event of the stalled pass
+        for r in f.sql("SELECT id FROM run WHERE status = 'running'"):
+            resp = f.post(f"/runs/{r['id']}/stop")
+            assert resp.status_code == 202 or resp.json()["error"]["code"] == "RUN_NOT_ACTIVE", resp.text
+        until(lambda: len(reviews) == 1, "the review was started by the pass",
+              observe=lambda: (f.task(tid)["status"], f.sql("SELECT kind, failures, last_error FROM start_queue")))
+        assert f.task(tid)["status"] == "review"
+        assert f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'restarted stalled task' AND object_id = ?",
+                     tid)[0]["n"] == 1
+
+
+def restarts(f, tid):
+    return f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'restarted stalled task' AND object_id = ?", tid)[0]["n"]
+
+
+def test_an_old_restart_does_not_count_after_the_task_moved_on(flow, monkeypatch):
+    """The restart counter counts the restarts since the task last moved into its current status. A task that was
+    restarted, went on to review and was sent back to building is in a new building phase: its next stall is a
+    first stall, restarted, not stuck."""
+    from moshpit.gates import tasks
+    f, queued = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    monkeypatch.setattr(svc, "queue_start", lambda *a, **k: queued.append(a))
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    pass_now(f)
+    assert restarts(f, tid) == 1 and len(queued) == 1
+    with svc.conn() as c:  # the builder finished, the review sent it back: a new building phase
+        tasks.apply_transition(c, "demo", tid, "review", actor_type="moshpit", actor_id="t")
+        tasks.apply_transition(c, "demo", tid, "building", actor_type="moshpit", actor_id="t")
+        c.commit()
+    pass_now(f)
+    assert f.task(tid)["status"] == "building"  # not stuck
+    assert restarts(f, tid) == 2 and len(queued) == 2
+    pass_now(f)  # a stall in the same phase is the second one
+    assert f.task(tid)["status"] == "stuck"
+
+
+@pytest.mark.parametrize("first,second", [("review", "building"), ("building", "review")])
+def test_a_restart_counts_only_in_the_phase_it_was_made_in(flow, monkeypatch, first, second):
+    """A restart made in one status is not counted in the other: the counter looks for the move into the status the
+    task is in now, whichever it is. Restarted in `first`, moved on to `second`, stalled there: restarted, not stuck."""
+    from moshpit.gates import tasks
+    f, queued = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    monkeypatch.setattr(svc, "queue_start", lambda *a, **k: queued.append(a))
+
+    def move(*statuses):
+        with svc.conn() as c:
+            for s in statuses:
+                tasks.apply_transition(c, "demo", tid, s, actor_type="moshpit", actor_id="t")
+            c.commit()
+
+    move(*(("building", "review") if first == "review" else ("building",)))
+    pass_now(f)
+    assert restarts(f, tid) == 1 and f.task(tid)["status"] == first
+    move(second)
+    pass_now(f)
+    assert f.task(tid)["status"] == second  # not stuck
+    assert restarts(f, tid) == 2 and len(queued) == 2
+
+
+def test_a_failed_queue_start_leaves_no_restart_row_and_the_next_pass_restarts(flow, monkeypatch):
+    f, queued = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+
+    def boom(*a, **k):
+        raise RuntimeError("queue write failed")
+
+    monkeypatch.setattr(svc, "queue_start", boom)
+    pass_now(f)
+    assert restarts(f, tid) == 0 and f.task(tid)["status"] == "building"  # nothing recorded, not counted as a restart
+    monkeypatch.setattr(svc, "queue_start", lambda *a, **k: queued.append(a))
+    pass_now(f)
+    assert restarts(f, tid) == 1 and len(queued) == 1
+
+
+# What the invariant counts as "something works on it" besides a run, a queued start and a gate ------------------
+
+def test_a_flow_step_in_flight_covers_the_task(flow):
+    f = flow
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    assert tid in stalled_ids(f)
+    svc.inflight[("demo", tid)] = 1
+    try:
+        assert tid not in stalled_ids(f)
+    finally:
+        svc.inflight.pop(("demo", tid))
+
+
+def test_tests_running_cover_the_task(flow):
+    f = flow
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    svc.checking[("demo", tid)] = "tests"
+    try:
+        assert tid not in stalled_ids(f)
+    finally:
+        svc.checking.pop(("demo", tid))
+
+
+def test_a_task_in_review_is_not_stalled_when_the_project_reviews_by_hand(build_api):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = ready_task(f)[0]
+        stop_live_runs(f)
+        write(f, "UPDATE task SET status = 'review' WHERE project_id = 'demo' AND id = ?", tid)
+        assert tid not in stalled_ids(f)
+        pass_now(f)
+        assert restarts(f, tid) == 0 and f.task(tid)["status"] == "review"
+
+
+@pytest.mark.parametrize("step", ["_send_back_step", "_after_build_step"])
+def test_the_flow_steps_that_move_a_task_on_count_as_in_flight(flow, monkeypatch, step):
+    """_send_back and _after_build wrap their step in `_working`: while the step runs, the task is covered."""
+    f, seen = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+
+    async def probe(*a, **k):
+        seen.append(svc.inflight.get(("demo", tid)))
+
+    monkeypatch.setattr(svc, step, probe)
+    entry = svc._send_back if step == "_send_back_step" else svc._after_build
+    args = ("demo", tid, "text") if step == "_send_back_step" else ("demo", tid, "run-1")
+    f.c.portal.call(entry, *args)
+    assert seen == [1] and ("demo", tid) not in svc.inflight  # counted during the step, gone after it
+
+
+# 3. when the pass runs -------------------------------------------------------------------------
+
+def test_one_pass_runs_when_the_last_live_run_ends(flow):
+    f = flow
+    svc = f.c.app.state.flow
+    ready_task(f)
+    before = svc.stall_passes
+    assert f.sql("SELECT 1 FROM run WHERE status = 'running'")  # the planner's run is live
+    stop_live_runs(f)
+    f.until(lambda: svc.stall_passes == before + 1, "one pass after the last run ended")
+    f.c.portal.call(svc.drain_start_queue)  # an event round trip; nothing else must have run a pass
+    assert svc.stall_passes == before + 1
+
+
+def test_no_pass_while_another_run_is_live(flow):
+    f, release = flow, threading.Event()
+
+    async def hold(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["backend-dev"] = hold
+    tid = ready_task(f)[0]
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'", f.task(tid)["agent_id"]),
+            "builder live")
+    svc = f.c.app.state.flow
+    before = svc.stall_passes
+    planner = "SELECT id FROM run WHERE status = 'running' AND agent_id IN (SELECT id FROM agent WHERE role_id = 'planner')"
+    for r in f.sql(planner):
+        f.ok(f.post(f"/runs/{r['id']}/stop"))
+    f.until(lambda: not f.sql(planner), "planner run ended")
+    f.c.portal.call(svc.drain_start_queue)
+    assert svc.stall_passes == before  # the builder run is still live
+    release.set()
+
+
+def test_a_pass_runs_at_server_start_and_restarts_what_a_stopped_server_left(build_api):
+    import sqlite3
+    client, f = build_api()
+    starts = []
+
+    async def builder_script(c, text, tools):
+        starts.append(text)
+
+    f.script.on["backend-dev"] = builder_script
+    # the database a stopped server left: a task in building and no run
+    with sqlite3.connect(client.app.state.db_path) as c:
+        c.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, role_id, branch, created_by, created_at, owns)"
+                  " VALUES ('demo', 'T-90', 'u90', 'build', 'Left behind', 'building', 'backend-dev', 'moshpit/t-90', 'test',"
+                  " '2026-01-01T00:00:00Z', '[]')")
+    with client:
+        f.until(lambda: starts, "restarted at server start")
+        assert client.app.state.flow.stall_passes >= 1
+
+
+# 4. the draft-spec card ----------------------------------------------------------------------------
+
+def draft_card(f):
+    a = f.get("/next").json()["action"]
+    return a if a["kind"] == "draft_spec" else None
+
+
+def test_a_draft_spec_that_blocks_tasks_raises_a_card_with_the_count(flow):
+    f = flow
+    ready_task(f, TWO_ITEMS)
+    stop_live_runs(f)
+    write(f, "UPDATE spec SET status = 'draft' WHERE project_id = 'demo' AND item_id = 'R-1'")
+    write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
+    write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo'")
+    card = draft_card(f)
+    assert card and "R-1" in card["title"] and card["count"] == 3  # its own task and the two that wait for it
+    assert card["screen"] == "spec-review" and card["item"] == "R-1"
+
+
+def test_no_card_when_the_spec_is_approved(flow):
+    f = flow
+    ready_task(f, TWO_ITEMS)
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo'")
+    write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
+    assert f.sql("SELECT status FROM spec WHERE item_id = 'R-1'")[0]["status"] == "approved"
+    assert draft_card(f) is None
+
+
+def test_no_card_while_an_approval_for_the_spec_is_open(flow):
+    f = flow
+    ready_task(f, TWO_ITEMS)
+    stop_live_runs(f)
+    write(f, "UPDATE spec SET status = 'draft' WHERE project_id = 'demo'")
+    write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo'")
+    write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
+    t2 = f.sql("SELECT id FROM task WHERE item_id = 'R-2'")[0]["id"]
+    insert = ("INSERT INTO approval (project_id, id, uid, gate, title, task_id, status, configured_mode, mode, payload,"
+              " created_at) VALUES ('demo', ?, ?, 'spec', 'Approve spec', ?, 'open', 'human', 'human', ?,"
+              " '2026-01-01T00:00:00Z')")
+    with f.c.app.state.flow.conn() as c:
+        from moshpit.flow import stall
+        assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-1", "R-2"}  # both are drafts that block
+        write(f, insert, "AP-S1", "us1", None, '{"item_id": "R-1"}')  # the first names its item and no task
+        assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-2"}
+        write(f, insert, "AP-S2", "us2", t2, "{}")  # the second names only its task
+        assert stall.draft_specs(c, "demo") == []  # both are asked for: the approvals card shows them
+    assert draft_card(f) is None
