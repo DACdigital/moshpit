@@ -22,7 +22,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths
+from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
 from moshpit.digest import lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -1147,7 +1147,7 @@ class FlowService:
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
         there is no second notice. A message is scrubbed of home paths here, whoever calls."""
-        message = scrub_paths(message)
+        message = short_reason(scrub_paths(message))  # one line, no path, no URL, no token: it reaches card and lead
         cause = message.rstrip(".") + "."
         restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
         action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
@@ -1170,6 +1170,10 @@ class FlowService:
         if out:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
+        await self._tell_lead_stuck(pid, tid, what, cause, code)
+
+    async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
+        """The one notice to the lead that a task is stuck. The caller has already marked the task."""
         try:
             await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
         except Exception:  # noqa: BLE001 - the lead being away must not hide the stuck task, which is already marked
@@ -1177,6 +1181,21 @@ class FlowService:
                 audit.record(c, pid, "could not tell the lead", "task", tid, {"code": code}, actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+
+    async def build_start_failed(self, pid: str, tid: str, reason: str) -> None:
+        """The run manager marked a task stuck because its build could not start: the audit row and one notice to the
+        lead. `reason` is the manager's own short text; it is scrubbed here too, whoever calls."""
+        reason = short_reason(scrub_paths(reason))
+        with self.conn() as c:
+            audit.record(c, pid, "build start failed", "task", tid, {"message": reason}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        await self._tell_lead_stuck(pid, tid, "its build could not start", reason.rstrip(".") + ".", "BUILD_START_FAILED")
+
+    async def tell_lead_of_boot_stuck(self) -> None:
+        """Tasks the run manager marked stuck at server start (a queued start was lost in the restart): tell the lead."""
+        for pid, tid, reason in self.get_mgr().take_boot_stuck():
+            self._spawn(self.build_start_failed(pid, tid, reason))  # not awaited: the server must not wait for the lead
 
     async def run_checks(self, pid: str, tid: str, auto: bool = False) -> dict:
         """Run tests (and the eval) in the task worktree. On failure the task goes back to building (or stuck)."""
