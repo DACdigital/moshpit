@@ -142,7 +142,12 @@ class ArgRefused(RunnerError):
 
 
 class GitTooOld(RunnerError):
-    """git is older than MIN_GIT, or its version cannot be read."""
+    """git is older than MIN_GIT, or its version cannot be read. The text is one of runner's own sentences: it holds a
+    version number and nothing else, and `reason` is what to show."""
+
+    @property
+    def reason(self) -> str:
+        return str(self.args[0])
 
 
 class MirrorRefused(RunnerError):

@@ -322,7 +322,7 @@ def sandbox_status() -> dict:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
         return {"ok": False, "enabled": sandbox_enabled(), "missing": [], "notes": notes,
-                "message": f"{e}. No agent run starts until it can."}
+                "message": e.reason + ". No agent run starts until it can."}
     if not sandbox_enabled():
         return {"ok": False, "enabled": False, "missing": [], "notes": notes,
                 "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "
@@ -494,7 +494,7 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     try:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
-        raise SandboxUnavailable(str(e)) from None
+        raise SandboxUnavailable(e.reason) from None
     rules = [rule for p in deny_read if p.startswith("/") for rule in read_deny_rules(p)]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
     if not sandbox_enabled():
