@@ -83,6 +83,16 @@ def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None
     return [_with_warning(_approval(r), warnings) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
 
 
+def crew_answered(conn: sqlite3.Connection, project_id: str) -> int:
+    """All time, how many crew questions (a question gate, or a stuck gate with a question text) an agent seat, the
+    lead, answered or rejected. A decision a human later reversed is not counted: it has the status `reversed`."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM approval WHERE project_id = ? AND decider_kind = 'lead'"
+        " AND status IN ('answered', 'rejected')"
+        " AND (gate = 'question' OR (gate = 'stuck' AND json_extract(payload, '$.question') IS NOT NULL))",
+        (project_id,)).fetchone()[0]
+
+
 def draft_answer(conn: sqlite3.Connection, project_id: str, approval_id: str, text: str, *, by: str) -> dict:
     """Store a suggested answer for the human to read. It never decides: the approval stays open."""
     a = get(conn, project_id, approval_id)

@@ -147,3 +147,10 @@ def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
     assert count() == 2                                           # a human answer is not the crew's
     f.ok(f.post(f"/approvals/{rejected['id']}/reverse", {"note": "the PO overrules"}))
     assert count() == 1                                           # overruled by the human: no longer the crew's
+    tool = f.ok(f.post("/approvals", {"gate": "risky", "title": "Allow Bash(ls)", "agent_id": "A-06", "action": "Bash(ls)"}), 201)
+    asyncio.run(gate.decide(tool["id"], "reject", "not needed", "A-01", project_id="demo"))
+    assert tool["mode"] == "lead" and count() == 1                # a rejected tool approval is not a question
+    stuck = f.ok(f.post("/approvals", {"gate": "stuck", "title": "Q", "agent_id": "A-06",
+                                       "payload": {"question": "Which port?", "kind": "how"}}), 201)
+    asyncio.run(gate.answer(stuck["id"], "8080", "the plan says so", "A-01", project_id="demo"))
+    assert stuck["mode"] == "lead" and count() == 2               # a numbered batch question is

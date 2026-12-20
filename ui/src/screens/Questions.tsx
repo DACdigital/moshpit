@@ -75,7 +75,7 @@ export default function Questions() {
   const items = (q.data?.items ?? []).filter(isOpenQuestion).sort((x, y) => (Number(x.payload?.number) || 1e9) - (Number(y.payload?.number) || 1e9))
   return (
     <>
-      <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you</span></PageHead>
+      <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you · {q.data?.crew_answered ?? 0} answered by the crew</span></PageHead>
       <Guard loading={q.loading} error={q.error} what="the open questions">
         {failed && <ErrorBox error={failed} />}
         {items.length === 0

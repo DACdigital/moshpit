@@ -496,7 +496,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                        conn: sqlite3.Connection = Conn):
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox)}
+        return {"items": approvals.list_approvals(conn, pid, status, inbox),
+                "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")
     def list_audit(pid: str, cursor: int | None = None, limit: int = Query(50, ge=1, le=200),
