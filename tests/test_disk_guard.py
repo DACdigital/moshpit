@@ -66,6 +66,8 @@ def env(tmp_path, repo, monkeypatch):
     ("0", 0),                  # 0 turns the check off
     ("-5", 20 * GIB),          # negative: not a number of GB, so the default
     ("abc", 20 * GIB),         # garbage: the default
+    ("nan", 20 * GIB),         # not a number: the default, it would crash the int() below
+    ("inf", 20 * GIB),         # not a size: the default
     ("2.5", int(2.5 * GIB)),   # a fraction of a GB is fine
 ])
 def test_min_free_gb_env_is_parsed_like_the_other_limits(tmp_path, repo, monkeypatch, value, expected):
@@ -97,7 +99,7 @@ def test_low_disk_queues_the_start_and_publishes_one_low_event(env):
     ev = events[0]
     assert (ev["project_id"], ev["run_id"], ev["level"]) == (None, None, "low")
     assert ev["free_bytes"] == 5 * GIB and ev["min_free_bytes"] == 20 * GIB
-    assert isinstance(ev["at"], float)
+    assert isinstance(ev["at"], str) and ev["at"]  # like the seat notices: db.now()
     assert disk.paths and all(p == e.mgr.data_dir for p in disk.paths)  # the data disk is the one checked
 
 
@@ -123,14 +125,15 @@ def test_two_starts_while_low_queue_with_one_event_and_one_timer(env):
         timer = e.mgr._timers.get("disk")
         r2 = await e.mgr.start_run("demo", "A-06", tid2)
         await e.settle()
-        return r1, r2, timer, drain(q)
+        # the timer facts are taken while the loop runs: after it, asyncio cancels the pending recheck task
+        one_timer = timer is not None and not timer.done() and e.mgr._timers.get("disk") is timer
+        return r1, r2, one_timer, drain(q)
 
-    r1, r2, timer, out = run(go())
+    r1, r2, one_timer, out = run(go())
     assert r1["state"] == "queued" and r2["state"] == "queued"
     assert e.agent("A-05")["step"] == "queued" and e.agent("A-06")["step"] == "queued"
     assert len(disk_events(out)) == 1  # the state stayed low: the human is told once
-    assert timer is not None and not timer.done()
-    assert e.mgr._timers["disk"] is timer  # the second start kept the one timer; it spawned no second
+    assert one_timer  # the second start kept the one timer; it spawned no second
 
 
 # low -> ok: the timer's drain launches the queued runs, the human is told ----------------------------------------------------------------
@@ -205,11 +208,13 @@ def test_a_live_run_keeps_running_when_the_disk_goes_low(env):
         await e.until(lambda: e.run(r["id"])["status"] == "running", what="running")
         disk.free_gib = 5  # the disk fills while the run is live
         await e.settle()
-        return r, await e.mgr.start_run("demo", "A-06", e.task("next"))
+        queued = await e.mgr.start_run("demo", "A-06", e.task("next"))
+        await e.settle()
+        # the facts are taken while the loop runs: after it, the run task is cancelled and the row ends
+        return r, queued, e.run(r["id"])["status"], ("demo", r["id"]) in e.mgr.live
 
-    r, queued = run(go())
-    assert e.run(r["id"])["status"] == "running"  # the live run is not stopped or interrupted
-    assert ("demo", r["id"]) in e.mgr.live
+    r, queued, status, live = run(go())
+    assert status == "running" and live  # the live run is not stopped or interrupted
     assert queued["state"] == "queued"  # only new starts wait
 
 

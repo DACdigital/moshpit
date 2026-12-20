@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import sqlite3
 import sys
 import threading
@@ -294,6 +295,21 @@ def _env_stale_s() -> float:
     return v if v >= 0 else 900.0
 
 
+_GIB = 1024 ** 3
+
+
+def _env_min_free_bytes() -> int:
+    """MOSHPIT_MIN_FREE_GB: GB of free disk a new run waits for; 0 turns the disk check off, default 20. A
+    negative, unparsable or not-a-number value falls back to the default, like the other limits."""
+    try:
+        v = float(os.environ.get("MOSHPIT_MIN_FREE_GB", "20"))
+    except ValueError:
+        return 20 * _GIB
+    if not 0 <= v <= 1 << 20:  # nan and inf fail both comparisons: they are garbage, so the default
+        return 20 * _GIB
+    return int(v * _GIB)
+
+
 def _env_cap() -> int | None:
     """Global cap on live runs: MOSHPIT_MAX_AGENTS. Opt-in: unset (or not a number) means no global cap; the
     per-project cap (max_parallel_agents) always applies."""
@@ -423,7 +439,8 @@ class RunManager:
                  jitter: Callable[[float, float], float] = random.uniform,
                  ask_wait_s: float = 240.0, auth_check: bool = True, jitter_max_s: float = 30.0,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, poll_min_s: float = 60.0,
-                 poll_on_start: bool = False, idle_nudge: bool = True, global_cap: int | None = None):
+                 poll_on_start: bool = False, idle_nudge: bool = True, global_cap: int | None = None,
+                 disk_free: Callable[[Path], int] | None = None):
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
@@ -440,6 +457,12 @@ class RunManager:
         self.pause_at = _env_share("MOSHPIT_PAUSE_AT", 0.9)
         # A seat reading older than this is unknown: nothing new starts on it (MOSHPIT_METER_STALE_S).
         self.stale_s = _env_stale_s()  # 0: the stale rule is off
+        # New runs wait while the data disk keeps less than this many free bytes (MOSHPIT_MIN_FREE_GB, 0: off).
+        # A reading that fails never blocks a start: the check is skipped, not guessed.
+        self.min_free_bytes = _env_min_free_bytes()
+        self.disk_free: Callable[[Path], int] = disk_free or (lambda p: shutil.disk_usage(p).free)
+        self._disk_low = False  # the last observed state: ok until a reading says low
+        self._disk_read_error = False  # a failing reading is logged once per run of errors
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
@@ -1083,6 +1106,9 @@ class RunManager:
         return e.predecessor is not None and (e.project_id, e.predecessor) in self.live
 
     def _can_start(self, e: _Entry) -> bool:
+        if self.disk_block():  # the disk is nearly full: the run waits in the queue, the recheck timer drains it
+            self._schedule_disk_recheck()
+            return False
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
@@ -1143,6 +1169,62 @@ class RunManager:
             await self._drain()
 
         self._timers["drain"] = asyncio.create_task(wake())
+
+    # the disk guard ----------------------------------------------------------------------
+
+    def disk_block(self) -> str | None:
+        """Why new runs wait because the disk is nearly full, else None. Says the change of state on the bus once
+        (ok -> low, low -> ok); a reading that fails never blocks and is logged once per run of errors."""
+        if self.min_free_bytes <= 0:
+            return None
+        try:
+            free = self.disk_free(self.data_dir)
+        except OSError:
+            if not self._disk_read_error:
+                self._disk_read_error = True
+                log.warning("free disk space could not be read; the disk check is skipped")
+            return None
+        self._disk_read_error = False  # a good reading ends the run of errors
+        low = free < self.min_free_bytes
+        if low != self._disk_low:
+            self._disk_low = low
+            if self.bus:
+                self.bus.publish({"project_id": None, "run_id": None, "kind": "disk",
+                                  "level": "low" if low else "ok", "free_bytes": free,
+                                  "min_free_bytes": self.min_free_bytes, "at": db.now()})
+        if not low:
+            return None
+        return (f"disk space low: {free // _GIB} GB free, new runs wait until {self.min_free_bytes // _GIB} GB "
+                "are free (MOSHPIT_MIN_FREE_GB=0 turns this check off)")
+
+    def disk_status(self) -> dict:
+        """The disk guard state for the status API: what is free, the floor, and whether new runs wait. A look
+        without a change: it never moves the state and never publishes."""
+        free = None
+        low = False
+        if self.min_free_bytes > 0:
+            try:
+                free = self.disk_free(self.data_dir)
+                low = free < self.min_free_bytes
+            except OSError:
+                pass  # a failed reading says nothing; it does not claim low either
+        return {"free_bytes": free, "min_free_bytes": self.min_free_bytes, "low": low}
+
+    def _schedule_disk_recheck(self) -> None:
+        """While runs wait on the disk, recheck every 60 s (one timer, key "disk"): queued runs start by
+        themselves once space is back. The timer stops when the queue empties or the disk is ok again."""
+        if "disk" in self._timers and not self._timers["disk"].done():
+            return
+
+        async def recheck() -> None:
+            while self.queue:
+                await self._sleep(60)
+                await self._drain()
+                if self.disk_block() is None:  # space is back: the drain above launched what it could
+                    break
+            self._timers.pop("disk", None)
+
+        self._timers["disk"] = asyncio.create_task(recheck())
 
     def queued(self, pid: str | None = None) -> list[dict]:
         """Queued runs in start order. With `pid`, only that project (positions stay global)."""
