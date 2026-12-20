@@ -318,17 +318,21 @@ def test_home_named_through_a_symlinked_home_var_is_still_home(world, monkeypatc
 
 
 @pytest.mark.parametrize("where", ["home", "secret", "data", "root", "elsewhere/worktrees/x", "plain dir",
-                                   "sibling repo", "sibling repo worktree", "home .git", "own repo, another worktree"])
+                                   "sibling repo", "sibling repo worktree", "home .git", "own repo, another worktree",
+                                   "gitdir is a link", "registry link, file names the link",
+                                   "registry link, file names its target"])
 def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(world, where):
     """No symlink at all: the `.git` file of the project's worktree names HOME, a secret, the data dir, the root, a
     `worktrees/<id>` dir whose `commondir` leads elsewhere, a plain dir that is no git dir, another repo's git dir
     (one with a committed secret), a linked worktree's git dir of that other repo, a repo at HOME, or, from a dir the
     project does not list as a worktree, the git dir of one it does. Every one is refused and nothing of it is bound:
-    only the git dir the project repo records for this worktree is accepted."""
+    only the git dir the project repo records for this worktree is accepted. A symlink anywhere is refused too: a
+    `.git` file naming a link to the worktree's own git dir, and a `worktrees/<id>` of the project that is a link to
+    another repo's git dir (whose `gitdir` file points back at the worktree), named either by the link or its target."""
     cwd = None
     proj = _project(world)
     other = world.tmp / "other"
-    if where in ("sibling repo", "sibling repo worktree"):
+    if where in ("sibling repo", "sibling repo worktree") or where.startswith("registry link"):
         init_repo(other)
         (other / "secret.txt").write_text(SECRET)
         run_git(other, "add", ".")
@@ -338,6 +342,18 @@ def test_a_git_file_naming_a_dir_outside_a_git_common_dir_binds_nothing_of_it(wo
     elif where == "sibling repo worktree":
         run_git(other, "worktree", "add", "-q", "-b", "x", str(world.tmp / "other-wt"), "main")
         gitdir = other / ".git" / "worktrees" / "other-wt"
+    elif where == "gitdir is a link":
+        gitdir = world.tmp / "gitdir-link"
+        gitdir.symlink_to(proj / ".git" / "worktrees" / world.wt.name)
+    elif where.startswith("registry link"):
+        cwd = world.tmp / "stray"  # listed only through the link below
+        cwd.mkdir()
+        run_git(other, "worktree", "add", "-q", "-b", "x", str(world.tmp / "other-wt"), "main")
+        foreign = other / ".git" / "worktrees" / "other-wt"
+        (foreign / "gitdir").write_text(f"{cwd / '.git'}\n")
+        link = proj / ".git" / "worktrees" / "evil"
+        link.symlink_to(foreign)
+        gitdir = link if where.endswith("the link") else foreign
     elif where == "home .git":
         run_git(world.home, "init", "-q", "-b", "main")
         gitdir = world.home / ".git"
