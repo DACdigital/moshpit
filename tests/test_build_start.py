@@ -213,6 +213,14 @@ def test_exit_127_says_rebase_only_when_the_output_names_the_test_command_and_th
     assert buildstart.missing_in_branch(_run127(""), "scripts/t.sh", tmp_path) is False
 
 
+def test_an_absolute_first_word_missing_on_the_machine_is_not_a_missing_file_in_the_branch(tmp_path):
+    """/opt/tools/t.sh is the machine's, not the branch's: rebasing the branch would not bring it."""
+    from moshpit.flow import buildstart
+    log = _run127("sh: 1: /opt/tools/t.sh: not found")
+    assert buildstart.missing_in_branch(log, "/opt/tools/t.sh -q", tmp_path) is False
+    assert buildstart.missing_in_branch(_run127("sh: 1: tools/t.sh: not found"), "tools/t.sh -q", tmp_path) is True
+
+
 def test_exit_127_for_a_command_the_branch_has_does_not_say_rebase(tmp_path):
     """A venv python that links to a file outside the sandbox is in the branch (as a link) and still gives 127."""
     from moshpit.flow import buildstart

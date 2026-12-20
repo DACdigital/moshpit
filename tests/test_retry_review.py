@@ -5,6 +5,8 @@ import re
 
 import pytest
 
+from moshpit import db
+from moshpit.db import new_uid
 from moshpit.gates import approvals, tasks
 from moshpit.workers.mcp import LEAD_TOOLS, build_tools, tool_names
 from tests.flow_env import GOOD_ADD, PLAN, builder
@@ -202,16 +204,98 @@ def test_the_body_never_reaches_a_shell(f, stepless, tmp_path):
 
 # the task and its gate move together ------------------------------------------------------------------------------
 
+def _agent(f, role):
+    aid = f"a-{role}"
+    with _svc(f).conn() as c:
+        c.execute("INSERT INTO agent (project_id, id, uid, role_id, stage_name, def_status, created_by, created_at)"
+                  " VALUES (?,?,?,?,?,?,?,?)", (PID, aid, new_uid(), role, role, "active", "test", db.now()))
+        c.commit()
+    return aid
+
+
+def _stuck_gate(f, tid, role, **payload):
+    """An open stuck gate on the task, raised by an agent of this role."""
+    aid = _agent(f, role)
+    with _svc(f).conn() as c:
+        res = approvals.raise_gate(c, None, PID, "stuck", f"{role} gate", task_id=tid, agent_id=aid, role=role,
+                                   payload=payload)
+        c.commit()
+    return res.approval["id"]
+
+
+def _status(f, gid):
+    return f.sql("SELECT status FROM approval WHERE project_id = ? AND id = ?", PID, gid)[0]["status"]
+
+
+def _lead_or_human(f, who, tid):
+    if who == "lead":
+        assert _lead_retry(f, tid) is None
+    else:
+        f.ok(_retry(f, tid))
+
+
 def test_a_retry_closes_the_open_stuck_gate_of_the_task_in_the_same_step(f, stepless):
     tid = _first_task(f)
-    with _svc(f).conn() as c:
-        approvals.raise_gate(c, None, PID, "stuck", "the reviewer run ended without done", task_id=tid, role="reviewer")
-        c.commit()
+    _stuck_gate(f, tid, "reviewer", reason="ended without done")
     _stick(f, tid)
     assert any(a["task_id"] == tid for a in f.approvals("stuck"))
     f.ok(_retry(f, tid))
     assert not [a for a in f.approvals("stuck") if a["task_id"] == tid]
     assert f.task(tid)["status"] == "review"
+
+
+def test_checks_running_on_a_task_that_is_not_in_review_also_refuse_a_retry(f, stepless):
+    """The checks of the first run can still be going while the task is already stuck: a second step must not start."""
+    tid = _first_task(f)
+    _stick(f, tid)
+    _svc(f).checking[(PID, tid)] = "tests"
+    r = _retry(f, tid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REVIEW_RUNNING"
+    assert f.task(tid)["status"] == "stuck" and not stepless
+
+
+@pytest.mark.parametrize("who", ["lead", "human"])
+@pytest.mark.parametrize("case, role, payload, closed", [
+    ("the reviewer's own stuck gate", "reviewer", {"reason": "ended without done"}, True),
+    ("a builder's question", "backend-dev", {"question": "which table?"}, False),
+    ("a reviewer's question", "reviewer", {"question": "which table?"}, False),
+    ("a builder's stuck gate", "backend-dev", {"reason": "ended without done"}, False),
+])
+def test_a_retry_closes_only_the_stuck_gates_the_review_step_raised(f, stepless, who, case, role, payload, closed):
+    """The review step's own gate closes; a question or a builder's gate is not the retry's to close, for the lead
+    (who may not withdraw) and for the human alike."""
+    tid = _first_task(f)
+    gid = _stuck_gate(f, tid, role, **payload)
+    _stick(f, tid)
+    _lead_or_human(f, who, tid)
+    assert _status(f, gid) == ("withdrawn" if closed else "open"), case
+
+
+@pytest.mark.parametrize("who", ["lead", "human"])
+def test_a_retry_publishes_every_gate_it_withdraws(f, stepless, who):
+    tid = _first_task(f)
+    gid = _stuck_gate(f, tid, "reviewer", reason="ended without done")
+    _stick(f, tid)
+    seen = []
+    publish = _svc(f).bus.publish
+    _svc(f).bus.publish = lambda ev: (seen.append(ev), publish(ev))[1]
+    _lead_or_human(f, who, tid)
+    assert [(e["event"], e["approval_id"], e["status"]) for e in seen if e.get("kind") == "approval"] == [
+        ("decided", gid, "withdrawn")]
+
+
+def test_the_worktree_a_run_start_creates_does_not_reset_the_lead_cap(f, stepless):
+    """The run start writes a task row (created worktree) for moshpit: it is not a person acting on the task."""
+    tid = _first_task(f)
+    for _ in range(2):
+        _stick(f, tid)
+        assert _lead_retry(f, tid) is None
+    svc = _svc(f)
+    with svc.conn() as c:
+        svc.get_mgr()._make_worktree(c, svc.project(c, PID), tasks.get(c, PID, tid), "a-builder")
+    assert _count(f, "created worktree", tid) == 1
+    _stick(f, tid)
+    assert _lead_retry(f, tid) == "RETRY_LIMIT"
 
 
 def test_the_card_offers_the_retry_only_for_a_review_step_cause(f, stepless):
