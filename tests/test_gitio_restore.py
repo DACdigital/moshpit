@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from moshpit.flow import gitio
+from moshpit.safe_read import ReadError
 
 REL = ".moshpit/design/accepted"
 
@@ -227,6 +228,48 @@ def test_restore_file_keeps_the_file_when_snapshot_fails(repo):
     finally:
         (repo / REL).chmod(0o644)
     assert (repo / REL).read_bytes() == b"2\n"
+
+
+# A link below the repo: snapshot and restore_file never read, write or remove through it.
+
+@pytest.fixture
+def victims(tmp_path_factory) -> Path:
+    v = tmp_path_factory.mktemp("victims")  # outside the repo (the repo is the test's own tmp_path)
+    (v / "accepted").write_bytes(b"KEEP")
+    return v
+
+
+def _link_in(repo: Path, victims: Path, where: str) -> None:
+    """Put a link to the victims in the path of REL: in place of the design folder, or of the file itself."""
+    design = repo / ".moshpit" / "design"
+    if where == "folder":
+        design.rename(design.with_name("design.real"))
+        design.symlink_to(victims)
+    else:
+        (design / "accepted").unlink()
+        (design / "accepted").symlink_to(victims / "accepted")
+
+
+@pytest.mark.parametrize("where", ["folder", "file"])
+def test_snapshot_never_reads_through_a_link(repo, victims, where):
+    assert gitio.snapshot(repo, REL) is None  # no folder yet: no file
+    _write(repo, b"1\n")
+    assert gitio.snapshot(repo, REL) == b"1\n"
+    _link_in(repo, victims, where)
+    with pytest.raises(ReadError):
+        gitio.snapshot(repo, REL)
+
+
+@pytest.mark.parametrize("where", ["folder", "file"])
+@pytest.mark.parametrize("old", [None, b"0\n"], ids=["new file", "old bytes"])
+def test_restore_file_never_writes_or_removes_through_a_link(repo, victims, where, old):
+    """The write and the failed commit happened; then a link came in. restore_file keeps what is there."""
+    _write(repo, b"1\n")  # the new bytes, not committed
+    _link_in(repo, victims, where)
+    kept = gitio.restore_file(repo, REL, old)
+    assert [p.name for p in victims.iterdir()] == ["accepted"]
+    assert (victims / "accepted").read_bytes() == b"KEEP"
+    assert kept is False  # cannot say what is there: kept
 
 
 def test_head_blob_raises_when_git_cannot_run_here(tmp_path, monkeypatch):

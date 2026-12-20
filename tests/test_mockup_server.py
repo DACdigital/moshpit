@@ -830,6 +830,29 @@ def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced
     assert victims_kept(victims)
 
 
+@pytest.mark.parametrize("accepted", [None, b"0\n"])
+def test_a_failed_accept_never_puts_its_file_back_through_a_folder_swapped_for_a_link(raced, conn_of, monkeypatch,
+                                                                                    accepted):
+    """The accepted file is written, then the commit fails, and in between the design folder became a link to a
+    folder of victims. Putting the old bytes back (or removing a new file) must not reach through that link."""
+    repo, victims, project = raced
+    design_root = repo / ".moshpit" / "design"
+    if accepted is not None:
+        (design_root / "accepted").write_bytes(accepted)
+
+    def swap_then_fail(*_a, **_k):
+        os.rename(design_root, design_root.with_name("design.real"))
+        os.symlink(victims, design_root)
+        raise RuntimeError("git add failed")
+
+    monkeypatch.setattr(design, "commit_paths", swap_then_fail)
+    with pytest.raises(Exception):  # noqa: B017  (the write fails: which error is not the point)
+        design.write_accepted(conn_of, project)
+    assert (victims / "accepted").read_bytes() == b"KEEP"
+    assert victims_kept(victims)
+    assert (repo / ".moshpit" / "design.real" / "accepted").read_bytes() == b"1\n"  # the new bytes stay, uncommitted
+
+
 @pytest.mark.parametrize("name", ["a.png", "a.phone.png"])
 def test_a_picture_is_never_made_at_the_path_chrome_was_given(tmp_path, monkeypatch, name):
     """Chrome draws into a private folder: the path it gets is not under the design folder."""
