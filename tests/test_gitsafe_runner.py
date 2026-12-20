@@ -525,10 +525,10 @@ def test_the_runner_runs_no_planted_program(planted, scratch, tmp_path, monkeypa
     c = gitsafe.run_mirror(mirror, "rev-parse", refs=["refs/heads/main"], scratch=scratch).stdout.strip()
     calls = [
         ("log", "-p", "--no-color"), ("diff", "--stat"), ("show", "--stat"), ("cat-file", "-p"),
-        ("update-ref", "refs/heads/y"), ("rev-parse", "--verify"), ("merge-tree", "--write-tree"),
+        ("update-ref", "refs/heads/y", c), ("rev-parse", "--verify"), ("merge-tree", "--write-tree"),
         ("gc",), ("for-each-ref",),
     ]
-    refs = {"log": [c], "diff": [c, c], "show": [c], "cat-file": [c], "update-ref": [c], "rev-parse": [c],
+    refs = {"log": [c], "diff": [c, c], "show": [c], "cat-file": [c], "update-ref": [], "rev-parse": [c],
             "merge-tree": [c, c], "gc": [], "for-each-ref": []}
     for call in calls:
         gitsafe.run_mirror(mirror, *call, refs=refs[call[0]], scratch=scratch)

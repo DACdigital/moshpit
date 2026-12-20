@@ -126,7 +126,9 @@ MODES = ("mirror", "remote", "agent")
 
 # On every call, before the subcommand. A repo's own config cannot turn any of them back on: -c beats it.
 FIXED_C = ("core.fsmonitor=", "core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false", "core.pager=cat",
-           "credential.helper=", "core.attributesFile=/dev/null", "protocol.allow=never")
+           "credential.helper=", "core.attributesFile=/dev/null", "protocol.allow=never",
+           # no helper program runs on bytes an agent wrote (a signature in a commit): git finds none to start
+           "gpg.program=/bin/false", "gpg.ssh.program=/bin/false", "gpg.x509.program=/bin/false")
 
 DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
 _SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*\Z")
@@ -239,7 +241,13 @@ _PSEG = r"\.?[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*"                    # one pat
 _WORD = rf"{_SEG}(?:/{_SEG})*/?"
 _TASK_ID = _SEG
 _NUM = re.compile(r"[0-9]{1,4}")
-_FORMAT = re.compile(r"[%A-Za-z0-9()_,.:][%A-Za-z0-9()_,.: -]{0,79}")
+# A format value is literal text and a short list of placeholders. Placeholders that run a helper (`%G*`, signature
+# verification), read a body, a note or a reflog, or take arguments are not listed, so they are refused.
+_LITERAL = r"[A-Za-z0-9_,.:/ -]"
+_LOG_PLACEHOLDER = r"%(?:H|h|T|P|s|an|ae|at|cn|ce|ct|d|D|n|x00)"
+_REF_PLACEHOLDER = r"%\((?:refname|objectname|objecttype|upstream)\)"
+_LOG_FORMAT = re.compile(rf"(?:{_LOG_PLACEHOLDER}|{_LITERAL}){{1,80}}")
+_REF_FORMAT = re.compile(rf"(?:{_REF_PLACEHOLDER}|{_LITERAL}){{1,80}}")
 _MESSAGE = re.compile(r"[ -,.-~][ -~]{0,199}")   # printable ASCII, not starting with `-`
 _SHA_RE = re.compile(_SHA)
 _REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
@@ -254,7 +262,6 @@ _SCP_URL = re.compile(rf"{_USER}@{_HOST}:{_SEG}(?:/{_SEG})*")
 _FILE_URL = re.compile(rf"file://(?:/{_PSEG})+")
 _TASK_PATTERN = re.compile(rf"refs/heads/task/(?:\*|{_TASK_ID})")
 _PUSH_SPEC = re.compile(rf"(?:{_SHA}|refs/heads/task/{_TASK_ID}):refs/heads/task/{_TASK_ID}")
-_IMPORT_SPEC = re.compile(rf"{_SHA}:refs/moshpit/incoming/{_TASK_ID}")
 _BRANCH = re.compile(rf"task/{_TASK_ID}")
 _ABS_PATH = re.compile(rf"(?:/{_PSEG})+")
 _PATH = re.compile(rf"\.?[A-Za-z0-9_+][A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*(?:/{_PSEG})*")  # first char never `-`
@@ -288,21 +295,15 @@ def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
         raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
 
 
-def _refs_import(refs: Sequence[str], protocols: Sequence[str]) -> None:
-    if len(refs) != 2 or not _FILE_URL.fullmatch(refs[0]) or not _IMPORT_SPEC.fullmatch(refs[1]):
-        raise ArgRefused("an import takes one file:// URL and `<sha>:refs/moshpit/incoming/<id>`")
-
-
 class _Sub:
-    """What one subcommand accepts after its name."""
+    """What one subcommand accepts after its name. The refs slot is closed unless the row names a grammar for it."""
 
     def __init__(self, *, flags: Sequence[str] = (), eq: dict[str, re.Pattern] | None = None,
                  sep: dict[str, re.Pattern] | None = None, words: Sequence[re.Pattern] = (), need: Sequence[str] = (),
-                 refs=_refs_names, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = (),
-                 protocols: tuple[str, ...] = ()) -> None:
+                 refs=_refs_none, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = ()) -> None:
         self.flags, self.eq, self.sep = frozenset(flags), eq or {}, sep or {}
         self.words, self.need, self.refs, self.paths = tuple(words), frozenset(need), refs, paths
-        self.shapes, self.protocols = tuple(tuple(s) for s in shapes), protocols
+        self.shapes = tuple(tuple(s) for s in shapes)
 
     def check(self, rest: Sequence[str]) -> None:
         if self.shapes:  # a fixed token sequence: every token has its own pattern
@@ -336,24 +337,27 @@ class _Sub:
 
 _DIFF_FLAGS = ("--stat", "--name-only", "--name-status", "--no-color", "-p")
 _SUBS_MIRROR: dict[str, _Sub] = {
-    "rev-parse": _Sub(flags=("--verify", "--quiet", "--is-bare-repository", "--abbrev-ref"), words=(_HEAD,)),
-    "cat-file": _Sub(flags=("-p", "-t", "-s", "-e")),
+    "rev-parse": _Sub(flags=("--verify", "--quiet", "--is-bare-repository", "--abbrev-ref"), words=(_HEAD,),
+                      refs=_refs_names),
+    "cat-file": _Sub(flags=("-p", "-t", "-s", "-e"), refs=_refs_names),
     "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat"),
-                eq={"--format": _FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True),
-    "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _FORMAT}),
-    "diff": _Sub(flags=_DIFF_FLAGS, paths=True),
-    "diff-tree": _Sub(flags=("-r", "--name-only", "--name-status", "--root")),
+                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names),
+    "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
+                 refs=_refs_names),
+    "diff": _Sub(flags=_DIFF_FLAGS, paths=True, refs=_refs_names),
+    "diff-tree": _Sub(flags=("-r", "--name-only", "--name-status", "--root"), refs=_refs_names),
     "hash-object": _Sub(flags=("--no-filters", "-w", "--stdin"), need=("--no-filters",), refs=_refs_none),
     "write-tree": _Sub(refs=_refs_none),
     "mktree": _Sub(refs=_refs_none),
-    "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}),
-    "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE)),
-    "merge-tree": _Sub(flags=("--write-tree", "-z")),
-    "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}, refs=_refs_none),
-    "for-each-ref": _Sub(eq={"--format": _FORMAT}),
-    "symbolic-ref": _Sub(words=(_HEAD,), refs=_refs_none),
-    "fsck": _Sub(flags=("--strict",), refs=_refs_none),
-    "fetch": _Sub(flags=("--no-tags",), need=("--no-tags",), refs=_refs_import, protocols=("file",)),
+    "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}, refs=_refs_names),
+    "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE)),  # its words only: no refs slot
+    "merge-tree": _Sub(flags=("--write-tree", "-z"), refs=_refs_names),
+    "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}),
+    "for-each-ref": _Sub(eq={"--format": _REF_FORMAT}, refs=_refs_names),
+    "symbolic-ref": _Sub(words=(_HEAD,)),
+    "fsck": _Sub(flags=("--strict",)),
+    # No fetch, no clone, no pull: host git never reads an agent repo (an upload-pack on it follows its alternates).
+    # Agent commits come in through the sandboxed upload-pack of the import, which is a later slice's row.
 }
 _SUBS_REMOTE: dict[str, _Sub] = {
     "ls-remote": _Sub(flags=("--refs",), refs=_refs_ls_remote),
@@ -362,7 +366,7 @@ _SUBS_REMOTE: dict[str, _Sub] = {
 # Agent mode: the operation (the spec 4.1 table) picks the subcommands, and below, the mounts.
 _SUBS_AGENT: dict[str, dict[str, _Sub]] = {
     "read_head": {
-        "rev-parse": _Sub(flags=("--verify", "--quiet", "--abbrev-ref"), words=(_HEAD,)),
+        "rev-parse": _Sub(flags=("--verify", "--quiet", "--abbrev-ref"), words=(_HEAD,), refs=_refs_names),
     },
     "worktree": {
         "worktree": _Sub(shapes=(
@@ -401,8 +405,8 @@ def guard_call(mode: str, args: Sequence[str], *, refs: Sequence[str] = (), path
         raise ArgRefused("this subcommand is not allowed here")
     if mode == "remote":
         protocols = ("ssh", *EXTRA_PROTOCOLS)
-    if mode != "remote" and tuple(protocols) != sub.protocols:
-        raise ArgRefused("this call does not take these protocols")
+    if mode != "remote" and tuple(protocols):
+        raise ArgRefused("this call takes no protocols")
     sub.check(args[1:])
     sub.refs(refs, protocols)
     if paths and not sub.paths:
@@ -548,8 +552,8 @@ def _empty_dir(d: Path) -> None:
 @contextlib.contextmanager
 def _scratch_dir(scratch: Path | str | None) -> Iterator[Path]:
     """HOME and TMPDIR of one git call: a fresh private dir, removed afterwards (also after a failure or a timeout).
-    A dir the caller names must already be an empty dir of this user (never a symlink): it is emptied afterwards, and
-    it stays."""
+    A dir the caller names must already be an empty dir of this user, mode 0700 (never a symlink): it is emptied
+    afterwards, and it stays."""
     if scratch is None:
         d = Path(tempfile.mkdtemp(prefix="moshpit-git-"))
         try:
@@ -560,7 +564,8 @@ def _scratch_dir(scratch: Path | str | None) -> Iterator[Path]:
     d = Path(scratch)
     try:
         st = os.lstat(d)
-        ok = stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not any(os.scandir(d))
+        ok = (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o700
+              and not any(os.scandir(d)))
     except OSError:
         ok = False
     if not ok:
@@ -599,12 +604,12 @@ def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes |
 
 def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
                scratch: Path | str | None = None, input: str | bytes | None = None, timeout: float = 120,
-               max_output: int = MAX_OUTPUT, protocols: Sequence[str] = ()) -> subprocess.CompletedProcess:
-    """`git <args> <refs> -- <paths>` on the moshpit mirror, on the host, with the fixed env and options. `protocols`
-    may name "file" (the import by sha). Raises ArgRefused, GitTooOld, MirrorRefused or ScratchRefused before anything
-    starts, and RunnerTimeout or OutputTooLarge when it is killed."""
+               max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
+    """`git <args> <refs> -- <paths>` on the moshpit mirror, on the host, with the fixed env and options. No protocol
+    is open: host git never fetches, and never reads an agent repo. Raises ArgRefused, GitTooOld, MirrorRefused or
+    ScratchRefused before anything starts, and RunnerTimeout or OutputTooLarge when it is killed."""
     _limits(timeout, max_output)
-    argv = _build("git", "mirror", args, refs, paths, protocols)
+    argv = _build("git", "mirror", args, refs, paths, ())
     require_git()
     m = check_mirror(mirror)
     with _scratch_dir(scratch) as sc:

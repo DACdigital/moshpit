@@ -213,22 +213,6 @@ def test_no_other_call_takes_a_protocol(protocols):
         gitsafe.guard_call("agent", ["rev-parse", "HEAD"], protocols=protocols, operation="read_head")
 
 
-def test_the_import_fetch_is_allowed_with_the_file_protocol_and_only_then():
-    refs = ["file:///abs/work/clone", f"{SHA}:refs/moshpit/incoming/{SHA[:12]}"]
-    gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=refs, protocols=("file",))
-    for protocols in ((), ("ssh",), ("file", "ssh")):
-        with pytest.raises(gitsafe.ArgRefused):
-            gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=refs, protocols=protocols)
-    for bad in (["ext::sh -c evil", refs[1]], ["/abs/work/clone", refs[1]], [refs[0], f"+{refs[1]}"],
-                [refs[0], f"{SHA}:refs/heads/main"], [refs[0]], [*refs, "x"], ["file:///abs/../etc", refs[1]]):
-        with pytest.raises(gitsafe.ArgRefused):
-            gitsafe.guard_call("mirror", ["fetch", "--no-tags"], refs=bad, protocols=("file",))
-    for args in (["fetch"], ["fetch", "--depth=1"], ["fetch", "--no-tags", "--upload-pack=/abs/evil.sh"],
-                 ["fetch", "--no-tags", "-o", "x"], ["fetch", "--no-tags", "--filter=blob:none"]):
-        with pytest.raises(gitsafe.ArgRefused):
-            gitsafe.guard_call("mirror", args, refs=refs, protocols=("file",))
-
-
 @pytest.mark.parametrize("mode,op,args,refs,paths", ALLOWED_CALLS,
                          ids=[f"{c[0]} {' '.join(c[2])}" for c in ALLOWED_CALLS])
 def test_every_call_the_callers_make_is_allowed(mode, op, args, refs, paths):
@@ -240,7 +224,6 @@ def test_every_call_the_callers_make_is_allowed(mode, op, args, refs, paths):
 REFUSED_CALLS = {
     # a subcommand that is not in the mode's list
     "mirror: clone": ("mirror", None, ["clone"], [], []),
-    "mirror: fetch without protocols": ("mirror", None, ["fetch", "--no-tags"], ["file:///a", f"{SHA}:refs/moshpit/incoming/x"], []),
     "mirror: push": ("mirror", None, ["push"], [], []),
     "mirror: ls-remote": ("mirror", None, ["ls-remote"], [], []),
     "mirror: worktree": ("mirror", None, ["worktree", "add"], [], []),

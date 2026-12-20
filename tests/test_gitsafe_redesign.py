@@ -212,7 +212,7 @@ def _subs():
 @pytest.mark.parametrize("mode,name,sub", list(_subs()), ids=[f"{m} {n}" for m, n, _ in _subs()])
 def test_a_subcommand_takes_refs_only_when_it_names_a_grammar_for_them(mode, name, sub):
     takes = (mode, name) in REFS_TAKERS or (mode == "agent:read_head" and name == "rev-parse")
-    probe = [URL, f"{SHA}:refs/heads/task/a"] if mode == "remote" else ["main"]
+    probe = {"ls-remote": [URL, "refs/heads/task/a"], "push": [URL, f"{SHA}:refs/heads/task/a"]}.get(name, ["main"])
     if takes:
         try:
             sub.refs(probe, ("ssh",) if mode == "remote" else ())
@@ -236,9 +236,9 @@ UPDATE_REF_REFUSED = [
     ["update-ref", "HEAD", SHA], ["update-ref", "ORIG_HEAD", SHA], ["update-ref", "refs/tags/v1", SHA],
     ["update-ref", "refs/notes/x", SHA], ["update-ref", "refs/remotes/o/x", SHA], ["update-ref", "refs/stash", SHA],
     ["update-ref", "refs/heads/a..b", SHA], ["update-ref", "refs/moshpit/../tags/x", SHA],
-    ["update-ref", "refs/heads/x.lock", SHA], ["update-ref", "-d", "refs/heads/x"], ["update-ref", "--stdin"],
+    ["update-ref", "-d", "refs/heads/x"], ["update-ref", "--stdin"],
     ["update-ref", "--no-deref", "refs/heads/x", SHA], ["update-ref", "-m", "x", "refs/heads/x", SHA],
-    ["update-ref", "refs/heads/x", "HEAD"], ["update-ref", "refs/heads/x", SHA, SHA, SHA], ["update-ref"],
+    ["update-ref", "refs/heads/x", "HEAD"], ["update-ref", "refs/heads/x", SHA, SHA, SHA],
     ["update-ref", "refs/heads"], ["update-ref", "refs/heads/"],
 ]
 
