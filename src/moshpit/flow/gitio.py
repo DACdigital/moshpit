@@ -7,6 +7,7 @@ from pathlib import Path
 
 from moshpit.gates.errors import GateError
 from moshpit.privacy import git_env, git_identity_args, scrub_paths
+from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
 log = logging.getLogger(__name__)
@@ -49,7 +50,8 @@ def identity_args(repo: Path | str) -> list[str]:
 
 
 def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
-    """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed."""
+    """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed.
+    git_env() makes every path literal: a name with a glob character in it (`a*`) is that one file."""
     with REPO_LOCK:
         try:
             git(repo, "add", "--", *paths)
@@ -83,10 +85,21 @@ class FileKept(Exception):
         self.cause = cause
 
 
+def _split(rel: str) -> tuple[tuple[str, ...], str]:
+    """`a/b/c` as the folder parts below the repo and the file name, for the `*_under` helpers."""
+    *parts, name = rel.split("/")
+    return tuple(parts), name
+
+
 def snapshot(repo: Path | str, rel: str) -> bytes | None:
-    """The bytes of a repo file now, or None when it does not exist. Take it before a write that may have to be undone."""
-    f = Path(repo) / rel
-    return f.read_bytes() if f.is_file() else None
+    """The bytes of a repo file now, or None when it (or a folder above it) does not exist. Take it before a write that
+    may have to be undone. Read through the folder descriptors: a link anywhere below the repo, or in place of the
+    file, raises ReadError and is never read through, nor is a folder, a FIFO or a device at the name."""
+    parts, name = _split(rel)
+    try:
+        return read_bytes_under(repo, parts, name)
+    except FileMissing:
+        return None
 
 
 class GitReadError(Exception):
@@ -122,8 +135,7 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
         if _unborn(repo, run):  # no commit yet on this branch
             # The index may still hold a file committed on another branch: then it is not "nothing committed".
             # Exit 1 means the index does not hold it; any other result means git cannot say.
-            # `:(literal)` makes the name a plain path, not a glob: `a*` must not match a tracked `ab`.
-            if run("ls-files", "--error-unmatch", "--", f":(literal){rel}").returncode != 1:
+            if run("ls-files", "--error-unmatch", "--", rel).returncode != 1:
                 raise GitReadError("the index holds the file on an unborn branch")
             return None
         raise GitReadError("git rev-parse failed")
@@ -144,8 +156,10 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
 
     A file git has committed is never touched: when the file differs from `old` and HEAD holds it as it is, the
     commit worked, and a step after it failed. When git cannot say what HEAD holds, the file is kept as well. Returns
-    False then (the file is kept), True when the file is as it was. Never raises: the caller is already reporting the first error."""
-    f = Path(repo) / rel
+    False then (the file is kept), True when the file is as it was. Never raises: the caller is already reporting the first error.
+    No link below the repo is followed: a link at the name or in a folder above it makes the read fail (the file is
+    kept), and the write-back and the removal go through the folder descriptors (`write_bytes_under`, `unlink_under`)."""
+    parts, name = _split(rel)
     try:
         with REPO_LOCK:
             try:
@@ -161,10 +175,14 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
                     return False
                 if in_head == now:  # HEAD holds what was written: the commit worked
                     return False
-                if old is None:
-                    f.unlink(missing_ok=True)
-                else:
-                    f.write_bytes(old)
+                try:
+                    if old is None:
+                        unlink_under(repo, parts, name)
+                    else:
+                        write_bytes_under(repo, parts, name, old)
+                except (ReadError, OSError):  # a link came in since the read, or the disk refused: not put back
+                    log.exception("could not put %s back; the file is kept", rel)
+                    return False
             git(repo, "reset", "-q", "--", rel, check=False)
             return True
     except Exception:

@@ -142,7 +142,7 @@ class DryApi(PlaneApi):
 
 def load_server(config_path: str | Path, name: str) -> dict:
     try:
-        doc = json.loads(read_text_safe(Path(config_path).expanduser()))
+        doc = json.loads(read_text_safe(Path(config_path).expanduser(), follow_symlinks=True))  # the operator's own file
     except (OSError, ValueError):
         raise NoPlaneServer("MCP config not readable") from None
     servers = doc.get("mcpServers") if isinstance(doc, dict) else None

@@ -7,13 +7,13 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 from moshpit import sandbox
 from tests.conftest import init_repo, run_git
+from tests.waiting import until
 
 pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
 
@@ -48,7 +48,8 @@ class World:
 
     def run(self, cmd, **kw):
         kw.setdefault("timeout", 60)
-        return sandbox.run_project_command(cmd, kind=kw.pop("kind", "test"), cwd=self.wt, data_dir=self.data, **kw)
+        return sandbox.run_project_command(cmd, kind=kw.pop("kind", "test"), cwd=self.wt, data_dir=self.data,
+                                           repo=self.repo, **kw)
 
 
 @pytest.fixture(params=["data-in-home", "data-inside-worktree"])
@@ -145,39 +146,38 @@ def test_a_timeout_kills_the_whole_group_and_names_the_limit(world):
 
 
 def test_an_output_cap_kills_the_command_and_names_the_limit(world):
-    start = time.monotonic()
     r = world.run("yes | head -c 50000000; sleep 302.1", max_output=20_000, timeout=60)
-    assert r.limit == "output" and "output over 20000 bytes" in r.reason
-    assert len(r.stdout) <= 20_000 and time.monotonic() - start < 20
+    assert r.limit == "output" and "output over 20000 bytes" in r.reason  # the cap, not the 60 s timeout, ended it
+    assert len(r.stdout) <= 20_000
     assert not _alive("sleep 302.1")
 
 
 def test_no_sandboxed_process_outlives_moshpit(world):
     marker = f"sleep 300.{secrets.randbelow(10**9):09d}"  # unique: no other run's sleep can match
     code = ("import sys;from moshpit import sandbox;"
-            "sandbox.run_project_command(sys.argv[2], kind='test', cwd=sys.argv[1], timeout=120)")
-    p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker], start_new_session=True)
-    deadline = time.monotonic() + 20
-    while not _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert _alive(marker)
+            "sandbox.run_project_command(sys.argv[2], kind='test', cwd=sys.argv[1], timeout=120, repo=sys.argv[3])")
+    p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker, str(world.repo)], start_new_session=True)
+    until(lambda: _alive(marker), "the sandboxed command started", wait_s=20)
     os.kill(p.pid, 9)  # moshpit dies without cleanup
     p.wait()
-    deadline = time.monotonic() + 20
-    while _alive(marker) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    try:
+        until(lambda: not _alive(marker), "the sandboxed command is gone", wait_s=20)
+    except AssertionError:
+        pass  # the assert below prints the process table
     assert not _alive(marker), subprocess.run(["ps", "-eo", "pid,ppid,pgid,sid,stat,args"], capture_output=True,
                                               text=True).stdout[-3000:]
 
 
 def test_a_mobile_style_run_shares_one_private_loopback(world):
     """The app and the checker run in ONE sandbox: they reach each other on 127.0.0.1, the host does not."""
-    server = "import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',8765),http.server.SimpleHTTPRequestHandler).serve_forever()"
-    client = "import urllib.request,time\nfor _ in range(50):\n try:\n  print(urllib.request.urlopen('http://127.0.0.1:8765/',timeout=1).status);break\n except Exception:\n  time.sleep(0.1)"
+    from moshpit.flow import mobilecheck
+    port = mobilecheck._free_port()  # a free port at run time: a moshpit on the machine may hold the default one
+    server = f"import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',{port}),http.server.SimpleHTTPRequestHandler).serve_forever()"
+    client = f"import urllib.request,time\nfor _ in range(50):\n try:\n  print(urllib.request.urlopen('http://127.0.0.1:{port}/',timeout=1).status);break\n except Exception:\n  time.sleep(0.1)"
     r = world.run(f"python3 -c \"{server}\" & python3 -c \"{client}\"; kill %1", kind="mobile")
     assert r.stdout.strip().endswith("200"), r.output
     with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", 8765), timeout=1)
+        socket.create_connection(("127.0.0.1", port), timeout=1)
 
 
 def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
@@ -191,7 +191,7 @@ def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
     spec = {"config": {"start_command": "python3 -m http.server {port} --bind 127.0.0.1",
                        "url": "http://127.0.0.1:{port}/", "paths": ["/good.html"]},
             "viewports": ["phone"], "warnings": []}
-    r = mobilecheck.run_project(spec, world.wt, timeout=120)
+    r = mobilecheck.run_project(spec, world.wt, repo=world.repo, timeout=120)
     assert r["status"] in ("pass", "fail", "skipped"), r
     assert not r.get("start_failed"), r  # the app started and answered inside the sandbox
     assert r["status"] != "skipped", r  # and the browser started inside it too
@@ -252,7 +252,7 @@ def test_a_secret_inside_the_main_git_dir_is_still_hidden(world):
     sandbox.protect(inside)
     try:
         r = sandbox.run_project_command(f"cat '{inside}/mcp.token' '{world.repo}/.git/push.key' 2>&1; git log -1 --format=%s",
-                                        kind="test", cwd=world.wt, timeout=30, data_dir=inside,
+                                        kind="test", cwd=world.wt, timeout=30, data_dir=inside, repo=world.repo,
                                         hide=[world.repo / ".git" / "push.key"])
     finally:
         sandbox._protected.remove(inside.resolve())

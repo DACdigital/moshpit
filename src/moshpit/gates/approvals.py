@@ -18,6 +18,7 @@ from moshpit import audit, db
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
+from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +107,9 @@ def _publish(bus, event: str, a: dict) -> None:
                      "mode": a["mode"], "approval": a})
 
 
+publish = _publish  # for callers that publish after their own commit (gates.questions)
+
+
 def _agent_role(conn, project_id: str, agent_id: str | None) -> str | None:
     if not agent_id:
         return None
@@ -137,8 +141,12 @@ def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: st
 def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title: str, *,
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
-               payload: dict | None = None, expires_at: str | None = None) -> GateResult:
-    """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once."""
+               payload: dict | None = None, expires_at: str | None = None,
+               defer: list | None = None) -> GateResult:
+    """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
+
+    `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
+    are appended to the list as (event, approval) for the caller to publish after its own commit."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
@@ -155,7 +163,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         audit.record(conn, project_id, "denied gate request", "gate", gate,
                      {"title": title, "action": action, "role": role, "task_id": task_id,
                       "refused": decision.refused, "reason": decision.reason}, **who)
-        conn.commit()
+        if defer is None:
+            conn.commit()
         return GateResult("denied", None, decision)
     phase_id = None
     if gate == "phase":
@@ -192,6 +201,11 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                      {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
                      actor_type="moshpit", actor_id="moshpit")
         _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
+    if defer is not None:
+        defer.append(("created", a))
+        if auto:
+            defer.append(("decided", get(conn, project_id, aid)))
+        return GateResult("approved" if auto else "pending", get(conn, project_id, aid), decision)
     conn.commit()
     _publish(bus, "created", a)
     if auto:
@@ -258,7 +272,8 @@ def _approve_spec(conn, pid: str, item: str) -> None:
 
 
 def _head(repo: str) -> str | None:
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
+                       env=git_env())
     return r.stdout.strip() if r.returncode == 0 else None
 
 

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from moshpit.integrations import config
+from moshpit.privacy import FORGE_ENV_PREFIX
 
 log = logging.getLogger("moshpit.models")
 
@@ -57,6 +58,9 @@ def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoin
     out = {}
     for name, e in (block.items() if isinstance(block, dict) else ()):
         if isinstance(e, dict) and e.get("url"):
+            if str(e.get("token_env") or "").startswith(FORGE_ENV_PREFIX):  # that value goes to the endpoint's URL
+                log.warning("endpoint '%s': token_env may not name a %s* variable; endpoint ignored", name, FORGE_ENV_PREFIX)
+                continue
             out[str(name)] = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"),
                                       int(e.get("context") or 65_536), int(e.get("max_output") or 8_192))
     return out
@@ -88,7 +92,8 @@ def local_env(ep: Endpoint, model: str, environ: Mapping[str, str] | None = None
 
     ANTHROPIC_AUTH_TOKEN is always set: without it Claude Code would send the seat login to the box."""
     environ = os.environ if environ is None else environ
-    token = environ.get(ep.token_env) if ep.token_env else None
+    forbidden = (ep.token_env or "").startswith(FORGE_ENV_PREFIX)  # never a forge token into an agent's env
+    token = environ.get(ep.token_env) if ep.token_env and not forbidden else None
     warning = None
     if not token:
         token = "none"

@@ -16,13 +16,13 @@ from tests.run_env import FakeGate, OkAdapter
 def api(tmp_path, repo, monkeypatch):
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(FakeSDK()), FakeGate(),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
     with TestClient(app) as c:
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
         c.task = c.post("/v1/projects/demo/tasks", json={"title": "Add add()"}).json()["id"]
-        c.db = tmp_path / "api.db"
+        c.db = tmp_path / "db" / "api.db"
         c.repo = repo
         yield c
 

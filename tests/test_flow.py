@@ -1,7 +1,9 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import contextlib
 import json
 import os
+import signal
 import struct
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.waiting import until
 
 
 @pytest.fixture
@@ -67,7 +70,7 @@ def test_attachments_are_safe(flow, monkeypatch):
 
 def test_sections_of_both_documents_and_completeness(flow):
     d = flow.get("/discovery").json()
-    assert d["stage"] == "not_started" and d["project_type"] == "generic" and d["estimate"] is None and d["verdict"] is None
+    assert d["stage"] == "not_started" and d["project_type"] == ["generic"] and d["estimate"] is None and d["verdict"] is None
     assert [s["section"] for s in d["brief"]["sections"]] == [
         "goal", "metric", "owner", "users", "scope", "out_of_scope", "acceptance", "requirements",
         "prework", "assumptions", "open_decisions", "extras", "questions"]
@@ -200,7 +203,7 @@ def design_flow(flow):
 
 
 @pytest.fixture
-def chrome_flow(tmp_path, repo, monkeypatch):
+def chrome_flow(tmp_path, repo, monkeypatch, real_toolchain):
     """Like design_flow, with the real Chrome: the one place that checks the pictures themselves."""
     client, f = make_api(tmp_path, repo, monkeypatch, real_render=True)
     with client:
@@ -209,10 +212,9 @@ def chrome_flow(tmp_path, repo, monkeypatch):
         yield f
 
 
-def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch):
+def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch, real_toolchain):
     """Chrome has written the picture and exited, but a helper process still holds its output pipes open.
     The render is done then: it must return at once and not wait for the helper or the render time limit."""
-    import time
     fake = tmp_path / "chrome"
     fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
                     "sleep 20 &\nexit 0\n")
@@ -221,10 +223,10 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     monkeypatch.setattr(render, "TIMEOUT_S", 4)
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
-    started = time.monotonic()
-    render.render_png(html, tmp_path / "a.png")  # before the fix: RenderError "Chrome timed out after 4s"
+    # before the fix: RenderError "Chrome timed out after 4s". The helper sleeps 20 s, so a render that waited for it
+    # would raise here; no clock needed.
+    render.render_png(html.parent, (), html.name, "a.png")
     assert (tmp_path / "a.png").stat().st_size > 0
-    assert time.monotonic() - started < 3
 
 
 def _bind_rw(monkeypatch, path):
@@ -235,7 +237,26 @@ def _bind_rw(monkeypatch, path):
                         lambda *a, **k: real(*a, **{**k, "rw": [*k.get("rw", []), path]}))
 
 
-def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
+def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch, real_toolchain):
+    """Chrome opens agent-written HTML: the forge tokens must not be in its environment."""
+    _bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
+    fake = tmp_path / "chrome"
+    seen = tmp_path / "env.txt"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
+                    f"env > {seen}\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
+    monkeypatch.setenv("MOSHPIT_FORGE_TOKEN_GITHUB", "fake-token-value")
+    monkeypatch.setenv("MOSHPIT_KEEP_ME", "kept")
+    html = tmp_path / "a.html"
+    html.write_text("<html></html>")
+    render.render_png(html.parent, (), html.name, "a.png")
+    text = seen.read_text()
+    assert "PATH=" in text and "MOSHPIT_KEEP_ME" not in text  # the fake saw the allow-listed env, not the process one
+    assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
+
+
+def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch, real_toolchain):
     """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
     process that can exit cleanly writes its marker before the render gives up on it."""
     _bind_rw(monkeypatch, tmp_path)  # the marker is written outside the sandbox's private /tmp
@@ -250,14 +271,13 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
 
 
-def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
+def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_toolchain):
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
-    import time
     fake = tmp_path / "chrome"
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
@@ -269,26 +289,30 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     # The helper lives in the sandbox's own pid namespace, so a pid file would name a pid of the sandbox, not of the
     # host. Look for its command line on the host instead.
 
-    def alive() -> bool:
+    def helpers() -> list[int]:
+        found = []
         for d in Path("/proc").iterdir():
             try:
                 if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
-                    return True
+                    found.append(int(d.name))
             except OSError:
                 continue
-        return False
+        return found
 
-    deadline = time.monotonic() + 2
-    while alive() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert not alive()  # before the fix: the helper survived, only a live leader got SIGKILL
+    try:
+        # before the fix: the helper survived, only a live leader got SIGKILL
+        until(lambda: not helpers(), "the helper that ignores TERM is gone", wait_s=5)
+    finally:
+        for pid in helpers():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)  # do not leave it behind
 
 
-def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
+def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch, real_toolchain):
     """The Chrome log names the profile dir (/tmp/moshpit-chrome-*) and the HTML dir; neither is under
     home, so scrub_paths alone leaves them. Only those two dirs are replaced explicitly."""
     html_dir = tmp_path / "srv-project"
@@ -301,14 +325,14 @@ def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatc
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
     with pytest.raises(render.RenderError) as err:
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     msg = str(err.value)
     assert "moshpit-chrome-" not in msg  # before the fix: the profile dir is in the warning
     assert str(html_dir) not in msg
     assert "profile" in msg  # the tail was not dropped
 
 
-def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
+def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch, real_toolchain):
     """The Chrome log tail ends up in the warning; an absolute home path in the log is replaced with ~,
     not passed on. (scrub_paths replaces the home prefix; a /tmp path is not one of its targets.)"""
     from pathlib import Path
@@ -321,7 +345,7 @@ def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
     html = tmp_path / "a.html"
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError) as err:
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     assert secret not in str(err.value)  # before the fix: the log tail goes into the warning verbatim
     assert "~" in str(err.value)  # the path was replaced, the tail was not dropped
 
@@ -359,14 +383,71 @@ def test_mockup_is_rendered_to_png(chrome_flow):
     assert r.status_code == 200 and r.json() == {"version": 1, "rendered": 1, "errors": []}
 
 
+@pytest.mark.parametrize("body", [b"screens: [", b"screens:\n\t- id: a\n", bytes(range(128, 256))],
+                         ids=["open bracket", "tab indent", "binary"])
+def test_a_screens_yaml_that_does_not_parse_does_not_break_the_design_pages(design_flow, body):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, "Home")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    (f.repo / ".moshpit/design/v1/screens.yaml").write_bytes(body)
+    assert f.get("/design").json()["versions"][0]["screens"] == []
+    assert f.get("/next").status_code == 200
+    r = f.post("/design/v1/render")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "UNSAFE_DESIGN_PATH"
+
+
+@pytest.mark.parametrize("field", ["title: *e", "title: [1], note: *e", "title: 7", "title: '" + "t" * 201 + "'"],
+                         ids=["bomb in title", "bomb in extra key", "title not a str", "title too long"])
+def test_a_screens_yaml_alias_or_odd_title_gives_a_small_correct_answer_through_the_routes(design_flow, field):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("home", MOCKUP, "Home")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    chain = ["a: &a [x, x, x, x, x, x, x, x, x]"] + [
+        f"{c}: &{c} [{', '.join('*' + p for _ in range(9))}]" for p, c in zip("abcd", "bcde", strict=True)]
+    (f.repo / ".moshpit/design/v1/screens.yaml").write_text(
+        "\n".join(chain) + "\nscreens:\n- {id: home, file: home.html, png: home.png, phone_png: home.phone.png, "
+        + field + "}\n")
+    r = f.get("/design")
+    assert r.status_code == 200 and len(r.content) < 3_000
+    screen = r.json()["versions"][0]["screens"][0]
+    assert screen["id"] == "home" and isinstance(screen["title"], str) and len(screen["title"]) <= 200
+    assert "note" not in screen
+    assert f.get("/next").status_code == 200
+
+
 def test_external_resources_are_refused(design_flow):
     from moshpit.flow import design
     from moshpit.gates.errors import GateError
     for html in ('<img src="https://example.com/a.png">', "<style>@import url('//cdn.x/y.css');</style>",
-                 '<div style="background:url(https://x.y/z.png)"></div>', '<script src="http://x/y.js"></script>', "  "):
+                 '<div style="background:url(https://x.y/z.png)"></div>', '<script src="http://x/y.js"></script>', '<a href="https://x.y">a</a>', "  "):
         with pytest.raises(GateError):
             design.check_html(html)
-    design.check_html('<a href="https://example.com">link</a><img src="data:image/png;base64,AAAA">')
+    design.check_html('<a href="#top">link</a><img src="data:image/png;base64,AAAA">')
+
+
+def test_a_pin_names_the_screen_by_its_id_not_its_title(design_flow):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("gate-merge", MOCKUP, "Merge gate \u2013 decide")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    pin = {"x": 1, "y": 1, "text": "tweak"}
+    refused = f.post("/design/comments", {"screen": "Merge gate \u2013 decide", **pin})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (404, "SCREEN_NOT_FOUND")
+    assert f.ok(f.post("/design/comments", {"screen": "gate-merge", **pin}), 201)["screen"] == "gate-merge"
 
 
 def test_comments_request_changes_and_version_two(design_flow):
@@ -900,6 +981,161 @@ def test_review_with_changes_sends_task_back(build_flow):
     assert len(f.get(f"/tasks/{ids[0]}/checks").json()["results"]) == 2    # tests ran after each round
 
 
+REVIEW_VERDICTS = [
+    ("approve", [], "approve", []),
+    ("approve", ["nit"], "approve", ["nit"]),
+    ("approve", ["advisory"], "approve", ["advisory"]),
+    ("approve", ["should-fix"], "changes", ["should-fix"]),
+    ("changes", ["should-fix"], "changes", ["should-fix"]),
+    ("approve", ["nit", "should-fix"], "changes", ["nit", "should-fix"]),
+    ("changes", ["blocking"], "changes", ["blocking"]),
+    ("approve", ["should fix"], "changes", ["should-fix"]),
+    ("approve", ["Should-fix"], "changes", ["should-fix"]),
+    ("approve", ["SHOULD_FIX"], "changes", ["should-fix"]),
+    ("approve", [" Nit "], "approve", ["nit"]),
+    ("changes", ["wibble"], "changes", ["blocking"]),  # an unknown severity fails closed: it counts as blocking
+]
+
+
+@pytest.mark.parametrize("stated,severities,verdict,stored", REVIEW_VERDICTS)
+def test_review_verdict_follows_the_severities(build_flow, stated, severities, verdict, stored):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report(stated, "summary", [{"severity": s, "file": "add.py", "line": 1, "text": f"finding {i}"}
+                                                      for i, s in enumerate(severities)])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    reviews = f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "a review")
+    assert reviews[0]["verdict"] == verdict
+    assert [x["severity"] for x in reviews[0]["findings"]] == stored
+
+
+def test_stated_approve_with_blocking_is_still_refused(build_flow):
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        for sev in ("blocking", "wibble"):
+            try:
+                await tools.review_report("approve", "x", [{"severity": sev, "text": "no"}])
+            except ValueError as e:
+                refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    build_one(f)
+    f.until(lambda: len(refused) == 2, "both refused")
+
+
+def test_review_with_missing_or_null_severity_is_blocking(build_flow):
+    """A finding with no severity key, or with severity null, is blocking: a stated approve is refused. It is
+    not the older advisory, which counted as a nit and let the approve through."""
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        for findings in ([{"file": "add.py", "line": 1, "text": "no severity key"}],
+                         [{"severity": None, "file": "add.py", "line": 1, "text": "null severity"}]):
+            try:
+                await tools.review_report("approve", "x", findings)
+            except ValueError as e:
+                refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "review")
+    assert len(refused) == 2
+    reviews = f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]
+    assert [r["verdict"] for r in reviews] == ["approve"] and not reviews[0]["findings"]
+
+
+def test_stored_advisory_review_row_still_reads_and_is_labelled(build_flow):
+    """A review row stored with the older severity word advisory still reads: the verdict stands, the finding
+    keeps its severity, and the forge label is Advisory."""
+    from moshpit.integrations import forge
+
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "old word",
+                                  [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    tid = ids[0]
+    reviews = f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    assert reviews[0]["verdict"] == "approve"
+    assert reviews[0]["findings"] == [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}]
+    inline = forge.inline_comments(reviews[0])  # the finding has a file and a line: it is an inline comment
+    assert inline and inline[0]["body"].startswith("**Advisory.**")
+
+
+def test_should_fix_review_goes_back_to_the_builder(build_flow):
+    f = build_flow
+    tries = []
+
+    async def reviewer(client, text, tools):
+        if len(tries) == 1:
+            await tools.review_report("approve", "one small thing",
+                                      [{"severity": "should-fix", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        else:
+            await tools.review_report("approve", "good", [])
+
+    async def backend(client, text, tools):
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\n# second try\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tries) == 2, "builder got the task back")
+    assert "missing docstring" in tries[1] and "should-fix" in tries[1]
+    reviews = f.until(lambda: (x := f.get(f"/tasks/{ids[0]}/checks").json()["reviews"]) and len(x) == 2 and x, "two reviews")
+    assert [r["verdict"] for r in reviews] == ["changes", "approve"]
+
+
+def test_merge_gate_refuses_after_a_should_fix_only_review(build_flow):
+    """The builder fixes the should-fix finding and reports done again; the merge gate still refuses until a
+    new review approves: the latest recorded review is the changes one."""
+    f = build_flow
+    rounds, tries = [], []
+
+    async def reviewer(client, text, tools):
+        rounds.append(text)
+        if len(rounds) == 1:
+            await tools.review_report("approve", "one small thing",
+                                      [{"severity": "should-fix", "file": "add.py", "line": 1, "text": "missing docstring"}])
+        # the second round reports nothing: the task waits in review with the changes review as the latest
+
+    async def backend(client, text, tools):
+        tries.append(text)
+        body = GOOD_ADD if len(tries) == 1 else GOOD_ADD + "\n\n# second try\n"
+        commit_in(client.options.cwd, {"add.py": body}, f"try {len(tries)}")
+        await tools.done("ready", [])
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = backend
+    ids = f.plan_and_approve_specs()
+    tid = ids[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tries) == 2, "builder reported done again")
+    f.until(lambda: len(rounds) == 2, "the second review started")
+    assert f.task(tid)["status"] == "review"
+    r = f.post(f"/tasks/{tid}/merge-request")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REVIEW_CHANGES"
+
+
 def test_merge_gate_then_local_merge(build_flow):
     f = build_flow
 
@@ -1185,34 +1421,6 @@ def test_a_replan_that_changes_a_spec_opens_a_gate_and_holds_its_tasks(build_flo
     assert f.task(tid)["status"] == "spec" and f.get("/specs/R-1").json()["status"] == "draft"
     f.ok(f.decide(gates[0]["id"]))
     assert f.task(tid)["status"] == "ready" and f.get("/specs/R-1").json()["status"] == "approved"
-
-
-def test_a_review_waits_for_a_busy_reviewer_and_starts_when_it_is_free(build_flow):
-    """When every reviewer is busy, the review queues and starts by itself once one is free."""
-    import threading
-    from moshpit.gates.errors import GateError
-    f = build_flow
-    flow = f.c.app.state.flow
-    flow.review_poll_s = 0.05
-    free, seen, pick = threading.Event(), [], flow.pick_agent
-
-    def busy_reviewers(c, pid, role):
-        if role == "reviewer" and not free.is_set():
-            raise GateError(409, "AGENT_BUSY", "all agents with role 'reviewer' are busy")
-        return pick(c, pid, role)
-
-    async def reviewer(client, text, tools):
-        seen.append(text)
-        await tools.review_report("approve", "ok", [])
-
-    flow.pick_agent = busy_reviewers
-    f.script.on["reviewer"] = reviewer
-    tid = build_one(f)[0]
-    f.until(lambda: tid in [t for _, t in flow.review_queue], "queued")
-    assert not seen
-    free.set()
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review after the reviewer is free")
-    assert seen and flow.review_queue == []
 
 
 def test_merge_request_checks_the_branch_merged_with_the_current_main(manual):

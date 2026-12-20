@@ -16,6 +16,7 @@ the right edge (not inside a clipping or scrolling box or an off-canvas drawer),
 
 import argparse
 import json
+import logging
 import os
 import signal
 import socket
@@ -34,6 +35,8 @@ from moshpit import audit, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 from moshpit.safe_read import ReadError, read_text_safe
+
+log = logging.getLogger(__name__)
 
 VIEWPORTS = {"phone": PHONE, "tablet": (820, 1180), "desktop": DESKTOP}
 FRONTEND_ROLES = ("frontend-dev", "designer")
@@ -185,7 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             res = drive(json.loads(a.drive))
         except Exception as e:
-            res = {"status": "fail", "message": f"the mobile check broke: {type(e).__name__}: {e}", "findings": []}
+            log.warning("the mobile check broke: %s: %s", type(e).__name__, e)
+            res = {"status": "fail", "message": f"the mobile check broke: {type(e).__name__}", "findings": []}
         print(json.dumps(res))
         return 0
     if not a.urls:
@@ -304,7 +308,7 @@ def _tail(path: Path) -> str:
         return ""
 
 
-def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict:
+def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = None, timeout: int = 300) -> dict:
     """Start the app in `worktree`, check every path at every viewport. Returns {status, message, findings} with
     status pass, fail or skipped (and start_failed: True when the app did not start). A 4xx at `url` counts as "did
     not answer". Blocking."""
@@ -329,7 +333,7 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
     driver = ["import sys; sys.path.insert(0, sys.argv[1]); from moshpit.flow.mobilecheck import main; "
               "sys.exit(main(sys.argv[2:]))"]
     r = sandbox.run_project_command([sys.executable, "-I", "-c", *driver, install, "--drive", json.dumps(job)],
-                                    kind="mobile", cwd=worktree, timeout=total,
+                                    kind="mobile", cwd=worktree, timeout=total, repo=repo,
                                     ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
     if r.limit == "timeout":
         return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
@@ -347,7 +351,10 @@ def drive(job: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="moshpit-mobile-") as tmp:
         log = Path(tmp) / "app.log"
         with log.open("wb") as out:
-            proc = sandbox.spawn_group(job["start_command"], cwd=os.getcwd(), stdout=out)
+            # The runner gave this process the project env. LC_CTYPE is never on that list: in the C locale python
+            # sets it in its own env at start-up (PEP 538), so the app gets this env without it.
+            env = {k: v for k, v in os.environ.items() if k != "LC_CTYPE"}
+            proc = sandbox.spawn_group(job["start_command"], cwd=os.getcwd(), stdout=out, env=env)
         try:
             if not _wait_for(job["base"], proc, START_WAIT_S):
                 why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"

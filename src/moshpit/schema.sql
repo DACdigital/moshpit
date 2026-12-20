@@ -153,6 +153,11 @@ CREATE TABLE IF NOT EXISTS task (
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   owns TEXT,  -- JSON list of the files and folders the task changes
+  pr_number INTEGER,  -- the forge flow: pull request number and link, last good step, last failed step, merge claim time
+  pr_url TEXT,
+  forge_state TEXT,
+  forge_error TEXT,
+  forge_claimed_at TEXT,
   PRIMARY KEY (project_id, id)
 );
 
@@ -310,6 +315,7 @@ CREATE TABLE IF NOT EXISTS discovery (
   ba_challenged INTEGER NOT NULL DEFAULT 0,
   architect_challenged INTEGER NOT NULL DEFAULT 0,
   verdict TEXT,
+  lead_silent INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 
@@ -432,6 +438,20 @@ CREATE TABLE IF NOT EXISTS dispatch_hold (
   reason TEXT NOT NULL,
   held_at TEXT NOT NULL,
   PRIMARY KEY (project_id, task_id)
+);
+
+-- An agent start the flow made and the run manager refused as busy. One row per (project, task, kind);
+-- an item id is stored as 'item:<id>'. It is tried again when a run ends, at server start and when an agent is added.
+CREATE TABLE IF NOT EXISTS start_queue (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('builder_restart','review','scenarios')),
+  role TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  failures INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  queued_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id, kind)
 );
 
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).

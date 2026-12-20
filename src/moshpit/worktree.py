@@ -48,6 +48,8 @@ class WorktreeManager:
         path = self.path_for(task_id)
         if path.exists():
             raise WorktreeError(f"worktree already exists: {path}")
+        if self.setup_command and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+            raise WorktreeError(f"setup command did not run: {refused}")
         self._exclude_root()
         self.root.mkdir(parents=True, exist_ok=True)
         branch = self.branch_for(task_id)
@@ -65,7 +67,7 @@ class WorktreeManager:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
         if not self.setup_command:
             return
-        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path,
+        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path, repo=self.repo,
                                         timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
         if r.limit == "unavailable":
             raise WorktreeError(f"setup command did not run: {r.reason}")

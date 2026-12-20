@@ -19,7 +19,8 @@ OLD_SCHEMAS = {  # fixture file: schema version stamped on such a database
 
 
 def _old_db(tmp_path: Path, fixture: str) -> Path:
-    path = tmp_path / "old.db"
+    path = tmp_path / "db" / "old.db"
+    path.parent.mkdir()
     conn = sqlite3.connect(path)
     conn.executescript((FIXTURES / fixture).read_text())
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -78,7 +79,7 @@ def test_v20_database_gets_review_audited_and_run_peak_window(tmp_path):
 def test_an_old_database_matches_a_fresh_one_after_init(tmp_path, fixture):
     path = _old_db(tmp_path, fixture)
     db.init_db(path)
-    fresh = tmp_path / "fresh.db"
+    fresh = tmp_path / "db" / "fresh.db"
     db.init_db(fresh)
     old, new = _shape(path), _shape(fresh)
     for table, (cols, checks) in new.items():

@@ -3,12 +3,12 @@
 import os
 import signal
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import run_git
+from tests.waiting import until
 from tools import fail_to_pass
 
 CONFTEST = "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent / 'src'))\n"
@@ -184,9 +184,10 @@ def test_a_child_started_by_a_hanging_test_is_killed_with_it(repo, capsys, monke
     assert "error (hang)" in out
     pids = [int(p) for p in pid_file.read_text().split()]
     assert pids  # the test did start its child
-    deadline = time.time() + 5
-    while any(alive(p) for p in pids) and time.time() < deadline:
-        time.sleep(0.1)
+    try:
+        until(lambda: not any(alive(p) for p in pids), "the test's child process is gone", wait_s=5)
+    except AssertionError:
+        pass  # the check below names the leftover pids
     leftover = [p for p in pids if alive(p)]
     for p in leftover:  # do not leave it behind if the assertion fails
         os.kill(p, signal.SIGKILL)

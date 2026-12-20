@@ -10,7 +10,7 @@ from moshpit.events import append_run_event, event_stream
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     with TestClient(app) as c:
         c.app_state = app.state
         yield c
@@ -32,7 +32,7 @@ def test_create_project_from_template(project):
     assert [p["id"] for p in project["phases"]] == ["discovery", "design", "build"]
     assert len(project["roles"]) == 16 and len(project["agents"]) == 16
     assert project["roles"][0]["avatar_family"]["glyph"]
-    assert project["max_parallel_agents"] == 30
+    assert project["max_parallel_agents"] == 6
 
 
 def test_get_and_list_projects(client, project):
@@ -40,11 +40,11 @@ def test_get_and_list_projects(client, project):
     assert [p["id"] for p in client.get("/v1/projects").json()["items"]] == ["demo"]
 
 
-def test_error_envelope(client, project):
+def test_error_envelope(client, project, tmp_path):
     r = client.get("/v1/projects/nope")
     assert r.status_code == 404
     assert r.json()["error"]["code"] == "PROJECT_NOT_FOUND"
-    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": "/nonexistent"})
+    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(tmp_path / "nonexistent")})
     assert r.status_code == 400 and r.json()["error"]["code"] == "REPO_NOT_FOUND"
     r = client.post("/v1/projects", json={"name": ""})
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
@@ -81,6 +81,16 @@ def test_tasks_create_list_and_audit(client, project):
     assert audit_actions(client).count("created task") == 2
 
 
+FORGE_FIELDS = ("pr_number", "pr_url", "forge_state", "forge_error", "forge_claimed_at")
+
+
+def test_task_replies_always_carry_the_forge_fields_as_null(client, project):
+    created = client.post("/v1/projects/demo/tasks", json={"title": "Write brief"}).json()
+    listed = client.get("/v1/projects/demo/tasks").json()["items"][0]
+    for t in (created, listed):
+        assert all(k in t and t[k] is None for k in FORGE_FIELDS)
+
+
 def test_task_with_unknown_phase(client, project):
     r = client.post("/v1/projects/demo/tasks", json={"title": "x", "phase_id": "ghost"})
     assert r.status_code == 422 and r.json()["error"]["code"] == "UNKNOWN_PHASE"
@@ -97,7 +107,7 @@ def test_resync_is_audited(client, project):
 
 def test_approvals_list(client, project, tmp_path):
     assert client.get("/v1/projects/demo/approvals").json()["items"] == []
-    conn = db.connect(tmp_path / "api.db")
+    conn = db.connect(tmp_path / "db" / "api.db")
     conn.execute(
         "INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, created_at)"
         " VALUES ('demo','AP-1',?, 'spec','Approve spec','human','human',?)", (db.new_uid(), db.now()))
@@ -129,7 +139,7 @@ def test_worktree_endpoint_and_audit(client, project, repo):
 
 def test_run_event_bus_and_stream(client, project, tmp_path):
     bus = client.app_state.bus
-    conn = db.connect(tmp_path / "api.db")
+    conn = db.connect(tmp_path / "db" / "api.db")
 
     async def scenario():
         gen = event_stream(bus, "demo", keepalive=0.05)
@@ -159,9 +169,9 @@ def test_run_events_endpoint_requires_project(client):
 
 
 def test_unknown_event_kind_rejected(tmp_path):
-    db.init_db(tmp_path / "x.db")
+    db.init_db(tmp_path / "db" / "x.db")
     with pytest.raises(ValueError):
-        append_run_event(db.connect(tmp_path / "x.db"), None, "p", "r", "bogus")
+        append_run_event(db.connect(tmp_path / "db" / "x.db"), None, "p", "r", "bogus")
 
 
 def test_new_project_gets_a_neutral_git_identity_and_actor(client, tmp_path, monkeypatch):
