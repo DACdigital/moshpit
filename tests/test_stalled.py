@@ -121,7 +121,7 @@ def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
     f.until(lambda: len(starts) == 1, "restarted once")
     assert "restarted stalled task" in [a["action"] for a in f.get("/audit").json()["items"]]
     release.set()
-    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE agent_id LIKE 'A-%' AND status = 'running' AND task_id = ?", tid),
+    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'", f.task(tid)["agent_id"]),
             "the restarted run ended")
     assert f.task(tid)["status"] == "building"  # it ended without done: stalled again
     pass_now(f)
@@ -177,13 +177,14 @@ def test_no_pass_while_another_run_is_live(flow):
     f.script.on["backend-dev"] = hold
     tid = ready_task(f)[0]
     f.ok(f.post("/build/dispatch"))
-    f.until(lambda: f.sql("SELECT 1 FROM run WHERE task_id = ? AND status = 'running'", tid), "builder live")
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'", f.task(tid)["agent_id"]),
+            "builder live")
     svc = f.c.app.state.flow
     before = svc.stall_passes
-    planner = f.sql("SELECT id FROM run WHERE status = 'running' AND task_id IS NULL")
-    for r in planner:
+    planner = "SELECT id FROM run WHERE status = 'running' AND agent_id IN (SELECT id FROM agent WHERE role_id = 'planner')"
+    for r in f.sql(planner):
         f.ok(f.post(f"/runs/{r['id']}/stop"))
-    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE status = 'running' AND task_id IS NULL"), "planner run ended")
+    f.until(lambda: not f.sql(planner), "planner run ended")
     f.c.portal.call(svc.drain_start_queue)
     assert svc.stall_passes == before  # the builder run is still live
     release.set()
