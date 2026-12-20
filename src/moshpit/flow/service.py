@@ -39,7 +39,9 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
-                "NO_AGENT": "Add an active reviewer agent to the crew"}
+                "NO_AGENT": "Add an active reviewer agent to the crew",
+                "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
+MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -1148,8 +1150,9 @@ class FlowService:
         message = scrub_paths(message)
         cause = message.rstrip(".") + "."
         restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
-        action, what = ("builder restart failed", "its builder could not be restarted") if restart else (
-            "review step failed", "its review step failed")
+        action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
+                        "merge_request": ("merge request failed", "its merge request failed")}.get(
+            kind, ("review step failed", "its review step failed"))
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
@@ -1533,10 +1536,15 @@ class FlowService:
                                       f"({e.code}):\n\n{e.message}\n\nRebase on main or fix it, rerun the tests, and "
                                       "call moshpit_done again.")
                 return
-            with self.conn() as c:
-                audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
-                             actor_type="moshpit", actor_id="moshpit")
-                c.commit()
+            if e.code in MERGE_WAITS:  # nothing failed: a person or another request is on it, or scenarios are pending
+                with self.conn() as c:
+                    audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                return
+            await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
+        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
+            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
 
     def review_of(self, c, pid: str, tid: str) -> list[dict]:
         return [dict(r) | {"findings": json.loads(r["findings"])} for r in c.execute(
@@ -1602,6 +1610,9 @@ class FlowService:
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
                                  actor_id="moshpit")
                     c.commit()
+                    if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
+                        raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
+                                        f"{merge_check_message(merged, p['main_branch'])}")
                     raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
                                     + merged.get("log_tail", "")[-800:])
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
