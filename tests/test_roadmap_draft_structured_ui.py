@@ -12,7 +12,7 @@ import pytest
 
 from moshpit.flow import roadmap_draft
 from tests.test_roadmap_draft_ui import ARCH
-from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
+from tests.test_ui_mobile import DIST, BaseUrl, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
@@ -60,12 +60,14 @@ def app(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
+    application = create_app(tmp_path / "m.db", ui_dist=DIST)
+    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}", tmp_path / "repo"
+    base = BaseUrl(f"http://127.0.0.1:{port}")
+    base.app = application
+    yield base, tmp_path / "repo"
     server.should_exit = True
     t.join(timeout=5)
 
@@ -97,6 +99,7 @@ def tampered(change):
 
 def open_roadmap(browser, base, width=1200):  # noqa: F811
     page = browser.new_page(viewport={"width": width, "height": 900})
+    base.login(page)  # the API wants the session cookie, as a person's browser has it
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.wait_for_selector("main.content *")
     return page
@@ -268,6 +271,7 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
         body["draft_structured"]["phases"][0]["items"][1]["epics"] = [value]
 
     page = browser.new_page(viewport={"width": 1200, "height": 900})
+    base.login(page)
     page.route("**/roadmap/view*", tampered(change))
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node[data-draft-id='I2']").click()
@@ -402,6 +406,7 @@ def test_a_repeated_after_is_one_arrow(app, browser):  # noqa: F811
         phases[1]["after"] = ["P1", "P1"]
 
     page = browser.new_page(viewport={"width": 1200, "height": 900})
+    base.login(page)
     page.route("**/roadmap/view*", tampered(change))
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node").first.wait_for()
