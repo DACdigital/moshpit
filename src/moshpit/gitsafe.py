@@ -19,13 +19,16 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
 - git older than 2.40 is refused.
 """
 
+import contextlib
+import errno
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from moshpit import sandbox
@@ -152,6 +155,35 @@ class HostKeyNotTrusted(RunnerError):
 
 class SandboxUnavailable(RunnerError):
     """No sandbox here, so no agent-mode call runs."""
+
+
+# These texts are constants: an error never carries an argv, a URL, a path or git's output.
+class RunnerTimeout(RunnerError):
+    """A call ran past its time limit (the whole process group was killed)."""
+    TEXT = "git ran longer than its time limit"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
+class OutputTooLarge(RunnerError):
+    """A call wrote more output than its cap (the whole process group was killed)."""
+    TEXT = "git wrote more output than the limit allows"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
+class AgentRepoRefused(RunnerError):
+    """The agent repo is not a checkout, or the directory is no worktree the repo lists."""
+    TEXT = "the agent repo or worktree is not one that moshpit knows"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
+class ScratchRefused(RunnerError):
+    """A scratch dir the caller named is not an empty private directory of this user."""
 
 
 def fixed_env(mode: str, git_dir: Path | str, scratch: Path | str, *, common_dir: Path | str | None = None,
@@ -396,9 +428,12 @@ def ssh_command(key: Path | str, known_hosts: Path | str) -> str:
 
 
 def _git_version_text() -> str:
-    r = subprocess.run(["git", "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20,
-                       env={"PATH": FIXED_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
-                            "GIT_CONFIG_GLOBAL": "/dev/null"})
+    try:
+        r = subprocess.run(["git", "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20,
+                           env={"PATH": FIXED_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+                                "GIT_CONFIG_GLOBAL": "/dev/null"})
+    except (OSError, subprocess.TimeoutExpired):
+        return ""  # unreadable: check_git_version refuses it
     return r.stdout
 
 
@@ -439,6 +474,25 @@ def _own_private_dir(p: Path, what: str) -> None:
         raise MirrorRefused(f"{what} has the wrong mode (0700 is required)")
 
 
+def _check_packed_refs(path: Path) -> None:
+    """A replace ref can sit in packed-refs as well as under refs/replace: refuse it there too. The file must be a
+    regular file (never a symlink); a missing one is fine."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise MirrorRefused("the mirror has a symlinked packed-refs") from None
+        raise
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise MirrorRefused("the mirror's packed-refs is not a regular file")
+        for line in f:
+            if line.split(b" ", 1)[-1].startswith(b"refs/replace/"):
+                raise MirrorRefused("the mirror has refs/replace in packed-refs")
+
+
 def check_mirror(mirror: Path | str) -> Path:
     """The mirror path, when it passes: every part of the path is a real dir (no symlink), the mirror and its parent
     are owned by this user and 0700, and it has no commondir, alternates, grafts, shallow file, info/attributes or
@@ -468,46 +522,97 @@ def check_mirror(mirror: Path | str) -> Path:
                 raise MirrorRefused("the mirror has refs/replace")
             for entry in os.scandir(replace):
                 raise MirrorRefused(f"the mirror has refs/replace/{entry.name}")
+        _check_packed_refs(p / "packed-refs")
     except OSError as e:
         raise MirrorRefused(f"the mirror cannot be read: {e.strerror}") from None
     return p
 
 
-_scratch: Path | None = None
+MAX_OUTPUT = sandbox.DEFAULT_MAX_OUTPUT  # bytes per stream, host calls
 
 
-def default_scratch() -> Path:
-    """An empty private dir for HOME and TMPDIR of git children, made once per process."""
-    global _scratch
-    if _scratch is None or not _scratch.is_dir():
-        _scratch = Path(tempfile.mkdtemp(prefix="moshpit-git-"))
-    return _scratch
+def _empty_dir(d: Path) -> None:
+    for entry in os.scandir(d):
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.unlink(entry.path)
 
 
-def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes | None, text: bool,
-           timeout: float | None) -> subprocess.CompletedProcess:
-    kw: dict = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-    return subprocess.run(argv, env=env, cwd=str(cwd), capture_output=True, text=text, timeout=timeout, **kw)
+@contextlib.contextmanager
+def _scratch_dir(scratch: Path | str | None) -> Iterator[Path]:
+    """HOME and TMPDIR of one git call: a fresh private dir, removed afterwards (also after a failure or a timeout).
+    A dir the caller names must already be an empty dir of this user (never a symlink): it is emptied afterwards, and
+    it stays."""
+    if scratch is None:
+        d = Path(tempfile.mkdtemp(prefix="moshpit-git-"))
+        try:
+            yield d
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        return
+    d = Path(scratch)
+    try:
+        st = os.lstat(d)
+        ok = stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not any(os.scandir(d))
+    except OSError:
+        ok = False
+    if not ok:
+        raise ScratchRefused("the scratch dir is not an empty private directory")
+    try:
+        yield d
+    finally:
+        _empty_dir(d)
+
+
+def _limits(timeout: float, max_output: int) -> None:
+    """A host call has a finite time limit and an output cap; there is no way to run one without."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
+        raise ArgRefused("a host call needs a time limit")
+    if isinstance(max_output, bool) or not isinstance(max_output, int) or max_output <= 0:
+        raise ArgRefused("a host call needs an output cap")
+
+
+def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes | None, timeout: float,
+           max_output: int) -> subprocess.CompletedProcess:
+    """Start `argv` in its own process group; at the timeout or the cap the whole group is killed. Raises
+    RunnerTimeout, OutputTooLarge or RunnerError: constant text, never the argv or the output."""
+    data = input.encode() if isinstance(input, str) else input
+    try:
+        r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=data)
+    except OSError:
+        raise RunnerError("git could not be started") from None
+    if r.limit == "timeout":
+        raise RunnerTimeout
+    if r.limit == "output":
+        raise OutputTooLarge
+    if r.returncode is None:
+        raise RunnerError("git did not finish")
+    return subprocess.CompletedProcess(argv, r.returncode, r.stdout, r.stderr)
 
 
 def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
-               scratch: Path | str | None = None, input: str | bytes | None = None, text: bool = True,
-               timeout: float | None = 120, protocols: Sequence[str] = ()) -> subprocess.CompletedProcess:
+               scratch: Path | str | None = None, input: str | bytes | None = None, timeout: float = 120,
+               max_output: int = MAX_OUTPUT, protocols: Sequence[str] = ()) -> subprocess.CompletedProcess:
     """`git <args> <refs> -- <paths>` on the moshpit mirror, on the host, with the fixed env and options. `protocols`
-    may name "file" (the import by sha). Raises ArgRefused, GitTooOld or MirrorRefused before anything starts."""
+    may name "file" (the import by sha). Raises ArgRefused, GitTooOld, MirrorRefused or ScratchRefused before anything
+    starts, and RunnerTimeout or OutputTooLarge when it is killed."""
+    _limits(timeout, max_output)
     argv = _build("git", "mirror", args, refs, paths, protocols)
     require_git()
     m = check_mirror(mirror)
-    sc = Path(scratch) if scratch else default_scratch()
-    return _spawn(argv, fixed_env("mirror", m, sc), sc, input, text, timeout)
+    with _scratch_dir(scratch) as sc:
+        return _spawn(argv, fixed_env("mirror", m, sc), sc, input, timeout, max_output)
 
 
 def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Path | str,
                refs: Sequence[str] = (), paths: Sequence[str] = (), scratch: Path | str | None = None,
-               input: str | bytes | None = None, text: bool = True,
-               timeout: float | None = 300) -> subprocess.CompletedProcess:
+               input: str | bytes | None = None, timeout: float = 300,
+               max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
     """Like `run_mirror`, plus the network over the one pinned ssh (and the test seam's protocols). `known_hosts` must
     be a regular 0600 file that a human wrote; without it no call runs. Raises HostKeyNotTrusted."""
+    _limits(timeout, max_output)
     argv = _build("git", "remote", args, refs, paths, ("ssh", *EXTRA_PROTOCOLS))
     require_git()
     m = check_mirror(mirror)
@@ -518,8 +623,9 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
         raise HostKeyNotTrusted("the forge host key is not trusted") from None
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
         raise HostKeyNotTrusted("the known_hosts file is not a private regular file")
-    sc = Path(scratch) if scratch else default_scratch()
-    return _spawn(argv, fixed_env("remote", m, sc, ssh_command=ssh_command(key, kh)), sc, input, text, timeout)
+    with _scratch_dir(scratch) as sc:
+        return _spawn(argv, fixed_env("remote", m, sc, ssh_command=ssh_command(key, kh)), sc, input, timeout,
+                      max_output)
 
 
 def agent_mounts(operation: str, repo: Path) -> dict:
@@ -539,18 +645,33 @@ def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] 
     no network, no secrets. `operation` (one of OPERATIONS) picks the subcommands that are allowed and the mounts
     (`agent_mounts`); a caller never names a mount. The git dir comes from the main repo's registry. Git runs under
     `env -i` with the fixed env, so what the sandbox sets is not what git sees.
-    Raises ArgRefused, GitTooOld, SandboxUnavailable, ValueError (a cwd that is no worktree of `repo`)."""
+    Raises ArgRefused, GitTooOld, SandboxUnavailable, AgentRepoRefused (a cwd that is no worktree of `repo`),
+    RunnerTimeout and OutputTooLarge. Every message is constant: no path, URL or output."""
+    _limits(timeout, MAX_OUTPUT)
     argv = _build("/usr/bin/git", "agent", args, refs, paths, (), operation)
     require_git()
-    gitdir, common = _locate(repo, cwd)
+    try:
+        gitdir, common = _locate(repo, cwd)
+    except ValueError:  # its text holds host paths
+        raise AgentRepoRefused from None
     here = Path(repo if cwd is None else cwd).resolve()
     env = fixed_env("agent", gitdir, "/tmp", common_dir=common)
     cmd = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
     mounts = agent_mounts(operation, Path(repo).resolve())
-    r = sandbox.run_project_command(cmd, kind="git", cwd=here, timeout=timeout, data_dir=data_dir, network="none",
-                                    repo=Path(repo).resolve(), **mounts)  # a worktree's `.git` must be the one `repo` records
+    try:
+        r = sandbox.run_project_command(cmd, kind="git", cwd=here, timeout=timeout, data_dir=data_dir,
+                                        network="none", repo=Path(repo).resolve(),  # the `.git` a worktree names
+                                        **mounts)
+    except subprocess.TimeoutExpired:  # the sandbox probe's: its text holds the whole argv
+        raise RunnerTimeout from None
+    except ValueError:
+        raise AgentRepoRefused from None
     if r.limit == "unavailable":
         raise SandboxUnavailable(r.reason)
+    if r.limit == "timeout":
+        raise RunnerTimeout
+    if r.limit == "output":
+        raise OutputTooLarge
     if r.limit or r.returncode is None:
-        raise RunnerError(f"git hit the {r.limit or 'unknown'} limit")
+        raise RunnerError("git did not finish")
     return subprocess.CompletedProcess(cmd, r.returncode, r.stdout, r.stderr)

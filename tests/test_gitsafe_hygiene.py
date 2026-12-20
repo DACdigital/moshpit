@@ -351,8 +351,17 @@ def test_a_known_hosts_that_is_a_fifo_is_refused(mirror, tmp_path):
 
 def test_a_known_hosts_owned_by_someone_else_is_refused(mirror, tmp_path, monkeypatch):
     kh = _known_hosts(tmp_path)
-    real = os.getuid()
-    monkeypatch.setattr(gitsafe.os, "getuid", lambda: real + 1)
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        st = real(path, *a, **k)
+        if str(path) != str(kh):
+            return st
+        fields = list(st)
+        fields[stat.ST_UID] += 1  # the file looks owned by someone else
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(gitsafe.os, "lstat", lstat)
     _refused(mirror, tmp_path, kh)
 
 
@@ -378,71 +387,81 @@ def test_an_empty_or_odd_ref_or_path_is_refused_by_the_runner(bad, mirror):
 SEAMS = ("SSH", "EXTRA_PROTOCOLS")
 
 
-def seam_writes(source: str, filename: str) -> list[str]:
-    """Every place `source` assigns or sets a seam: `SSH = ..`, `gitsafe.SSH = ..`, `setattr(x, "SSH", ..)`,
-    `global SSH`, an augmented or annotated assignment, a `del`, or a write through `vars()` or `__dict__`."""
-    hits: list[str] = []
+def _is_gitsafe(n: ast.AST) -> bool:
+    return (isinstance(n, ast.Name) and n.id == "gitsafe") or (isinstance(n, ast.Attribute) and n.attr == "gitsafe")
 
-    def name_of(t: ast.AST) -> str | None:
-        if isinstance(t, ast.Name):
-            return t.id
-        if isinstance(t, ast.Attribute):
-            return t.attr
+
+def seam_writes(source: str, filename: str, *, own: bool = False) -> list[str]:
+    """Every place `source` sets a gitsafe seam: `gitsafe.SSH = ..` (also augmented, annotated or `del`),
+    `setattr`/`delattr` on gitsafe, `gitsafe.__dict__`, and a seam name imported from gitsafe and assigned. With
+    `own` (the source is gitsafe.py itself) any assignment of a seam name counts, a `global` too, except the two
+    module-level definitions."""
+    tree = ast.parse(source)
+    imported = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+                and (n.module or "").split(".")[-1] == "gitsafe" for a in n.names if a.name in SEAMS}
+    hits: list[str] = []
+    definitions = {id(n) for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))} if own else set()
+
+    def seam_target(t: ast.AST) -> str | None:
+        for sub in ast.walk(t):
+            if isinstance(sub, ast.Attribute) and sub.attr in SEAMS and (_is_gitsafe(sub.value) or own):
+                return sub.attr
+            if isinstance(sub, ast.Name) and (sub.id in imported or (own and sub.id in SEAMS)):
+                return sub.id
         return None
 
-    for node in ast.walk(ast.parse(source)):
-        targets: list[ast.AST] = []
-        if isinstance(node, ast.Assign):
-            targets = list(node.targets)
-        elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.Delete)):
-            targets = [node.target] if not isinstance(node, ast.Delete) else list(node.targets)
-        elif isinstance(node, ast.Global):
-            hits += [f"{filename}:{node.lineno} global {n}" for n in node.names if n in SEAMS]
+    for node in ast.walk(tree):
+        where = f"{filename}:{node.lineno}" if hasattr(node, "lineno") else filename
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)) and id(node) not in definitions:
+            ts = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target]
+            hits += [f"{where} writes {s}" for s in (seam_target(t) for t in ts) if s]
+        elif isinstance(node, ast.Global) and (own or imported):
+            hits += [f"{where} global {n}" for n in node.names if n in SEAMS]
         elif isinstance(node, ast.Call):
             f = node.func
             fname = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
             if fname in ("setattr", "delattr") and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
-                    and node.args[1].value in SEAMS:
-                hits.append(f"{filename}:{node.lineno} {fname}")
-            if fname in ("vars", "globals") or (isinstance(f, ast.Attribute) and f.attr in ("update", "setdefault")
-                                                and isinstance(f.value, ast.Attribute) and f.value.attr == "__dict__"):
-                if any(isinstance(a, ast.Name) and a.id == "gitsafe" for a in node.args):
-                    hits.append(f"{filename}:{node.lineno} {fname}(gitsafe)")
-        for t in targets:
-            for sub in ast.walk(t):
-                if name_of(sub) in SEAMS:
-                    hits.append(f"{filename}:{node.lineno} assigns {name_of(sub)}")
+                    and node.args[1].value in SEAMS and (own or _is_gitsafe(node.args[0])):
+                hits.append(f"{where} {fname}")
+        elif isinstance(node, ast.Attribute) and node.attr == "__dict__" and _is_gitsafe(node.value):
+            hits.append(f"{where} gitsafe.__dict__")
     return hits
 
 
-@pytest.mark.parametrize("snippet", [
-    "gitsafe.SSH = '/x'", "SSH = '/x'", "EXTRA_PROTOCOLS = ('file',)", "setattr(gitsafe, 'EXTRA_PROTOCOLS', ('file',))",
-    "global SSH", "SSH += 'x'", "EXTRA_PROTOCOLS: tuple = ()", "delattr(gitsafe, 'SSH')", "del gitsafe.SSH",
-    "gitsafe.EXTRA_PROTOCOLS += ('file',)", "(a, SSH) = 1, 2",
+@pytest.mark.parametrize("snippet,own", [
+    ("gitsafe.SSH = '/x'", False), ("moshpit.gitsafe.SSH = '/x'", False),
+    ("setattr(gitsafe, 'EXTRA_PROTOCOLS', ('file',))", False), ("delattr(gitsafe, 'SSH')", False),
+    ("del gitsafe.SSH", False), ("gitsafe.EXTRA_PROTOCOLS += ('file',)", False),
+    ("gitsafe.__dict__['SSH'] = '/x'", False),
+    ("from moshpit.gitsafe import SSH\nSSH = '/x'", False),
+    ("from moshpit.gitsafe import EXTRA_PROTOCOLS as E\nE = ()\nEXTRA_PROTOCOLS = ()", False),
+    ("SSH = '/x'\ndef f():\n    global SSH\n    SSH = '/y'", True),
+    ("def f():\n    global EXTRA_PROTOCOLS", True), ("EXTRA_PROTOCOLS: tuple = ()\nSSH += 'x'", True),
+    ("def f():\n    setattr(sys.modules[__name__], 'SSH', 'x')", True),
 ])
-def test_the_seam_detector_sees_each_way_to_set_a_seam(snippet):
-    assert seam_writes(snippet, "x.py"), snippet
+def test_the_seam_detector_sees_each_way_to_set_a_seam(snippet, own):
+    assert seam_writes(snippet, "x.py", own=own), snippet
 
 
-def test_the_seam_detector_ignores_a_read():
-    assert not seam_writes("x = gitsafe.SSH\nif 'file' in gitsafe.EXTRA_PROTOCOLS: pass", "x.py")
+@pytest.mark.parametrize("snippet", [
+    "x = gitsafe.SSH\nif 'file' in gitsafe.EXTRA_PROTOCOLS: pass",
+    "EXTRA_PROTOCOLS = ()  # another module's own constant",
+    "from moshpit.gitsafe import MIN_GIT\nSSH = 'other'",
+])
+def test_the_seam_detector_ignores_a_read_and_another_modules_own_name(snippet):
+    assert not seam_writes(snippet, "x.py"), snippet
 
 
 def test_src_never_sets_a_test_seam():
     src = Path(gitsafe.__file__).resolve().parent
+    own = [p for p in src.rglob("*.py") if p.name == "gitsafe.py"]
+    assert len(own) == 1
+    tree = ast.parse(own[0].read_text())
+    assert {t.id for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+            for t in ([n.target] if isinstance(n, ast.AnnAssign) else n.targets) if isinstance(t, ast.Name)} >= set(SEAMS)
     hits = []
     for p in sorted(src.rglob("*.py")):
-        text = p.read_text()
-        if p.name == "gitsafe.py":  # the two definitions are the only writes, at module level
-            tree = ast.parse(text)
-            defs = {n.targets[0].id if isinstance(n, ast.Assign) else n.target.id
-                    for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
-                    and isinstance(n.targets[0] if isinstance(n, ast.Assign) else n.target, ast.Name)}
-            assert set(SEAMS) <= defs
-            module_level = {n.lineno for n in tree.body}
-            hits += [h for h in seam_writes(text, p.name) if int(h.split(":")[1].split()[0]) not in module_level]
-        else:
-            hits += seam_writes(text, str(p.relative_to(src)))
+        hits += seam_writes(p.read_text(), str(p.relative_to(src)), own=p == own[0])
     assert not hits, hits
 
 
@@ -457,9 +476,8 @@ def _packed(mirror: Path, *lines: str) -> None:
 def test_a_replace_ref_in_packed_refs_is_refused(mirror):
     sha = "a" * 40
     _packed(mirror, f"{sha} refs/heads/main", f"{sha} refs/replace/{sha}")
-    with pytest.raises(gitsafe.MirrorRefused) as e:
+    with pytest.raises(gitsafe.MirrorRefused, match="refs/replace"):
         gitsafe.check_mirror(mirror)
-    assert e.value.category == "replace"
 
 
 def test_a_peeled_line_and_plain_packed_refs_pass(mirror):

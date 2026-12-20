@@ -119,13 +119,34 @@ class _Capture(threading.Thread):
         return b"".join(self.buf).decode(errors="replace")
 
 
+def _feed(proc: subprocess.Popen, data: bytes) -> None:
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(data)
+        proc.stdin.close()
+    except (OSError, ValueError):  # the child exited first
+        pass
+
+
+def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
+                   input_data: bytes | None = None) -> RunResult:
+    """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
+    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given."""
+    return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data)
+
+
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
-               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = ()) -> RunResult:
+               term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = (),
+               input_data: bytes | None = None) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
-    `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own."""
-    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env),
-                            stdin=subprocess.DEVNULL if input_devnull else None, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True, pass_fds=tuple(pass_fds))
+    `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own. `input_data` is written to
+    stdin, which is then closed (else stdin is /dev/null)."""
+    stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL if input_devnull else None
+    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=stdin,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                            pass_fds=tuple(pass_fds))
+    if input_data is not None:
+        threading.Thread(target=_feed, args=(proc, input_data), daemon=True).start()
     over = threading.Event()
     readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
     for r in readers:

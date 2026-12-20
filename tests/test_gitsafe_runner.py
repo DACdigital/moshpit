@@ -180,21 +180,27 @@ def test_only_the_named_protocol_is_allowed_after_the_deny():
 
 def test_the_built_argv_carries_the_options_for_each_host_mode(mirror, scratch, monkeypatch):
     seen = []
-    real = subprocess.run
-    monkeypatch.setattr(gitsafe.subprocess, "run", lambda argv, **kw: (seen.append((argv, kw)), real(argv, **kw))[1])
+    real = sandbox.run_host_group
+    monkeypatch.setattr(sandbox, "run_host_group", lambda argv, **kw: (seen.append((argv, kw)), real(argv, **kw))[1])
     gitsafe.run_mirror(mirror, "rev-parse", "--verify", refs=["refs/heads/main"], scratch=scratch)
     argv, kw = seen[-1]
     assert argv[0] == "git"
     for opt in REQUIRED_C:
         assert opt in _pairs(argv)
     assert kw["env"]["GIT_DIR"] == str(mirror)
-    assert kw["cwd"] == str(scratch) and kw["stdin"] == subprocess.DEVNULL
+    assert Path(kw["cwd"]) == scratch and kw["input_data"] is None
+
+
+def _capture_argv(monkeypatch) -> list:
+    """Every argv the runner hands to the host spawn (nothing starts)."""
+    seen: list = []
+    monkeypatch.setattr(sandbox, "run_host_group", lambda argv, **kw: (seen.append(list(argv)), sandbox.RunResult(0))[1])
+    return seen
 
 
 @pytest.mark.parametrize("sub", ["diff", "log", "show", "diff-tree"])
 def test_diff_log_show_always_get_no_textconv_no_ext_diff(sub, mirror, scratch, monkeypatch):
-    seen = []
-    monkeypatch.setattr(gitsafe.subprocess, "run", lambda argv, **kw: (seen.append(argv), subprocess.CompletedProcess(argv, 0, "", ""))[1])
+    seen = _capture_argv(monkeypatch)
     gitsafe.run_mirror(mirror, sub, refs=["main"], scratch=scratch)
     i = seen[-1].index(sub)
     assert seen[-1][i + 1:i + 3] == ["--no-textconv", "--no-ext-diff"]
@@ -241,8 +247,7 @@ def test_a_path_starting_with_a_dash_is_refused(bad, mirror, scratch):
 
 
 def test_paths_come_after_a_double_dash_and_refs_before(mirror, scratch, monkeypatch):
-    seen = []
-    monkeypatch.setattr(gitsafe.subprocess, "run", lambda argv, **kw: (seen.append(argv), subprocess.CompletedProcess(argv, 0, "", ""))[1])
+    seen = _capture_argv(monkeypatch)
     gitsafe.run_mirror(mirror, "log", "--oneline", refs=["main"], paths=["a.txt", "b/c"], scratch=scratch)
     tail = seen[-1][seen[-1].index("log"):]
     assert tail[-4:] == ["main", "--", "a.txt", "b/c"]
@@ -347,8 +352,7 @@ def test_remote_mode_needs_a_trusted_host_key_and_makes_no_network_call(mirror, 
 
 
 def test_remote_mode_allows_ssh_and_the_test_seam_protocols_only(mirror, scratch, tmp_path, monkeypatch):
-    seen = []
-    monkeypatch.setattr(gitsafe.subprocess, "run", lambda argv, **kw: (seen.append(argv), subprocess.CompletedProcess(argv, 0, "", ""))[1])
+    seen = _capture_argv(monkeypatch)
     kh = _known_hosts(tmp_path)
     gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
                        known_hosts=kh, scratch=scratch)
@@ -592,7 +596,7 @@ def test_agent_mode_uses_the_worktree_registry_not_the_worktrees_dot_git(tmp_pat
     words = dict(w.split("=", 1) for w in seen["cmd"][2:seen["cmd"].index("/usr/bin/git")])
     assert words["GIT_DIR"] == str((repo / ".git" / "worktrees" / "wt").resolve())
     assert words["GIT_COMMON_DIR"] == str((repo / ".git").resolve())
-    with pytest.raises(ValueError):
+    with pytest.raises(gitsafe.AgentRepoRefused):
         gitsafe.run_agent(repo, "rev-parse", "HEAD", operation="read_head", cwd=tmp_path)
 
 
