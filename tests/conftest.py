@@ -102,6 +102,12 @@ def _own_data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disk_guard_off(monkeypatch):
+    """The disk guard reads the real host disk: a test that does not check the guard must not depend on how full it is."""
+    monkeypatch.setenv("MOSHPIT_MIN_FREE_GB", "0")
+
+
+@pytest.fixture(autouse=True)
 def _no_machine_forge_token(monkeypatch):
     """CI sets GH_TOKEN for the pytest step and a developer may have GITHUB_TOKEN. The start environment is read from
     /proc/self/environ, which delenv does not change, so the names of the forge tokens are dropped from what

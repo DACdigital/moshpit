@@ -262,7 +262,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
-            "sandbox": sandbox_status()}
+            "sandbox": sandbox_status(), "disk": mgr.disk_status()}
 
 
 def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
