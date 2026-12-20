@@ -461,6 +461,28 @@ def test_status_ask_handoff_validation_and_decide(env):
     assert env.gate.calls[0][2]["question"] == "how big?"
 
 
+def test_moshpit_ask_sends_its_kind_to_the_gate(env):
+    results = []
+
+    async def behavior(client, text):
+        yield init_msg()
+        t = tools_of(client)
+        results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    env.gate.decisions = {"stuck": Decision(True, updated_input={"answer": "small"})}
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: len(results) == 2)
+
+    run(go())
+    assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
+
+
 def test_ask_times_out_then_returns_the_answer(env):
     env.mgr.ask_wait_s = 0.05
     results = []
