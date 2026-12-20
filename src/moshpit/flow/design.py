@@ -454,7 +454,10 @@ def write_accepted(conn, project: dict) -> None:
             raise GateError(422, "ACCEPTED_UNREADABLE", "the accepted file is a link or not a plain file") from None
         except (GitReadError, OSError):
             pass
-    old = snapshot(repo, rel)
+    try:
+        old = snapshot(repo, rel)
+    except ReadError:  # a link raced in since the text read: never read through it
+        raise GateError(422, "ACCEPTED_UNREADABLE", "the accepted file is a link or not a plain file") from None
     try:
         if cur.strip() != str(v):
             try:
