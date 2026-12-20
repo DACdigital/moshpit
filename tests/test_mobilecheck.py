@@ -159,7 +159,7 @@ def fake(monkeypatch):
     calls = []
     out = {"status": "pass", "message": "", "findings": []}
 
-    def run_project(spec, worktree, timeout=0):
+    def run_project(spec, worktree, repo=None, timeout=0):
         calls.append(spec)
         return out
     monkeypatch.setattr(mobilecheck, "run_project", run_project)
@@ -297,7 +297,7 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     until(group_gone, "the process group is gone")
 
 
-def test_the_start_failure_keeps_the_app_output_and_has_its_own_hint(monkeypatch, tmp_path):
+def test_the_start_failure_keeps_the_app_output_and_has_its_own_hint(monkeypatch, tmp_path, real_home):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     spec = {"config": {"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"]}

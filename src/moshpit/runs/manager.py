@@ -25,10 +25,11 @@ from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import tasks as gate_tasks
+from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import scrub_paths, short_reason
 from moshpit.runs import transcript
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -56,6 +57,22 @@ HANDOFF_PROMPT = (
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
 TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent")
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
+REPO_MCP_CONFIG_MESSAGE = ("the repository has a .mcp.json at its root; moshpit does not start the source fetcher"
+                           " while it exists. Remove it from main.")
+CONNECTOR_ON_TASK_MESSAGE = "the source fetcher runs only in the main checkout; it is never started on a task."
+NAMES_SHOWN, NAME_CHARS = 5, 64  # the server names a refusal repeats: they are agent-writable text
+
+
+def _has_repo_mcp_config(repo_path: str) -> bool:
+    """True when anything is at <repo>/.mcp.json: a file, a directory or a link, broken or not. A connector run is not
+    strict about MCP config, so the CLI could load it. Never read; a path that cannot be checked counts as there."""
+    try:
+        os.lstat(Path(repo_path) / ".mcp.json")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def source_rules(repo) -> tuple:
@@ -72,7 +89,14 @@ MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then on
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision, and call moshpit_done with a summary when the task is finished."
+    "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
+    "no reminders, no sign-offs."
 )
+
+
+def build_system_prompt(role_prompt: str, additions: str, rules: list[str]) -> str:
+    """The text a run appends to the system prompt: role text, agent additions, rule bodies, then the footer."""
+    return "\n\n".join([role_prompt, additions, *rules]).strip() + RULES_FOOTER
 
 
 def bash_hint(allow: list[str]) -> str:
@@ -99,6 +123,15 @@ class RunError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+_short_reason = short_reason  # the scrubber lives in privacy.py, so the worker adapter can use it too
+
+
+def _start_failure(e: BaseException) -> str:
+    """Why a start failed, scrubbed once here: a RunError says it; anything else gives its type and message.
+    Every place a start failure is recorded (task note, run event, agent step) gets this text, never the raw exception."""
+    return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}")
 
 
 def parse_json(value: Any, default: Any) -> Any:
@@ -167,6 +200,22 @@ def _claude_binaries() -> list[Path]:
     return out
 
 
+def _deploy_keys(c, data_dir) -> list[Path]:
+    """The `push.key` path of every project in integrations.yaml (a config that cannot be read gives none)."""
+    out = []
+    for r in c.execute("SELECT id FROM project"):
+        try:
+            push = config.section(data_dir, r["id"], "push") or {}
+            key = push.get("key") if isinstance(push, dict) else None
+            if key and str(key).strip():
+                path = Path(str(key)).expanduser()
+                if path.is_absolute():  # a relative key means a different file to ssh than to moshpit: it is refused
+                    out.append(path.resolve())  # at the forge config, and no guess is added here
+        except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
+            continue
+    return out
+
+
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     """What a run must not read: moshpit's own source (when run from a checkout), its data dir, ~/.ssh and the
     gh login, the repos
@@ -184,6 +233,10 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).
     cands += [Path.home() / ".claude" / ".credentials.json"] + _claude_binaries()
+    # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
+    # dir entry above is ever narrowed.
+    cands.append(Path(data_dir).resolve() / "forge")
+    cands += _deploy_keys(c, data_dir)
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",
@@ -269,6 +322,7 @@ class _Entry:
     lead: bool = False
     task_created: tuple = ("", 0)  # (created_at, rowid) of the task: oldest task first
     seq: int = 0
+    task_id: str | None = None  # the task the run was started for; a failed start moves it out of building
     seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
 
     def order(self) -> tuple:
@@ -313,6 +367,7 @@ class _Live:
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
+    began: bool = False  # the worker sent its first event: a crash after that is a run's crash, not a failed start
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
@@ -394,6 +449,9 @@ class RunManager:
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
+        # (project, task) -> launches between the queue and `live`. A count, not a set: resume_run has no TASK_BUSY
+        # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
+        self._launching_tasks: dict[tuple[str, str], int] = {}
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
@@ -449,10 +507,14 @@ class RunManager:
                 if held:
                     raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
             self._check_free(project_id, agent_id)
+            if any(k[0] == project_id and v.task_id == task_id for k, v in self.live.items()) or \
+                    any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
+                    (project_id, task_id) in self._launching_tasks:
+                raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
+            setup = resolve_setup(role, agent)
+            self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
-            setup = resolve_setup(role, agent)
-            self._named_servers(Path(project["repo_path"]), setup["mcp_servers"])
             lead = project["lead_role"] == role["id"]
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
@@ -462,12 +524,37 @@ class RunManager:
             c.commit()
         decisions = decisions_block(project["repo_path"])
         text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
+        entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
             return await self._enqueue(entry, setup["mode"])
-        except RunError:
-            self._give_back(project_id, agent_id, task_id, run_id, before)
+        except Exception as ex:  # RunError or not: nothing started, so the task goes back
+            if entry is not None and (project_id, run_id) not in self.live and self._has_run_row(project_id, run_id):
+                self._fail_start(entry, "start", _start_failure(ex))  # the launch got as far as its run row: it failed
+            else:
+                self._give_back(project_id, agent_id, task_id, run_id, before)
             raise
+
+    def _stick_task(self, c, e_pid: str, task_id: str | None, agent_id: str, reason: str) -> dict | None:
+        """A start failed: a task still building for this agent goes to stuck, with the reason in its history. A task
+        that moved on, or that another agent took meanwhile, is left alone. No commit; returns the task or None.
+        Why stuck: the dispatcher starts every ready task again, so a start that keeps failing would loop there;
+        stuck waits for a person, who retries it (stuck -> ready) after fixing the cause."""
+        if not task_id:
+            return None
+        row = c.execute("SELECT status, agent_id FROM task WHERE project_id = ? AND id = ?", (e_pid, task_id)).fetchone()
+        if not row or row["status"] != "building" or row["agent_id"] != agent_id:
+            return None
+        return gate_tasks.apply_transition(c, e_pid, task_id, "stuck", actor_type="moshpit", actor_id="moshpit",
+                                           note=f"start failed: {_short_reason(reason)}", via="moshpit")
+
+    def _has_run_row(self, pid: str, run_id: str) -> bool:
+        with self._db() as c:
+            return c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone() is not None
+
+    def _publish_task(self, pid: str, task: dict | None) -> None:
+        if task:
+            gate_tasks.publish_task(self.bus, pid, task)
 
     def _give_back(self, pid: str, agent_id: str, task_id: str, run_id: str, before: tuple) -> None:
         """A start refused after the task was taken (a config that changed meanwhile): nothing runs, so the task
@@ -521,7 +608,7 @@ class RunManager:
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit") -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
         with self._db() as c:
-            _, agent, _, role = self._load(c, project_id, agent_id, None)
+            _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
                 raise RunError(422, "NOT_A_PHASE_ROLE", f"role '{role['id']}' works on tasks; start it with a task")
             self._check_free(project_id, agent_id)
@@ -601,12 +688,12 @@ class RunManager:
                 why = "stopped during the switch" if live.exit_reason == "stopped" else "the fresh session did not start"
                 error, new_id = self._start_error.pop((pid, new_id), None) or why, None
                 recorded = self._run_error(pid, failed_run)  # it went live and died: its run has the error already
-                error = recorded or error
+                error = _short_reason(recorded or error)  # the adapter's own crashed event is on record too: scrub it here
             elif new_id and live.exit_reason == "stopped":  # the user stopped this run (or the project) meanwhile
                 await self._stop_new_run(pid, new_id)
                 error, new_id = "stopped during the switch", None
         except Exception as ex:
-            error = f"{type(ex).__name__}: {ex}"  # scrubbed and cut below, once, for every reason
+            error = _start_failure(ex)  # scrubbed once, the same text as every other start failure
         if new_id:  # live: only now the messages leave this run's queue
             gone = {m["id"] for m in live.carried}
             live.handed = list(live.carried)
@@ -756,7 +843,8 @@ class RunManager:
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
-    def _load(self, c, pid: str, agent_id: str, task_id: str | None):
+    def _load(self, c, pid: str, agent_id: str, task_id: str | None, phase: bool = False):
+        """phase: a start without a task, which clears the agent's task; it works in the main checkout."""
         project = c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone()
         if not project:
             raise RunError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
@@ -774,6 +862,10 @@ class RunManager:
         agent, role, task = dict(agent), dict(role), dict(task) if task else None
         if resolve_setup(role, agent)["worker"] != "claude":
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
+        if role["id"] in CONNECTOR_ROLES and task and not phase:  # a task worktree is agent-writable
+            raise RunError(409, "CONNECTOR_ROLE_WITH_TASK", CONNECTOR_ON_TASK_MESSAGE)
+        if role["id"] in CONNECTOR_ROLES and _has_repo_mcp_config(project["repo_path"]):
+            raise RunError(422, "REPO_MCP_CONFIG", REPO_MCP_CONFIG_MESSAGE)
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
         # A broken auth or seats config refuses the start before any side effect. For a local model only the seats
         # are checked; callers ignore the ("seat", {}) that comes back then.
@@ -870,7 +962,7 @@ class RunManager:
             role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created,
-                      seq=self._seq,
+                      seq=self._seq, task_id=task["id"] if task else None,
                       seat_key=f"local:{loc[0]}" if loc else seat_key)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
@@ -1006,7 +1098,7 @@ class RunManager:
             except Exception as e:  # a RunError for one agent must not stop the others
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
-                    self._fail_start(nxt, "start", e.message if isinstance(e, RunError) else type(e).__name__)
+                    self._fail_start(nxt, "start", _start_failure(e))
                 except Exception:  # recording the failure must not stop the others either
                     log.exception("queued run %s of %s could not be marked failed", nxt.run_id, nxt.agent_id)
         self._schedule_drain()
@@ -1037,7 +1129,15 @@ class RunManager:
         """Global view: cap, live runs, the queue and the per project counts."""
         with self._db() as c:
             rows = c.execute("SELECT id, share, max_parallel_agents FROM project ORDER BY id").fetchall()
-        return {"cap": self.global_cap, "running": len(self.live), "queued": self.queued(),
+        queued = self.queued()
+        waiting = {e["project_id"] for e in queued}
+        busy = [r for r in rows if self._running(r["id"]) or r["id"] in waiting]
+        total = self.global_cap if self.global_cap is not None else len(self.live)  # no cap: out of the agents running
+        # The live split, only when projects compete (two or more busy). Share orders the queue by running/share,
+        # so as slots free up the running counts move toward the ratio of the shares.
+        split = [{"project_id": r["id"], "running": self._running(r["id"]), "of": total, "share": r["share"]}
+                 for r in busy] if len(busy) >= 2 else []
+        return {"cap": self.global_cap, "running": len(self.live), "queued": queued, "split": split,
                 "by_project": [{"project_id": r["id"], "running": self._running(r["id"]),
                                 "share": r["share"], "cap": r["max_parallel_agents"]} for r in rows]}
 
@@ -1045,10 +1145,18 @@ class RunManager:
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
+        key = (e.project_id, e.task_id) if e.task_id else None
+        if key:
+            self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
         try:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
+            if key:
+                if self._launching_tasks[key] <= 1:
+                    del self._launching_tasks[key]
+                else:
+                    self._launching_tasks[key] -= 1
 
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
@@ -1079,7 +1187,7 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
-        extra = self._named_servers(repo, setup["mcp_servers"])
+        extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
         local_env: dict[str, str] = {}
@@ -1093,7 +1201,7 @@ class RunManager:
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
             workdir=task["worktree_path"] if task else project["repo_path"],
-            system_append="\n\n".join([role["prompt"], agent["prompt_additions"], *rules]).strip() + RULES_FOOTER
+            system_append=build_system_prompt(role["prompt"], agent["prompt_additions"], rules)
             + bash_hint(list(setup["tools"].get("allow", []))),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
@@ -1130,13 +1238,21 @@ class RunManager:
         await live.ready.wait()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
+        message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
         with self._db() as c:
-            c.execute(
-                "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
-                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(), db.now()))
+            db.begin_write(c)  # the write lock first; no await, subprocess or network call while it is held
+            if c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ?", (e.project_id, e.run_id)).fetchone():
+                c.execute("UPDATE run SET status = 'failed', exit_reason = ?, ended_at = ? WHERE project_id = ? AND id = ?",
+                          (kind, db.now(), e.project_id, e.run_id))  # the start failed after its row was written
+            else:
+                c.execute(
+                    "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
+                    " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(),
+                     db.now()))
+            stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
-        message = scrub_paths(message)[:300]
+        self._publish_task(e.project_id, stuck)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
             self._start_error[(e.project_id, e.run_id)] = message
         else:
@@ -1159,20 +1275,16 @@ class RunManager:
         return row["m"] / 1e6
 
     @staticmethod
-    def _named_servers(repo: Path, names: list[str]) -> dict:
-        """Extra MCP servers of a role, looked up by name in .moshpit/mcp.json. None by default."""
-        if not names:
-            return {}
-        path = repo / ".moshpit" / "mcp.json"
-        try:
-            text = read_text_safe(path, default=None)
-        except ReadError as e:
-            raise RunError(422, "MCP_CONFIG_UNREADABLE", str(e)) from None
-        known = json.loads(text).get("servers", {}) if text is not None else {}
-        missing = [n for n in names if n not in known]
-        if missing:
-            raise RunError(422, "UNKNOWN_MCP_SERVER", f"MCP server(s) not defined in .moshpit/mcp.json: {missing}")
-        return {n: known[n] for n in names}
+    def _named_servers(names: list[str]) -> dict:
+        """Extra MCP servers of a role or agent. None: the repo is agent-writable, so no repo file defines one,
+        and a named server refuses the start. The seat's account connectors do not come through here."""
+        if names:
+            shown = [str(n)[:NAME_CHARS] for n in names[:NAMES_SHOWN]]
+            more = f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
+            raise RunError(422, "UNKNOWN_MCP_SERVER",
+                           f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
+                           " operator config comes in a later release")
+        return {}
 
     # driver ----------------------------------------------------------------------------------
 
@@ -1195,11 +1307,12 @@ class RunManager:
                 self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id,
                                 ended_at=None)
             async for ev in self.adapter.events(live.handle):
+                live.began = True
                 await self._on_event_safe(live, ev)
         except Exception as ex:  # a broken driver must not leave the run hanging
             if not (live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
                 live.exit_reason = "crashed"  # else a stop is final, however the stopped fresh run ends
-            message = scrub_paths(f"{type(ex).__name__}: {ex}")[:300]
+            message = _start_failure(ex)  # scrubbed once; the event, the task note and the agent step all use it
             if live.shadow or self._switch_pending(live):  # a switch in progress reports it once, with the real reason
                 self._start_error[(live.project_id, live.run_id)] = message
             else:
@@ -1600,6 +1713,23 @@ class RunManager:
             await self.adapter.stop(live.run_handle, "stopped")
 
     async def _finish(self, live: _Live) -> None:
+        try:
+            await self._finish_steps(live)
+        finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
+                try:  # a reviewer that ended without a report: the task must not sit in review unseen
+                    self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
+                                                  live.exit_reason or "completed")
+                except Exception:  # noqa: BLE001
+                    log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
+            on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
+            if on_end:
+                try:
+                    on_end()
+                except Exception:  # the run has ended; a failing hook must not undo that
+                    log.exception("run end hook failed after %s", live.run_id)
+
+    async def _finish_steps(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
         status = {"completed": "finished", "handoff": "finished", "stopped": "interrupted",
                   "interrupted": "interrupted"}.get(reason, "failed")
@@ -1616,16 +1746,19 @@ class RunManager:
             await self._take_back(old, live)
         if reason != "handoff":  # a handoff carries them to the new run, or reports them when it cannot
             self._keep_or_report(live, status == "failed")
+        ended_at = db.now()  # one end time for the run row and the agent row
         for attempt in range(10):  # a busy database must not leave the run "running" forever
             try:
-                self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=db.now())
+                self._set_run(live.project_id, live.run_id, status=status, exit_reason=reason, ended_at=ended_at)
                 # else the agent row belongs to another run; a fresh run's end before it takes over never becomes the
                 # agent's state, and an old lead that ends while the fresh one is live leaves the row to the fresh run
                 if not (live.successor or live.shadow or old or self._switch_pending(live) or self._fresh_owns_row(live)):
-                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=db.now())
+                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=ended_at)
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
+        if reason == "crashed" and not live.began and live.task_id and not live.shadow:
+            await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         try:
             self._fill_from_transcript(live)
             if live.local:
@@ -1639,11 +1772,34 @@ class RunManager:
         elif reason == "handoff":
             try:
                 await self._handoff_run(live)
+            except Exception as ex:  # no fresh session: say so once, with the scrubbed reason, never the raw text
+                self._event(live, None, "error", {"kind": "handoff", "message": _start_failure(ex)})
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
+
+    async def _stick_failed_start(self, live: _Live) -> None:
+        """The run crashed before its first event: its task leaves building (see `_stick_task`)."""
+        row = None
+        with self._db() as c:
+            row = c.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
+                            " ORDER BY seq DESC LIMIT 1", (live.project_id, live.run_id)).fetchone()
+        try:
+            why = (json.loads(row["payload"]).get("message") if row else None) or "the worker crashed on start"
+        except ValueError:
+            why = "the worker crashed on start"
+        for attempt in range(10):
+            try:
+                with self._db() as c:
+                    db.begin_write(c)
+                    stuck = self._stick_task(c, live.project_id, live.task_id, live.agent_id, why)
+                    c.commit()
+                self._publish_task(live.project_id, stuck)
+                return
+            except sqlite3.OperationalError:
+                await asyncio.sleep(self.db_retry_s * (attempt + 1))
 
     def _fresh_owns_row(self, live: _Live) -> bool:
         """True when `live` ends while a switch from it has a fresh run that is already live: the row is the fresh
@@ -1817,7 +1973,7 @@ class RunManager:
             if overlap:  # a switch: the old run goes on as it was, and the switch reports this once
                 raise
             self._set_agent(live.project_id, live.agent_id, status="stuck", step="handoff note unreadable")
-            self._event(live, None, "error", {"kind": "handoff", "message": str(err)})
+            self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))})
             return None
         with self._db() as c:
             n = db.next_id(c, live.project_id, "run:" + live.agent_id)
@@ -2012,6 +2168,15 @@ class RunManager:
                 step = "interrupted by restart" + (f" (task {building['id']} is still building)" if building else "")
                 c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
                           (step, r["project_id"], r["agent_id"]))
+            # A start that was queued when the process died is lost with the queue: its task would stay building with
+            # no run behind it. Only the queue sets step 'queued', and the loop above has already moved every agent
+            # that had a running row.
+            stuck = []
+            for a in c.execute("SELECT project_id, id, task_id FROM agent WHERE status = 'starting'"
+                               " AND step = 'queued' AND task_id IS NOT NULL").fetchall():
+                t = self._stick_task(c, a["project_id"], a["task_id"], a["id"], "the queued start was lost in a restart")
+                if t:
+                    stuck.append((a["project_id"], t))
             # No run is live now: no agent may stay starting, running or waiting (a queued start is lost too).
             # Its latest run says where it goes back to. Tasks are left as they are.
             back = {"interrupted": "paused", "failed": "failed"}
@@ -2022,6 +2187,8 @@ class RunManager:
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
+            for pid, t in stuck:
+                self._publish_task(pid, t)
             try:
                 self._restore_readings(c)  # only reads: no write lock is held
             except Exception:  # display-only: the recovered state is already committed
@@ -2203,6 +2370,22 @@ class _Tools:
             return (f"{aid} blocks this task. End your turn now and wait; moshpit sends the answer as a message. "
                     "Do not work around the question.")
         return f"Recorded as {aid}. Go on with your recommendation; the answer comes as a message."
+
+    async def ask_batch(self, questions: Any) -> str:
+        """File 1 to 10 numbered open questions and return at once. Each answer comes back as a message."""
+        lv = self.lv
+        if lv.role_id == "fetcher":
+            raise PermissionError("the source fetcher does not ask the human")
+        items = questions_mod.check_batch(questions)
+        with self.m._db() as c:
+            made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, items, role=lv.role_id,
+                                             agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
+        nums = [a["payload"]["number"] for a in made]
+        self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
+                                              "approval_ids": [a["id"] for a in made]})
+        span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
+        return (f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with your "
+                "suggested answers; each answer comes to you as a message. Do not repeat the questions in the chat.")
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str) -> str:

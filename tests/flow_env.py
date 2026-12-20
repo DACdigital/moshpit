@@ -239,8 +239,9 @@ async def _designer_script(client, text, tools):
         await tools.design_write("home", MOCKUP, "Home")
 
 
-def _fake_render_png(html: Path, png: Path, size=render.DESKTOP) -> None:
-    """Same contract as render.render_png: a PNG of the asked size at `png`, an old one removed first."""
+def _fake_render_png(repo: Path, folder, name: str, png_name: str, size=render.DESKTOP) -> None:
+    """Same contract as render.render_png: a PNG of the asked size at `repo/folder/png_name`, an old one removed first."""
+    png = Path(repo).joinpath(*folder) / png_name
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
@@ -264,7 +265,7 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
     if not existing_project:
         make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
-    app = create_app(tmp_path / "api.db")
+    app = create_app(tmp_path / "db" / "api.db")
     sdk = FakeSDK()
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), EngineGate(app.state.db_path, app.state.bus),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
@@ -384,7 +385,10 @@ class FlowTemplates:
 
         repo = init_repo(root / "repo")
         with pytest.MonkeyPatch.context() as mp:  # the autouse fixtures of conftest are per test
-            mp.setenv("MOSHPIT_CONFIG", str(root / "no-user-config" / "config.yaml"))
+            cfg = root / "no-user-config" / "config.yaml"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(f"fs:\n  roots: ['{root}']\n")
+            mp.setenv("MOSHPIT_CONFIG", str(cfg))
             mp.setattr(claude, "sandbox_missing", lambda: [])
             client, f = make_api(root, repo, mp, **project_kw)
             with client:
@@ -404,11 +408,14 @@ def make_build_api(templates: FlowTemplates, tmp_path, repo, monkeypatch, **kw):
     for item in tpl.iterdir():
         if item.name == "no-user-config":
             continue
+        dest = repo if item.name == "repo" else tmp_path / item.name  # the project's repo sits beside tmp_path
         if item.is_dir():
-            _copytree_writable(item, tmp_path / item.name)
+            _copytree_writable(item, dest)
         else:
-            _writable_copy(item, tmp_path / item.name)
-    _retarget_db(tmp_path / "api.db", str(tpl), str(tmp_path))
+            _writable_copy(item, dest)
+    _retarget_db(tmp_path / "db" / "api.db", str(tpl / "repo"), str(repo))
+    _retarget_db(tmp_path / "db" / "api.db", str(tpl), str(tmp_path))
+    _retarget_files(tmp_path, str(tpl / "repo"), str(repo))
     _retarget_files(tmp_path, str(tpl), str(tmp_path))
     client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True, **project_kw, **kw)
     # what the flow steps leave in the script

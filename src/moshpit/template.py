@@ -7,6 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit.privacy import git_env, git_identity_args
+from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe
 
 
@@ -43,23 +44,32 @@ def _copy(src, dest: Path, subst: dict[str, str]) -> None:
         for child in src.iterdir():
             _copy(child, dest / child.name, subst)
     else:
-        text = read_text_safe(src)
+        text = read_text_safe(src, follow_symlinks=True)  # the package's template files, may be linked
         for k, v in subst.items():
             text = text.replace(k, v)
         dest.write_text(text)
 
 
-def _set_options(project_yaml: Path, project_type: str | None, share: float | None) -> None:
-    """Minimal text edit of project.yaml: `discovery.type` and `limits.share`."""
+def _set_options(project_yaml: Path, project_type: list[str] | None, share: float | None,
+                 max_agents: int | None = None) -> None:
+    """Minimal text edit of project.yaml: `discovery.type`, `limits.share` and `limits.max_parallel_agents`."""
     text = read_text_safe(project_yaml)
     if project_type:
+        value = project_type[0] if len(project_type) == 1 else "[" + ", ".join(project_type) + "]"
         if re.search(r"^discovery:", text, re.M):
             if re.search(r"^  type:", text, re.M):
-                text = re.sub(r"^(  type:).*$", rf"\1 {project_type}", text, count=1, flags=re.M)
+                text = re.sub(r"^(  type:).*$", rf"\1 {value}", text, count=1, flags=re.M)
             else:
-                text = re.sub(r"^discovery:.*$", f"discovery:\n  type: {project_type}", text, count=1, flags=re.M)
+                text = re.sub(r"^discovery:.*$", f"discovery:\n  type: {value}", text, count=1, flags=re.M)
         else:
-            text = text.rstrip("\n") + f"\ndiscovery:\n  type: {project_type}\n"
+            text = text.rstrip("\n") + f"\ndiscovery:\n  type: {value}\n"
+    if max_agents is not None:
+        if re.search(r"^  max_parallel_agents:", text, re.M):
+            text = re.sub(r"^(  max_parallel_agents:).*$", rf"\1 {max_agents}", text, count=1, flags=re.M)
+        elif re.search(r"^limits:", text, re.M):
+            text = re.sub(r"^limits:.*$", f"limits:\n  max_parallel_agents: {max_agents}", text, count=1, flags=re.M)
+        else:
+            text = text.rstrip("\n") + f"\nlimits:\n  max_parallel_agents: {max_agents}\n"
     if share is not None:
         if re.search(r"^  share:", text, re.M):
             text = re.sub(r"^(  share:).*$", rf"\1 {share}", text, count=1, flags=re.M)
@@ -70,9 +80,28 @@ def _set_options(project_yaml: Path, project_type: str | None, share: float | No
     project_yaml.write_text(text)
 
 
+def _is_repo_top(repo: Path) -> bool:
+    """True when `repo` is the top directory of a git repository that owns its config: not a subdirectory of one,
+    and not a linked worktree (its `git config --local` writes the config shared with the main repo). The parent
+    is a ceiling, so git cannot look above `repo` for an enclosing repo."""
+    real = Path(repo).resolve()
+    env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
+    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                        "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != 3:
+        return False
+    top, git_dir, common = (Path(x).resolve() for x in lines)
+    return top == real and git_dir == common
+
+
 def ensure_identity(repo: Path, project_id: str) -> bool:
     """Give the repo a neutral local git identity if it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output. True when it was set."""
+    agent, so a person's name there reaches the crew and its output. True when it was set.
+    Only a path that is itself the top of a repo gets an identity: a plain directory inside another repo would
+    otherwise write into that repo's config."""
+    if not _is_repo_top(repo):
+        return False
     if git(repo, "config", "--local", "--get", "user.name", check=False).stdout.strip():
         return False
     git(repo, "config", "--local", "user.name", f"{project_id}-po")
@@ -100,11 +129,14 @@ node_modules/
 
 
 def write_template(repo: Path | str, name: str, project_id: str | None = None, commit: bool = True,
-                   project_type: str | None = None, share: float | None = None) -> str:
+                   project_type: str | list[str] | None = None, share: float | None = None,
+                   max_agents: int | None = None) -> str:
     """Write the default template into <repo>/.moshpit. Returns the project id.
 
     Refuses to overwrite an existing .moshpit folder. Commits the files when asked.
+    `project_type` is one type id or a list of them (ValueError for an unknown one).
     """
+    types = as_list(project_type) if project_type is not None else None
     repo = Path(repo).resolve()
     if not (repo / ".git").exists():
         raise TemplateError(f"{repo} is not a git repository")
@@ -114,8 +146,8 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
     _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name)})
-    if project_type or share is not None:
-        _set_options(target / "project.yaml", project_type, share)
+    if types or share is not None or max_agents is not None:
+        _set_options(target / "project.yaml", types, share, max_agents)
     ignore = repo / ".gitignore"  # D-30: build output never reaches a commit (an agent committed .pyc files)
     if not ignore.exists():
         ignore.write_text(GITIGNORE)

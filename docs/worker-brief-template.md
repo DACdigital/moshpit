@@ -8,7 +8,8 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - Do not use Python heredocs, `sed -i`, or `echo` with redirects to change files.
 - Allowed shell commands:
   - `git status`, `git diff`, `git add`, `git commit`, `git log`
-  - `uv run pytest` with a path or `-k`
+  - `scripts/test.sh`, with or without targeted args such as a path or `-k` (the only way to run tests; it sets the timeouts and the memory cap, so do not call `pytest` directly)
+  - `scripts/prepush.sh [BASE]` (run it before every push, not the full suite: static checks, the tests related to your diff, fail-to-pass; set `PR_BODY_FILE` to your PR body file; CI runs the full suite and is the final gate)
   - `uv run ruff check .`
   - `uv run mypy src`
   - `scripts/check-tracker-ids.sh`
@@ -24,8 +25,8 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
     - review workers, read-only (the review worktree is at the PR head, so you can read whole files): `gh pr diff N` and `gh api repos/<owner>/<repo>/pulls/N/reviews` (add `/comments` for inline comments). Use `gh api` only to read.
 - Never use `git stash`. The stash is shared by all worktrees. To set work aside, make a normal commit on your own branch. Do not squash, reset, or use interactive git commands.
 - Workers never comment, review, approve or merge.
-- Review workers do not commit, push or change the PR. They send the review as their `[done]` message, and the lead posts it (see [reviewer-rubric.md](reviewer-rubric.md)).
-- A fix worker records its answers in a "Round N" section of the PR body; the format is in Posting in [reviewer-rubric.md](reviewer-rubric.md). A Qwen fix worker cannot edit the body: it sends its Round N lines in its `[done]` message, and the lead adds them to the body.
+- Review workers do not commit, push or change the PR. They send the review as their `[done]` message, and the lead posts it (see [the review-pr skill](../.claude/skills/review-pr/SKILL.md)).
+- A fix worker records its answers in a "Round N" section of the PR body; the format is in the posting protocol in [the review-pr checklist](../.claude/skills/review-pr/checklist.md). A Qwen fix worker cannot edit the body: it sends its Round N lines in its `[done]` message, and the lead adds them to the body.
 - For anything else: report it to the lead. Do not work around it.
 
 ## 2. Done reports
@@ -60,14 +61,15 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 
 ## 6. Finish
 
-Review workers do only step 4: no commit, no push. Build and fix workers do steps 1 to 4.
+Review workers do only step 5: no commit, no push. Build and fix workers do steps 1 to 5.
 
 1. Commit.
-2. Push.
-3. Non-Qwen build workers: if the PR is still a draft, run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
-4. Send the `[done]` message to the lead. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
+2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`. A `PASS (skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it.
+3. Push.
+4. Non-Qwen build workers: if the PR is still a draft, do the checklist step of section 7 first, then run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
+5. Send the `[done]` message to the lead. A fix worker first does the checklist step of section 7. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
 
-- **PR state, non-Qwen build workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched), run `gh pr ready N` before any review is requested or run. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed. Non-Qwen fix workers: fix rounds stay on the ready PR; never switch it back to draft.
+- **PR state, non-Qwen build workers:** push your branch early and open the PR as a draft while you build (`gh pr create --draft`). When the work is done and the local checks pass (`uv run ruff check .`, `uv run mypy src`, `scripts/check-tracker-ids.sh`, and the tests you touched through `scripts/test.sh`), run `gh pr ready N` before any review is requested or run. Reviewers review only ready PRs. Commits pushed early are normal commits with one-line messages; no WIP markers are needed. Non-Qwen fix workers: fix rounds stay on the ready PR; never switch it back to draft.
 - **PR state, Qwen workers:** do not open or change the PR yourself. When the work is done and the local checks pass, push your branch and report. The lead opens the PR as a draft while checks run, and marks it ready when the checks pass, before any review.
 - **Who pushes:** build and fix workers push only their own branch (never `main`, never force). Qwen workers push and report; the lead opens the PR. Non-Qwen build workers open the PR themselves.
 - **Status after push:** send a `[status]` message "pushed <sha>" right after each push. When the lead gets it for a fix round, the lead starts the delta review. The last push of a round needs both the `[status]` message and the `[done]` message.
@@ -76,10 +78,26 @@ Review workers do only step 4: no commit, no push. Build and fix workers do step
 
 For build and fix workers. Review workers skip this section.
 
-Before you code: list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. Then wait.
+First step, before any code: the split analysis. Write 5 to 10 lines in the PR body or the issue (or in the [question] for a worker that cannot open a PR): the concerns the work touches, the estimated diff size (src plus tests), the security surfaces, and the decision (split or not) with the PR list. Split when any of these is true: more than one concern; a new security mechanism; an estimated diff over about 400 lines of src plus tests; more than 3 modules. For a big PR that is already open: at a design stop, consider a split first. See [the plan-and-split skill](../.claude/skills/plan-and-split/SKILL.md).
 
+```
+Split analysis
+- Concerns: <list>
+- Estimated diff: <n> lines (src <n>, tests <n>)
+- Modules: <n>
+- Security surfaces: <list, or none>
+- Decision: split / no split
+- PRs: <numbered list, one sentence each>
+```
+
+Then list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. The split analysis goes into that same `[question]`. Then wait.
+
+- **Skills:** the split analysis above is the first step for every build and fix worker; [plan-and-split](../.claude/skills/plan-and-split/SKILL.md) is the skill that gives it. A build worker reads [write-tests](../.claude/skills/write-tests/SKILL.md) first, and plan-and-split in full for small or security-tagged work. A fix worker reads [fix-findings](../.claude/skills/fix-findings/SKILL.md) and write-tests first.
+- **Checklist before ready:** the brief names your surface tags (`tools/surface_tags.py` computes them). Before `gh pr ready` (or before the `[done]` of a fix round), answer every question of [the review checklist](../.claude/skills/review-pr/checklist.md) for those tags and for "Always", in the PR body: yes, no, or n/a with a reason.
+- **Policy code** (code that decides what is allowed): send the design note and trust table in the first `[question]`; the lead (or one Opus pass) approves it before any code. The rules are in [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#design-note-before-security-sensitive-code).
+- **Review rounds:** no spec change (see [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#during-review)); update the PR body last (see [fix-findings](../.claude/skills/fix-findings/SKILL.md)).
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
-- **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Checks in [reviewer-rubric.md](reviewer-rubric.md).
+- **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Fail-to-pass in [the review-pr skill](../.claude/skills/review-pr/SKILL.md).
 - List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
 - Every new file or config read must handle missing, unreadable and non-UTF-8 input. The error text must not contain an absolute path or file content.
 - Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
@@ -100,3 +118,9 @@ Not part of the worker brief.
 - Give each worker its own schema version number and its own owned paths. Workers touch only those.
 - Do not let workers edit the README. Collect their README changes and make them in one change.
 - Answer each worker's open-decision `[question]` before it starts to code.
+- Paste sections 1 to 7 unchanged into every build and fix brief. Add these, made by you before launch:
+  - (a) the call sites, callers, routes or states the change must cover (paste the grep output);
+  - (b) the other open PRs that touch the same files, with their schema number and guards;
+  - (c) the owner rules already decided for the area;
+  - (d) fix briefs only: the class ledger classes, each as "all instances, one table test".
+- Name the skills of section 7 and the surface tags in every brief.

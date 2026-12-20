@@ -27,9 +27,9 @@ phases:
     exit_gate: none
 current_phase: discovery
 discovery:
-  type: generic  # generic | ai | llm | integration | mobile | small
+  type: generic  # one or a list, e.g. [mobile, llm]: generic | ai | llm | integration | mobile | small
   overhead: { pm: 0.20, qa: 0.15, risk: 0.15 }  # pm and risk up to 0.30 with big unknowns
   max_task_hours: 40
 limits:
-  max_parallel_agents: 30  # per project; set it for this project only
+  max_parallel_agents: 6  # agents running at once in this project; set it for this project only
   queue_at: 0.85

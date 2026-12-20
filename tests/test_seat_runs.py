@@ -391,7 +391,7 @@ def test_many_threads_refusing_starts_at_once_write_exactly_one_broken_row(env, 
     real = audit.record
 
     def slow(*a, **kw):  # widen the window between the check and the remembered state
-        time.sleep(0.05)
+        time.sleep(0.05)  # noqa: TID251  widens a race window, nothing is asserted about the time
         return real(*a, **kw)
     monkeypatch.setattr(audit, "record", slow)
     gate = threading.Barrier(8)
@@ -424,21 +424,20 @@ def test_a_refused_lead_start_and_a_refused_run_start_at_once_both_get_the_clean
 
     def slow(*a, **kw):  # the run start holds the auth lock here, before its write
         in_audit.set()
-        time.sleep(0.5)
+        time.sleep(0.5)  # noqa: TID251  holds the auth lock here; nothing is asserted about the time
         return real_record(*a, **kw)
     monkeypatch.setattr(audit, "record", slow)
     tid = env.task()
     out: dict = {}
 
     def go(name, coro_fn):
-        t0 = time.monotonic()
         try:
             asyncio.run(coro_fn())
-            out[name] = ("ok", time.monotonic() - t0)
+            out[name] = ("ok",)
         except RunError as e:
-            out[name] = (e.status, e.code, time.monotonic() - t0)
-        except Exception as e:  # a 500 in the API
-            out[name] = (type(e).__name__, str(e), time.monotonic() - t0)
+            out[name] = (e.status, e.code)
+        except Exception as e:  # a 500 in the API, "database is locked" when a start stalled past the busy timeout
+            out[name] = (type(e).__name__, str(e))
     run = threading.Thread(target=go, args=("run", lambda: env.mgr.start_run("demo", "A-05", tid)))
     run.start()
     assert in_audit.wait(5)
@@ -447,8 +446,7 @@ def test_a_refused_lead_start_and_a_refused_run_start_at_once_both_get_the_clean
     run.join()
     lead.join()
     for name in ("run", "lead"):
-        assert out[name][:2] == (422, "AUTH_CONFIG"), out
-        assert out[name][-1] < 1.2, out  # well under the busy timeout: no stall
+        assert out[name] == (422, "AUTH_CONFIG"), out  # a stall past the 1.5 s busy timeout would be "database is locked"
     assert len(audits(env, "integrations config broken")) == 1
 
 

@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,12 +20,11 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from moshpit import audit
-from moshpit.flow import acceptance, plan, po
+from moshpit.flow import acceptance, discovery, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
 from moshpit.gates.errors import GateError
-from moshpit.privacy import scrub_data
 from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
@@ -81,10 +81,59 @@ def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
     return {"phases": phases}
 
 
+# The draft: the architect's "First roadmap" section, shown while the planner has no roadmap. The text is agent
+# text, so it leaves here as blocks of plain text (heading, bullet, paragraph), never as markup, and is capped.
+DRAFT_MAX_BYTES = 64 * 1024
+DRAFT_MAX_BLOCKS = 200
+DRAFT_MAX_LINE = 2000
+
+
+def draft_blocks(text: str) -> list[dict]:
+    """Split Markdown-ish text into plain-text blocks. Nothing is interpreted: tags and links stay as typed."""
+    blocks: list[dict] = []
+    para: list[str] = []
+
+    def add(kind: str, line: str) -> None:
+        if len(blocks) < DRAFT_MAX_BLOCKS:
+            blocks.append({"kind": kind, "text": line[:DRAFT_MAX_LINE]})
+
+    def flush() -> None:
+        if para:
+            add("paragraph", " ".join(para))
+            para.clear()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        heading = re.match(r"^#{1,6}\s+(.+)$", line)
+        bullet = re.match(r"^[-*]\s+(.+)$", line)
+        if heading or bullet:
+            flush()
+            add("heading" if heading else "bullet", (heading or bullet).group(1).strip())  # type: ignore[union-attr]
+        elif line:
+            para.append(line)
+        else:
+            flush()
+    flush()
+    return blocks
+
+
+def draft(repo: Path | str) -> dict | None:
+    """The discovery roadmap as {"blocks": [...]}, or None when there is none or it cannot be read safely."""
+    try:
+        text = discovery.read_sections(repo, "architecture", max_bytes=DRAFT_MAX_BYTES).get("roadmap", "")
+    except (OSError, ValueError):  # missing, a link, not a regular file, too big, not UTF-8
+        return None
+    blocks = draft_blocks(text)
+    return {"blocks": blocks} if blocks else None
+
+
 @router.get("/roadmap/view")
 def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    _proj(request, c, pid)
-    return build(c, request.app.state.runs.data_dir, pid)
+    project = _proj(request, c, pid)
+    view = build(c, request.app.state.runs.data_dir, pid)
+    if view["phases"]:
+        return {**view, "draft": None, "draft_structured": None}
+    return {**view, "draft": draft(project["repo_path"]), "draft_structured": roadmap_draft.read(project)}
 
 
 # Reorder -------------------------------------------------------------------------------
@@ -126,7 +175,7 @@ def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> 
         for m in milestones:
             if m.get("id") == mid:
                 m["items"] = sorted(m.get("items") or [], key=lambda i: rank.get(i.get("id"), len(rank)))
-    return yaml.safe_dump(scrub_data(doc), sort_keys=False)
+    return plan.roadmap_text(doc)
 
 
 def _warnings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> list[str]:

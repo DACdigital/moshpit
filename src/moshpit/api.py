@@ -17,12 +17,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
-from moshpit import audit, db, models, seat, seats
+from moshpit import audit, db, models, seat, seats, startup
 from moshpit import sandbox as project_sandbox
 from moshpit.compare import install as install_compare_routes
 from moshpit.session import LOGIN_TTL_S, Session, SessionGate
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
+from moshpit.fs_routes import install as install_fs_routes
+from moshpit.pathguard import FsError, check_dir
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
@@ -35,14 +37,17 @@ from moshpit.gates.routes import install as install_gate_routes
 from moshpit.loader import LoadError
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import install as install_run_routes
-from moshpit.sync import NOT_COMMITTED_NOTE, UNCOMMITTED_NOTE, ProjectExists, sync_project
+from moshpit.sync import ProjectExists, gates_note, sync_project
+from moshpit.integrations import config as integrations_config
+from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
+from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
-from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES
+from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
-from moshpit.workers.claude import forge_mode_refusal, sandbox_status
+from moshpit.workers.claude import forge_mode_refusal, sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +80,8 @@ class CreateProject(BaseModel):
     repo_path: str = Field(min_length=1)
     id: str | None = None
     create_repo: bool = False
-    project_type: str | None = None
+    project_type: str | list[str] | None = None  # one id or a list of ids; always handled as a list
+    max_parallel_agents: int | None = Field(default=None, ge=1, le=200, strict=True)
     share: float | None = Field(default=None, gt=0, le=100)
     first_message: str | None = None
     sources: list["WizardSource"] = Field(default_factory=list, max_length=50)
@@ -136,6 +142,16 @@ def _with_model(agent: dict, roles: list[dict]) -> dict:
     return agent
 
 
+def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | None:
+    """A note (not an error) for a project with a push config while no moshpit mirror exists: no push runs. An
+    unreadable integrations.yaml is shown as `config_error` elsewhere, so it adds no note here."""
+    try:
+        has_push = bool(integrations_config.section(data_dir, pid, "push"))
+    except ConfigError:
+        return None
+    return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
+
+
 def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
     """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
@@ -145,7 +161,9 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
     p["seat_owner"] = seat.owner(conn, pid)
-    p["gates_uncommitted"] = {1: UNCOMMITTED_NOTE, 2: NOT_COMMITTED_NOTE}.get(p.pop("gates_uncommitted", 0) or 0)
+    p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
+    p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
+    p["push_note"] = _push_note(p, data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
@@ -162,13 +180,28 @@ def blocking_warnings() -> list[str]:
 
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
-    repo = Path(body.repo_path).expanduser()
-    if body.project_type is not None and body.project_type not in PROJECT_TYPE_IDS:
-        raise ApiError(422, "VALIDATION_ERROR", "invalid request",
-                       [f"project_type: must be one of {', '.join(PROJECT_TYPE_IDS)}"])
+    try:
+        typed = str(Path(body.repo_path).expanduser())
+    except RuntimeError:  # ~user that does not exist
+        typed = body.repo_path
+    try:  # the same check as a path from the folder dialog
+        repo = check_dir(typed, app.state.runs.data_dir, db_path=app.state.db_path, must_exist=False)
+    except FsError as e:
+        raise ApiError(e.status, e.code, e.message)
+    types = None
+    if body.project_type is not None:
+        try:
+            types = as_list(body.project_type)
+        except ValueError:
+            raise ApiError(422, "VALIDATION_ERROR", "invalid request",
+                           [f"project_type: choose at least one type, each one of {', '.join(PROJECT_TYPE_IDS)}"])
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
+    if is_repo and ((repo / ".git").is_symlink() or not (repo / ".git").is_dir()):
+        raise ApiError(400, "REPO_GIT_NOT_A_DIRECTORY",
+                       f"{body.repo_path}: its .git is not a real directory (a linked worktree, a submodule checkout, "
+                       "a --separate-git-dir clone or a symlink). Register the main clone instead.")
     try:
         pid = body.id or slugify(body.name)
     except TemplateError as e:
@@ -186,7 +219,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     try:
         ensure_identity(repo, pid)
         if not (repo / ".moshpit").exists():
-            write_template(repo, body.name, pid, project_type=body.project_type, share=body.share)
+            write_template(repo, body.name, pid, project_type=types, share=body.share,
+                           max_agents=body.max_parallel_agents)
         sync_project(conn, repo, actor_id=app.state.actor)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
@@ -228,7 +262,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "blocking_warnings": blocking_warnings()})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
-                                                            "queued": len(q["queued"])},
+                                                            "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status()}
 
 
@@ -240,8 +274,16 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
+    startup.refuse_forge_env()  # also for a server not started by `moshpit serve`: uvicorn --factory, a script
+    startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
+    conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
+    try:
+        startup.refuse_github_token_env(conn0)
+    finally:
+        conn0.close()
     # No /docs, /redoc or /openapi.json: they would be routes outside the session classes (session.route_class).
     app = FastAPI(title="moshpit", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.session = session = Session(path.parent)  # a new token on every start
@@ -260,6 +302,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     install_compare_routes(app)
+    install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
     app.router.on_shutdown.append(app.state.plane.stop)
@@ -360,6 +403,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             sync_project(conn, p["repo_path"], actor_id=app.state.actor)
         except LoadError as e:
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
+        flow = getattr(app.state, "flow", None)
+        if flow:  # a sync can add or activate agents: a start that waited for one can go now
+            flow.kick_start_queue()
         return project_detail(conn, pid, app.state.runs.data_dir)
 
     @app.get("/v1/projects/{pid}/agents")
@@ -412,6 +458,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         audit.record(conn, pid, "created agent", "agent", aid,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()
+        flow = getattr(app.state, "flow", None)
+        if flow:  # a start that waited for an agent of this role can go now
+            flow.kick_start_queue()
         row = conn.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (pid, aid)).fetchone()
         return _row(row, ("setup", "avatar"))
 

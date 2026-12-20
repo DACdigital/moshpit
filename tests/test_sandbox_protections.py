@@ -97,7 +97,12 @@ def test_a_path_dir_elsewhere_under_home_is_still_bound(world, monkeypatch):
 
 
 def _argv(w, inner=("/bin/true",)):
-    return sandbox.build_bwrap(list(inner), cwd=w.wt, kind="test", data_dir=w.data)
+    fds: list[int] = []
+    try:
+        return sandbox.build_bwrap(list(inner), cwd=w.wt, kind="test", data_dir=w.data, fds=fds, repo=w.repo)
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def test_the_sandbox_is_its_own_session_and_has_no_controlling_terminal(world):
@@ -112,13 +117,22 @@ def test_caps_are_dropped_and_the_flag_is_there(world):
     a = _argv(world)
     assert "--cap-drop" in a and a[a.index("--cap-drop") + 1] == "ALL"
     r = world.run("grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/self/status")
-    assert "CapEff:\t0000000000000000" in r.output and "CapBnd:\t0000000000000000" in r.output, r.output
+    assert "CapEff:\t0000000000000000" in r.output and "NoNewPrivs:\t1" in r.output, r.output
+    if os.geteuid() != 0:  # real root (the CI container) runs bwrap without a user namespace: the bounding set stays
+        assert "CapBnd:\t0000000000000000" in r.output, r.output
 
 
 def test_clearenv_is_first_and_a_polluted_host_env_does_not_reach_the_command(world, monkeypatch):
     a = _argv(world)
     assert "--clearenv" in a and a.index("--clearenv") < a.index("--setenv")
-    argv = sandbox.build_bwrap(["/usr/bin/env"], cwd=world.wt, kind="test", data_dir=world.data)
+    fds: list[int] = []
+    argv = sandbox.build_bwrap(["/usr/bin/env"], cwd=world.wt, kind="test", data_dir=world.data, fds=fds,
+                               repo=world.repo)
     polluted = {"PATH": os.environ["PATH"], "FAKE_LEAK": SECRET, "MOSHPIT_FORGE_TOKEN": SECRET, "GH_TOKEN": SECRET}
-    r = subprocess.run(argv, capture_output=True, text=True, env=polluted, start_new_session=True)
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, env=polluted, start_new_session=True,
+                           pass_fds=fds)
+    finally:
+        for fd in fds:
+            os.close(fd)
     assert SECRET not in r.stdout and "FAKE_LEAK" not in r.stdout, r.stdout

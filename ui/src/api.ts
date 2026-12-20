@@ -62,7 +62,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string; count?: number; primary: string; item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -77,7 +77,7 @@ export interface MeterWindow { utilization?: number; resets_at?: number | string
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
 export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
-  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number }; sandbox?: SandboxStatus
+  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -97,7 +97,7 @@ export interface SeatHolder { kind: 'human' | 'agent' | 'external' | 'moshpit' |
 export interface ProjectDetail {
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
-  seat_owner?: { id: string; name: string }; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; gates_uncommitted?: string | null
+  seat_owner?: { id: string; name: string }; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; gates_uncommitted?: string | null; push_note?: string | null; review_note?: string | null
   roles: Role[]; agents: Agent[]; gate_rules: GateRule[]; rule_sets: { id: string }[]; lead_role?: string; default_gate_mode?: string
 }
 export interface CompareRow {
@@ -135,7 +135,19 @@ export type RoadmapPhase = {
   progress: { tasks_done: number; tasks_total: number; scenarios_pass: number; scenarios_total: number; pct: number }
   items: RoadmapItem[]
 }
-export type RoadmapView = { phases: RoadmapPhase[] }
+/** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
+export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
+/** The architect's structured draft (agent text: show it as text only). Preferred over `draft` when present. */
+export type RoadmapDraftItem = {
+  id: string; title: string; size: 'S' | 'M' | 'L'; exit_check: string; after: string[]; epics: string[]
+}
+export type RoadmapDraftPhase = {
+  id: string; name: string; goal: string; exit_check: string; after: string[]; items: RoadmapDraftItem[]
+}
+export type RoadmapDraftStructured = { phases: RoadmapDraftPhase[] }
+export type RoadmapView = {
+  phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
+}
 export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
 export interface AcceptanceItem {
@@ -175,7 +187,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
-  stage: string; project_type?: string; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
+  stage: string; next: { actor: string; text: string; can_act: boolean }; signed?: { by?: string | null; kind?: string | null; at?: string | null } | null; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
@@ -185,7 +197,7 @@ export interface DiscoveryMessage {
   questions?: { text: string; options?: unknown[] }[]; ts?: string; attachment?: { name: string }
 }
 export interface Check { id: string; ok: boolean; detail?: string; warning?: boolean }
-export interface DesignScreen { name?: string; title?: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
+export interface DesignScreen { id: string; title: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
 export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
   feasibility?: { verdict: string; notes: string } | null
@@ -194,7 +206,7 @@ export interface Design { current: number | null; accepted: number | null; versi
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {
-  name: string; repo_path: string; id?: string; create_repo?: boolean; project_type?: string; share?: number; first_message?: string; sources?: SourceDraft[]
+  name: string; repo_path: string; id?: string; create_repo?: boolean; project_type?: string[]; max_parallel_agents?: number; share?: number; first_message?: string; sources?: SourceDraft[]
 }
 
 // ---- endpoints -----------------------------------------------------------------------------
@@ -211,6 +223,8 @@ export const api = {
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody) => post<ProjectDetail>('/v1/projects', b),
+  /** Opens the OS folder dialog on the moshpit computer (not in this browser) and returns the chosen path. */
+  chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
@@ -219,7 +233,7 @@ export const api = {
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
-  queue: () => get<{ cap: number | null; running: number }>('/v1/queue'),
+  queue: () => get<{ cap: number | null; running: number; default_max_agents?: number }>('/v1/queue'),
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
     get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),

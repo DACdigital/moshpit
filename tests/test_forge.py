@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from moshpit.integrations import forge
+from tests.forge_helpers import scoped_github
 
 
 class Fail:
@@ -30,7 +31,7 @@ class FakeGh:
         self.calls: list[tuple[list[str], str | None]] = []
         self.answers = answers or {}
 
-    def __call__(self, argv, stdin=None, cwd=None):
+    def __call__(self, argv, stdin=None, cwd=None, env=None):
         self.calls.append((list(argv), stdin))
         for key, out in self.answers.items():
             if key in " ".join(argv) or (stdin and key in stdin):
@@ -54,6 +55,16 @@ def test_body_has_verdict_summary_and_general_findings():
     assert "Two things to fix." in body
     assert "Consider a shorter name." in body  # no file and line: it lives in the body
     assert "Off by one." not in body  # it is an inline comment
+
+
+def test_should_fix_review_reads_changes_requested_and_labelled():
+    review = {"verdict": "changes", "summary": "One fix.", "findings": [
+        {"severity": "should-fix", "file": "src/a.py", "line": 3, "text": "Add a test."},
+        {"severity": "nit", "file": None, "line": None, "text": "Rename it."}]}
+    assert forge.review_body(review).startswith("Verdict: changes requested")
+    assert "**Nit.** Rename it." in forge.review_body(review)
+    inline, _ = forge.split_findings(review)
+    assert inline[0]["body"].startswith("**Should-fix.**")
 
 
 def test_approve_verdict_wording():
@@ -82,25 +93,25 @@ def test_save_review_writes_file_and_post_reads_it_back(tmp_path):
 def test_github_event_is_always_comment_and_comment_ids_come_back():
     gh = FakeGh({"/reviews/77/comments": [{"id": 501, "path": "src/a.py", "line": 12}],
                  "pulls/5/files": FILES, "pulls/5/reviews": {"id": 77}})
-    posted = forge.GitHub(gh, cwd="/repo").post_review(5, REVIEW)
+    posted = scoped_github(gh, cwd="/repo").post_review(5, REVIEW)
     payload = posts(gh)[0]
     assert payload["event"] == "COMMENT"
     assert payload["comments"] == [{"path": "src/a.py", "line": 12, "side": "RIGHT", "body": "**Blocking.** Off by one."}]
     assert payload["body"].startswith("Verdict: changes requested")
     assert posted == {"review_id": 77, "comments": {0: 501}}
-    assert any(argv[:3] == ["gh", "api", "repos/{owner}/{repo}/pulls/5/reviews"] for argv, _ in gh.calls)
+    assert any(argv[:3] == ["gh", "api", "repos/acme/repo/pulls/5/reviews"] for argv, _ in gh.calls)
 
 
 def test_find_pr_by_branch_and_none_when_absent():
-    assert forge.GitHub(FakeGh({"pr list": [{"number": 9}]})).find_pr("feat") == 9
-    assert forge.GitHub(FakeGh({"pr list": []})).find_pr("feat") is None
+    assert scoped_github(FakeGh({"pr list": [{"number": 9}]})).find_pr("feat") == 9
+    assert scoped_github(FakeGh({"pr list": []})).find_pr("feat") is None
 
 
 def test_reply_posts_to_the_comment_thread():
     gh = FakeGh()
-    forge.GitHub(gh).reply(5, 501, "Fixed in abc123.")
+    scoped_github(gh).reply(5, 501, "Fixed in abc123.")
     argv, stdin = gh.calls[0]
-    assert "repos/{owner}/{repo}/pulls/5/comments/501/replies" in argv
+    assert "repos/acme/repo/pulls/5/comments/501/replies" in argv
     assert json.loads(stdin or "") == {"body": "Fixed in abc123."}
 
 
@@ -110,25 +121,24 @@ def test_resolve_threads_resolves_only_open_threads_of_given_comments():
         {"id": "T2", "isResolved": False, "comments": {"nodes": [{"databaseId": 999}]}},
         {"id": "T3", "isResolved": True, "comments": {"nodes": [{"databaseId": 502}]}}]}}}}}
     gh = FakeGh({"reviewThreads(": threads})
-    assert forge.GitHub(gh).resolve_threads(5, [501, 502]) == 1
+    assert scoped_github(gh).resolve_threads(5, [501, 502]) == 1
     mutations = [c for c in gh.calls if "resolveReviewThread" in " ".join(c[0])]
     assert len(mutations) == 1 and "T1" in " ".join(mutations[0][0])
 
 
-def test_host_detection_is_injectable():
-    assert isinstance(forge.for_remote("git@github.com:org/repo.git", FakeGh()), forge.GitHub)
-    assert isinstance(forge.for_remote("https://github.com/org/repo", FakeGh()), forge.GitHub)
-    assert forge.for_remote("https://bitbucket.org/org/repo", FakeGh()) is None
-    assert forge.for_remote("", FakeGh()) is None
-    # a different host check can be passed in, for tests or another forge
-    assert forge.for_remote("ssh://ghe.local/o/r", FakeGh(), is_github=lambda url: True) is not None
+def test_the_forge_is_chosen_by_the_kind_of_the_forge_section():
+    from moshpit.integrations import forge_config, gitlab
+    c = forge_config.ForgeConfig("github", "github.com", "t", "org/repo", "O", "2026-12-18", None)
+    assert isinstance(forge.for_config(c, FakeGh(), token="x", data_dir=None), forge.GitHub)
+    c = forge_config.ForgeConfig("gitlab", "git.corp.example", "t", "org/repo", "O", "2026-12-18", None)
+    assert isinstance(forge.for_config(c, FakeGh(), token="x", data_dir=None), gitlab.GitLab)
 
 
 def test_runner_failure_raises_forge_error():
-    def boom(argv, stdin=None, cwd=None):
+    def boom(argv, stdin=None, cwd=None, env=None):
         return subprocess.CompletedProcess(argv, 1, "", "HTTP 422")
     with pytest.raises(forge.ForgeError, match="422"):
-        forge.GitHub(boom).find_pr("x")
+        scoped_github(boom).find_pr("x")
 
 
 # the review comes back as changes: each fix below has its own test -------------------------------------------------
@@ -140,7 +150,7 @@ def test_finding_outside_the_diff_goes_in_the_body_and_the_round_is_posted():
         {"severity": "advisory", "file": "src/other.py", "line": 1, "text": "File not in the PR."}]}
     gh = FakeGh({"/reviews/77/comments": [{"id": 501, "path": "src/a.py", "line": 12}],
                  "pulls/5/files": FILES, "pulls/5/reviews": {"id": 77}})
-    posted = forge.GitHub(gh, cwd="/repo").post_review(5, review)
+    posted = scoped_github(gh, cwd="/repo").post_review(5, review)
     payload = posts(gh)[0]
     assert [c["line"] for c in payload["comments"]] == [12]
     assert "Not in the diff." in payload["body"] and "`src/a.py:99`" in payload["body"]
@@ -152,7 +162,7 @@ def test_a_422_posts_again_with_every_finding_in_the_body():
     gh = FakeGh({"/reviews/77/comments": [], "pulls/5/files": Fail("HTTP 500"),  # no diff known
                  "pulls/5/reviews": Fail("HTTP 422 line must be part of the diff", times=1),
                  "--input": {"id": 77}})  # the second post goes through
-    posted = forge.GitHub(gh, cwd="/repo").post_review(5, REVIEW)
+    posted = scoped_github(gh, cwd="/repo").post_review(5, REVIEW)
     first, second = posts(gh)[0], posts(gh)[1]
     assert first["comments"] and second["comments"] == []
     assert "Off by one." in second["body"] and posted["review_id"] == 77
@@ -161,7 +171,7 @@ def test_a_422_posts_again_with_every_finding_in_the_body():
 def test_other_errors_are_not_retried():
     gh = FakeGh({"pulls/5/files": FILES, "pulls/5/reviews": Fail("HTTP 403", times=5)})
     with pytest.raises(forge.ForgeError, match="403"):
-        forge.GitHub(gh, cwd="/repo").post_review(5, REVIEW)
+        scoped_github(gh, cwd="/repo").post_review(5, REVIEW)
     assert len(posts(gh)) == 1
 
 
@@ -191,10 +201,10 @@ def test_inline_paths_are_repo_relative_or_the_finding_moves_to_the_body():
 
 
 def test_error_text_does_not_carry_paths():
-    def boom(argv, stdin=None, cwd=None):
+    def boom(argv, stdin=None, cwd=None, env=None):
         return subprocess.CompletedProcess(argv, 1, "", "bad path /home/zed/x/a.py")
     with pytest.raises(forge.ForgeError) as e:
-        forge.GitHub(boom).find_pr("x")
+        scoped_github(boom).find_pr("x")
     assert "zed" not in str(e.value)
 
 
@@ -204,7 +214,7 @@ def test_comment_listing_is_paged_and_threads_are_paged():
         {"severity": "blocking", "file": "src/a.py", "line": 12, "text": "one"},
         {"severity": "blocking", "file": "src/a.py", "line": 12, "text": "two"}]}
     gh = FakeGh({"/reviews/77/comments": many, "pulls/5/files": FILES, "pulls/5/reviews": {"id": 77}})
-    assert forge.GitHub(gh, cwd="/repo").post_review(5, review)["comments"] == {0: 1, 1: 2}
+    assert scoped_github(gh, cwd="/repo").post_review(5, review)["comments"] == {0: 1, 1: 2}
     assert any("--paginate" in argv and "--slurp" in argv for argv, _ in gh.calls)
 
     def page(nodes, nxt):
@@ -214,18 +224,18 @@ def test_comment_listing_is_paged_and_threads_are_paged():
     t2 = [{"id": "T2", "isResolved": False, "comments": {"nodes": [{"databaseId": 2}]}}]
     calls = []
 
-    def runner(argv, stdin=None, cwd=None):
+    def runner(argv, stdin=None, cwd=None, env=None):
         calls.append(argv)
         if "reviewThreads" in " ".join(argv):
             return subprocess.CompletedProcess(argv, 0, json.dumps(page(t2, None) if "after=C1" in argv else page(t1, "C1")), "")
         return subprocess.CompletedProcess(argv, 0, "{}", "")
-    assert forge.GitHub(runner).resolve_threads(5, [1, 2]) == 2
+    assert scoped_github(runner).resolve_threads(5, [1, 2]) == 2
 
 
 def test_listing_failure_after_the_post_still_returns_the_posted_review():
     gh = FakeGh({"/reviews/77/comments": Fail("HTTP 502", times=9), "pulls/5/files": FILES,
                  "pulls/5/reviews": {"id": 77}})
-    posted = forge.GitHub(gh, cwd="/repo").post_review(5, REVIEW)
+    posted = scoped_github(gh, cwd="/repo").post_review(5, REVIEW)
     assert posted["review_id"] == 77 and posted["comments"] == {} and posted["unknown_comments"] is True
 
 
@@ -239,12 +249,12 @@ def test_home_path_scrub_ignores_the_case_of_the_user_name():
 def test_thread_cursor_is_sent_as_a_string_field():
     seen = []
 
-    def runner(argv, stdin=None, cwd=None):
+    def runner(argv, stdin=None, cwd=None, env=None):
         seen.append(argv)
         nxt = None if any(a.startswith("after=") for a in argv) else "123"  # a cursor that looks like a number
         return subprocess.CompletedProcess(argv, 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
             "pageInfo": {"hasNextPage": bool(nxt), "endCursor": nxt}, "nodes": []}}}}}), "")
-    forge.GitHub(runner).resolve_threads(5, [1])
+    scoped_github(runner).resolve_threads(5, [1])
     second = seen[1]
     assert second[second.index("after=123") - 1] == "-f"
 
@@ -259,8 +269,8 @@ def test_body_keeps_the_file_name_when_the_path_is_not_in_the_repo():
 
 
 def test_list_on_empty_output_gives_no_items():
-    def runner(argv, stdin=None, cwd=None):
+    def runner(argv, stdin=None, cwd=None, env=None):
         return subprocess.CompletedProcess(argv, 0, "", "")
-    gh = forge.GitHub(runner, cwd="/repo")
+    gh = scoped_github(runner, cwd="/repo")
     assert gh._list("repos/{owner}/{repo}/pulls/5/files") == []
     assert forge.diff_lines(gh._list("x")) == {}

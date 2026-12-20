@@ -6,16 +6,17 @@ import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { PHASE_FUN, useStore } from '../store'
-import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, ago, screenPath, useAction } from '../ui'
+import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { PassCard } from './Pass'
+import { isOpenQuestion } from './Questions'
 
 const CHECK: [string, string][] = [['value', 'Value vs cost'], ['users', 'What users will do'], ['accountability', 'Accountability risks'], ['simpler', 'Simpler alternatives'], ['cut', 'What to cut'], ['missing', 'What is missing'], ['pivot', 'Pivot option']]
 
 function AdvisorReportView({ r }: { r: AdvisorReport }) {
   return (
     <details style={{ marginTop: 10 }}>
-      <summary className="plain" style={{ cursor: 'pointer' }}>Last report, {ago(r.at)}: {r.proposals} proposal{r.proposals === 1 ? '' : 's'}</summary>
+      <summary className="plain" style={{ cursor: 'pointer' }}>Last report, <Time ts={r.at} />: {r.proposals} proposal{r.proposals === 1 ? '' : 's'}</summary>
       <Md className="txt" text={r.summary} />
       <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px', margin: '8px 0', fontSize: 13 }}>
         {CHECK.map(([k, label]) => (
@@ -30,7 +31,7 @@ function AdvisorReportView({ r }: { r: AdvisorReport }) {
   )
 }
 
-const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc' }
+const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc', stuck: 'alert' }
 
 function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.advisor(pid), [pid], tick)
@@ -58,7 +59,7 @@ function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
           <div className="plain" style={{ margin: '8px 0 4px' }}>Last triggers</div>
           {(d?.triggers ?? []).length === 0
             ? <div className="note">No triggers yet. The advisor looks when something changes in the plan.</div>
-            : <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5 }}>{(d?.triggers ?? []).slice(0, 3).map((t) => <li key={t.key}>{t.reason} <span className="plain">({t.kind}, {ago(t.fired_at)})</span></li>)}</ul>}
+            : <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5 }}>{(d?.triggers ?? []).slice(0, 3).map((t) => <li key={t.key}>{t.reason} <span className="plain">({t.kind}, <Time ts={t.fired_at} />)</span></li>)}</ul>}
           {d?.report && <AdvisorReportView r={d.report} />}
           {d?.spend && d.spend.budget_usd > 0 && <div style={{ marginTop: 10 }}><Bar value={d.spend.used_usd} total={d.spend.budget_usd} hot={d.spend.ratio > 0.85} /><span className="plain">Spent ${d.spend.used_usd.toFixed(2)} of ${d.spend.budget_usd.toFixed(2)}</span></div>}
           <div style={{ marginTop: 12 }}>
@@ -96,10 +97,12 @@ export default function ProjectHome() {
 
   if (detailError) return <ErrorBox error={detailError} what="Could not load the project." />
   if (!detail) return <Loading />
-  const passes = (appr.data?.items ?? []).filter((a) => a.mode === 'human')
+  const asks = (appr.data?.items ?? []).filter(isOpenQuestion)  // answered in Open questions, one list
+  const passes = (appr.data?.items ?? []).filter((a) => a.mode === 'human' && !isOpenQuestion(a))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
+  const target = act?.screen  // a card shown on this screen has no button to it
 
   return (
     <>
@@ -123,7 +126,7 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
@@ -155,6 +158,7 @@ export default function ProjectHome() {
 
       <h2 className="sec">Backstage passes waiting <small>{passes.length}</small></h2>
       <Guard loading={appr.loading} error={appr.error} what="passes">
+        {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
         {passes.length === 0
           ? <div className="note">No passes waiting for you. When an agent needs a decision it shows up here and in Approvals.</div>
           : <div className="stack">{passes.slice(0, 4).map((a) => <PassCard key={a.id} a={a} d={detail} pid={pid} onDone={appr.reload} />)}
@@ -222,7 +226,7 @@ function DispatchCard({ pid, tick }: { pid: string; tick: number }) {
             <>
               <div className="plain" style={{ margin: '8px 0 4px' }}>Last started</div>
               <div className="stack">{d!.history.slice(0, 5).map((h) => (
-                <div key={h.run_id} className="row"><strong>{h.task_id}</strong><span className="plain">{h.agent_id}, {ago(h.at)}</span><span className="grow" />
+                <div key={h.run_id} className="row"><strong>{h.task_id}</strong><span className="plain">{h.agent_id}, <Time ts={h.at} /></span><span className="grow" />
                   <Link to={`/p/${pid}/runs/${h.run_id}`} className="btn btn-line btn-sm">Run</Link></div>))}</div>
             </>
           )}

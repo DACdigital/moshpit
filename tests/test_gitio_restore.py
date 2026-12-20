@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from moshpit.flow import gitio
+from moshpit.safe_read import ReadError
 
 REL = ".moshpit/design/accepted"
 
@@ -184,7 +185,11 @@ def test_a_detached_head_at_a_valid_commit_is_read(repo):
     assert (repo / REL).read_bytes() == b"1\n"
 
 
-def test_a_detached_head_with_a_garbage_value_keeps_the_file(repo):
+def test_a_detached_head_with_a_garbage_value_keeps_the_file(repo, monkeypatch):
+    # git skips a .git whose HEAD is garbage and keeps walking up: with a basetemp inside a worktree that
+    # walk would find the worktree's own .git and answer for the wrong repository. The ceiling stops the
+    # walk at this test's own directory, so git can only ever answer for `repo` — and cannot.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo.parent))
     _commit(repo, b"1\n")
     (repo / ".git" / "HEAD").write_text("garbage\n")
     # git no longer sees a repository here: the answer is unknown
@@ -223,6 +228,65 @@ def test_restore_file_keeps_the_file_when_snapshot_fails(repo):
     finally:
         (repo / REL).chmod(0o644)
     assert (repo / REL).read_bytes() == b"2\n"
+
+
+# A link below the repo: snapshot and restore_file never read, write or remove through it.
+
+@pytest.fixture
+def victims(tmp_path_factory) -> Path:
+    v = tmp_path_factory.mktemp("victims")  # outside the repo (the repo is the test's own tmp_path)
+    (v / "accepted").write_bytes(b"KEEP")
+    return v
+
+
+def _link_in(repo: Path, victims: Path, where: str) -> None:
+    """Put a link to the victims in the path of REL: in place of the design folder, or of the file itself."""
+    design = repo / ".moshpit" / "design"
+    if where == "folder":
+        design.rename(design.with_name("design.real"))
+        design.symlink_to(victims)
+    else:
+        (design / "accepted").unlink()
+        (design / "accepted").symlink_to(victims / "accepted")
+
+
+@pytest.mark.parametrize("where", ["folder", "file"])
+def test_snapshot_never_reads_through_a_link(repo, victims, where):
+    assert gitio.snapshot(repo, REL) is None  # no folder yet: no file
+    _write(repo, b"1\n")
+    assert gitio.snapshot(repo, REL) == b"1\n"
+    _link_in(repo, victims, where)
+    with pytest.raises(ReadError):
+        gitio.snapshot(repo, REL)
+
+
+@pytest.mark.parametrize("where", ["folder", "file"])
+@pytest.mark.parametrize("old", [None, b"0\n"], ids=["new file", "old bytes"])
+def test_restore_file_never_writes_or_removes_through_a_link(repo, victims, where, old):
+    """The write and the failed commit happened; then a link came in. restore_file keeps what is there."""
+    _write(repo, b"1\n")  # the new bytes, not committed
+    _link_in(repo, victims, where)
+    kept = gitio.restore_file(repo, REL, old)
+    assert [p.name for p in victims.iterdir()] == ["accepted"]
+    assert (victims / "accepted").read_bytes() == b"KEEP"
+    assert kept is False  # cannot say what is there: kept
+
+
+@pytest.mark.parametrize("old", [None, b"0\n"], ids=["new file", "old bytes"])
+def test_a_link_that_comes_in_after_the_read_is_not_written_through(repo, victims, monkeypatch, old):
+    """The read saw a plain file; the folder became a link before the write-back. The file is kept, not put back."""
+    _write(repo, b"1\n")
+
+    def swap_then_not_in_head(*_a):
+        _link_in(repo, victims, "folder")
+        return None
+
+    monkeypatch.setattr(gitio, "head_blob", swap_then_not_in_head)
+    kept = gitio.restore_file(repo, REL, old)
+    assert [p.name for p in victims.iterdir()] == ["accepted"]
+    assert (victims / "accepted").read_bytes() == b"KEEP"
+    assert kept is False
+    assert (repo / ".moshpit" / "design.real" / "accepted").read_bytes() == b"1\n"
 
 
 def test_head_blob_raises_when_git_cannot_run_here(tmp_path, monkeypatch):

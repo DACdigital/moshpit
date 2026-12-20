@@ -12,7 +12,7 @@ TABLES = {
 
 
 def test_init_creates_all_tables_and_version(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     conn = db.connect(path)
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -21,7 +21,7 @@ def test_init_creates_all_tables_and_version(tmp_path):
 
 
 def test_init_is_idempotent(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     db.init_db(path)
     conn = db.connect(path)
@@ -29,7 +29,8 @@ def test_init_is_idempotent(tmp_path):
 
 
 def test_v2_database_is_migrated_to_v3(tmp_path):
-    path = tmp_path / "old.db"
+    path = tmp_path / "db" / "old.db"
+    path.parent.mkdir()
     conn = sqlite3.connect(path)
     conn.executescript("""
         CREATE TABLE schema_version (version INTEGER NOT NULL);
@@ -58,17 +59,17 @@ def test_v2_database_is_migrated_to_v3(tmp_path):
 
 
 def test_newer_schema_is_refused(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     conn = db.connect(path)
-    conn.execute("INSERT INTO schema_version VALUES (99)")
+    conn.execute("INSERT INTO schema_version VALUES (?)", (db.SCHEMA_VERSION + 1,))  # one newer than the code knows
     conn.commit()
     with pytest.raises(RuntimeError, match="newer"):
         db.init_db(path)
 
 
 def test_audit_is_append_only(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     conn = db.connect(path)
     audit.record(conn, None, "did", "thing", "X-1")
@@ -82,13 +83,13 @@ def test_audit_is_append_only(tmp_path):
 def test_uid_is_sortable_26_chars():
     a = db.new_uid()
     assert len(a) == 26
-    import time
-    time.sleep(0.01)
-    assert db.new_uid() > a
+    from tests.waiting import until
+    # a uid made in a later millisecond sorts after `a`; poll until one is
+    until(lambda: db.new_uid() > a, "a later uid sorts after the first", wait_s=5)
 
 
 def test_next_id_counts_per_project(tmp_path):
-    path = tmp_path / "m.db"
+    path = tmp_path / "db" / "m.db"
     db.init_db(path)
     conn = db.connect(path)
     for p in ("a", "b"):
@@ -100,8 +101,74 @@ def test_next_id_counts_per_project(tmp_path):
     assert db.next_id(conn, "b", "task") == 1
 
 
+FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT", "forge_error": "TEXT",
+                 "forge_claimed_at": "TEXT"}
+
+
+def test_schema_version_is_26():
+    assert db.SCHEMA_VERSION == 26
+
+
+def test_v25_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
+    path = tmp_path / "db" / "v25.db"
+    db.init_db(path)
+    c = db.connect(path)
+    c.execute("DROP TABLE start_queue")
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version (version) VALUES (25)")
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    c = db.connect(path)
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
+    assert c.execute("SELECT COUNT(*) n FROM start_queue").fetchone()["n"] == 0
+    assert c.execute("SELECT name FROM project WHERE id = 'p'").fetchone()["name"] == "P"
+
+
+def test_v24_database_gets_lead_silent_off_and_keeps_its_discovery_row(tmp_path):
+    path = tmp_path / "db" / "v24.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    conn.execute("ALTER TABLE discovery DROP COLUMN lead_silent")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (24)")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    conn.execute("INSERT INTO discovery (project_id, stage, updated_at) VALUES ('p', 'ready', 't')")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    row = c.execute("SELECT * FROM discovery WHERE project_id = 'p'").fetchone()
+    assert row["stage"] == "ready" and row["lead_silent"] == 0
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
+
+
+def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
+    path = tmp_path / "db" / "v20.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    for col in FORGE_COLUMNS:  # the v20 task table had none of them
+        conn.execute(f"ALTER TABLE task DROP COLUMN {col}")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (20)")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, branch, created_by, created_at)"
+                 " VALUES ('p', 'T-1', 'tu', 'x', 'Old task', 'task/T-1', 'm', 't')")
+    conn.commit()
+    assert not set(FORGE_COLUMNS) & {r["name"] for r in conn.execute("PRAGMA table_info(task)")}
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    types = {r["name"]: r["type"] for r in c.execute("PRAGMA table_info(task)")}
+    assert {k: types.get(k) for k in FORGE_COLUMNS} == FORGE_COLUMNS
+    row = c.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone()
+    assert row["title"] == "Old task" and all(row[k] is None for k in FORGE_COLUMNS)
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
+
+
 def test_v3_database_gets_the_question_and_proposal_gates(tmp_path):
-    path = tmp_path / "v3.db"
+    path = tmp_path / "db" / "v3.db"
     db.init_db(path)
     conn = db.connect(path)
     old = "'phase','spec','risky','merge','budget','stuck','role')"
@@ -136,7 +203,7 @@ def test_v3_database_gets_the_question_and_proposal_gates(tmp_path):
 
 
 def test_v4_database_gets_mcp_decider_draft_answer_and_the_setting(tmp_path):
-    path = tmp_path / "v4.db"
+    path = tmp_path / "db" / "v4.db"
     db.init_db(path)
     conn = db.connect(path)
     for table, edits in (("approval", [(",'mcp')", ")"), ("  draft_answer TEXT,\n", "")]),
@@ -177,7 +244,7 @@ WITHDRAW_INSERT = ("INSERT INTO approval (project_id, id, uid, gate, title, conf
 
 
 def test_v21_database_gets_the_gates_uncommitted_column(tmp_path):
-    path = tmp_path / "v21.db"
+    path = tmp_path / "db" / "v21.db"
     db.init_db(path)
     conn = db.connect(path)
     conn.execute("ALTER TABLE project DROP COLUMN gates_uncommitted")  # a v21 project table
@@ -187,13 +254,13 @@ def test_v21_database_gets_the_gates_uncommitted_column(tmp_path):
     conn.close()
     db.init_db(path)
     c = db.connect(path)
-    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == 22 == db.SCHEMA_VERSION
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     assert "gates_uncommitted" in {r["name"] for r in c.execute("PRAGMA table_info(project)")}
     c.close()
 
 
 def test_v15_database_gets_the_withdrawn_status(tmp_path):
-    path = tmp_path / "v15.db"
+    path = tmp_path / "db" / "v15.db"
     db.init_db(path)
     conn = db.connect(path)
     sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'approval'").fetchone()[0]

@@ -167,6 +167,26 @@ def test_runs_may_not_read_moshpit_data_or_other_projects(env, tmp_path, monkeyp
     assert str(env.repo.resolve()) not in out
 
 
+def test_runs_may_not_read_the_forge_token_dir_or_the_deploy_keys(env, tmp_path):
+    import yaml
+
+    from moshpit.runs.manager import deny_read
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "integrations.yaml").write_text(yaml.safe_dump({
+        "demo": {"push": {"remote": "git@github.com:a/b.git", "key": str(tmp_path / "keys" / "own_key")}},
+        "other": {"push": {"remote": "git@github.com:c/d.git", "key": "~/.ssh/other_key"}}}))
+    env.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES"
+                     " ('other', 'u-other', 'Other', ?, '2026-01-01')", (str(tmp_path / "other-repo"),))
+    env.conn.commit()
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    out = deny_read(env.conn, project, data)
+    from pathlib import Path
+    assert str((data / "forge").resolve()) in out
+    assert str((tmp_path / "keys" / "own_key").resolve()) in out
+    assert str((Path.home() / ".ssh" / "other_key").resolve()) in out
+
+
 def test_lead_gets_lead_tools_and_plan_mode(env):
     env.sdk.behavior = finish_behavior()
     tid = env.task()
@@ -304,27 +324,29 @@ def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gat
     assert env.q("SELECT 1 FROM audit_event WHERE action = 'denied shell command'") == []
 
 
-def test_agent_setup_overrides_and_named_mcp_servers(env):
+def test_agent_setup_overrides_and_repo_mcp_servers_refused(env):
     env.sdk.behavior = finish_behavior()
     env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'",
                      (json.dumps({"model": "haiku", "mcp_servers": ["docs"]}),))
     env.conn.commit()
     tid = env.task()
+    (env.repo / ".moshpit" / "mcp.json").write_text(json.dumps({"servers": {"docs": {"command": "docs-mcp"}}}))
 
     async def go():
         with pytest.raises(RunError) as e:
-            await env.mgr.start_run("demo", "A-05", tid)  # not defined anywhere
-        assert e.value.code == "UNKNOWN_MCP_SERVER"
-        (env.repo / ".moshpit" / "mcp.json").write_text(json.dumps({"servers": {"docs": {"command": "docs-mcp"}}}))
+            await env.mgr.start_run("demo", "A-05", tid)  # defined in the repo file: still refused
+        assert e.value.code == "UNKNOWN_MCP_SERVER" and "repo-defined MCP servers are disabled" in e.value.message
+        env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'", (json.dumps({"model": "haiku"}),))
+        env.conn.commit()
         await env.mgr.start_run("demo", "A-05", tid)
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
 
     run(go())
     o = env.client().options
-    assert o.model == "haiku" and set(o.mcp_servers) == {"moshpit", "docs"}
+    assert o.model == "haiku" and set(o.mcp_servers) == {"moshpit"}
 
 
-def test_an_mcp_config_that_cannot_be_read_refuses_the_start_without_the_path(env):
+def test_an_mcp_config_that_cannot_be_read_is_not_read(env):
     env.sdk.behavior = finish_behavior()
     env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'", (json.dumps({"mcp_servers": ["docs"]}),))
     env.conn.commit()
@@ -334,9 +356,8 @@ def test_an_mcp_config_that_cannot_be_read_refuses_the_start_without_the_path(en
     async def go():
         with pytest.raises(RunError) as e:
             await env.mgr.start_run("demo", "A-05", tid)
-        assert e.value.status == 422 and e.value.code == "MCP_CONFIG_UNREADABLE"
-        assert "mcp.json cannot be read: UnicodeDecodeError" in e.value.message
-        assert str(env.repo) not in e.value.message
+        assert e.value.status == 422 and e.value.code == "UNKNOWN_MCP_SERVER"
+        assert "mcp.json" not in e.value.message and str(env.repo) not in e.value.message
 
     run(go())
 
@@ -1531,6 +1552,56 @@ def test_broadcast_skips_the_asking_run(env):
         await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
         assert await env.mgr.broadcast("demo", "New decision D-2: y.", set(), {"A-05.1"}) == []
         await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
+    """Every end path ends with the flow's hook (it drains the start queue), also when a step before it raises."""
+    class FakeFlow:
+        ends = 0
+
+        def on_run_end(self):
+            self.ends += 1
+
+    flow = env.mgr.flow = FakeFlow()
+
+    def boom(*a, **k):
+        raise RuntimeError("the end handling failed")
+
+    async def go():
+        await start_hanging(env)()
+        env.mgr._keep_or_report = boom
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: ("demo", "A-05.1") not in env.mgr.live)
+        await env.until(lambda: flow.ends == 1)
+    run(go())
+
+
+def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
+    """The reviewer hook and the queue hook are each guarded and each in `finally`: one raising does not skip the
+    other, and neither is skipped by a step before them."""
+    class FakeFlow:
+        reviews, ends = 0, 0
+
+        def on_review_run_ended(self, pid, tid, run_id, reason):
+            self.reviews += 1
+            raise RuntimeError("the review hook failed")
+
+        def on_run_end(self):
+            self.ends += 1
+
+    flow = env.mgr.flow = FakeFlow()
+
+    def boom(*a, **k):
+        raise RuntimeError("the end handling failed")
+
+    async def go():
+        await start_hanging(env)()
+        live = env.mgr.live[("demo", "A-05.1")]
+        live.role_id, live.task_id, live.shadow = "reviewer", "T-1", False
+        env.mgr._keep_or_report = boom
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: flow.reviews == 1 and flow.ends == 1)
     run(go())
 
 

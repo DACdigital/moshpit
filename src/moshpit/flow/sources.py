@@ -58,7 +58,8 @@ def _kinds_file(repo: Path | str | None) -> str:
     f = ddir(repo) / "sources.yaml" if repo else None
     if f and f.is_file():
         return read_text_safe(f)
-    return read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "sources.yaml"))
+    return read_text_safe(resources.files("moshpit").joinpath("template", "default", "discovery", "sources.yaml"),
+                          follow_symlinks=True)  # a package file, may be linked
 
 
 def kinds(repo: Path | str | None = None) -> dict[str, dict]:
