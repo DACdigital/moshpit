@@ -349,7 +349,7 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
-    """Everything no project command may see: the data dirs (database, mcp.token, session.token, forge tokens,
+    """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
     read-programs.json), every project's push key named in integrations.yaml, and the operator's ssh, gh and glab
     config."""
     home = Path.home()

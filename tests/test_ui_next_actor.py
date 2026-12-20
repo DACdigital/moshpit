@@ -11,7 +11,6 @@ import pytest
 
 from moshpit import db
 from moshpit.flow import discovery
-from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
@@ -44,9 +43,7 @@ def app_url(tmp_path):
         project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
         discovery.set_state(conn, project, app.state.bus, **fields)
 
-    base = BaseUrl(f"http://127.0.0.1:{port}")
-    base.app = app
-    yield base, set_state
+    yield f"http://127.0.0.1:{port}", set_state
     server.should_exit = True
     t.join(timeout=5)
     conn.close()
@@ -74,7 +71,6 @@ def test_the_stage_line_shows_the_next_actor_text_of_the_api(browser, app_url):
     base_url, set_state = app_url
     page = browser.new_page()
     try:
-        base_url.login(page)  # the API wants the session cookie, as a person's browser has it
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.locator(LINE).get_by_text("Waiting for you: tell the analyst what you want to build").wait_for()
         set_state(stage="verdict", ba_ready=True, architect_ready=True, ba_challenged=True, architect_challenged=True,
@@ -106,7 +102,6 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
     conn.close()
     page = browser.new_page()
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.locator(LINE).get_by_text("Signed. Discovery is done").wait_for()
         card = page.locator("[aria-label='Signed']")
@@ -131,7 +126,6 @@ def test_the_sign_card_names_the_phase_that_follows_discovery_in_the_template(br
     conn.close()
     page = browser.new_page()
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.get_by_text(f"Approving it moves the project to {follows}.").wait_for()
         other = "Build" if follows == "Design" else "Design"
@@ -148,7 +142,6 @@ def test_a_project_past_discovery_without_a_signature_is_closed_and_never_says_s
     conn.close()
     page = browser.new_page()
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.locator(LINE).get_by_text("without a signature").wait_for()
         assert page.get_by_text("Signed by").count() == 0
