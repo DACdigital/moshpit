@@ -112,7 +112,7 @@ def put_task_branch(made: Path, remote: Path, task: str = "a", *, extra_commit: 
     git(work, "add", "g.txt")
     git(work, "commit", "-q", "-m", "task")
     sha = git(work, "rev-parse", "HEAD")
-    r = gitsafe.run_mirror(made, "fetch", "--no-tags", refs=[f"file://{work}", f"{sha}:refs/moshpit/incoming/{task}"],
+    r = gitsafe.run_mirror(made, "fetch", "--no-tags", refs=[f"file://{work}", f"{sha}:refs/moshpit/incoming/{sha[:12]}"],
                            protocols=("file",))
     assert r.returncode == 0, r.stderr
     assert gitsafe.run_mirror(made, "update-ref", f"refs/heads/task/{task}", sha).returncode == 0  # a test may move it
