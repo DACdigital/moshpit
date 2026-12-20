@@ -26,7 +26,7 @@ import re
 import shutil
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -274,7 +274,7 @@ def create(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path 
             os.rename(tmp, final)
         except BaseException as e:
             shutil.rmtree(tmp, ignore_errors=True)
-            if os.path.lexists(check_tmp):
+            with suppress(OSError):
                 os.unlink(check_tmp)
             if isinstance(e, OSError):
                 raise MirrorUnavailable("unreadable") from None  # an OSError text names a path

@@ -289,6 +289,32 @@ def test_create_refuses_what_it_must_and_changes_nothing(name, category, arrange
     assert listing() == before  # nothing created or removed
 
 
+def test_a_failure_while_building_cleans_up_and_leaks_no_path(data, tmp_path):
+    """A directory where the build wants to unlink its own check tmp file makes it fail halfway, after the tmp mirror
+    exists: the tmp build is removed (a retry is not blocked) and the error is the fixed text, not an OSError."""
+    mirrors_of(data).mkdir(mode=0o700)
+    (mirrors_of(data) / f"{PID}.check.tmp").mkdir()
+    err = _refusal(lambda: mirror.create(data, PID, MAIN))
+    assert err.category == "unreadable"
+    _no_host_path(err, tmp_path)
+    assert not (mirrors_of(data) / f"{PID}.git.tmp").exists() and not (mirrors_of(data) / f"{PID}.git").exists()
+    (mirrors_of(data) / f"{PID}.check.tmp").rmdir()
+    assert mirror.create(data, PID, MAIN).is_dir()
+
+
+def test_a_check_file_over_the_size_cap_is_unreadable_even_when_it_is_valid_json(made, data):
+    p = mirrors_of(data) / f"{PID}.check"
+    p.write_text(p.read_text() + " " * 5000)
+    assert mirror.status(data, PID, MAIN) == mirror.Status("refused", "unreadable")
+
+
+def test_an_existing_lock_file_with_a_wide_mode_is_narrowed(made, data):
+    lock = mirror.lock_path(data, PID)
+    lock.chmod(0o666)
+    with mirror.locks(data, PID):
+        assert stat.S_IMODE(os.lstat(lock).st_mode) == 0o600
+
+
 def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
