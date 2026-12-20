@@ -96,7 +96,8 @@ def test_a_busy_restart_after_a_send_back_is_queued_then_started_with_the_findin
     f.until(lambda: [r["kind"] for r in f.sql("SELECT kind FROM start_queue")] == ["builder_restart"], "queued")
     release.set()
     f.until(lambda: len(calls) == 2, "the builder started again")
-    assert "handle negative numbers" in calls[1]
+    assert calls[1].count("handle negative numbers") == 1  # the send-back text holds no findings: said once
+    assert "The review of" in calls[1] and "asked for changes." in calls[1]
     f.until(lambda: f.sql("SELECT 1 FROM start_queue") == [], "the queue is empty")
     f.until(lambda: f.task(tid)["status"] == "review", "back in review")
 
@@ -169,7 +170,7 @@ def test_a_task_with_no_review_gets_no_findings_section_but_its_scenarios(flow):
     add_scenarios(f, f.task(tid)["item_id"])
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: calls, "the first build started")
-    assert "Review findings" not in calls[0] and "git merge origin/main" not in calls[0]
+    assert "from the last review" not in calls[0] and "git merge origin/main" not in calls[0]
     assert ".moshpit/scenarios/R-1.md" in calls[0] and "the user adds them" in calls[0]
     assert f.task(tid)["title"] in calls[0]
 
@@ -181,7 +182,7 @@ def test_findings_of_an_older_round_do_not_come_back_after_an_approve(flow):
     add_review(f, tid, "approve", [], "r2")
     f.script.on["backend-dev"] = builder_prompts(calls)
     prompt = start_by_hand(f, tid, calls)
-    assert "Review findings" not in prompt and "handle negative numbers" not in prompt
+    assert "from the last review" not in prompt and "handle negative numbers" not in prompt
     assert "git merge origin/main" in prompt  # the task was reviewed, so this is a later start
 
 

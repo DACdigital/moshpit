@@ -14,6 +14,7 @@ from moshpit.privacy import scrub_paths
 
 MAX_FINDINGS_CHARS = 8000
 MAX_SCENARIOS_CHARS = 4000
+MAX_SUMMARY_CHARS = 500
 MERGE_MAIN = ("Before you work: run `git merge origin/main` in your branch, fix any conflicts, then go on. "
               "Your branch may be behind main.")
 _ORDER = {"blocking": 0, "should-fix": 1, "nit": 2, "advisory": 3}
@@ -39,7 +40,7 @@ def _scenarios(c: sqlite3.Connection, pid: str, item: str | None) -> str:
         return ""
     title = c.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()
     text = acceptance.render(item, title["title"] if title else item, s["scenarios"], s["uncovered"], s["note"])
-    kept, left = _cut_lines(text.splitlines(), MAX_SCENARIOS_CHARS)
+    kept, left = _cut_lines(scrub_paths(text).splitlines(), MAX_SCENARIOS_CHARS)
     return f"Acceptance scenarios (file {s['path']}):\n\n" + "\n".join(kept) + ("\n(cut; read the file)" if left else "")
 
 
@@ -56,13 +57,16 @@ def _findings(c: sqlite3.Connection, pid: str, tid: str) -> tuple[bool, str]:
         found = [f for f in json.loads(row["findings"]) if isinstance(f, dict)]
     except ValueError:
         found = []
-    found.sort(key=lambda f: _ORDER.get(str(f.get("severity")), 0))  # the severest first; the sort keeps report order
+    # The severest first; the sort keeps report order. An unknown severity sorts first (0), so a finding that
+    # cannot be ranked is never cut before a known one.
+    found.sort(key=lambda f: _ORDER.get(str(f.get("severity")), 0))
     lines = []
     for f in found:
         where = f"{f.get('file') or ''}{':' + str(f['line']) if f.get('line') else ''}"
         lines.append(scrub_paths(f"- [{f.get('severity')}] {where} {f.get('text') or ''}".replace("  ", " ")))
     kept, left = _cut_lines(lines, MAX_FINDINGS_CHARS)
-    head = f"Review findings (the last review asked for changes): {scrub_paths(row['summary'] or '')}".rstrip()
+    summary = scrub_paths(row["summary"] or "")[:MAX_SUMMARY_CHARS]
+    head = f"Findings from the last review (it asked for changes; this start may not follow a new review): {summary}".rstrip()
     tail = [f"({left} more findings were cut: ask for them with the review tool or read the review)"] if left else []
     return True, "\n".join([head, *kept, *tail])
 
