@@ -87,7 +87,18 @@ def _too_many_send_backs(f, flow, tid):
     _run(f, lambda: flow._send_back(PID, tid, "tests failed", stuck_note=LEAK))
 
 
-EXITS = [_fail_start, _crashed_start, _lost_in_restart, _auto_git_error, _auto_exception, _auto_gate_error,
+def _stalled_again(f, flow, tid):
+    from moshpit import audit
+    from moshpit.flow import stall
+
+    with flow.conn() as c:  # the one restart the stalled pass already made in this phase
+        audit.record(c, PID, stall.RESTARTED, "task", tid, {"kind": "review"}, actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+    s = {"id": tid, "status": "review", "kind": "review", "role": "reviewer", "agent_id": None, "hint": LEAK}
+    _run(f, lambda: flow._restart_stalled(PID, s))
+
+
+EXITS = [_stalled_again, _fail_start, _crashed_start, _lost_in_restart, _auto_git_error, _auto_exception, _auto_gate_error,
          _too_many_send_backs]
 
 

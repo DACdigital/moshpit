@@ -460,6 +460,13 @@ class RunManager:
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
 
+    def active_task_ids(self, pid: str) -> set[str]:
+        """Tasks of the project with a live run, a queued run or a launch in flight."""
+        ids = {v.task_id for (p, _), v in self.live.items() if p == pid and v.task_id}
+        ids |= {e.task_id for e in self.queue if e.project_id == pid and e.task_id}
+        ids |= {t for (p, t) in self._launching_tasks if p == pid}
+        return ids
+
     # database --------------------------------------------------------------------------------
 
     @contextlib.contextmanager
