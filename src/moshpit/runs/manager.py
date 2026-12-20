@@ -299,8 +299,9 @@ _GIB = 1024 ** 3
 
 
 def _env_min_free_bytes() -> int:
-    """MOSHPIT_MIN_FREE_GB: GB of free disk a new run waits for; 0 turns the disk check off, default 20. A
-    negative, unparsable or not-a-number value falls back to the default, like the other limits."""
+    """MOSHPIT_MIN_FREE_GB: GiB of free disk a new run waits for (the name keeps GB; the value counts GiB);
+    0 turns the disk check off, default 20. A negative, unparsable or not-a-number value falls back to the
+    default, like the other limits."""
     try:
         v = float(os.environ.get("MOSHPIT_MIN_FREE_GB", "20"))
     except ValueError:
@@ -1172,18 +1173,20 @@ class RunManager:
 
     # the disk guard ----------------------------------------------------------------------
 
-    def disk_block(self) -> str | None:
-        """Why new runs wait because the disk is nearly full, else None. Says the change of state on the bus once
-        (ok -> low, low -> ok); a reading that fails never blocks and is logged once per run of errors."""
+    def _disk_check(self) -> tuple[bool | None, int | None]:
+        """One reading of the disk, reconciled with the state: (low, free). low: True when the good reading is
+        below the floor, False when it is at or above it, None when the check is off or the reading failed.
+        free: the bytes the reading saw, None when it failed. A change of state is said on the bus once; a
+        failed reading is logged once per run of errors and changes nothing."""
         if self.min_free_bytes <= 0:
-            return None
+            return None, None  # the check is off: the disk is never read, nothing is said
         try:
             free = self.disk_free(self.data_dir)
         except OSError:
             if not self._disk_read_error:
                 self._disk_read_error = True
                 log.warning("free disk space could not be read; the disk check is skipped")
-            return None
+            return None, None
         self._disk_read_error = False  # a good reading ends the run of errors
         low = free < self.min_free_bytes
         if low != self._disk_low:
@@ -1192,27 +1195,29 @@ class RunManager:
                 self.bus.publish({"project_id": None, "run_id": None, "kind": "disk",
                                   "level": "low" if low else "ok", "free_bytes": free,
                                   "min_free_bytes": self.min_free_bytes, "at": db.now()})
-        if not low:
+        return low, free
+
+    def disk_block(self) -> str | None:
+        """Why new runs wait because the disk is nearly full, else None. A reading that fails never blocks.
+        A change of state is said on the bus once (ok -> low, low -> ok): the event feeds a future global
+        stream; the human sees the disk state through the overview's "disk" key."""
+        low, free = self._disk_check()
+        if low is not True or free is None:
             return None
-        return (f"disk space low: {free // _GIB} GB free, new runs wait until {self.min_free_bytes // _GIB} GB "
+        return (f"disk space low: {free // _GIB} GiB free, new runs wait until {self.min_free_bytes // _GIB} GiB "
                 "are free (MOSHPIT_MIN_FREE_GB=0 turns this check off)")
 
     def disk_status(self) -> dict:
         """The disk guard state for the status API: what is free, the floor, and whether new runs wait. A look
-        without a change: it never moves the state and never publishes."""
-        free = None
-        low = False
-        if self.min_free_bytes > 0:
-            try:
-                free = self.disk_free(self.data_dir)
-                low = free < self.min_free_bytes
-            except OSError:
-                pass  # a failed reading says nothing; it does not claim low either
-        return {"free_bytes": free, "min_free_bytes": self.min_free_bytes, "low": low}
+        that reconciles like disk_block(): a good reading that differs from the last state is said on the bus
+        once; a failed reading changes nothing."""
+        low, free = self._disk_check()
+        return {"free_bytes": free, "min_free_bytes": self.min_free_bytes, "low": low is True}
 
     def _schedule_disk_recheck(self) -> None:
         """While runs wait on the disk, recheck every 60 s (one timer, key "disk"): queued runs start by
-        themselves once space is back. The timer stops when the queue empties or the disk is ok again."""
+        themselves once space is back. The timer stops when the queue empties or a reading that succeeded says
+        the disk is ok again; a failed reading says nothing, so it keeps the timer going."""
         if "disk" in self._timers and not self._timers["disk"].done():
             return
 
@@ -1220,7 +1225,8 @@ class RunManager:
             while self.queue:
                 await self._sleep(60)
                 await self._drain()
-                if self.disk_block() is None:  # space is back: the drain above launched what it could
+                low, _ = self._disk_check()
+                if low is False or self.min_free_bytes <= 0:  # space is back, or the check is off: the drain launched what it could
                     break
             self._timers.pop("disk", None)
 
