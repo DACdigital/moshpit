@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import design, discovery, plan
+from moshpit.flow import design, discovery, plan, stall
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -59,11 +59,13 @@ def _stuck_cause(c: sqlite3.Connection, pid: str, tid: str) -> str:
     return "stuck"
 
 
-def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
+def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | None = None) -> list[dict]:
     """Tasks in building, review or stuck with no change for STALL_S while no agent works and no gate waits for
     them. Two approved tasks once waited 35 minutes for a merge request that nobody made, and nothing showed it.
     A stuck task is listed at once, busy crew or not: its hint is the cause moshpit wrote when it got stuck.
-    The Your move card reads this list too, so the card and the panel cannot disagree."""
+    The Your move card reads this list too, so the card and the panel cannot disagree.
+    `invariant`: ids of tasks that break the stalled invariant (see stall.find): listed at once, whatever the idle time."""
+    invariant = invariant or set()
     gated = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND "
                                      "task_id IS NOT NULL", (pid,))}
     out = []
@@ -74,7 +76,7 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
         last = c.execute("SELECT MAX(created_at) FROM audit_event WHERE project_id = ? AND object_type = 'task' AND "
                          "object_id = ?", (pid, t["id"])).fetchone()[0] or t["created_at"]
         idle_s = _now() - _ts(last)
-        if t["status"] != "stuck" and (busy or idle_s <= STALL_S):
+        if t["status"] != "stuck" and t["id"] not in invariant and (busy or idle_s <= STALL_S):
             continue
         if t["status"] == "review":
             rev = c.execute("SELECT verdict FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
@@ -114,7 +116,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     st = discovery.state(conn, p)
     versions = design.current_version(conn, pid)
 
-    stuck_or_stalled = stalled(conn, pid, busy)
+    invariant = ({s["id"] for s in stall.find(conn, pid, stall.covered(conn, pid, mgr, flow),
+                                              review=bool(getattr(flow, "auto_review", True)))}
+                 if mgr is not None else set())
+    stuck_or_stalled = stalled(conn, pid, busy, invariant)
+    drafts = stall.draft_specs(conn, pid)
 
     def act(kind, title, detail, screen, primary, count=None, waiting_on="you"):
         if screen == "home":  # the card is shown on home: a button to it goes nowhere, so the card has none
@@ -171,6 +177,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 "SELECT 1 FROM roadmap_item WHERE project_id = ? LIMIT 1", (pid,)).fetchone() and not conn.execute(
                 "SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
+        if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
+            d = max(drafts, key=lambda x: x["blocked"])
+            a, w = act("draft_spec", f"Spec {d['item']} is a draft and blocks {_plural(d['blocked'], 'task', 'tasks')}",
+                       f"{d['title']}. No approval is open for it. Read it, then approve it or send it back."
+                       + (f" {len(drafts) - 1} more draft spec(s) block tasks." if len(drafts) > 1 else ""),
+                       "spec-review", "Review spec", d["blocked"])
+            a["item"] = d["item"]
+            return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'ready'",
                                                     (pid,))]
         ready = sum(1 for t in ready_rows if not plan.task_hold(conn, pid, t))

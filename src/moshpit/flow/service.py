@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources, start_queue
+from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor
@@ -121,6 +121,9 @@ class FlowService:
         self._watch: asyncio.Task | None = None
         self._watch_q = None
         self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
+        self._stall_lock = asyncio.Lock()  # one stalled pass at a time
+        self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
+        self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
@@ -979,7 +982,23 @@ class FlowService:
             if entry[1] == 0 and not entry[0].locked():
                 self._post_locks.pop(key, None)
 
+    @contextlib.contextmanager
+    def _working(self, pid: str, tid: str):
+        """A flow step is moving the task on (checks, review start, send back): it is not stalled meanwhile."""
+        key = (pid, tid)
+        self.inflight[key] = self.inflight.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            self.inflight[key] -= 1
+            if not self.inflight[key]:
+                del self.inflight[key]
+
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
+        with self._working(pid, tid):
+            await self._after_build_step(pid, tid, run_id)
+
+    async def _after_build_step(self, pid: str, tid: str, run_id: str) -> None:
         try:
             await self._wait_run_end(pid, run_id)
             out = await self.run_checks(pid, tid, auto=True)
@@ -1047,6 +1066,10 @@ class FlowService:
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str) -> str:
+        with self._working(pid, tid):
+            return await self._send_back_step(pid, tid, text)
+
+    async def _send_back_step(self, pid: str, tid: str, text: str) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again."""
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
@@ -1111,11 +1134,60 @@ class FlowService:
         self._later(self.drain_start_queue)
 
     def on_run_end(self) -> None:
-        """The run manager calls this after every run end (and the agent or role changes call kick_start_queue)."""
-        self.kick_start_queue()
+        """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
+        stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
+        self._later(self._after_run_end)
 
     async def start_queue_at_boot(self) -> None:
-        self.kick_start_queue()
+        self._later(self._after_boot)
+
+    async def _after_run_end(self) -> None:
+        await self.drain_start_queue()
+        if not self._anything_live():
+            await self.stalled_pass()
+
+    async def _after_boot(self) -> None:
+        await self.drain_start_queue()
+        await self.stalled_pass()
+
+    async def stalled_pass(self) -> None:
+        """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
+        queue, the second time it is marked stuck. Runs at server start and when the last live run ends; never on a timer."""
+        async with self._stall_lock:
+            self.stall_passes += 1
+            mgr = self.get_mgr()
+            with self.conn() as c:
+                found = []
+                for p in c.execute("SELECT DISTINCT project_id FROM task WHERE status IN ('building', 'review')").fetchall():
+                    pid = p["project_id"]
+                    found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)]
+            for pid, s in found:
+                try:
+                    self._restart_stalled(pid, s)
+                except Exception:  # noqa: BLE001 - one task must not stop the others
+                    log.exception("stalled pass: %s failed", s["id"])
+
+    def _restart_stalled(self, pid: str, s: dict) -> None:
+        tid = s["id"]
+        with self.conn() as c:
+            before = c.execute("SELECT COUNT(*) FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
+                               (pid, tid, "restarted stalled task")).fetchone()[0]
+            if before:  # stalled again after the one restart: a person looks at it
+                out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
+                                             note=f"stalled again after one restart: {s['hint']}", via="stalled pass")
+                audit.record(c, pid, "stalled again", "task", tid, {"kind": s["kind"]}, actor_type="moshpit", actor_id="moshpit")
+                self._later_publish_task(pid, out)
+                c.commit()
+                return
+            audit.record(c, pid, "restarted stalled task", "task", tid, {"kind": s["kind"], "why": s["hint"]},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        payload: dict = {}
+        if s["kind"] == "builder_restart":
+            payload = {"agent_id": s["agent_id"] or "", "role": s["role"],
+                       "prompt": f"Task {tid} was interrupted: no run was working on it. Look at the branch, finish "
+                                 "the task, commit, and call moshpit_done."}
+        self.queue_start(pid, tid, s["kind"], s["role"], payload)
 
     def _count_failure(self, c, row: dict, why: str) -> None:
         """A start failed for a reason that is not busy. The third failure gives it up: the task is stuck with the
@@ -1172,7 +1244,11 @@ class FlowService:
             elif kind == "builder_restart":
                 if not self._still(pid, key, "building"):
                     return self._drop_queued(row, "task is not building")
-                await self.get_mgr().start_run(pid, p.get("agent_id", ""), key, p.get("prompt"), actor_id="moshpit")
+                agent = p.get("agent_id")
+                if not agent:  # a stalled task that has no agent: the first free one of its role
+                    with self.conn() as c:
+                        agent = self.pick_agent(c, pid, p.get("role") or plan.DEFAULT_ROLE)
+                await self.get_mgr().start_run(pid, agent, key, p.get("prompt"), actor_id="moshpit")
             else:
                 item = key.removeprefix("item:")
                 if not self._still_writing(pid, item):

@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from tests.flow_env import GOOD_ADD, commit_in
-from tests.waiting import hold_open
+from tests.waiting import hold_open, until
 
 ONE_ITEM = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Add", "spec": "1. add works.",
@@ -16,7 +16,7 @@ TWO_ITEMS = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Add", "spec": "1. add works.",
      "tasks": [{"title": "Add", "owns": ["add.py"], "description": "a", "role": "backend-dev"}]},
     {"id": "R-2", "title": "Sub", "spec": "1. sub works.", "after": ["R-1"],
-     "tasks": [{"title": "Sub", "owns": ["sub.py"], "description": "b", "role": "backend-dev"},
+     "tasks": [{"title": "Sub", "owns": ["sub.py"], "description": "b", "role": "backend-dev", "covers": "1"},
                {"title": "Mul", "owns": ["mul.py"], "description": "c", "role": "backend-dev"}]}]}]}
 
 
@@ -121,11 +121,8 @@ def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
     f.until(lambda: len(starts) == 1, "restarted once")
     assert "restarted stalled task" in [a["action"] for a in f.get("/audit").json()["items"]]
     release.set()
-    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'", f.task(tid)["agent_id"]),
-            "the restarted run ended")
-    assert f.task(tid)["status"] == "building"  # it ended without done: stalled again
-    pass_now(f)
-    t = f.wait_task(tid, "stuck")
+    stop_live_runs(f)  # a fake run waits for more messages when its turn is over; its end is the last run end
+    t = f.wait_task(tid, "stuck")  # the pass that comes with it finds the task stalled again
     assert len(starts) == 1  # not restarted a second time
     notes = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'changed task status'", tid)]
     assert any("stalled again" in n for n in notes)
@@ -137,21 +134,21 @@ def test_a_stalled_review_is_started_again_through_the_queue(flow):
     f, reviews = flow, []
 
     async def reviewer(client, text, tools):
-        reviews.append(text)
-        await tools.review_report("approve", "ok", [])
+        reviews.append(text)  # its turn ends without a report
 
     async def backend(client, text, tools):
         commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+        await tools.done("implemented", [])
 
     f.script.on["reviewer"] = reviewer
     f.script.on["backend-dev"] = backend
     tid = ready_task(f)[0]
-    f.ok(f.post("/build/dispatch"))  # a builder branch exists now; the task stays building
-    f.until(lambda: f.sql("SELECT 1 FROM task WHERE id = ? AND worktree_path IS NOT NULL", tid), "worktree")
-    stop_live_runs(f)
-    write(f, "UPDATE task SET status = 'review' WHERE project_id = 'demo' AND id = ?", tid)
-    pass_now(f)
-    f.until(lambda: reviews, "the reviewer was started")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(reviews) == 1, "the first review started")
+    stop_live_runs(f)  # the review run ends without a report: the task sits in review with nothing on it
+    until(lambda: len(reviews) == 2, "the review was started again",
+          observe=lambda: (f.task(tid)["status"], f.sql("SELECT kind, failures, last_error FROM start_queue")))
+    assert f.task(tid)["status"] == "review"
 
 
 # 3. when the pass runs -------------------------------------------------------------------------
@@ -199,14 +196,11 @@ def test_a_pass_runs_at_server_start_and_restarts_what_a_stopped_server_left(bui
         starts.append(text)
 
     f.script.on["backend-dev"] = builder_script
-    with client:
-        tid = ready_task(f)[0]
-        stop_live_runs(f)
-        write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
-        db_path = client.app.state.db_path
-    # the server is down: the database says building and no run is live
-    with sqlite3.connect(db_path) as c:
-        assert c.execute("SELECT status FROM task WHERE id = ?", (tid,)).fetchone()[0] == "building"
+    # the database a stopped server left: a task in building and no run
+    with sqlite3.connect(client.app.state.db_path) as c:
+        c.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, role_id, branch, created_by, created_at, owns)"
+                  " VALUES ('demo', 'T-90', 'u90', 'build', 'Left behind', 'building', 'backend-dev', 'moshpit/t-90', 'test',"
+                  " '2026-01-01T00:00:00Z', '[]')")
     with client:
         f.until(lambda: starts, "restarted at server start")
         assert client.app.state.flow.stall_passes >= 1

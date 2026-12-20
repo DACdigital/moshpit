@@ -1,0 +1,99 @@
+"""Stalled tasks and blocking draft specs, read from the database and the run state. Pure reads.
+
+The invariant: a task in building, or in review with no review of this round, that has no live or queued run, no queued
+start, no open gate and no flow step in flight is stalled. The Your move card, the Stalled panel and the stalled pass
+all read `find`, so they cannot disagree.
+"""
+
+import json
+import sqlite3
+
+from moshpit.flow import plan
+
+
+def covered(c: sqlite3.Connection, pid: str, mgr, flow) -> set[str]:
+    """Task ids that something works on or waits for: a live, queued or launching run, a queued start, a gate, tests or a
+    merge check running, or a flow step in flight."""
+    ids: set[str] = set()
+    if mgr is not None:
+        ids |= mgr.active_task_ids(pid)
+    if flow is not None:
+        ids |= {t for (p, t) in dict(getattr(flow, "checking", None) or {}) if p == pid}
+        ids |= {t for (p, t) in dict(getattr(flow, "inflight", None) or {}) if p == pid}
+    ids |= {r["task_id"] for r in c.execute("SELECT task_id FROM start_queue WHERE project_id = ?", (pid,))}
+    ids |= {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND task_id IS NOT NULL",
+                                    (pid,))}
+    return ids
+
+
+def _last_into_review(c: sqlite3.Connection, pid: str, tid: str, created_at: str) -> str:
+    for r in c.execute("SELECT detail, created_at FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                       " AND action = 'changed task status' ORDER BY rowid DESC", (pid, tid)):
+        try:
+            if json.loads(r["detail"] or "{}").get("to") == "review":
+                return r["created_at"]
+        except ValueError:
+            continue
+    return created_at
+
+
+def find(c: sqlite3.Connection, pid: str, cov: set[str], *, review: bool = True) -> list[dict]:
+    """Stalled tasks: [{id, title, status, kind, role, agent_id, hint}]. `review` is False when the project reviews by hand
+    (auto review off): a task in review then waits for a person on purpose."""
+    out = []
+    for t in c.execute("SELECT id, title, status, role_id, agent_id, created_at FROM task WHERE project_id = ? AND status IN"
+                       " ('building', 'review') ORDER BY rowid", (pid,)):
+        if t["id"] in cov:
+            continue
+        if t["status"] == "building":
+            out.append({"id": t["id"], "title": t["title"], "status": "building", "kind": "builder_restart",
+                        "role": t["role_id"] or plan.DEFAULT_ROLE, "agent_id": t["agent_id"],
+                        "hint": "no builder is running"})
+            continue
+        if not review:
+            continue
+        since = _last_into_review(c, pid, t["id"], t["created_at"])
+        done = c.execute("SELECT 1 FROM review WHERE project_id = ? AND task_id = ? AND created_at >= ?",
+                         (pid, t["id"], since)).fetchone()
+        if not done:
+            out.append({"id": t["id"], "title": t["title"], "status": "review", "kind": "review", "role": "reviewer",
+                        "agent_id": None, "hint": "no review is running"})
+    return out
+
+
+def draft_specs(c: sqlite3.Connection, pid: str) -> list[dict]:
+    """Draft specs that block tasks and that nothing asks a person to approve: [{item, title, blocked}]. Blocked tasks are
+    the item's own tasks that wait for the spec and the tasks of items that wait for the item."""
+    asked: set[str] = set()
+    for a in c.execute("SELECT task_id, payload FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'", (pid,)):
+        try:
+            item = (json.loads(a["payload"] or "{}")).get("item_id")
+        except ValueError:
+            item = None
+        if item:
+            asked.add(item)
+        if a["task_id"]:
+            row = c.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, a["task_id"])).fetchone()
+            if row and row["item_id"]:
+                asked.add(row["item_id"])
+    waits: dict[str, list[str]] = {}  # item -> the items it waits for
+    for r in c.execute("SELECT r.id AS id, r.after_items AS a, m.after_items AS b FROM roadmap_item r LEFT JOIN milestone m"
+                       " ON m.project_id = r.project_id AND m.id = r.milestone_id WHERE r.project_id = ?", (pid,)):
+        waits[r["id"]] = json.loads(r["a"] or "[]") + json.loads(r["b"] or "[]")
+    live = ("backlog", "spec", "ready", "building", "review", "stuck")
+    marks = ",".join("?" * len(live))
+    out = []
+    for s in c.execute("SELECT s.item_id AS item, r.title AS title FROM spec s LEFT JOIN roadmap_item r ON r.project_id = s.project_id"
+                       " AND r.id = s.item_id WHERE s.project_id = ? AND s.status = 'draft' ORDER BY s.rowid", (pid,)):
+        item = s["item"]
+        if item in asked:
+            continue
+        blocked = {t["id"] for t in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status IN ('backlog', 'spec')",
+                                              (pid, item))}
+        for other, need in waits.items():
+            if item in need and other != item:
+                blocked |= {t["id"] for t in c.execute(
+                    f"SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status IN ({marks})", (pid, other, *live))}
+        if blocked:
+            out.append({"item": item, "title": s["title"] or item, "blocked": len(blocked)})
+    return out
