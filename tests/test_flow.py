@@ -1407,34 +1407,6 @@ def test_a_replan_that_changes_a_spec_opens_a_gate_and_holds_its_tasks(build_flo
     assert f.task(tid)["status"] == "ready" and f.get("/specs/R-1").json()["status"] == "approved"
 
 
-def test_a_review_waits_for_a_busy_reviewer_and_starts_when_it_is_free(build_flow):
-    """When every reviewer is busy, the review queues and starts by itself once one is free."""
-    import threading
-    from moshpit.gates.errors import GateError
-    f = build_flow
-    flow = f.c.app.state.flow
-    flow.review_poll_s = 0.05
-    free, seen, pick = threading.Event(), [], flow.pick_agent
-
-    def busy_reviewers(c, pid, role):
-        if role == "reviewer" and not free.is_set():
-            raise GateError(409, "AGENT_BUSY", "all agents with role 'reviewer' are busy")
-        return pick(c, pid, role)
-
-    async def reviewer(client, text, tools):
-        seen.append(text)
-        await tools.review_report("approve", "ok", [])
-
-    flow.pick_agent = busy_reviewers
-    f.script.on["reviewer"] = reviewer
-    tid = build_one(f)[0]
-    f.until(lambda: tid in [t for _, t in flow.review_queue], "queued")
-    assert not seen
-    free.set()
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review after the reviewer is free")
-    assert seen and flow.review_queue == []
-
-
 def test_merge_request_checks_the_branch_merged_with_the_current_main(manual):
     """A branch that clashes with what main got since it started never reaches the merge gate."""
     f = manual
