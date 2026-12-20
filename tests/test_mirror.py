@@ -59,7 +59,7 @@ def test_the_runner_accepts_the_skeleton_empty_and_after_a_ref(made):
     assert run(made, "fsck", "--strict").returncode == 0
     tree = run(made, "mktree", input="").stdout.strip()
     assert run(made, "update-ref", "refs/moshpit/probe", tree).returncode == 0
-    assert run(made, "rev-parse", "--verify", "refs/moshpit/probe").stdout.strip() == tree
+    assert run(made, "rev-parse", "--verify", refs=["refs/moshpit/probe"]).stdout.strip() == tree
     assert run(made, "fsck", "--strict").returncode == 0
 
 
