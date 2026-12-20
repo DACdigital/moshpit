@@ -595,3 +595,16 @@ def test_the_queue_and_the_notice_agree_on_which_codes_have_a_known_fix(build_fl
             c.commit()
         assert (gave_up is not None) == known, code
         assert bool(text) == known, code
+
+
+def test_a_scenario_start_refused_with_a_known_fix_code_is_retried_not_given_up(build_flow):
+    """A known-fix code gives a task start up at its first refusal. A scenario start is not a task start: the writer may
+    be fixed by the time of the next drain, so even NO_TEST_COMMAND is retried (counted, still queued)."""
+    from moshpit.flow import start_queue
+    flow = build_flow.c.app.state.flow
+    with flow.conn() as c:
+        start_queue.enqueue(c, "demo", "item:R-1", "scenarios", "po-agent", {})
+        row = start_queue.pending(c)[0]
+        assert flow._count_failure(c, row, "boom", "NO_TEST_COMMAND") is None
+        assert start_queue.is_queued(c, "demo", "item:R-1", "scenarios")
+        assert start_queue.pending(c)[0]["failures"] == 1

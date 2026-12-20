@@ -11,6 +11,10 @@ import sqlite3
 from moshpit.flow import plan
 
 
+RESTARTED = "restarted stalled task"  # the audit action of the one restart a stalled task gets
+STALLED_AGAIN = "STALLED_AGAIN"  # the code of the failed-step notice when the restart did not help
+
+
 def covered(c: sqlite3.Connection, pid: str, mgr, flow) -> set[str]:
     """Task ids that something works on or waits for: a live, queued or launching run, a queued start, a gate, tests or a
     merge check running, or a flow step in flight."""
@@ -35,6 +39,22 @@ def _last_into_review(c: sqlite3.Connection, pid: str, tid: str, created_at: str
         except ValueError:
             continue
     return created_at
+
+
+def restarts_in_phase(c: sqlite3.Connection, pid: str, tid: str, status: str) -> int:
+    """How many times the stalled pass restarted the task since it last moved into `status`. An older restart belongs
+    to an earlier phase (a task sent back to building is a new building phase), so it does not count."""
+    since = 0
+    for r in c.execute("SELECT rowid AS rid, detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                       " object_id = ? AND action = 'changed task status' ORDER BY rowid DESC", (pid, tid)):
+        try:
+            if json.loads(r["detail"] or "{}").get("to") == status:
+                since = r["rid"]
+                break
+        except ValueError:
+            continue
+    return c.execute("SELECT COUNT(*) FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ? AND rowid > ?",
+                     (pid, tid, RESTARTED, since)).fetchone()[0]
 
 
 def find(c: sqlite3.Connection, pid: str, cov: set[str], *, review: bool = True) -> list[dict]:

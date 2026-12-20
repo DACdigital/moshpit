@@ -33,10 +33,15 @@ def write(f, query, *args):
         c.commit()
 
 
+NOT_LEAD = ("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+            " JOIN project p ON p.id = r.project_id WHERE r.status = 'running' AND a.role_id != p.lead_role")
+
+
 def stop_live_runs(f):
-    for r in f.sql("SELECT id FROM run WHERE status = 'running'"):  # the planner's run lingers in the fixture
+    """Stop every run that will end. The lead's run (a notice starts it) lives for ever and is left alone."""
+    for r in f.sql(NOT_LEAD):  # the planner's run lingers in the fixture
         f.ok(f.post(f"/runs/{r['id']}/stop"))
-    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE status = 'running'"), "no run is live")
+    f.until(lambda: not f.sql(NOT_LEAD), "no run is live")
 
 
 def ready_task(f, plan=ONE_ITEM):
@@ -128,6 +133,42 @@ def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
     assert any("stalled again" in n for n in notes)
     assert f.get("/next").json()["action"]["kind"] == "stuck"
     assert t["status"] == "stuck"
+    f.until(lambda: any(role == "lead" and tid in text and "stalled again after one restart" in text
+                        for role, text in f.script.calls), "the lead was told")
+
+
+def stall_twice(f, monkeypatch, kind):
+    """A stalled task of `kind` (building or review) whose restart starts nothing (the start is taken and dropped),
+    so the next pass finds it stalled again and marks it stuck. Returns the id."""
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    monkeypatch.setattr(f.c.app.state.flow, "queue_start", lambda *a, **k: None)
+    write(f, "UPDATE task SET status = ? WHERE project_id = 'demo' AND id = ?", kind, tid)
+    pass_now(f)  # the first stall: restarted
+    assert f.sql("SELECT 1 FROM audit_event WHERE object_id = ? AND action = 'restarted stalled task'", tid)
+    pass_now(f)  # the second: stuck
+    return tid
+
+
+@pytest.mark.parametrize("kind,action,retryable", [("building", "builder restart failed", False),
+                                                  ("review", "review step failed", True)])
+def test_stalled_again_goes_through_the_one_failed_step_helper(flow, monkeypatch, kind, action, retryable):
+    """The lead is told, the audit row carries its own code, the stuck task is published, and the stuck marking says
+    whether the retry-review button applies: a stalled review is a review step that stopped, a stalled builder is not."""
+    from moshpit.flow import retry, service
+    f, published = flow, []
+    real = service.tasks.publish_task
+    monkeypatch.setattr(service.tasks, "publish_task", lambda bus, pid, t: (published.append((t["id"], t["status"])),
+                                                                          real(bus, pid, t)))
+    tid = stall_twice(f, monkeypatch, kind)
+    assert f.task(tid)["status"] == "stuck"
+    assert (tid, "stuck") in published
+    f.until(lambda: any(role == "lead" and tid in text and "stalled again after one restart" in text
+                        for role, text in f.script.calls), "the lead was told")
+    row = f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = ?", tid, action)
+    assert row and "STALLED_AGAIN" in row[0]["detail"]
+    with f.c.app.state.flow.conn() as c:
+        assert retry.review_step_stuck(c, "demo", tid) is retryable
 
 
 def test_a_stalled_review_is_started_through_the_queue(build_api):
@@ -164,6 +205,109 @@ def test_a_stalled_review_is_started_through_the_queue(build_api):
         assert f.task(tid)["status"] == "review"
         assert f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'restarted stalled task' AND object_id = ?",
                      tid)[0]["n"] == 1
+
+
+def restarts(f, tid):
+    return f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'restarted stalled task' AND object_id = ?", tid)[0]["n"]
+
+
+def test_an_old_restart_does_not_count_after_the_task_moved_on(flow, monkeypatch):
+    """The restart counter counts the restarts since the task last moved into its current status. A task that was
+    restarted, went on to review and was sent back to building is in a new building phase: its next stall is a
+    first stall, restarted, not stuck."""
+    from moshpit.gates import tasks
+    f, queued = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    monkeypatch.setattr(svc, "queue_start", lambda *a, **k: queued.append(a))
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    pass_now(f)
+    assert restarts(f, tid) == 1 and len(queued) == 1
+    with svc.conn() as c:  # the builder finished, the review sent it back: a new building phase
+        tasks.apply_transition(c, "demo", tid, "review", actor_type="moshpit", actor_id="t")
+        tasks.apply_transition(c, "demo", tid, "building", actor_type="moshpit", actor_id="t")
+        c.commit()
+    pass_now(f)
+    assert f.task(tid)["status"] == "building"  # not stuck
+    assert restarts(f, tid) == 2 and len(queued) == 2
+    pass_now(f)  # a stall in the same phase is the second one
+    assert f.task(tid)["status"] == "stuck"
+
+
+def test_a_failed_queue_start_leaves_no_restart_row_and_the_next_pass_restarts(flow, monkeypatch):
+    f, queued = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+
+    def boom(*a, **k):
+        raise RuntimeError("queue write failed")
+
+    monkeypatch.setattr(svc, "queue_start", boom)
+    pass_now(f)
+    assert restarts(f, tid) == 0 and f.task(tid)["status"] == "building"  # nothing recorded, not counted as a restart
+    monkeypatch.setattr(svc, "queue_start", lambda *a, **k: queued.append(a))
+    pass_now(f)
+    assert restarts(f, tid) == 1 and len(queued) == 1
+
+
+# What the invariant counts as "something works on it" besides a run, a queued start and a gate ------------------
+
+def test_a_flow_step_in_flight_covers_the_task(flow):
+    f = flow
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    assert tid in stalled_ids(f)
+    svc.inflight[("demo", tid)] = 1
+    try:
+        assert tid not in stalled_ids(f)
+    finally:
+        svc.inflight.pop(("demo", tid))
+
+
+def test_tests_running_cover_the_task(flow):
+    f = flow
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", tid)
+    svc.checking[("demo", tid)] = "tests"
+    try:
+        assert tid not in stalled_ids(f)
+    finally:
+        svc.checking.pop(("demo", tid))
+
+
+def test_a_task_in_review_is_not_stalled_when_the_project_reviews_by_hand(build_api):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = ready_task(f)[0]
+        stop_live_runs(f)
+        write(f, "UPDATE task SET status = 'review' WHERE project_id = 'demo' AND id = ?", tid)
+        assert tid not in stalled_ids(f)
+        pass_now(f)
+        assert restarts(f, tid) == 0 and f.task(tid)["status"] == "review"
+
+
+@pytest.mark.parametrize("step", ["_send_back_step", "_after_build_step"])
+def test_the_flow_steps_that_move_a_task_on_count_as_in_flight(flow, monkeypatch, step):
+    """_send_back and _after_build wrap their step in `_working`: while the step runs, the task is covered."""
+    f, seen = flow, []
+    svc = f.c.app.state.flow
+    tid = ready_task(f)[0]
+
+    async def probe(*a, **k):
+        seen.append(svc.inflight.get(("demo", tid)))
+
+    monkeypatch.setattr(svc, step, probe)
+    entry = svc._send_back if step == "_send_back_step" else svc._after_build
+    args = ("demo", tid, "text") if step == "_send_back_step" else ("demo", tid, "run-1")
+    f.c.portal.call(entry, *args)
+    assert seen == [1] and ("demo", tid) not in svc.inflight  # counted during the step, gone after it
 
 
 # 3. when the pass runs -------------------------------------------------------------------------
@@ -254,11 +398,18 @@ def test_no_card_while_an_approval_for_the_spec_is_open(flow):
     f = flow
     ready_task(f, TWO_ITEMS)
     stop_live_runs(f)
-    write(f, "UPDATE spec SET status = 'draft' WHERE project_id = 'demo' AND item_id = 'R-1'")
+    write(f, "UPDATE spec SET status = 'draft' WHERE project_id = 'demo'")
     write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo'")
     write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
-    t1 = f.sql("SELECT id FROM task WHERE item_id = 'R-1'")[0]["id"]
-    write(f, "INSERT INTO approval (project_id, id, uid, gate, title, task_id, status, configured_mode, mode, payload,"
-             " created_at) VALUES ('demo', 'AP-S', 'us', 'spec', 'Approve spec R-1', ?, 'open', 'human', 'human', '{}',"
-             " '2026-01-01T00:00:00Z')", t1)
-    assert draft_card(f) is None  # it is already asked for; the approvals card shows it
+    t2 = f.sql("SELECT id FROM task WHERE item_id = 'R-2'")[0]["id"]
+    insert = ("INSERT INTO approval (project_id, id, uid, gate, title, task_id, status, configured_mode, mode, payload,"
+              " created_at) VALUES ('demo', ?, ?, 'spec', 'Approve spec', ?, 'open', 'human', 'human', ?,"
+              " '2026-01-01T00:00:00Z')")
+    with f.c.app.state.flow.conn() as c:
+        from moshpit.flow import stall
+        assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-1", "R-2"}  # both are drafts that block
+        write(f, insert, "AP-S1", "us1", None, '{"item_id": "R-1"}')  # the first names its item and no task
+        assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-2"}
+        write(f, insert, "AP-S2", "us2", t2, "{}")  # the second names only its task
+        assert stall.draft_specs(c, "demo") == []  # both are asked for: the approvals card shows them
+    assert draft_card(f) is None

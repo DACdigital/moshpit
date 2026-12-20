@@ -1343,37 +1343,31 @@ class FlowService:
                     found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)]
             for pid, s in found:
                 try:
-                    self._restart_stalled(pid, s)
+                    await self._restart_stalled(pid, s)
                 except Exception:  # noqa: BLE001 - one task must not stop the others
                     log.exception("stalled pass: %s failed", s["id"])
 
-    def _restart_stalled(self, pid: str, s: dict) -> None:
+    async def _restart_stalled(self, pid: str, s: dict) -> None:
+        """The first stall of a task in its current phase: queue a start for it. A stall again: the one failed-step helper
+        (stuck with the cause, the lead told, published). A stalled review keeps the review-step marking, so retry
+        review applies to it; a stalled builder is marked as a builder that could not be restarted, which it does not."""
         tid = s["id"]
         with self.conn() as c:
-            before = c.execute("SELECT COUNT(*) FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
-                               (pid, tid, "restarted stalled task")).fetchone()[0]
-            if before:  # stalled again after the one restart: a person looks at it
-                out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=f"stalled again after one restart: {s['hint']}", via="stalled pass")
-                audit.record(c, pid, "stalled again", "task", tid, {"kind": s["kind"]}, actor_type="moshpit", actor_id="moshpit")
-                self._later_publish_task(pid, out)
-                c.commit()
-                return
-            audit.record(c, pid, "restarted stalled task", "task", tid, {"kind": s["kind"], "why": s["hint"]},
-                         actor_type="moshpit", actor_id="moshpit")
-            c.commit()
+            again = stall.restarts_in_phase(c, pid, tid, s["status"])
+        if again:
+            await self.review_step_failed(pid, tid, stall.STALLED_AGAIN, f"stalled again after one restart: {s['hint']}",
+                                          kind=s["kind"])
+            return
         payload: dict = {}
         if s["kind"] == "builder_restart":
             payload = {"agent_id": s["agent_id"] or "", "role": s["role"],
                        "prompt": f"Task {tid} was interrupted: no run was working on it. Look at the branch, finish "
                                  "the task, commit, and call moshpit_done."}
         self.queue_start(pid, tid, s["kind"], s["role"], payload)
-
-    def _later_publish_task(self, pid: str, task: dict) -> None:
-        """Publish when the open write commits (at once when none is open)."""
-        publish_now = lambda: tasks.publish_task(self.bus, pid, task)  # noqa: E731
-        if not db.after_commit(publish_now):
-            publish_now()
+        with self.conn() as c:  # recorded once the start is queued: a failed queue write is not counted as a restart
+            audit.record(c, pid, stall.RESTARTED, "task", tid, {"kind": s["kind"], "why": s["hint"]},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
 
     def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str, str] | None:
         """A start failed for a reason that is not busy. The third failure gives it up, and a failure that cannot
