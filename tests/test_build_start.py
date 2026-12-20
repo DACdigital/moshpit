@@ -1,6 +1,9 @@
 """Entering Build without a test_command is seen at once: a card names the role that can write the setting, the
 lead gets a notice, and a task whose branch lacks the files of main's test command says to rebase."""
 
+import asyncio
+import time
+
 import pytest
 
 from moshpit.flow import next_action
@@ -237,6 +240,65 @@ def test_a_lead_that_never_took_the_notice_is_not_counted_as_told_and_the_next_c
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the next check told the lead")
     assert len(calls) == 1 and _count(f, "could not tell the lead") == 1
+
+
+def test_two_checks_at_once_tell_the_lead_once(build_flow, monkeypatch):
+    f = build_flow
+    _redefine(f)
+    flow = f.c.app.state.flow
+    real, calls, release = flow._ask_lead, [], []
+
+    async def slow(pid, text):
+        calls.append(text)
+        while not release:
+            await asyncio.sleep(0.01)
+        return await real(pid, text)
+
+    monkeypatch.setattr(flow, "_ask_lead", slow)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(calls) == 1, "the first notice is on its way")
+    f.ok(f.post("/build/dispatch"))  # a second check while the first is still being sent
+    time.sleep(0.3)
+    release.append(1)
+    f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the notice went out")
+    assert len(calls) == 1 and len(_notices_sent(f)) == 1
+
+
+def test_a_lead_that_raises_is_not_counted_as_told_and_the_next_check_tries_again(build_flow, monkeypatch):
+    f = build_flow
+    _redefine(f)
+    flow = f.c.app.state.flow
+    real = flow._ask_lead
+
+    async def broken(pid, text):
+        raise RuntimeError("the lead run could not start")
+
+    monkeypatch.setattr(flow, "_ask_lead", broken)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _count(f, "could not tell the lead") == 1, "the failed notice is audited")
+    assert _rows(f) == 0 and f.get("/next").json()["action"]["kind"] == "setup"
+    monkeypatch.setattr(flow, "_ask_lead", real)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the next check told the lead")
+    assert _count(f, "could not tell the lead") == 1
+
+
+def test_a_check_inside_a_transaction_that_rolls_back_does_not_block_the_next_check(build_flow):
+    f = build_flow
+    _redefine(f)
+    flow = f.c.app.state.flow
+
+    async def checked_then_rolled_back():
+        with flow.conn() as c:
+            c.execute("UPDATE project SET name = name WHERE id = 'demo'")  # opens the write transaction
+            flow.check_build_start(c, "demo")  # its notice waits for the commit
+            c.rollback()  # and is dropped
+
+    f.c.portal.call(checked_then_rolled_back)
+    time.sleep(0.2)
+    assert _rows(f) == 0 and not _notices_sent(f)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the later check told the lead")
 
 
 def test_a_sync_that_changes_the_definition_gives_a_new_notice(build_flow):
