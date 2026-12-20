@@ -103,7 +103,7 @@ def file_seam(monkeypatch):
 
 
 def put_task_branch(made: Path, remote: Path, task: str = "a", *, extra_commit: bool = False) -> str:
-    """Give the mirror refs/heads/task/<task> with commits from a scratch repo, through the runner (a fetch by sha)."""
+    """Give the mirror refs/heads/task/<task> with commits from a scratch repo (a fetch by sha)."""
     work = made.parent.parent / f"work-{task}-{int(extra_commit)}"
     subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True,
                    env={"PATH": "/usr/bin:/bin", "HOME": str(made.parent.parent), "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -112,9 +112,10 @@ def put_task_branch(made: Path, remote: Path, task: str = "a", *, extra_commit: 
     git(work, "add", "g.txt")
     git(work, "commit", "-q", "-m", "task")
     sha = git(work, "rev-parse", "HEAD")
-    r = gitsafe.run_mirror(made, "fetch", "--no-tags", refs=[f"file://{work}", f"{sha}:refs/moshpit/incoming/{sha[:12]}"],
-                           protocols=("file",))
-    assert r.returncode == 0, r.stderr
+    # A test fixture, not the runner: the runner has no fetch (host git never reads an agent repo). The real import is
+    # the sandboxed upload-pack of the spec's import step.
+    git(made, "-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags", f"file://{work}",
+        f"{sha}:refs/moshpit/incoming/{sha[:12]}", env_extra={"GIT_ALLOW_PROTOCOL": "file"})
     assert gitsafe.run_mirror(made, "update-ref", f"refs/heads/task/{task}", sha).returncode == 0  # a test may move it
     return sha
 
