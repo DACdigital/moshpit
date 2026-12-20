@@ -1,7 +1,7 @@
 """Databases made by older schema.sql files, brought up to date by init_db.
 
-tests/fixtures holds the schema.sql of two commits that changed the schema without a version bump.
-Each fixture is stamped with the version its commit had, as a real database of that time was.
+tests/fixtures holds schema.sql copies of older versions. Each fixture is stamped with the version
+a real database of that time carried, as the migration then has to bring it up to date.
 """
 import re
 import sqlite3
@@ -15,6 +15,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 OLD_SCHEMAS = {  # fixture file: schema version stamped on such a database
     "schema_v4_before_phase_trigger.sql": 4,
     "schema_v20_before_peak_window.sql": 20,
+    "schema_v26_before_po.sql": 26,
 }
 
 
@@ -73,6 +74,27 @@ def test_v20_database_gets_review_audited_and_run_peak_window(tmp_path):
     assert "context_peak_window" in {r["name"] for r in c.execute("PRAGMA table_info(run)")}
     c.execute("UPDATE run SET context_peak_window = 1 WHERE 0")  # the column is usable
     c.execute("UPDATE review_post SET audited = 1 WHERE 0")
+
+
+def test_v26_database_gets_the_po_approval_mode_and_keeps_its_rows(tmp_path):
+    path = _old_db(tmp_path, "schema_v26_before_po.sql")
+    conn = db.connect(path)
+    _project(conn)
+    conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, created_at)"
+                 " VALUES ('p', 'AP-1', 'u1', 'question', 'Q', 'lead', 'lead', 't')")
+    with pytest.raises(sqlite3.IntegrityError):  # the v26 CHECKs refuse po
+        conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, decider_kind, created_at)"
+                     " VALUES ('p', 'AP-2', 'u2', 'question', 'Q', 'lead', 'po', 'po', 't')")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    kept = c.execute("SELECT mode, status FROM approval WHERE id = 'AP-1'").fetchone()
+    assert tuple(kept) == ("lead", "open")  # the widening kept the row
+    c.execute("INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, decider_kind, created_at)"
+              " VALUES ('p', 'AP-2', 'u2', 'question', 'Q', 'lead', 'po', 'po', 't')")  # the new CHECK accepts po
+    c.execute("UPDATE approval SET decider_kind = 'po' WHERE id = 'AP-1'")
+    c.commit()
 
 
 @pytest.mark.parametrize("fixture", sorted(OLD_SCHEMAS))
