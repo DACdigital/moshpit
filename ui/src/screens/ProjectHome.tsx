@@ -130,6 +130,7 @@ export default function ProjectHome() {
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
         <section className="card" aria-label="Stalled" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Stalled: no change for over 15 min, no agent working</div>
@@ -168,6 +169,23 @@ export default function ProjectHome() {
   )
 }
 
+
+/** A task whose review step failed goes through the step again. The server refuses anything else and says why. */
+function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone: () => void }) {
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setErr(null)
+    try { await api.retryReview(pid, task); onDone() } catch (e) { setErr(String((e as Error).message || e)) }
+    setBusy(false)
+  }
+  return (
+    <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
+      {err && <p className="detail">{err}</p>}
+      <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
 
 /** A person marks a human_done item done, with the measured result or the written waiver. */
 function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {

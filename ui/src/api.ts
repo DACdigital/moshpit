@@ -62,7 +62,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -75,7 +75,7 @@ export interface OverviewProject {
 }
 export interface MeterWindow { utilization?: number; resets_at?: number | string | null; [k: string]: unknown }
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
-export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; message: string | null }
+export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
   projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus
 }
@@ -230,6 +230,7 @@ export const api = {
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
+  retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),

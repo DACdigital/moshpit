@@ -1,5 +1,6 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import contextlib
 import json
 import os
 import signal
@@ -202,7 +203,7 @@ def design_flow(flow):
 
 
 @pytest.fixture
-def chrome_flow(tmp_path, repo, monkeypatch):
+def chrome_flow(tmp_path, repo, monkeypatch, real_toolchain):
     """Like design_flow, with the real Chrome: the one place that checks the pictures themselves."""
     client, f = make_api(tmp_path, repo, monkeypatch, real_render=True)
     with client:
@@ -211,7 +212,7 @@ def chrome_flow(tmp_path, repo, monkeypatch):
         yield f
 
 
-def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch):
+def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch, real_toolchain):
     """Chrome has written the picture and exited, but a helper process still holds its output pipes open.
     The render is done then: it must return at once and not wait for the helper or the render time limit."""
     fake = tmp_path / "chrome"
@@ -228,8 +229,17 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     assert (tmp_path / "a.png").stat().st_size > 0
 
 
-def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
+def _bind_rw(monkeypatch, path):
+    """Let a fake Chrome write into `path`: the sandbox's /tmp is private, so a marker there would be invisible."""
+    from moshpit import sandbox
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda *a, **k: real(*a, **{**k, "rw": [*k.get("rw", []), path]}))
+
+
+def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch, real_toolchain):
     """Chrome opens agent-written HTML: the forge tokens must not be in its environment."""
+    _bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     fake = tmp_path / "chrome"
     seen = tmp_path / "env.txt"
     fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
@@ -246,9 +256,10 @@ def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
     assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
 
 
-def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
+def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch, real_toolchain):
     """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
     process that can exit cleanly writes its marker before the render gives up on it."""
+    _bind_rw(monkeypatch, tmp_path)  # the marker is written outside the sandbox's private /tmp
     fake = tmp_path / "chrome"
     marker = tmp_path / "term.marker"
     fake.write_text("#!/bin/sh\n"
@@ -264,14 +275,13 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
 
 
-def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
+def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_toolchain):
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
-    pidfile = tmp_path / "helper.pid"
     fake = tmp_path / "chrome"
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
-                    f"(trap '' TERM; exec sleep 30) &\necho $! > {pidfile}\n"
+                    "(trap '' TERM; exec sleep 31.77) &\n"
                     "while true; do sleep 0.1; done\n")
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
@@ -280,23 +290,29 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
         render.render_png(html.parent, (), html.name, "a.png")
-    pid = int(pidfile.read_text())
+    # The helper lives in the sandbox's own pid namespace, so a pid file would name a pid of the sandbox, not of the
+    # host. Look for its command line on the host instead.
 
-    def alive() -> bool:
-        try:
-            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except OSError:
-            return False
+    def helpers() -> list[int]:
+        found = []
+        for d in Path("/proc").iterdir():
+            try:
+                if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
+                    found.append(int(d.name))
+            except OSError:
+                continue
+        return found
 
     try:
         # before the fix: the helper survived, only a live leader got SIGKILL
-        until(lambda: not alive(), "the helper that ignores TERM is gone", wait_s=5)
+        until(lambda: not helpers(), "the helper that ignores TERM is gone", wait_s=5)
     finally:
-        if alive():
-            os.kill(pid, signal.SIGKILL)  # do not leave it behind
+        for pid in helpers():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)  # do not leave it behind
 
 
-def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
+def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch, real_toolchain):
     """The Chrome log names the profile dir (/tmp/moshpit-chrome-*) and the HTML dir; neither is under
     home, so scrub_paths alone leaves them. Only those two dirs are replaced explicitly."""
     html_dir = tmp_path / "srv-project"
@@ -316,7 +332,7 @@ def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatc
     assert "profile" in msg  # the tail was not dropped
 
 
-def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
+def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch, real_toolchain):
     """The Chrome log tail ends up in the warning; an absolute home path in the log is replaced with ~,
     not passed on. (scrub_paths replaces the home prefix; a /tmp path is not one of its targets.)"""
     from pathlib import Path

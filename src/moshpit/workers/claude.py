@@ -38,6 +38,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
+from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
@@ -302,19 +303,36 @@ def sandbox_enabled() -> bool:
     return os.environ.get("MOSHPIT_BASH_SANDBOX", "1") != "0"
 
 
+FORGE_REFUSED = ("Forge mode is refused: the Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0, a dev-only switch), so "
+                 "agent commands could read the forge token. Unset it to use forge mode.")
+
+
+def forge_mode_refusal() -> str | None:
+    """Why forge mode must not run, or None. The forge code asks this before it turns a project's mode on."""
+    return None if sandbox_enabled() else FORGE_REFUSED
+
+
 def sandbox_status() -> dict:
-    """Can agent Bash run in the sandbox on this machine? Checked at start and shown on home, so a missing
-    tool is seen before the first run fails, not after."""
+    """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
+    so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
+    refused = project_sandbox.network_refusal()
+    notes = [f"{refused}: setup commands and package installs do not run"] if refused else []
     if not sandbox_enabled():
-        return {"ok": False, "enabled": False, "missing": [],
-                "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation."}
+        return {"ok": False, "enabled": False, "missing": [], "notes": notes,
+                "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "
+                           "Forge mode is refused."}
     missing = sandbox_missing()
     if missing:
-        return {"ok": False, "enabled": True, "missing": missing,
+        return {"ok": False, "enabled": True, "missing": missing, "notes": notes,
                 "message": f"The Bash sandbox cannot run: {' and '.join(missing)} not found. No agent run starts "
                            "until it can. Install them (apt install bubblewrap socat), point MOSHPIT_EXTRA_PATH at "
                            "them, or set MOSHPIT_BASH_SANDBOX=0 to run Bash without isolation."}
-    return {"ok": True, "enabled": True, "missing": [], "message": None}
+    usable, why = project_sandbox.available()
+    if not usable:
+        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+                "message": f"The sandbox cannot run: {why}. No agent run starts and no project command runs "
+                           "until it can."}
+    return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
@@ -458,6 +476,11 @@ def read_deny_rules(path: str) -> list[str]:
     return [f"Read(/{p})", f"Read(/{p}/**)"]
 
 
+def _loopback_host(host: str) -> bool:
+    h = host.strip().lower().strip("[]")
+    return h in ("*", "localhost", "::1", "::", "0.0.0.0", "0") or h.endswith(".localhost") or h.startswith("127.")
+
+
 def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
     Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts."""
@@ -469,8 +492,13 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     if missing:
         raise SandboxUnavailable(f"the Bash sandbox needs {' and '.join(missing)}: install it "
                                  f"(apt install bubblewrap socat), or set MOSHPIT_BASH_SANDBOX=0 to run Bash without it")
+    usable, why = project_sandbox.available()
+    if not usable:
+        raise SandboxUnavailable(f"the sandbox cannot run: {why}")
+    domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
+    # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
     return ({"enabled": True, "autoAllowBashIfSandboxed": False, "allowUnsandboxedCommands": False,
-             "network": {"allowedDomains": SANDBOX_DOMAINS if hosts is None else list(hosts)}}, settings)
+             "network": {"allowedDomains": domains, "allowUnixSockets": [], "allowLocalBinding": False}}, settings)
 
 
 # Rate limits ---------------------------------------------------------------------------------

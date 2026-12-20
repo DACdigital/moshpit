@@ -3,7 +3,6 @@
 A project repo is shared. The OS user name, an email, a personal name or a home path must not reach it.
 """
 
-import builtins
 import getpass
 import logging
 import os
@@ -14,6 +13,15 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 _NAME_SUFFIX = ("Error", "Exception", "Warning", "Exit")
+# Built-in exception classes whose names do not end in a suffix above. An explicit table, so no name is looked up
+# by string in the builtins module.
+BUILTIN_EXCEPTIONS: dict[str, type[BaseException]] = {
+    "KeyboardInterrupt": KeyboardInterrupt,
+    "StopIteration": StopIteration,
+    "StopAsyncIteration": StopAsyncIteration,
+    "ExceptionGroup": ExceptionGroup,
+    "BaseExceptionGroup": BaseExceptionGroup,
+}
 _LEAD = re.compile(r"([A-Za-z_][A-Za-z0-9_.]{0,39}): ")
 
 
@@ -21,8 +29,7 @@ def _exception_name(name: str) -> bool:
     """True for a name that looks like an exception type: at most 40 characters, ending in Error, Exception,
     Warning or Exit, or a built-in exception such as `KeyboardInterrupt`."""
     last = name.rsplit(".", 1)[-1]
-    known = getattr(builtins, last, None)
-    return name.endswith(_NAME_SUFFIX) or (isinstance(known, type) and issubclass(known, BaseException))
+    return name.endswith(_NAME_SUFFIX) or last in BUILTIN_EXCEPTIONS
 
 
 def short_reason(text: str) -> str:

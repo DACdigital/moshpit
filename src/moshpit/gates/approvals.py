@@ -128,6 +128,27 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
                  (*fields.values(), project_id, approval_id))
 
 
+def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, raised_by_role: str, actor_type: str,
+                           actor_id: str, note: str) -> list[dict]:
+    """Close the task's open gates of one kind that an agent of `raised_by_role` raised, inside the caller's
+    transaction (no commit). A question (a payload with `question`) is never closed here: it waits for its answer.
+    A gate with no side effect to run is the status change and its audit row. Returns the gates it closed; the
+    caller publishes them after its commit."""
+    rows = conn.execute("SELECT a.id FROM approval a JOIN agent g ON g.project_id = a.project_id AND g.id = a.agent_id"
+                        " WHERE a.project_id = ? AND a.task_id = ? AND a.gate = ? AND a.status = 'open'"
+                        " AND g.role_id = ? ORDER BY a.rowid", (project_id, task_id, gate, raised_by_role)).fetchall()
+    closed = []
+    for r in rows:
+        if "question" in get(conn, project_id, r["id"])["payload"]:
+            continue
+        _update(conn, project_id, r["id"], status="withdrawn", decided_by=actor_id, decision_note=note,
+                decided_at=db.now())
+        audit.record(conn, project_id, "withdrawn approval", "approval", r["id"], {"note": note},
+                     actor_type=actor_type, actor_id=actor_id)
+        closed.append(get(conn, project_id, r["id"]))
+    return closed
+
+
 # ---- raise ----
 
 def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: str, gate: str) -> None:
@@ -337,11 +358,12 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 # ---- decide ----
 
 def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29) and blocking PO questions always go to the human (the PO), whatever the rules and the
-    autonomy mode say. Only the human can decide them."""
+    """Proposals, new dependencies (D-29), blocking PO questions and a merge that went through the mobile check always
+    go to the human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile
+    check pass comes from code the agent wrote and can be forged, so it is never the final approval.)"""
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
-                                         or payload.get("reopened"))))
+                                         or payload.get("reopened") or payload.get("mobile_checked"))))
 
 
 def _check_open(conn, bus, a: dict) -> None:

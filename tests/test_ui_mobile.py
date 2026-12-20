@@ -20,6 +20,14 @@ PAGES = ["", "/new", f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/
          f"/p/{DEMO_ID}/gates", f"/p/{DEMO_ID}/audit", f"/p/{DEMO_ID}/outcomes", f"/p/{DEMO_ID}/roadmap"]
 
 
+class BaseUrl(str):
+    """The server's URL, and the app behind it: a page logs in with the one-time URL the way a person does."""
+    app = None
+
+    def login(self, page) -> None:
+        page.goto(self.app.state.session.new_login_url(str(self)))
+
+
 @pytest.fixture(scope="module")
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
@@ -33,11 +41,14 @@ def base_url(tmp_path_factory):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
+    app = create_app(tmp / "m.db", ui_dist=DIST)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
+    url = BaseUrl(f"http://127.0.0.1:{port}")
+    url.app = app
+    yield url
     server.should_exit = True
     t.join(timeout=5)
 
@@ -63,6 +74,7 @@ def browser():
 def open_page(browser, base_url, path, viewport):
     ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True)
     page = ctx.new_page()
+    base_url.login(page)
     page.goto(f"{base_url}/#{path}")
     page.wait_for_selector("main.content *")
     page.wait_for_timeout(400)
@@ -142,6 +154,7 @@ def test_desktop_keeps_the_sidebar(browser, base_url):
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
+        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         page.wait_for_selector("main.content *")
         assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] >= 0

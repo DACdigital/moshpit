@@ -226,7 +226,9 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     src = Path(moshpit.__file__).resolve().parents[2]
     # Keys and tokens on this machine (deploy keys, the gh login) are never for agents: moshpit's own push
     # step uses them, not the run.
-    cands = [Path(data_dir).resolve(), Path(db.default_db_path()).resolve().parent,
+    # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
+    cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "session.token", Path(data_dir).resolve() / "mcp.token",
+             Path(db.default_db_path()).resolve().parent,
              Path.home() / ".ssh", Path.home() / ".config" / "gh", Path.home() / ".claude.json"]
     # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).
@@ -941,7 +943,7 @@ class RunManager:
         c.execute("UPDATE task SET worktree_path = ?, base_commit = ? WHERE project_id = ? AND id = ?",
                   (str(wt.path), wt.head, project["id"], task["id"]))
         audit.record(c, project["id"], "created worktree", "task", task["id"],
-                     {"path": str(wt.path), "branch": wt.branch}, actor_id=actor_id)
+                     {"path": str(wt.path), "branch": wt.branch}, actor_type="moshpit", actor_id=actor_id)
         c.commit()
         return {**task, "worktree_path": str(wt.path), "base_commit": wt.head}
 
@@ -2443,6 +2445,11 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def retry_review(self, task_id: str) -> str:
+        self._lead_only()
+        await self._flow().retry_review(self.lv.project_id, task_id, by="lead", actor_id=self.lv.agent_id)
+        return f"ok. {task_id} is back in review: the checks and the reviewer run again."
 
     async def proposal_applied(self, proposal_id: str, note: str) -> str:
         self._lead_only()

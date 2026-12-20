@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import buildstart, design, discovery, discovery_next, plan, stall
+from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -205,8 +205,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if stuck_or_stalled:  # never "nothing for you" while the Stalled panel lists a task
             s = stuck_or_stalled[0]
             more = f" {len(stuck_or_stalled) - 1} more task(s) are stalled." if len(stuck_or_stalled) > 1 else ""
-            return act("stuck", f"{s['id']} {s['title']} is {'stuck' if s['status'] == 'stuck' else 'stalled'}",
+            a, w = act("stuck", f"{s['id']} {s['title']} is {'stuck' if s['status'] == 'stuck' else 'stalled'}",
                        f"{s['hint']}{more}", "runs", "Look", len(stuck_or_stalled))
+            if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
+                a["retry_task"] = s["id"]
+            return a, w
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
