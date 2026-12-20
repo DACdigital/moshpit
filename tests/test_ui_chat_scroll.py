@@ -101,7 +101,6 @@ def open_chat_before_the_roles_arrive(browser, base_url):
     page = ctx.new_page()
     held = []
     page.route(ROLES, held.append)
-    base_url.login(page)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
     until(lambda: held, "the roles request was held", observe=lambda: len(held))
