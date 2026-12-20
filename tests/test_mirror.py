@@ -146,8 +146,11 @@ def _other_head(data, m):
     (m / "HEAD").write_text("ref: refs/heads/other\n")
 
 
-def _unreadable_config(data, m):
-    (m / "config").chmod(0o000)
+def _config_not_a_file(data, m):
+    """Root reads a mode-0 file, so the row does not use the mode: a directory in the place of the file is unreadable
+    for every user."""
+    (m / "config").unlink()
+    (m / "config").mkdir()
 
 
 # (id, category, arrange(data, mirror))
@@ -168,7 +171,7 @@ STATUS_ROWS = [
     ("check-symlink", "symlink", _symlink_check),
     ("check-garbled", "unreadable", _garble_check),
     ("check-not-utf8", "unreadable", _non_utf8_check),
-    ("config-unreadable", "unreadable", _unreadable_config),
+    ("config-not-a-file", "unreadable", _config_not_a_file),
     ("main-branch-changed", "main_branch_changed", _write_check(main_branch="trunk")),
 ]
 
@@ -185,7 +188,6 @@ def _no_host_path(err: mirror.MirrorUnavailable, tmp_path: Path):
     assert str(tmp_path) not in text and "/" not in text and "tmp" not in text.lower()
 
 
-@pytest.mark.skipif(os.getuid() == 0, reason="root reads a 0000 file")
 @pytest.mark.parametrize("name,category,arrange", STATUS_ROWS, ids=[r[0] for r in STATUS_ROWS])
 def test_a_tampered_mirror_is_refused_with_its_category(name, category, arrange, made, data, tmp_path):
     arrange(data, made)
