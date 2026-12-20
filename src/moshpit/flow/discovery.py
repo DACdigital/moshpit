@@ -90,13 +90,15 @@ def state(conn: sqlite3.Connection, project: dict) -> dict:
     d = dict(r)
     d["project_type"] = parse_stored(d["project_type"])
     d["verdict"] = json.loads(d["verdict"]) if d["verdict"] else None
-    for k in ("ba_ready", "architect_ready", "ba_challenged", "architect_challenged"):
+    for k in ("ba_ready", "architect_ready", "ba_challenged", "architect_challenged", "lead_silent"):
         d[k] = bool(d[k])
     return d
 
 
 def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> None:
     ensure_row(conn, project)
+    if "stage" in fields or "verdict" in fields:  # a new stage or a verdict ends "the lead did not answer"
+        fields.setdefault("lead_silent", False)
     if "verdict" in fields and fields["verdict"] is not None:
         fields["verdict"] = db.dumps(fields["verdict"])
     for k, v in list(fields.items()):
@@ -106,8 +108,8 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE discovery SET {cols} WHERE project_id = ?", (*fields.values(), project["id"]))
     conn.commit()
-    if "stage" in fields:
-        publish(bus, project["id"], "discovery", stage=fields["stage"])
+    if "stage" in fields or fields.get("lead_silent"):
+        publish(bus, project["id"], "discovery", stage=state(conn, project)["stage"])
 
 
 # documents (brief.md, architecture.md) ---------------------------------------------------------------

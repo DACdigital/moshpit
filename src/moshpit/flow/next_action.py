@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import design, discovery, plan
+from moshpit.flow import design, discovery, discovery_next, plan
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -197,8 +197,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
-            return act("idle", "Reply in the Discovery chat", "The analyst and the architect are waiting for you.",
-                       "discovery", "Open")
+            n = discovery_next.for_project(conn, p, mgr)
+            if n["actor"] == "human":
+                return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
+            return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
+                       waiting_on="agents")
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 
