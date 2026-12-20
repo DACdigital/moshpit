@@ -188,6 +188,14 @@ def test_a_mirror_call_is_capped_too(mirror, monkeypatch):
         gitsafe.run_mirror(mirror, "cat-file", "-p", refs=["main"], max_output=10, timeout=30)
 
 
+def test_a_fast_process_that_crosses_the_cap_is_still_flagged(tmp_path):
+    """It may exit before the first poll: the cap is judged when the pipes are drained, not only while it runs."""
+    for _ in range(40):
+        r = sandbox.run_host_group(["/bin/sh", "-c", "head -c 5000 /dev/zero"], cwd=tmp_path,
+                                   env={"PATH": "/usr/bin:/bin"}, timeout=30, max_output=100)
+        assert r.limit == "output" and r.returncode is None
+
+
 def test_the_default_cap_is_the_sandbox_default():
     assert gitsafe.MAX_OUTPUT == sandbox.DEFAULT_MAX_OUTPUT
 

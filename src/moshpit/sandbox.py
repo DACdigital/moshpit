@@ -177,6 +177,8 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
     proc.wait()
     for r in readers:
         r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
+    if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
+        limit = "output"
     reason = {"timeout": f"timed out after {int(timeout)}s",
               "output": f"output over {max_output} bytes", None: ""}[limit]
     return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
