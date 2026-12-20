@@ -2,9 +2,7 @@
 question goes to the human, with the reason why it needs the human."""
 import pytest
 
-from moshpit import db
 from moshpit.events import EventBus
-from moshpit.flow import po
 from moshpit.gates import approvals, questions, routing
 from moshpit.sync import sync_project
 from moshpit.template import write_template
