@@ -934,7 +934,7 @@ class RunManager:
         c.execute("UPDATE task SET worktree_path = ?, base_commit = ? WHERE project_id = ? AND id = ?",
                   (str(wt.path), wt.head, project["id"], task["id"]))
         audit.record(c, project["id"], "created worktree", "task", task["id"],
-                     {"path": str(wt.path), "branch": wt.branch}, actor_id=actor_id)
+                     {"path": str(wt.path), "branch": wt.branch}, actor_type="moshpit", actor_id=actor_id)
         c.commit()
         return {**task, "worktree_path": str(wt.path), "base_commit": wt.head}
 

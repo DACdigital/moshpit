@@ -128,17 +128,25 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
                  (*fields.values(), project_id, approval_id))
 
 
-def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, actor_type: str, actor_id: str,
-                           note: str) -> list[str]:
-    """Close the task's open gates of one kind inside the caller's transaction (no commit). A stuck gate has no side
-    effect to run, so this is the status change and its audit row. Returns the ids it closed."""
-    ids = [r["id"] for r in conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = ?"
-                                         " AND status = 'open' ORDER BY rowid", (project_id, task_id, gate))]
-    for aid in ids:
-        _update(conn, project_id, aid, status="withdrawn", decided_by=actor_id, decision_note=note, decided_at=db.now())
-        audit.record(conn, project_id, "withdrawn approval", "approval", aid, {"note": note}, actor_type=actor_type,
-                     actor_id=actor_id)
-    return ids
+def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, raised_by_role: str, actor_type: str,
+                           actor_id: str, note: str) -> list[dict]:
+    """Close the task's open gates of one kind that an agent of `raised_by_role` raised, inside the caller's
+    transaction (no commit). A question (a payload with `question`) is never closed here: it waits for its answer.
+    A gate with no side effect to run is the status change and its audit row. Returns the gates it closed; the
+    caller publishes them after its commit."""
+    rows = conn.execute("SELECT a.id FROM approval a JOIN agent g ON g.project_id = a.project_id AND g.id = a.agent_id"
+                        " WHERE a.project_id = ? AND a.task_id = ? AND a.gate = ? AND a.status = 'open'"
+                        " AND g.role_id = ? ORDER BY a.rowid", (project_id, task_id, gate, raised_by_role)).fetchall()
+    closed = []
+    for r in rows:
+        if "question" in get(conn, project_id, r["id"])["payload"]:
+            continue
+        _update(conn, project_id, r["id"], status="withdrawn", decided_by=actor_id, decision_note=note,
+                decided_at=db.now())
+        audit.record(conn, project_id, "withdrawn approval", "approval", r["id"], {"note": note},
+                     actor_type=actor_type, actor_id=actor_id)
+        closed.append(get(conn, project_id, r["id"]))
+    return closed
 
 
 # ---- raise ----

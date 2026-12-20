@@ -1114,10 +1114,13 @@ class FlowService:
                 raise GateError(409, "NO_TEST_COMMAND", buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
             tasks.apply_transition(c, pid, tid, "building", note="review retried", via="retry review", **actor)
             out = tasks.apply_transition(c, pid, tid, "review", note="review retried", via="retry review", **actor)
-            approvals.withdraw_open_for_task(c, pid, tid, "stuck", note="the review was retried", **actor)
+            closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
+                                                      note="the review was retried", **actor)
             audit.record(c, pid, "review retried", "task", tid, {"by": by}, **actor)
             c.commit()
         tasks.publish_task(self.bus, pid, out)
+        for a in closed:
+            approvals.publish(self.bus, "decided", a)
         self._spawn(self._retry_step(pid, tid))
         return {"task": tid, "status": "review"}
 
