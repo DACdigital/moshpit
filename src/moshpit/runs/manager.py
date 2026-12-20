@@ -226,7 +226,9 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     src = Path(moshpit.__file__).resolve().parents[2]
     # Keys and tokens on this machine (deploy keys, the gh login) are never for agents: moshpit's own push
     # step uses them, not the run.
-    cands = [Path(data_dir).resolve(), Path(db.default_db_path()).resolve().parent,
+    # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
+    cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "session.token", Path(data_dir).resolve() / "mcp.token",
+             Path(db.default_db_path()).resolve().parent,
              Path.home() / ".ssh", Path.home() / ".config" / "gh", Path.home() / ".claude.json"]
     # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).

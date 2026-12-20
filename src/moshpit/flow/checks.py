@@ -2,17 +2,16 @@
 
 import secrets
 import shutil
-import subprocess
 import threading
 import time
 from pathlib import Path
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import branch_sha, head
 from moshpit.gates.errors import GateError
-from moshpit.privacy import git_env, project_env
+
+branch_sha = gitsafe.branch_sha  # pinned: no git is started in an agent's worktree to find a commit
 
 TIMEOUT_S = 900
 LOG_TAIL = 4000
@@ -39,15 +38,34 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     ev = eval_command_for(conn, pid, task)
     if ev:
         cmds.append(("eval", ev))
-    commit = head(wt)
+    repo = project["repo_path"]
+    # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
+    # Nothing asks git for HEAD afterwards inside a tree the agent can write.
+    commit = branch_sha(repo, task["branch"])
+    scratch = Path(wt).parent / f"_test-{task['id']}-{secrets.token_hex(4)}"
+    with _repo_lock(repo):
+        r = gitsafe.run(repo, "worktree", "add", "--detach", str(scratch), commit)
+    if r.returncode != 0:
+        raise GateError(409, "GIT_FAILED", f"git worktree add failed: {(r.stderr or r.stdout).strip()[:300]}")
+    try:
+        return _run_cmds(conn, bus, project, task, data_dir, cmds, scratch, commit, timeout)
+    finally:
+        with _repo_lock(repo):
+            gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, cwd: Path, commit: str,
+              timeout: int) -> list[dict]:
+    pid = project["id"]
     out = []
     for kind, cmd in cmds:
-        try:
-            r = subprocess.run(cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=timeout,
-                               env=project_env())
-            outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.stdout + r.stderr
-        except subprocess.TimeoutExpired as e:
-            outcome, code, text = "error", None, f"timed out after {timeout}s\n{(e.stdout or b'').decode(errors='ignore')}"
+        r = sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=timeout, data_dir=data_dir,
+                                        repo=project["repo_path"])
+        if r.limit:
+            outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
+        else:
+            outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.output
         log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(text)
@@ -83,7 +101,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
     wt = base / f"_merge-{task['id']}-{secrets.token_hex(4)}"  # one path per call: two checks never share a worktree
 
     def git(*args, cwd=None):
-        return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, env=git_env())
+        return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
         _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
@@ -105,30 +123,32 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                 files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
                 git("merge", "--abort", cwd=wt)
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+        merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
         text = ""
         if project.get("test_command"):
-            try:
-                t = subprocess.run(project["test_command"], shell=True, cwd=wt, capture_output=True, text=True,
-                                   timeout=timeout, env=project_env())
-                ok, text = t.returncode == 0, t.stdout + t.stderr
-            except subprocess.TimeoutExpired:
-                ok, text = False, f"timed out after {timeout}s"
+            t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout,
+                                            data_dir=data_dir, repo=repo)
+            ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
         if acceptance_spec and data_dir and not (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():
             return {"ok": False, "reason": "acceptance_missing", "item": acceptance_spec["item"],
                     "log_tail": f"tests/acceptance/{acceptance_spec['item']}/ is missing in the merged tree"}
         warnings = list((mobile_spec or {}).get("warnings") or [])
+        mobile_ran = False
         if mobile_spec and mobile_spec.get("config"):
-            m = mobilecheck.run_project(mobile_spec, wt, timeout=timeout)
+            m = mobilecheck.run_project(mobile_spec, wt, repo=repo, timeout=timeout)
+            mobile_ran = m["status"] == "pass"
             if m["status"] == "fail":
                 return {"ok": False, "reason": "mobile_fail", "findings": m["findings"], "message": m["message"],
                         "start_failed": bool(m.get("start_failed")), "log_tail": ""}
             if m["status"] == "skipped":
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}
+        if mobile_ran:
+            extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
         if acceptance_spec and data_dir:
-            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=head(wt),
+            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                timeout=timeout)
             if not a["ok"]:
                 return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
@@ -155,11 +175,14 @@ def _repo_lock(repo) -> threading.Lock:
 
 
 def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
-    """Delete scratch worktrees of this task left by a crash. A running check is younger than the timeout, so it stays."""
-    cutoff = time.time() - max_age_s
-    for old in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]:
+    """Delete scratch worktrees of this task (merge checks and test runs) left by a crash. A running check is younger
+    than the timeout, so it stays. A test run holds up to two commands (tests, then eval): its age limit is double."""
+    now = time.time()
+    olds = [(p, max_age_s) for p in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]]
+    olds += [(p, 2 * max_age_s) for p in base.glob(f"_test-{tid}-*")]
+    for old, age in olds:
         try:
-            if old.is_dir() and old.stat().st_mtime < cutoff:
+            if old.is_dir() and old.stat().st_mtime < now - age:
                 git("worktree", "remove", "--force", str(old))
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:
@@ -185,7 +208,7 @@ def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
     pid = project["id"]
     res = latest(conn, pid, task["id"])
     need = ["tests"] + (["eval"] if eval_command_for(conn, pid, task) else [])
-    cur = head(task["worktree_path"]) if task.get("worktree_path") else None
+    cur = branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None  # main repo's refs
     for kind in need:
         r = res.get(kind)
         if not r:

@@ -337,11 +337,12 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 # ---- decide ----
 
 def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29) and blocking PO questions always go to the human (the PO), whatever the rules and the
-    autonomy mode say. Only the human can decide them."""
+    """Proposals, new dependencies (D-29), blocking PO questions and a merge that went through the mobile check always
+    go to the human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile
+    check pass comes from code the agent wrote and can be forged, so it is never the final approval.)"""
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
-                                         or payload.get("reopened"))))
+                                         or payload.get("reopened") or payload.get("mobile_checked"))))
 
 
 def _check_open(conn, bus, a: dict) -> None:

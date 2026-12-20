@@ -16,6 +16,7 @@ the right edge (not inside a clipping or scrolling box or an off-canvas drawer),
 
 import argparse
 import json
+import logging
 import os
 import signal
 import socket
@@ -30,12 +31,12 @@ from urllib.parse import urljoin, urlparse
 
 import yaml
 
-from moshpit.privacy import minimal_env, project_env
-
-from moshpit import audit
+from moshpit import audit, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 from moshpit.safe_read import ReadError, read_text_safe
+
+log = logging.getLogger(__name__)
 
 VIEWPORTS = {"phone": PHONE, "tablet": (820, 1180), "desktop": DESKTOP}
 FRONTEND_ROLES = ("frontend-dev", "designer")
@@ -180,8 +181,19 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="moshpit.flow.mobilecheck")
     ap.add_argument("--viewport", default="phone", choices=sorted(VIEWPORTS))
     ap.add_argument("--chrome")
-    ap.add_argument("urls", nargs="+")
+    ap.add_argument("--drive", help="JSON job: start the app, check it, stop it (runs inside the sandbox)")
+    ap.add_argument("urls", nargs="*")
     a = ap.parse_args(argv)
+    if a.drive:
+        try:
+            res = drive(json.loads(a.drive))
+        except Exception as e:
+            log.warning("the mobile check broke: %s: %s", type(e).__name__, e)
+            res = {"status": "fail", "message": f"the mobile check broke: {type(e).__name__}", "findings": []}
+        print(json.dumps(res))
+        return 0
+    if not a.urls:
+        ap.error("urls are required")
     try:
         res = check_pages(a.urls, a.viewport, a.chrome)
     except Exception as e:  # the check itself broke after the browser started: a failure, not a skip
@@ -296,7 +308,7 @@ def _tail(path: Path) -> str:
         return ""
 
 
-def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict:
+def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = None, timeout: int = 300) -> dict:
     """Start the app in `worktree`, check every path at every viewport. Returns {status, message, findings} with
     status pass, fail or skipped (and start_failed: True when the app did not start). A 4xx at `url` counts as "did
     not answer". Blocking."""
@@ -309,35 +321,54 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
         base, urls = _urls(cfg, port)
     except ValueError as e:
         return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
+    job = {"start_command": str(cfg["start_command"]).replace("{port}", str(port)), "base": base, "urls": urls,
+           "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
+    # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a
+    # private loopback; the driver below starts the app, checks the pages and stops the app.
+    total = START_WAIT_S + timeout * len(spec["viewports"]) + STOP_GRACE_S + 10
+    # The command runs with the worktree as its cwd, and an agent writes the worktree: `-I` keeps the cwd, PYTHONPATH and
+    # user site off sys.path, and the moshpit package comes from moshpit's own install (given by path, not found by
+    # `-m`), so a moshpit/flow/mobilecheck.py committed in the worktree is never imported.
+    install = str(Path(__file__).resolve().parents[2])
+    driver = ["import sys; sys.path.insert(0, sys.argv[1]); from moshpit.flow.mobilecheck import main; "
+              "sys.exit(main(sys.argv[2:]))"]
+    r = sandbox.run_project_command([sys.executable, "-I", "-c", *driver, install, "--drive", json.dumps(job)],
+                                    kind="mobile", cwd=worktree, timeout=total, repo=repo,
+                                    ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
+    if r.limit == "timeout":
+        return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
+    if r.limit:
+        return {"status": "fail", "message": f"the mobile check did not run: {r.reason}", "findings": [],
+                "start_failed": True}
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"status": "fail", "message": f"the mobile check script failed: {r.stderr[-300:]}", "findings": []}
+
+
+def drive(job: dict) -> dict:
+    """Runs INSIDE the sandbox: start the app, wait for it, check every viewport, stop the app."""
     with tempfile.TemporaryDirectory(prefix="moshpit-mobile-") as tmp:
         log = Path(tmp) / "app.log"
         with log.open("wb") as out:
-            proc = subprocess.Popen(str(cfg["start_command"]).replace("{port}", str(port)), shell=True, cwd=worktree,
-                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                    env=project_env())
+            # The runner gave this process the project env. LC_CTYPE is never on that list: in the C locale python
+            # sets it in its own env at start-up (PEP 538), so the app gets this env without it.
+            env = {k: v for k, v in os.environ.items() if k != "LC_CTYPE"}
+            proc = sandbox.spawn_group(job["start_command"], cwd=os.getcwd(), stdout=out, env=env)
         try:
-            if not _wait_for(base, proc, START_WAIT_S):
+            if not _wait_for(job["base"], proc, START_WAIT_S):
                 why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
                 return {"status": "fail", "start_failed": True, "findings": [],
-                        "message": f"the app {why} at {base}. Last output of the start command:\n{_tail(log)}"}
+                        "message": f"the app {why} at {job['base']}. Last output of the start command:\n{_tail(log)}"}
             findings = []
-            for vp in spec["viewports"]:
-                r = subprocess.run([sys.executable, "-m", "moshpit.flow.mobilecheck", "--viewport", vp, "--chrome",
-                                    chrome, *urls], capture_output=True, text=True, timeout=timeout,
-                                   env=minimal_env(extra=("PYTHONPATH",)))  # moshpit's own module, found as here
-                try:
-                    res = json.loads(r.stdout.strip().splitlines()[-1])
-                except (ValueError, IndexError):
-                    return {"status": "fail", "message": f"the mobile check script failed: {r.stderr[-300:]}",
-                            "findings": []}
+            for vp in job["viewports"]:
+                res = check_pages(job["urls"], vp, job["chrome"])
                 if res.get("skipped"):
                     return {"status": "skipped", "message": f"mobile check skipped: {res['skipped']}", "findings": []}
                 findings += [{**f, "viewport": vp} for f in res["findings"]]
             if findings:
                 return {"status": "fail", "message": f"{len(findings)} mobile finding(s)", "findings": findings}
             return {"status": "pass", "message": "", "findings": []}
-        except subprocess.TimeoutExpired:
-            return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
         finally:
             _stop(proc)
 

@@ -14,6 +14,7 @@ import pytest
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
+from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
 from tests.waiting import until
@@ -61,12 +62,15 @@ def serve(tmp_path, monkeypatch):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
+        app = create_app(path, ui_dist=DIST)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
         servers.append((server, t))
-        return f"http://127.0.0.1:{port}", path, made
+        base = BaseUrl(f"http://127.0.0.1:{port}")
+        base.app = app
+        return base, path, made
 
     yield make
     for server, t in servers:
@@ -279,6 +283,7 @@ def test_the_open_questions_screen_in_every_state(browser, serve, batch, plain, 
     base_url, path, made = serve(batch, plain)
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
+        base_url.login(page)  # the API wants the session cookie, as a person's browser has it
         page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
         if made:
@@ -292,6 +297,7 @@ def test_your_move_points_to_the_list(browser, serve):
     base_url, _, _ = serve(BATCH)
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
+        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("Answer 3 backend-dev questions").wait_for()
         page.get_by_role("button", name="Answer").first.click()
@@ -304,6 +310,7 @@ def test_project_home_links_to_the_list_and_has_no_answer_box_or_count_for_quest
     base_url, _, _ = serve(BATCH, ("Old style question?",))
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
+        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
         page.get_by_text("No passes waiting for you").wait_for()
@@ -317,6 +324,7 @@ def test_approvals_and_discovery_link_to_the_list_and_have_no_second_answer_box(
     base_url, _, _ = serve(BATCH, ("Old style question?",), role="analyst")  # Discovery shows analyst questions
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
+        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
         assert page.get_by_role("textbox").count() == 0 and page.get_by_text("No passes waiting").count() == 0
