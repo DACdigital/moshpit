@@ -564,13 +564,20 @@ def test_a_packed_refs_that_is_a_symlink_is_refused(mirror, tmp_path):
         gitsafe.check_mirror(mirror)
 
 
-def test_an_unreadable_packed_refs_is_refused(mirror):
+def test_an_unreadable_packed_refs_is_refused(mirror, monkeypatch):
+    """Root reads a mode-0 file, so the open itself fails here (the read error a real user would get)."""
     _packed(mirror)
-    (mirror / "packed-refs").chmod(0)
-    if os.access(mirror / "packed-refs", os.R_OK):
-        pytest.skip("this user reads everything")
-    with pytest.raises(gitsafe.MirrorRefused):
+    real_open = os.open
+
+    def deny(path, *a, **kw):
+        if Path(path).name == "packed-refs":
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(gitsafe.os, "open", deny)
+    with pytest.raises(gitsafe.MirrorRefused, match="cannot be read") as e:
         gitsafe.check_mirror(mirror)
+    assert str(mirror) not in str(e.value)
 
 
 def test_the_fake_parent_env_does_not_leak_into_a_capped_call(mirror, monkeypatch):
