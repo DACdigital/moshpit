@@ -272,6 +272,7 @@ def crew_decides(path, agent_id):
     conn = db.connect(path)
     try:
         conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = ?", (DEMO_ID,))
+        conn.commit()  # raise_batch takes the write lock itself (BEGIN IMMEDIATE): no transaction may be open before it
         lead = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = "
                             "(SELECT lead_role FROM project WHERE id = ?) LIMIT 1", (DEMO_ID, DEMO_ID)).fetchone()["id"]
         crew = questions.raise_batch(
