@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, sources
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, sources, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor, scrub_paths
@@ -119,13 +119,12 @@ class FlowService:
         self.watch_debounce_s = 0.5
         self._watch: asyncio.Task | None = None
         self._watch_q = None
-        self.review_queue: list[tuple[str, str]] = []  # (project, task) waiting for a free reviewer
-        self.review_poll_s = 5.0
+        self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
+        self._just_failed: set[tuple[str, str, str]] = set()  # rows the last drain counted a failure for
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
-        self._review_drain: asyncio.Task | None = None
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
@@ -1080,31 +1079,41 @@ class FlowService:
                 try:
                     await self.start_review(pid, tid)
                 except GateError as e:
-                    if e.code != "AGENT_BUSY":
+                    if e.code == "NOT_IN_REVIEW":
                         raise
-                    self.queue_review(pid, tid)
+                    if e.code not in start_queue.BUSY_CODES:
+                        raise  # not a busy refusal: the one place a failed review step goes (below)
+                    self.park_start(pid, tid, "review", "reviewer", {}, e)
         except Exception as e:  # noqa: BLE001 - any failure of the step must show, never only reach a log
             await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
 
     def _cause_of(self, pid: str, e: Exception) -> str:
-        """The short, path-free reason of a failure: what the card and the lead may show."""
-        with self.conn() as c:
-            return clean_error(e, self.project(c, pid)["repo_path"])
+        """The short, path-free reason of a failure: what the card and the lead may show. When the project row is gone
+        there is no repo path to hide, so the text falls back to the code alone: a failure must still be reported."""
+        try:
+            with self.conn() as c:
+                repo = self.project(c, pid)["repo_path"]
+        except GateError:
+            return str(getattr(e, "code", type(e).__name__))
+        return clean_error(e, repo)
 
-    async def review_step_failed(self, pid: str, tid: str, code: str, message: str) -> None:
+    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
         there is no second notice. A message is scrubbed of home paths here, whoever calls."""
         message = scrub_paths(message)
         cause = message.rstrip(".") + "."
+        restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
+        action, what = ("builder restart failed", "its builder could not be restarted") if restart else (
+            "review step failed", "its review step failed")
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
             fix = buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES.get(code)
             if fix:
                 cause += f" {fix}."
-            audit.record(c, pid, "review step failed", "task", tid, {"code": code, "message": message},
+            audit.record(c, pid, action, "task", tid, {"code": code, "message": message},
                          actor_type="moshpit", actor_id="moshpit")
             t = tasks.get(c, pid, tid)
             out = None
@@ -1116,7 +1125,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
         try:
-            await self._ask_lead(pid, f"Task {tid} is stuck: its review step failed. {cause}")
+            await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
         except Exception:  # noqa: BLE001 - the lead being away must not hide the stuck task, which is already marked
             with self.conn() as c:
                 audit.record(c, pid, "could not tell the lead", "task", tid, {"code": code}, actor_type="moshpit",
@@ -1172,51 +1181,172 @@ class FlowService:
         prompt = f"Task {tid} was sent back to you.\n\n{text}\n\nFix it, commit, and call moshpit_done again."
         try:
             await self.get_mgr().start_run(pid, builder, tid, prompt, actor_id="moshpit")
-        except RunError as e:
-            with self.conn() as c:
-                audit.record(c, pid, "could not restart builder", "task", tid, {"code": e.code}, actor_type="moshpit",
-                             actor_id="moshpit")
-                c.commit()
-            return "builder_not_started"
+        except RunError as e:  # busy: it starts when a run ends (the reviewer's own run is still live here)
+            self.park_start(pid, tid, "builder_restart", "builder", {"prompt": prompt, "agent_id": builder}, e)
+            return "builder_queued"
         return "building"
 
-    def queue_review(self, pid: str, tid: str) -> None:
-        """Every reviewer is busy: the review waits in a first-in-first-out queue and starts when one is free."""
-        if (pid, tid) not in self.review_queue:
-            self.review_queue.append((pid, tid))
-            with self.conn() as c:
-                audit.record(c, pid, "queued review", "task", tid, {"position": len(self.review_queue)},
-                             actor_type="moshpit", actor_id="moshpit")
-                c.commit()
-            publish(self.bus, pid, "review", task_id=tid, event="queued")
-        if not self._review_drain or self._review_drain.done():
-            self._review_drain = asyncio.create_task(self._drain_reviews())
-            self.background.add(self._review_drain)
-            self._review_drain.add_done_callback(self.background.discard)
+    # start queue -----------------------------------------------------------------------------
+    # A start the flow makes (a builder restart, a review, the scenario writer) that the run manager refuses as
+    # busy waits here, in the database. Every retry is caused by an event, never by a timer: a run ends, the server
+    # starts, an agent is added, or the start was queued while nothing is live (then no run will end).
 
-    async def _drain_reviews(self) -> None:
-        while self.review_queue:
-            for pid, tid in list(self.review_queue):
+    def park_start(self, pid: str, key: str, kind: str, role: str, payload: dict, err: Exception) -> None:
+        """A start was refused: busy or no agent -> queued as it is; any other error -> queued with one failure
+        counted (three stop it). The refusal is never only audited."""
+        code = getattr(err, "code", type(err).__name__)
+        busy = code in start_queue.BUSY_CODES
+        cause = "" if busy else self._queue_cause(pid, err)  # cleaned here: it reaches the db, the audit log and a card
+        new = False
+        gave_up = None
+        with self.conn() as c:
+            new = not start_queue.is_queued(c, pid, key, kind)
+            start_queue.enqueue(c, pid, key, kind, role, payload)
+            if new:
+                audit.record(c, pid, "queued start", "scenarios" if key.startswith("item:") else "task", key,
+                             {"kind": kind, "code": code}, actor_type="moshpit", actor_id="moshpit")
+            if not busy:
+                row = next(r for r in start_queue.pending(c, pid) if r["task_id"] == key and r["kind"] == kind)
+                gave_up = self._count_failure(c, row, cause, code)
+            c.commit()
+        if gave_up:  # after the commit: the helper is async and has its own connection
+            self._later(self.review_step_failed, *gave_up)
+        if new:
+            publish(self.bus, pid, "review" if kind == "review" else "start_queue", task_id=key, event="queued")
+        if busy and not self._anything_live():
+            self.kick_start_queue()
+
+    def _queue_cause(self, pid: str, err: Exception) -> str:
+        """The short, path-free reason of a refused start: the same text as `_cause_of`. A RunError carries a code and
+        a message like a GateError, so it is cleaned the same way (the type name alone would lose the reason)."""
+        if isinstance(err, RunError):
+            err = GateError(err.status, err.code, err.message)
+        return self._cause_of(pid, err)
+
+    def queue_start(self, pid: str, key: str, kind: str, role: str, payload: dict | None = None) -> None:
+        """Queue a start by hand (no refusal to name). Made at once when nothing is live."""
+        self.park_start(pid, key, kind, role, payload or {}, GateError(409, "AGENT_BUSY", "queued"))
+
+    def _anything_live(self) -> bool:
+        """A run that will end is live. The lead runs for ever: it never ends a refusal."""
+        return any(not v.lead for v in self.get_mgr().live.values())
+
+    def kick_start_queue(self) -> None:
+        """One drain of the queue in the background. Safe from a worker thread; waits for an open commit."""
+        self._later(self.drain_start_queue)
+
+    def on_run_end(self) -> None:
+        """The run manager calls this after every run end (and the agent or role changes call kick_start_queue)."""
+        self.kick_start_queue()
+
+    async def start_queue_at_boot(self) -> None:
+        self.kick_start_queue()
+
+    def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str, str] | None:
+        """A start failed for a reason that is not busy. The third failure gives it up, and a failure that cannot
+        change (a code with a known fix, such as no test command) gives it up at once. A scenario start is skipped,
+        with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
+        the commit (the helper is async and has its own connection). No commit here."""
+        n = start_queue.fail(c, row, why)
+        # A code with a known fix cannot change by trying again. NO_TEST_COMMAND has its fix text in `buildstart`.
+        fixed = (code in REVIEW_FIXES or code == "NO_TEST_COMMAND") and row["kind"] != "scenarios"
+        if n < start_queue.MAX_FAILURES and not fixed:
+            return None
+        start_queue.remove(c, row)
+        pid, key = row["project_id"], row["task_id"]
+        if key.startswith("item:"):
+            item = key.removeprefix("item:")
+            acceptance.release(c, pid, item)  # the claim ("writing") is let go, then the item is skipped with the cause
+            self._skip_acceptance(c, pid, item, f"the scenario writer could not start: {why}")
+            return None
+        audit.record(c, pid, "gave up queued start", "task", key, {"kind": row["kind"], "code": code, "why": why[:300]},
+                     actor_type="moshpit", actor_id="moshpit")
+        return pid, key, code, why, row["kind"]  # `why` was cleaned where the failure was caught
+
+    async def drain_start_queue(self) -> None:
+        """Try every queued start once. A busy refusal stays queued and is not counted; a start that is no longer
+        wanted is dropped with an audit row; any other error counts, and the third gives the start up."""
+        waited = self._start_lock.locked()  # another drain is running: two triggers that came together
+        async with self._start_lock:
+            # A drain that had to wait skips the rows the drain before it just counted a failure for: two triggers
+            # that arrive together are one event, so a failing row is counted once. Known limit: a second real event
+            # that arrives during a drain is folded in the same way, so that row waits for the next event.
+            skip = self._just_failed if waited else set()
+            with self.conn() as c:
+                rows = start_queue.pending(c)
+            started: set[str] = set()
+            self._just_failed = set()
+            for row in rows:
+                key = (row["project_id"], row["task_id"], row["kind"])
+                if key in skip:
+                    continue
                 try:
-                    await self.start_review(pid, tid)
-                except GateError as e:
-                    if e.code == "AGENT_BUSY":
-                        continue  # this project's reviewers are busy; a later entry may be another project's
-                    with self.conn() as c:  # no longer in review, or another error: it leaves the queue
-                        audit.record(c, pid, "dropped queued review", "task", tid, {"code": e.code},
-                                     actor_type="moshpit", actor_id="moshpit")
-                        c.commit()
-                    if e.code != "NOT_IN_REVIEW":  # a real failure: the task must not sit in review unseen
-                        await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e))
-                except Exception as e:  # noqa: BLE001 - the entry leaves the queue; the failure shows, never loops
-                    with self.conn() as c:
-                        audit.record(c, pid, "dropped queued review", "task", tid, {"code": type(e).__name__},
-                                     actor_type="moshpit", actor_id="moshpit")
-                        c.commit()
-                    await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e))
-                self.review_queue.remove((pid, tid))
-            if self.review_queue:
-                await asyncio.sleep(self.review_poll_s)
+                    if await self._start_queued(row):
+                        started.add(row["project_id"])
+                except Exception:  # noqa: BLE001 - one bad row must not stop the others
+                    log.exception("start queue: %s of %s failed", row["kind"], row["task_id"])
+                with self.conn() as c:
+                    now = c.execute("SELECT failures FROM start_queue WHERE project_id = ? AND task_id = ? AND kind = ?", key).fetchone()
+                if (now["failures"] if now else 0) > row["failures"]:
+                    self._just_failed.add(key)
+            for pid in started:
+                self.dispatcher.wake(pid)  # a freed agent may let a ready task go
+
+    async def _start_queued(self, row: dict) -> bool:
+        """True when the start was made."""
+        pid, key, kind, p = row["project_id"], row["task_id"], row["kind"], row["payload"]
+        try:
+            if kind == "review":
+                await self.start_review(pid, key)
+            elif kind == "builder_restart":
+                if not self._still(pid, key, "building"):
+                    return self._drop_queued(row, "task is not building")
+                await self.get_mgr().start_run(pid, p.get("agent_id", ""), key, p.get("prompt"), actor_id="moshpit")
+            else:
+                item = key.removeprefix("item:")
+                if not self._still_writing(pid, item):
+                    return self._drop_queued(row, "scenarios are not being written")
+                await self._start(pid, "po-agent", self._po_text(pid, item, p.get("note")))
+        except (GateError, RunError) as e:
+            if e.code in start_queue.BUSY_CODES:
+                return False
+            if e.code == "NOT_IN_REVIEW" or e.status == 404:
+                return self._drop_queued(row, e.code)
+            await self._fail_queued(row, self._queue_cause(pid, e), e.code)
+            return False
+        except Exception as e:  # noqa: BLE001 - an unknown error counts like any other
+            await self._fail_queued(row, type(e).__name__, type(e).__name__)
+            return False
+        with self.conn() as c:
+            start_queue.remove(c, row)
+            c.commit()
+        return True
+
+    async def _fail_queued(self, row: dict, why: str, code: str) -> None:
+        with self.conn() as c:
+            gave_up = self._count_failure(c, row, why, code)
+            c.commit()
+        if gave_up:
+            await self.review_step_failed(*gave_up)  # after the commit: the helper has its own connection
+
+    def _drop_queued(self, row: dict, why: str) -> bool:
+        """The start is not wanted any more: it leaves the queue, with an audit row."""
+        with self.conn() as c:
+            start_queue.remove(c, row)
+            audit.record(c, row["project_id"], "dropped queued start", "scenarios" if row["task_id"].startswith("item:")
+                         else "task", row["task_id"], {"kind": row["kind"], "why": why}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        return False
+
+    def _still(self, pid: str, tid: str, status: str) -> bool:
+        with self.conn() as c:
+            r = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+        return bool(r and r["status"] == status)
+
+    def _still_writing(self, pid: str, item: str) -> bool:
+        with self.conn() as c:
+            return (acceptance.get_set(c, pid, item) or {}).get("status") == "writing"
 
     async def start_review(self, pid: str, tid: str) -> dict:
         """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
@@ -1477,7 +1607,8 @@ class FlowService:
                 return
             items = acceptance.items_to_start(c, pid)
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
-                                                         if (pid, i) not in self._po_sending]
+                                                         if (pid, i) not in self._po_sending
+                                                         and not start_queue.is_queued(c, pid, start_queue.item_key(i), "scenarios")]
         for item in items:
             with self.conn() as c:
                 if acceptance.has_roles(c, pid, "po-agent"):
@@ -1511,16 +1642,17 @@ class FlowService:
         """Start the po-agent on an item. False when it could not start now (the caller stops and retries later)."""
         with self.conn() as c:
             p = self.project(c, pid)
-            body = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()["body"]
             f = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
             prev = f.is_file()
         note = self._po_notes.get((pid, item))
-        # a restart after a reject keeps the PO's note and the file to revise
-        text = acceptance.prompt(p, item, body, note=note, previous=(_context_text(f, "") or None) if note is not None and prev else None)
+        text = self._po_text(pid, item, note)
         try:
             await self._start(pid, "po-agent", text)
             return True
         except GateError as e:
+            if e.code in ("AGENT_BUSY", "TASK_BUSY"):  # the claim stays; it starts when a run ends
+                self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note}, e)
+                return True
             with self.conn() as c:
                 if e.code == "NO_AGENT":
                     acceptance.release(c, pid, item)
@@ -1532,6 +1664,15 @@ class FlowService:
                              actor_type="moshpit", actor_id="moshpit")
                 c.commit()
             return False
+
+    def _po_text(self, pid: str, item: str, note: str | None) -> str:
+        """The scenario writer's prompt. A restart after a reject keeps the PO's note and the file to revise."""
+        with self.conn() as c:
+            p = self.project(c, pid)
+            row = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+        old = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
+        prev = (_context_text(old, "") or None) if note is not None and old.is_file() else None
+        return acceptance.prompt(p, item, row["body"] if row else "", note=note, previous=prev)
 
     @staticmethod
     def _skip_acceptance(c, pid: str, item: str, why: str) -> None:
@@ -1573,23 +1714,10 @@ class FlowService:
         return {"sent_to_po_agent": item}
 
     async def _to_po_agent(self, pid: str, item: str, note: str) -> None:
-        with self.conn() as c:
-            p = self.project(c, pid)
-            row = c.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
-        old = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
-        prev = (_context_text(old, "") or None) if old.is_file() else None
-        text = acceptance.prompt(p, item, row["body"] if row else "", note=note or "", previous=prev)
         try:
-            for _ in range(self.max_tries):
-                try:
-                    await self._start(pid, "po-agent", text)
-                    return
-                except GateError as e:
-                    if e.code not in ("AGENT_BUSY", "NO_AGENT"):
-                        raise
-                    if e.code == "NO_AGENT":
-                        return
-                    await asyncio.sleep(self.poll_s)
+            await self._start(pid, "po-agent", self._po_text(pid, item, note or ""))
+        except GateError as e:  # busy or no agent: queued, made when a run ends or an agent is added
+            self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note or ""}, e)
         finally:
             self._po_sending.discard((pid, item))  # from here a stalled set is restarted by the dispatch pass
 
