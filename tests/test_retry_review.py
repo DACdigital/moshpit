@@ -130,6 +130,32 @@ def test_only_a_review_step_stuck_task_is_retried_and_every_other_cause_is_refus
     assert stepless == [tid]  # nothing ran for the refused causes
 
 
+def test_a_builder_that_could_not_be_restarted_is_refused_through_the_real_helper(f, stepless):
+    """The start queue gives up on a builder restart through the same helper as a failed review step; its cause is
+    its own, and the retry (and its card button) must not treat it as a review step."""
+    tid = _first_task(f)
+    with _svc(f).conn() as c:
+        c.execute("UPDATE task SET status = 'building' WHERE project_id = ? AND id = ?", (PID, tid))
+        c.commit()
+    f.c.portal.call(lambda: _svc(f).review_step_failed(PID, tid, "NO_AGENT", "no builder is free", kind="builder_restart"))
+    assert f.task(tid)["status"] == "stuck" and _count(f, "builder restart failed", tid) == 1
+    assert "retry_task" not in f.get("/next").json()["action"]
+    r = _retry(f, tid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "NOT_STUCK_REVIEW"
+    assert f.task(tid)["status"] == "stuck" and not stepless
+
+
+def test_a_review_step_that_failed_through_the_real_helper_is_retried(f, stepless):
+    tid = _first_task(f)
+    with _svc(f).conn() as c:
+        c.execute("UPDATE task SET status = 'review' WHERE project_id = ? AND id = ?", (PID, tid))
+        c.commit()
+    f.c.portal.call(lambda: _svc(f).review_step_failed(PID, tid, "NO_AGENT", "no reviewer is free"))
+    assert f.get("/next").json()["action"].get("retry_task") == tid
+    f.ok(_retry(f, tid))
+    assert stepless == [tid]
+
+
 def test_a_task_stuck_by_hand_is_refused(f, stepless):
     tid = _first_task(f)
     with _svc(f).conn() as c:
