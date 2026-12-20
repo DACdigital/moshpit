@@ -272,6 +272,23 @@ def test_restore_file_never_writes_or_removes_through_a_link(repo, victims, wher
     assert kept is False  # cannot say what is there: kept
 
 
+@pytest.mark.parametrize("old", [None, b"0\n"], ids=["new file", "old bytes"])
+def test_a_link_that_comes_in_after_the_read_is_not_written_through(repo, victims, monkeypatch, old):
+    """The read saw a plain file; the folder became a link before the write-back. The file is kept, not put back."""
+    _write(repo, b"1\n")
+
+    def swap_then_not_in_head(*_a):
+        _link_in(repo, victims, "folder")
+        return None
+
+    monkeypatch.setattr(gitio, "head_blob", swap_then_not_in_head)
+    kept = gitio.restore_file(repo, REL, old)
+    assert [p.name for p in victims.iterdir()] == ["accepted"]
+    assert (victims / "accepted").read_bytes() == b"KEEP"
+    assert kept is False
+    assert (repo / ".moshpit" / "design.real" / "accepted").read_bytes() == b"1\n"
+
+
 def test_head_blob_raises_when_git_cannot_run_here(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))
     with pytest.raises(gitio.GitReadError):
