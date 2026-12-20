@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, sources
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, sources
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor, scrub_paths
@@ -38,8 +38,7 @@ KEPT = "the decision is in the decisions file but not in the database"
 ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
-REVIEW_FIXES = {"NO_TEST_COMMAND": "Set test_command in project.yaml",  # a failed review step: code -> what fixes it
-                "NO_WORKTREE": "Start the task again, its worktree is gone",
+REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
                 "NO_AGENT": "Add an active reviewer agent to the crew"}
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -130,6 +129,7 @@ class FlowService:
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
+        self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
@@ -871,12 +871,56 @@ class FlowService:
 
     # Build -----------------------------------------------------------------------------------
 
+    def check_build_start(self, c, pid: str) -> None:
+        """Build runs tests on every task: without a test_command the first review would fail. Tell the lead once per
+        project definition (the audit row is the memory; a sync of project.yaml starts a new count). The home card
+        shows the same words whenever the project is in Build, whichever way it got there."""
+        text = buildstart.setup_text(c, pid)
+        # The memory is the newest of two audit rows: "needs" (with the words sent) or "has" (the command was seen).
+        last = c.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND action IN "
+                         "('build needs test_command', 'build has test_command') ORDER BY id DESC LIMIT 1",
+                         (pid,)).fetchone()
+        if not text:
+            if last and last["action"] == "build needs test_command":  # the command arrived: the next loss is news
+                audit.record(c, pid, "build has test_command", "project", pid, {}, actor_type="moshpit",
+                             actor_id="moshpit")
+                c.commit()
+            return
+        if last and last["action"] == "build needs test_command" and json.loads(last["detail"] or "{}").get("text") == text:
+            return  # the same words were sent: a sync that changed nothing that matters does not repeat them
+        self._later(self._tell_build_start, pid, text)
+
+    async def _tell_build_start(self, pid: str, text: str) -> None:
+        """Send the Build-start notice and write the memory row only when the lead took it. A lead that never took
+        it leaves an audit row saying so and no memory, so the next check tries again. The in-flight key is taken
+        here, before the first await, and released in the finally: a callback that never runs cannot leak it."""
+        key = (pid, text)
+        if key in self._build_notices:
+            return  # the same notice is on its way
+        self._build_notices.add(key)
+        try:
+            try:
+                gave_up = await self._ask_lead(pid, f"Build cannot check its work: the project has no test_command. {text}")
+            except Exception:  # noqa: BLE001 - the card is already up; the notice is retried by the next check
+                gave_up = True
+            with self.conn() as c:
+                if gave_up:
+                    audit.record(c, pid, "could not tell the lead", "project", pid, {"code": "BUILD_START"},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    audit.record(c, pid, "build needs test_command", "project", pid, {"text": text},
+                                 actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+        finally:
+            self._build_notices.discard(key)
+
     async def start_planning(self, pid: str, note: str | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
+            self.check_build_start(c, pid)
             try:
                 design.write_accepted(c, p)
             except FileKept as e:  # the file stays on disk, uncommitted; the caller sees the first error
@@ -960,6 +1004,7 @@ class FlowService:
         """Assign every ready task to a free agent of its role. Tasks without a free agent stay ready."""
         with self.conn() as c:
             self.project(c, pid)
+            self.check_build_start(c, pid)
             ready = [r["id"] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND status = 'ready' ORDER BY rowid", (pid,))]
         started, waiting = [], []
         for tid in ready:
@@ -1056,7 +1101,7 @@ class FlowService:
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
-            fix = REVIEW_FIXES.get(code)
+            fix = buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES.get(code)
             if fix:
                 cause += f" {fix}."
             audit.record(c, pid, "review step failed", "task", tid, {"code": code, "message": message},
@@ -1096,11 +1141,16 @@ class FlowService:
         passed = all(r["outcome"] == "pass" for r in results)
         restarted = None
         if not passed and auto:
-            restarted = await self._send_back(pid, tid, "tests failed:\n" + "\n".join(
-                f"[{r['kind']}] {r['outcome']}\n{r['log_tail']}" for r in results if r["outcome"] != "pass"))
+            rebase = buildstart.missing_in_branch(results)  # main's command needs a file this branch lacks
+            restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
+                                                         f"{buildstart.REBASE}, then run the tests again.\n" if rebase else "")
+                                              + "tests failed:\n" + "\n".join(
+                f"[{r['kind']}] {r['outcome']}\n{r['log_tail']}" for r in results if r["outcome"] != "pass"),
+                                              stuck_note=f"{buildstart.REBASE}: the test command needs a file the branch lacks"
+                                              if rebase else None)
         return {"passed": passed, "results": results, "next": restarted}
 
-    async def _send_back(self, pid: str, tid: str, text: str) -> str:
+    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again."""
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
@@ -1109,7 +1159,8 @@ class FlowService:
             fails = checks.failed_runs(c, pid, tid)
             if fails >= self.max_test_failures:
                 out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=f"{fails} failed test runs", via="checks")
+                                             note=f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else ""),
+                                             via="checks")
                 c.commit()
                 tasks.publish_task(self.bus, pid, out)
                 return "stuck"
@@ -2287,6 +2338,7 @@ class FlowService:
                 except StepFailed as e:
                     fx["decision_error"] = e.message
             self._stop_phase_runs(pid, phase)
+            self.check_build_start(c, pid)  # the gate may have just opened Build
             if self.advisor_auto:  # the advisor looks at each phase step
                 self._later(self.advisor_check, pid)
         elif a["gate"] == "merge" and a["task_id"]:

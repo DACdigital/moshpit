@@ -46,9 +46,8 @@ def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead
     card = f.until(lambda: (a := f.get("/next").json()["action"])["kind"] == "stuck" and a, "stuck card")
     assert tid in card["title"] and "Implement add()" in card["title"]
     assert "Set test_command in project.yaml" in card["detail"]
-    told = f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "Set test_command in project.yaml" in t],
-                   "message to the lead")
-    assert tid in told[0]
+    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "Set test_command in project.yaml" in t
+                     and tid in t], "message to the lead that names the task")
     stalled = f.get("/next").json()["stalled"]
     assert [(s["id"], s["hint"]) for s in stalled] == [(tid, card["detail"])]  # the panel and the card agree
 
@@ -73,7 +72,7 @@ def test_any_error_in_the_review_step_marks_the_task_stuck(build_flow, monkeypat
 def pid(conn, repo):
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
-    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    conn.execute("UPDATE project SET current_phase = 'build', test_command = 'true' WHERE id = 'demo'")
     conn.commit()
     return "demo"
 
@@ -135,6 +134,7 @@ CARD_CASES = {
     "dispatch": (lambda c: _task(c, "ready"), "new"),
     "idle": (lambda c: _task(c, "done"), "new"),
     "stuck": (lambda c: _task(c, "stuck"), "new"),
+    "setup": (lambda c: c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'"), "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.
