@@ -98,6 +98,7 @@ def test_a_package_resource_can_be_read():
 # a file an agent replaced with a FIFO, a socket or a device must never block a read ----------------------
 
 CHILD_EXTRA_MEMORY = 256 * 1024 * 1024  # what a child may allocate on top of what it inherits from pytest
+START_TIMEOUT = 10  # how long the parent waits for the child's ready marker: start-up is not part of a call's budget
 
 
 def _child(conn, fn, args, kw):
@@ -106,6 +107,7 @@ def _child(conn, fn, args, kw):
             used = int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
         limit = used + CHILD_EXTRA_MEMORY  # an unbounded read fails with MemoryError here, it never fills the machine
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        conn.send(("ready", None))  # start-up is over: the parent starts the result clock only now
         try:
             out = ("ok", fn(*args, **kw))
         except BaseException as e:  # noqa: BLE001 - the test reports whatever came out
@@ -122,7 +124,8 @@ def _child(conn, fn, args, kw):
 def _call_within(seconds, fn, *args, **kw):
     """Run fn in a forked child process with its own memory limit. Returns ("ok", value) or ("err", exception).
     A call still running after `seconds` is KILLED (a thread cannot be stopped, and a runaway read in one would go on
-    filling memory after the test failed) and the test fails. `_call_within.pid` is the last child's pid."""
+    filling memory after the test failed) and the test fails. The clock starts when the child reports ready, so
+    start-up (fork, the statm read, setrlimit) is not part of the budget. `_call_within.pid` is the last child's pid."""
     ctx = multiprocessing.get_context("fork")
     reader, writer = ctx.Pipe(duplex=False)
     proc = ctx.Process(target=_child, args=(writer, fn, args, kw), daemon=True)
@@ -131,11 +134,16 @@ def _call_within(seconds, fn, *args, **kw):
     _call_within.pid = proc.pid
     name = getattr(fn, "__name__", fn)
     try:
-        if not reader.poll(seconds):
+        if not reader.poll(START_TIMEOUT):
             proc.kill()
             proc.join(5)
-            pytest.fail(f"{name} still running after {seconds}s: the child was killed")
+            pytest.fail(f"{name}: the child did not start within {START_TIMEOUT}s")
         try:
+            reader.recv()  # the ready marker: the result clock starts now
+            if not reader.poll(seconds):
+                proc.kill()
+                proc.join(5)
+                pytest.fail(f"{name} still running after {seconds}s: the child was killed")
             return reader.recv()
         except EOFError:
             proc.join(5)
