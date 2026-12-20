@@ -3,6 +3,7 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import json
+import re
 import shutil
 import socket
 import threading
@@ -14,7 +15,7 @@ from moshpit import db
 from moshpit.events import append_run_event
 from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -82,12 +83,22 @@ def browser():
         b.close()
 
 
-def open_chat(browser, base_url):
+def open_chat(browser, base_url, *, late_roles=False):
+    """Open the Discovery chat and wait until it has its final height. The messages draw first; the roles and agents
+    (a second request) add a role tag to every row a moment later, which makes the chat taller. A reader who is
+    then 115 px from the bottom is not at the bottom, and the chat rightly does not follow.
+    late_roles holds that second request back until the messages are drawn, like a slow machine does."""
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
+    held = []
+    if late_roles:
+        page.route(re.compile(rf"/v1/projects/{DEMO_ID}$"), held.append)
     base_url.login(page)  # the API wants the session cookie, as a person's browser has it
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
+    for route in held:
+        route.continue_()
+    page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
     return ctx, page
 
 
@@ -106,6 +117,22 @@ def top(page):
 
 def gap_to_bottom(page):
     return page.evaluate("(sel) => { const e = document.querySelector(sel); return e.scrollHeight - e.clientHeight - e.scrollTop }", LOG)
+
+
+def next_frames(page):
+    """Let the page draw two frames, so a scroll that comes one frame late has happened before the test looks."""
+    page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def assert_follows_to_the_bottom(page):
+    """Wait until the chat is at the new bottom. The limit is a time, like tests/waiting.py."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError  # the browser fixture skips without playwright
+
+    try:
+        page.wait_for_function("""(sel) => { const e = document.querySelector(sel); return e.scrollHeight - e.clientHeight - e.scrollTop <= 1 }""",
+                               arg=LOG, timeout=WAIT_S * 1000)
+    except PlaywrightTimeoutError:
+        raise AssertionError(f"the chat should follow to the new bottom; it stayed {gap_to_bottom(page)} px above it") from None
 
 
 @pytest.mark.parametrize("where, focused, follows", [
@@ -127,9 +154,23 @@ def test_new_message_moves_the_chat_only_when_the_reader_is_at_the_bottom_and_no
         say("A brand new message")
         page.get_by_text("A brand new message").wait_for(state="attached")
         if follows:
-            assert gap_to_bottom(page) <= 1, "the chat should follow to the new bottom"
+            assert_follows_to_the_bottom(page)
         else:
+            next_frames(page)
             assert top(page) == before
+    finally:
+        ctx.close()
+
+
+def test_the_chat_follows_a_new_message_when_the_roles_arrive_after_the_messages(browser, chat):
+    base_url, say, _ = chat
+    ctx, page = open_chat(browser, base_url, late_roles=True)
+    try:
+        scroll_to(page, "top")
+        scroll_to(page, "bottom")
+        say("A brand new message")
+        page.get_by_text("A brand new message").wait_for(state="attached")
+        assert_follows_to_the_bottom(page)
     finally:
         ctx.close()
 
