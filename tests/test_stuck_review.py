@@ -198,6 +198,25 @@ def test_three_failed_test_runs_show_the_stuck_card(build_flow):
     assert card["kind"] == "stuck" and tid in card["title"] and "3 failed test runs" in card["detail"]
 
 
+def _enqueue(f, tid, kind, role, payload):
+    from moshpit.flow import start_queue
+    with f.c.app.state.flow.conn() as c:
+        start_queue.enqueue(c, "demo", tid, kind, role, payload)
+        c.commit()
+
+
+def _repo(f):
+    return f.sql("SELECT repo_path FROM project WHERE id = 'demo'")[0]["repo_path"]
+
+
+def _everything_the_user_or_the_log_can_see(f, tid):
+    """The card, the lead's notices, every audit row of the task and the stored last error, as one text."""
+    card = f.get("/next").json()["action"]["detail"]
+    audit = " ".join(f"{r['action']} {r['detail']}" for r in
+                     f.sql("SELECT action, detail FROM audit_event WHERE object_id = ?", tid))
+    return card, " ".join(t for role, t in f.script.calls if role == "lead" and tid in t), audit
+
+
 def test_a_queued_review_that_raises_marks_the_task_stuck_and_leaves_the_queue(build_api, monkeypatch):
     client, f = build_api(auto_review=False)
     with client:
@@ -209,11 +228,12 @@ def test_a_queued_review_that_raises_marks_the_task_stuck_and_leaves_the_queue(b
             raise RuntimeError("the reviewer seat is gone")
 
         monkeypatch.setattr(flow, "start_review", boom)
-        f.c.portal.call(flow.queue_start, "demo", tid, "review", "reviewer")
-        for _ in range(4):  # an error that is not busy counts; the third gives the start up
-            if f.task(tid)["status"] == "stuck":
-                break
+        _enqueue(f, tid, "review", "reviewer", {})  # no kick: every drain below is one of ours
+        for n in (1, 2):  # an error that is not busy counts; the task is still in review after two
             f.c.portal.call(flow.drain_start_queue)
+            assert f.task(tid)["status"] == "review"
+            assert [r["failures"] for r in f.sql("SELECT failures FROM start_queue")] == [n]
+        f.c.portal.call(flow.drain_start_queue)  # the third gives the start up
         f.wait_task(tid, "stuck")
         f.until(lambda: len(_notices(f, tid)) == 1, "one notice")
         assert f.sql("SELECT 1 FROM start_queue") == []  # left the queue
@@ -256,6 +276,78 @@ def test_a_review_start_refused_for_a_reason_that_is_not_busy_after_a_build_is_s
         f.wait_task(tid, "stuck")
         f.until(lambda: len(_notices(f, tid)) == 1, "one notice")
         assert f.sql("SELECT 1 FROM start_queue") == []
+
+
+def _give_up_three_times(f, tid):
+    flow = f.c.app.state.flow
+    for n in (1, 2):
+        f.c.portal.call(flow.drain_start_queue)
+        # the stored last error is cleaned too, not only the card and the notice
+        assert "/opt/leakydir" not in f.sql("SELECT last_error FROM start_queue")[0]["last_error"]
+    f.c.portal.call(flow.drain_start_queue)
+    f.wait_task(tid, "stuck")
+    f.until(lambda: any(role == "lead" and tid in t for role, t in f.script.calls), "the lead was told")
+
+
+def test_a_queued_review_that_gives_up_shows_no_git_stderr_in_the_card_the_notice_or_the_audit_row(build_api, monkeypatch):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        flow = f.c.app.state.flow
+
+        async def refuse(pid, task_id):
+            raise GateError(409, "GIT_FAILED", "git failed: fatal: /opt/leakydir/secret.txt is not a commit")
+
+        monkeypatch.setattr(flow, "start_review", refuse)
+        _enqueue(f, tid, "review", "reviewer", {})
+        _give_up_three_times(f, tid)
+        for sink in _everything_the_user_or_the_log_can_see(f, tid):
+            assert "/opt/leakydir" not in sink and "fatal" not in sink
+        card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
+        assert "GIT_FAILED:" not in card and card.startswith("git failed")  # not led by a code
+
+
+def test_a_queued_review_that_gives_up_shows_the_repo_path_nowhere(build_api, monkeypatch):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        flow = f.c.app.state.flow
+        repo = _repo(f)
+
+        async def refuse(pid, task_id):
+            raise GateError(409, "BROKEN", f"cannot read {repo}/src/secret.txt")
+
+        monkeypatch.setattr(flow, "start_review", refuse)
+        _enqueue(f, tid, "review", "reviewer", {})
+        _give_up_three_times(f, tid)
+        card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
+        assert repo not in card + notice + audit and "<repo>/src/secret.txt" in card
+
+
+def test_a_builder_restart_that_gives_up_says_so_and_shows_no_repo_path(build_api, monkeypatch):
+    client, f = build_api(auto_review=False)
+    with client:
+        tid = _to_review(f)
+        f.wait_task(tid, "review")
+        flow = f.c.app.state.flow
+        repo = _repo(f)
+        with flow.conn() as c:
+            c.execute("UPDATE task SET status = 'building' WHERE project_id = 'demo' AND id = ?", (tid,))
+            c.commit()
+
+        async def refuse(*a, **k):
+            raise RunError(500, "BROKEN", f"cannot start in {repo}/worktree /opt/leakydir")
+
+        monkeypatch.setattr(flow.get_mgr(), "start_run", refuse)
+        _enqueue(f, tid, "builder_restart", "backend-dev", {"prompt": "again", "agent_id": "x"})
+        _give_up_three_times(f, tid)
+        card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
+        assert repo not in card + notice + audit
+        assert "its builder could not be restarted" in notice and "review step" not in notice
+        assert "builder restart failed" in audit and "review step failed" not in audit
+        assert "BROKEN" in audit  # the code is kept, separately from the text
 
 
 def test_a_second_failure_report_for_a_stuck_task_adds_no_notice_and_no_audit_row(build_flow):

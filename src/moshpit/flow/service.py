@@ -1047,20 +1047,23 @@ class FlowService:
         with self.conn() as c:
             return clean_error(e, self.project(c, pid)["repo_path"])
 
-    async def review_step_failed(self, pid: str, tid: str, code: str, message: str) -> None:
+    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
         there is no second notice. A message is scrubbed of home paths here, whoever calls."""
         message = scrub_paths(message)
         cause = message.rstrip(".") + "."
+        restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
+        action, what = ("builder restart failed", "its builder could not be restarted") if restart else (
+            "review step failed", "its review step failed")
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
             fix = REVIEW_FIXES.get(code)
             if fix:
                 cause += f" {fix}."
-            audit.record(c, pid, "review step failed", "task", tid, {"code": code, "message": message},
+            audit.record(c, pid, action, "task", tid, {"code": code, "message": message},
                          actor_type="moshpit", actor_id="moshpit")
             t = tasks.get(c, pid, tid)
             out = None
@@ -1072,7 +1075,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
         try:
-            await self._ask_lead(pid, f"Task {tid} is stuck: its review step failed. {cause}")
+            await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
         except Exception:  # noqa: BLE001 - the lead being away must not hide the stuck task, which is already marked
             with self.conn() as c:
                 audit.record(c, pid, "could not tell the lead", "task", tid, {"code": code}, actor_type="moshpit",
@@ -1137,6 +1140,7 @@ class FlowService:
         counted (three stop it). The refusal is never only audited."""
         code = getattr(err, "code", type(err).__name__)
         busy = code in start_queue.BUSY_CODES
+        cause = "" if busy else self._queue_cause(pid, err)  # cleaned here: it reaches the db, the audit log and a card
         new = False
         gave_up = None
         with self.conn() as c:
@@ -1147,7 +1151,7 @@ class FlowService:
                              {"kind": kind, "code": code}, actor_type="moshpit", actor_id="moshpit")
             if not busy:
                 row = next(r for r in start_queue.pending(c, pid) if r["task_id"] == key and r["kind"] == kind)
-                gave_up = self._count_failure(c, row, f"{code}: {getattr(err, 'message', err)}", code)
+                gave_up = self._count_failure(c, row, cause, code)
             c.commit()
         if gave_up:  # after the commit: the helper is async and has its own connection
             self._later(self.review_step_failed, *gave_up)
@@ -1155,6 +1159,13 @@ class FlowService:
             publish(self.bus, pid, "review" if kind == "review" else "start_queue", task_id=key, event="queued")
         if busy and not self._anything_live():
             self.kick_start_queue()
+
+    def _queue_cause(self, pid: str, err: Exception) -> str:
+        """The short, path-free reason of a refused start: the same text as `_cause_of`. A RunError carries a code and
+        a message like a GateError, so it is cleaned the same way (the type name alone would lose the reason)."""
+        if isinstance(err, RunError):
+            err = GateError(err.status, err.code, err.message)
+        return self._cause_of(pid, err)
 
     def queue_start(self, pid: str, key: str, kind: str, role: str, payload: dict | None = None) -> None:
         """Queue a start by hand (no refusal to name). Made at once when nothing is live."""
@@ -1175,7 +1186,7 @@ class FlowService:
     async def start_queue_at_boot(self) -> None:
         self.kick_start_queue()
 
-    def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str] | None:
+    def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str, str] | None:
         """A start failed for a reason that is not busy. The third failure gives it up, and a failure that cannot
         change (a code with a known fix, such as no test command) gives it up at once. A scenario start is skipped,
         with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
@@ -1191,16 +1202,19 @@ class FlowService:
             acceptance.release(c, pid, item)  # the claim ("writing") is let go, then the item is skipped with the cause
             self._skip_acceptance(c, pid, item, f"the scenario writer could not start: {why}")
             return None
-        audit.record(c, pid, "gave up queued start", "task", key, {"kind": row["kind"], "why": why[:300]},
+        audit.record(c, pid, "gave up queued start", "task", key, {"kind": row["kind"], "code": code, "why": why[:300]},
                      actor_type="moshpit", actor_id="moshpit")
-        return pid, key, code, why
+        return pid, key, code, why, row["kind"]  # `why` was cleaned where the failure was caught
 
     async def drain_start_queue(self) -> None:
         """Try every queued start once. A busy refusal stays queued and is not counted; a start that is no longer
         wanted is dropped with an audit row; any other error counts, and the third gives the start up."""
         waited = self._start_lock.locked()  # another drain is running: two triggers that came together
         async with self._start_lock:
-            skip = self._just_failed if waited else set()  # the drain before us counted these: not twice
+            # A drain that had to wait skips the rows the drain before it just counted a failure for: two triggers
+            # that arrive together are one event, so a failing row is counted once. Known limit: a second real event
+            # that arrives during a drain is folded in the same way, so that row waits for the next event.
+            skip = self._just_failed if waited else set()
             with self.conn() as c:
                 rows = start_queue.pending(c)
             started: set[str] = set()
@@ -1241,7 +1255,7 @@ class FlowService:
                 return False
             if e.code == "NOT_IN_REVIEW" or e.status == 404:
                 return self._drop_queued(row, e.code)
-            await self._fail_queued(row, f"{e.code}: {e.message}", e.code)
+            await self._fail_queued(row, self._queue_cause(pid, e), e.code)
             return False
         except Exception as e:  # noqa: BLE001 - an unknown error counts like any other
             await self._fail_queued(row, type(e).__name__, type(e).__name__)

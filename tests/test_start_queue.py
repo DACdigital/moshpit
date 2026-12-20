@@ -140,6 +140,27 @@ def test_a_review_with_no_reviewer_starts_when_a_reviewer_is_added(flow):
     assert f.task(tid)["status"] == "review"
 
 
+def test_a_review_with_no_reviewer_starts_when_the_project_sync_activates_one(flow):
+    """The project sync can activate an agent (the definition files say active again): it kicks the queue."""
+    f, reviews = flow, []
+
+    async def reviewer(client, text, tools):
+        reviews.append(text)
+        await tools.review_report("approve", "ok", [])
+
+    write(f, "UPDATE agent SET def_status = 'retired' WHERE role_id = 'reviewer'")
+    f.script.on["backend-dev"] = numbered_builder([])
+    f.script.on["reviewer"] = reviewer
+    tid = ready_and_dispatched(f, ONE_ITEM)[0]
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: [r["kind"] for r in rows(f)] == ["review"], "review queued for no agent")
+    assert not reviews
+    f.ok(f.post("/projects/demo/sync"))  # the files still say the reviewer is active
+    f.until(lambda: reviews, "review started by the sync", wait_s=3)
+    f.until(lambda: rows(f) == [], "queue empty")
+    assert f.task(tid)["status"] == "review"
+
+
 def test_a_queued_start_is_made_right_away_when_nothing_is_live(flow):
     """No run is live, so no run will end: the start is tried straight after it is queued. Here it is obsolete (the
     task is not in review), so it is dropped with an audit row instead of waiting for ever."""
