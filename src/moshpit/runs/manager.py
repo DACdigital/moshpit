@@ -1713,8 +1713,14 @@ class RunManager:
     async def _finish(self, live: _Live) -> None:
         try:
             await self._finish_steps(live)
-        finally:  # every end path tells the flow, also when a step above raised: a refused start may go now
-            on_end = getattr(self.flow, "on_run_end", None)
+        finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
+                try:  # a reviewer that ended without a report: the task must not sit in review unseen
+                    self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
+                                                  live.exit_reason or "completed")
+                except Exception:  # noqa: BLE001
+                    log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
+            on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
             if on_end:
                 try:
                     on_end()

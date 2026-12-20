@@ -1577,6 +1577,34 @@ def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
     run(go())
 
 
+def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
+    """The reviewer hook and the queue hook are each guarded and each in `finally`: one raising does not skip the
+    other, and neither is skipped by a step before them."""
+    class FakeFlow:
+        reviews, ends = 0, 0
+
+        def on_review_run_ended(self, pid, tid, run_id, reason):
+            self.reviews += 1
+            raise RuntimeError("the review hook failed")
+
+        def on_run_end(self):
+            self.ends += 1
+
+    flow = env.mgr.flow = FakeFlow()
+
+    def boom(*a, **k):
+        raise RuntimeError("the end handling failed")
+
+    async def go():
+        await start_hanging(env)()
+        live = env.mgr.live[("demo", "A-05.1")]
+        live.role_id, live.task_id, live.shadow = "reviewer", "T-1", False
+        env.mgr._keep_or_report = boom
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: flow.reviews == 1 and flow.ends == 1)
+    run(go())
+
+
 def test_failed_handoff_reports_the_queued_messages(env):
     async def go():
         await start_hanging(env)()
