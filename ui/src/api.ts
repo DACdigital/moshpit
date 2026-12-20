@@ -62,7 +62,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -230,6 +230,7 @@ export const api = {
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
+  retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),

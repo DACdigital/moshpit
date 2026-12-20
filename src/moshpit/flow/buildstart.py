@@ -31,8 +31,8 @@ def writer_role(c: sqlite3.Connection, pid: str) -> str | None:
 def fix_text(c: sqlite3.Connection, pid: str) -> str:
     role = writer_role(c, pid)
     if role:
-        return f"{FIX} (role: {role}), then ask for the review to be retried"
-    return f"{FIX}. The crew has no role that can write files, so set it yourself, then ask for the review to be retried"
+        return f"{FIX} (role: {role}), then retry the review"
+    return f"{FIX}. The crew has no role that can write files, so set it yourself, then retry the review"
 
 
 def setup_text(c: sqlite3.Connection, pid: str) -> str | None:
