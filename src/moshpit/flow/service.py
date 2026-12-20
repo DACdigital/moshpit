@@ -1159,7 +1159,7 @@ class FlowService:
             out = None
             if t["status"] in ("review", "building"):
                 out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=cause, via="review step")
+                                             note=cause, via="builder restart" if restart else retry.VIA)
             c.commit()
         if out:
             tasks.publish_task(self.bus, pid, out)
