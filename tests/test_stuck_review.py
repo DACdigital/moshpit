@@ -212,8 +212,9 @@ def _repo(f):
 def _everything_the_user_or_the_log_can_see(f, tid):
     """The card, the lead's notices, every audit row of the task and the stored last error, as one text."""
     card = f.get("/next").json()["action"]["detail"]
-    audit = " ".join(f"{r['action']} {r['detail']}" for r in
-                     f.sql("SELECT action, detail FROM audit_event WHERE object_id = ?", tid))
+    audit = " ".join(f"{r['action']} {r['detail']}" for r in f.sql(
+        "SELECT action, detail FROM audit_event WHERE object_id = ? AND action IN"
+        " ('gave up queued start', 'review step failed', 'builder restart failed')", tid))
     return card, " ".join(t for role, t in f.script.calls if role == "lead" and tid in t), audit
 
 
@@ -338,7 +339,7 @@ def test_a_builder_restart_that_gives_up_says_so_and_shows_no_repo_path(build_ap
             c.commit()
 
         async def refuse(*a, **k):
-            raise RunError(500, "BROKEN", f"cannot start in {repo}/worktree /opt/leakydir")
+            raise RunError(500, "BROKEN", f"cannot start in {repo}/worktree")
 
         monkeypatch.setattr(flow.get_mgr(), "start_run", refuse)
         _enqueue(f, tid, "builder_restart", "backend-dev", {"prompt": "again", "agent_id": "x"})

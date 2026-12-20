@@ -155,7 +155,7 @@ def test_a_review_with_no_reviewer_starts_when_the_project_sync_activates_one(fl
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: [r["kind"] for r in rows(f)] == ["review"], "review queued for no agent")
     assert not reviews
-    f.ok(f.post("/projects/demo/sync"))  # the files still say the reviewer is active
+    f.ok(f.post("/sync"))  # the files still say the reviewer is active
     f.until(lambda: reviews, "review started by the sync", wait_s=3)
     f.until(lambda: rows(f) == [], "queue empty")
     assert f.task(tid)["status"] == "review"
@@ -204,8 +204,8 @@ def test_a_start_that_fails_for_another_reason_three_times_marks_the_task_stuck(
     assert rows(f) == []
     t = f.task(tid)
     assert t["status"] == "stuck"
-    notes = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'changed task status'", tid)]
-    assert any("ROLE_MISMATCH" in n for n in notes)
+    rows_ = f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'builder restart failed'", tid)
+    assert len(rows_) == 1 and "ROLE_MISMATCH" in rows_[0]["detail"]  # the code is kept, apart from the text
 
 
 def test_a_busy_refusal_is_not_a_failure(flow):
