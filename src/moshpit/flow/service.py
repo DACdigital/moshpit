@@ -129,6 +129,7 @@ class FlowService:
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
+        self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
@@ -887,10 +888,29 @@ class FlowService:
             return
         if last and last["action"] == "build needs test_command" and json.loads(last["detail"] or "{}").get("text") == text:
             return  # the same words were sent: a sync that changed nothing that matters does not repeat them
-        audit.record(c, pid, "build needs test_command", "project", pid, {"text": text}, actor_type="moshpit",
-                     actor_id="moshpit")
-        c.commit()
-        self._later(self._ask_lead, pid, f"Build cannot check its work: the project has no test_command. {text}")
+        if (pid, text) in self._build_notices:
+            return  # the same notice is on its way
+        self._build_notices.add((pid, text))
+        self._later(self._tell_build_start, pid, text)
+
+    async def _tell_build_start(self, pid: str, text: str) -> None:
+        """Send the Build-start notice and write the memory row only when the lead took it. A lead that never took
+        it leaves an audit row saying so and no memory, so the next check tries again."""
+        try:
+            try:
+                gave_up = await self._ask_lead(pid, f"Build cannot check its work: the project has no test_command. {text}")
+            except Exception:  # noqa: BLE001 - the card is already up; the notice is retried by the next check
+                gave_up = True
+            with self.conn() as c:
+                if gave_up:
+                    audit.record(c, pid, "could not tell the lead", "project", pid, {"code": "BUILD_START"},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    audit.record(c, pid, "build needs test_command", "project", pid, {"text": text},
+                                 actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+        finally:
+            self._build_notices.discard((pid, text))
 
     async def start_planning(self, pid: str, note: str | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current

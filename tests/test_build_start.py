@@ -227,11 +227,12 @@ def test_a_lead_that_never_took_the_notice_is_not_counted_as_told_and_the_next_c
     f = build_flow
     _redefine(f)
     calls = []
+    real = f.c.app.state.flow._ask_lead
     _lead_gives_up(f, monkeypatch, calls)
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: _count(f, "could not tell the lead") == 1, "the failed notice is audited")
     assert _rows(f) == 0 and f.get("/next").json()["action"]["kind"] == "setup"
-    monkeypatch.undo()  # the lead is back
+    monkeypatch.setattr(f.c.app.state.flow, "_ask_lead", real)  # the lead is back
     f.ok(f.c.post("/v1/projects/demo/sync"))
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the next check told the lead")
