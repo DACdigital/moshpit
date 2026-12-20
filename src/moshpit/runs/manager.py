@@ -1738,8 +1738,6 @@ class RunManager:
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
-        if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
-            self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id, reason)  # no report: a failed step
         if reason == "crashed" and not live.began and live.task_id and not live.shadow:
             await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         try:
@@ -1762,6 +1760,11 @@ class RunManager:
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         await self._drain()
+        if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
+            try:  # last, and guarded: a broken hook must never skip the transcript, the handoff or the drain above
+                self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id, reason)
+            except Exception:  # noqa: BLE001
+                log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
 
     async def _stick_failed_start(self, live: _Live) -> None:
         """The run crashed before its first event: its task leaves building (see `_stick_task`)."""

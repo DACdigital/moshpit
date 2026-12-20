@@ -954,13 +954,17 @@ class FlowService:
         self._spawn(self._review_run_ended(pid, tid, run_id, reason))
 
     async def _review_run_ended(self, pid: str, tid: str, run_id: str, reason: str) -> None:
-        with self.conn() as c:
-            t = tasks.get(c, pid, tid)
-            reported = c.execute("SELECT 1 FROM review WHERE project_id = ? AND task_id = ? AND run_id = ?",
-                                 (pid, tid, run_id)).fetchone()
-        if t["status"] == "review" and not reported:
-            await self.review_step_failed(pid, tid, "REVIEW_NO_REPORT",
-                                          f"The reviewer run ended ({reason}) without a report")
+        try:
+            with self.conn() as c:
+                t = tasks.get(c, pid, tid)
+                reported = c.execute("SELECT 1 FROM review WHERE project_id = ? AND task_id = ? AND run_id = ?",
+                                     (pid, tid, run_id)).fetchone()
+            if t["status"] == "review" and not reported:
+                said = ("The reviewer run was stopped before it reported" if reason in ("stopped", "interrupted")
+                        else f"The reviewer run ended ({reason}) without a report")
+                await self.review_step_failed(pid, tid, "REVIEW_NO_REPORT", said)
+        except Exception:  # noqa: BLE001 - e.g. the task was deleted: nobody awaits this task, so log it here
+            log.exception("review end-of-run check of %s for task %s failed", run_id, tid)
 
     async def _reply_fixed(self, pid: str, tid: str) -> None:
         """The builder is done again: answer the comments of the earlier review rounds with the fix commit."""
