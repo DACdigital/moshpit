@@ -80,6 +80,26 @@ def test_a_question_without_a_kind_key_is_routed_as_before(conn, pid):
     assert ask(conn, pid, "question").approval["mode"] == "lead"
 
 
+@pytest.mark.parametrize("gate", QUESTION_GATES)
+@pytest.mark.parametrize("extra", [{}, {"blocking": True}], ids=["plain", "blocking"])
+@pytest.mark.parametrize("kind", [*AGENT_KINDS, *RESERVED, NOT_CLASSIFIED, "HOW", "", None, 7, ["how"]])
+def test_a_kind_alone_decides_who_may_decide_even_without_a_question_text(conn, pid, gate, extra, kind):
+    """A gate raised straight through POST /approvals can carry a kind and no question key."""
+    set_rules(conn, pid, (gate, "lead", None, None), autonomy="supervised")
+    agent_may = kind in AGENT_KINDS
+    for decider_kind, decider_id, more in (("lead", LEAD, {}), ("mcp", "ext", {"reason": "r"})):
+        res = approvals.raise_gate(conn, EventBus(), pid, gate, "Q", agent_id=DEV, payload={"kind": kind, **extra})
+        assert res.approval["mode"] == ("lead" if agent_may else "human")
+        decide = lambda: approvals.decide(conn, EventBus(), pid, res.approval["id"], "answer",  # noqa: E731
+                                          decider_kind=decider_kind, decider_id=decider_id, note="n", answer="yes", **more)
+        if agent_may:
+            assert decide()["status"] == "answered"
+        else:
+            with pytest.raises(GateError) as e:
+                decide()
+            assert e.value.code == "HUMAN_ONLY"
+
+
 def test_a_blocking_question_follows_its_kind(conn, pid):
     """Blocking means the asker waits, not that the human must answer."""
     set_rules(conn, pid, ("question", "human", None, None), autonomy="autonomous")
