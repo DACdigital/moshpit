@@ -237,7 +237,7 @@ export const api = {
   queue: () => get<{ cap: number | null; running: number; default_max_agents?: number }>('/v1/queue'),
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
-    get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
+    get<{ items: Approval[]; crew_answered?: number }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
   decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>

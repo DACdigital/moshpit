@@ -267,9 +267,39 @@ def s_reason(page, path, made):
     assert "Needs you because: not classified" in plain
 
 
+def crew_decides(path, agent_id):
+    """The lead answers one how question of an autonomous project. Returns the question the crew decided."""
+    conn = db.connect(path)
+    try:
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = ?", (DEMO_ID,))
+        conn.commit()  # raise_batch takes the write lock itself (BEGIN IMMEDIATE): no transaction may be open before it
+        lead = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = "
+                            "(SELECT lead_role FROM project WHERE id = ?) LIMIT 1", (DEMO_ID, DEMO_ID)).fetchone()["id"]
+        crew = questions.raise_batch(
+            conn, EventBus(), DEMO_ID,
+            questions.check_batch([{"question": "Which test runner?", "why": "CI needs it.",
+                                    "suggested_answer": "pytest", "kind": "how"}]),
+            role="backend-dev", agent_id=agent_id, run_id=None, task_id=None)[0]
+        assert crew["mode"] == "lead"
+        approvals.decide(conn, EventBus(), DEMO_ID, crew["id"], "answer", decider_kind="lead", decider_id=lead,
+                         note="the plan says pytest", answer="pytest")
+        return crew
+    finally:
+        conn.close()
+
+
+def s_crew_count(page, path, made):
+    page.get_by_text("0 answered by the crew").wait_for()
+    crew_decides(path, made[0]["agent_id"])
+    page.reload()
+    page.get_by_text("1 answered by the crew").wait_for()
+    assert page.locator("article.pass").count() == 3  # the crew's answer is not on the list
+
+
 ONE = [{**BATCH[0], "question": HOSTILE}]
 REASONS = [{**BATCH[0], "kind": "legal"}, BATCH[1]]
 STATES = [  # id, batch, older questions without a number, what to do
+    ("crew_answered_count", BATCH, (), s_crew_count),
     ("reason_for_the_human", REASONS, (), s_reason),
     ("answer_one", BATCH, (), s_answer_one),
     ("reject", BATCH, (), s_reject),
@@ -336,3 +366,19 @@ def test_approvals_and_discovery_link_to_the_list_and_have_no_second_answer_box(
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
     finally:
         page.close()
+
+
+def test_the_crew_answer_setup_of_the_count_screen_test_runs_without_a_browser(tmp_path):
+    """The setup of the crew_answered_count state, run on its own: it skips locally with the browser, so the
+    setup is checked here (a write before raise_batch once left a transaction open and raise_batch failed)."""
+    path = tmp_path / "m.db"
+    seed_demo(path, tmp_path / "repo")
+    conn = db.connect(path)
+    try:
+        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'backend-dev' LIMIT 1",
+                             (DEMO_ID,)).fetchone()["id"]
+        assert approvals.crew_answered(conn, DEMO_ID) == 0
+        crew_decides(path, agent)
+        assert approvals.crew_answered(conn, DEMO_ID) == 1
+    finally:
+        conn.close()

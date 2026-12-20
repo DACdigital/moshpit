@@ -6,6 +6,7 @@ from moshpit.events import EventBus
 from moshpit.gates import approvals, questions, routing
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.conftest import init_repo
 from tests.test_approvals import LEAD, set_rules
 
 DEV = "A-05"
@@ -128,6 +129,34 @@ def test_the_lead_message_for_a_crew_question_says_to_answer_it(conn, pid):
     assert "moshpit_escalate" in text
 
 
+def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
+    import asyncio
+
+    f = flow_env
+    gate = f.c.app.state.gate_client
+    count = lambda: f.get("/approvals?status=open").json()["crew_answered"]  # noqa: E731
+    assert count() == 0
+    answered, rejected = po_ask(f, "Which lib?", "how"), po_ask(f, "Which cache?", "what", blocking=False)
+    for_human = po_ask(f, "May we store passports?", "legal")
+    assert [a["mode"] for a in (answered, rejected, for_human)] == ["lead", "lead", "human"]
+    assert count() == 0                                           # raised, not decided
+    asyncio.run(gate.answer(answered["id"], "Use date-fns", "it is already a dependency", "A-01", project_id="demo"))
+    assert count() == 1
+    asyncio.run(gate.decide(rejected["id"], "reject", "leave it to the plan", "A-01", project_id="demo"))
+    assert count() == 2                                           # a rejection by the lead is a decision too
+    f.ok(f.decide(for_human["id"], "answer", answer="No"))
+    assert count() == 2                                           # a human answer is not the crew's
+    f.ok(f.post(f"/approvals/{rejected['id']}/reverse", {"note": "the PO overrules"}))
+    assert count() == 1                                           # overruled by the human: no longer the crew's
+    tool = f.ok(f.post("/approvals", {"gate": "risky", "title": "Allow Bash(ls)", "agent_id": "A-06", "action": "Bash(ls)"}), 201)
+    asyncio.run(gate.decide(tool["id"], "reject", "not needed", "A-01", project_id="demo"))
+    assert tool["mode"] == "lead" and count() == 1                # a rejected tool approval is not a question
+    stuck = f.ok(f.post("/approvals", {"gate": "stuck", "title": "Q", "agent_id": "A-06",
+                                       "payload": {"question": "Which port?", "kind": "how"}}), 201)
+    asyncio.run(gate.answer(stuck["id"], "8080", "the plan says so", "A-01", project_id="demo"))
+    assert stuck["mode"] == "lead" and count() == 2               # a numbered batch question is
+
+
 # every path that raises a question or a stuck gate with a question, as the caller sends it
 QUESTION_PATHS = [
     ("moshpit_ask", "stuck", {"question": "Which index?", "options": [], "recommendation": None}),
@@ -194,3 +223,59 @@ def test_ask_po_with_an_unknown_kind_stores_no_kind_and_says_not_classified(flow
     f = flow_env
     a = po_ask(f, "Which colour is the button?", "nonsense")
     assert a["payload"]["kind"] is None and a["payload"]["human_reason"] == NOT_CLASSIFIED and a["mode"] == "human"
+
+
+# the crew-answered count ---------------------------------------------------------------------------------------
+
+def lead_decides(conn, pid, outcome="answer", payload=None, gate="question", decider=("lead", LEAD)):
+    """Raise a how question (or a given gate) in an autonomous project and let `decider` decide it."""
+    autonomous(conn, pid)
+    payload = {"question": "Which index?", "kind": "how"} if payload is None else payload
+    a = approvals.raise_gate(conn, EventBus(), pid, gate, "Q", agent_id=DEV, payload=payload).approval
+    kw = {"answer": "btree"} if outcome == "answer" else {}
+    if decider[0] == "mcp":
+        kw["reason"] = "r"
+    return approvals.decide(conn, EventBus(), pid, a["id"], outcome, decider_kind=decider[0], decider_id=decider[1],
+                            note="n", **kw)
+
+
+def test_the_count_is_per_project(conn, pid, tmp_path):
+    other = init_repo(tmp_path / "other")
+    write_template(other, "Other", "other")
+    sync_project(conn, other)
+    lead_decides(conn, "other")
+    assert approvals.crew_answered(conn, "other") == 1 and approvals.crew_answered(conn, pid) == 0
+    lead_decides(conn, pid)
+    assert approvals.crew_answered(conn, pid) == 1 and approvals.crew_answered(conn, "other") == 1
+
+
+def test_a_question_an_mcp_decider_answered_is_not_counted(conn, pid):
+    done = lead_decides(conn, pid, decider=("mcp", "ext"))
+    assert done["status"] == "answered" and done["decided_by"] == "ext"
+    assert approvals.crew_answered(conn, pid) == 0
+
+
+def test_a_lead_decision_on_a_stuck_gate_without_a_question_is_not_counted(conn, pid):
+    done = lead_decides(conn, pid, "reject", {"reason": "task too big"}, "stuck")
+    assert done["status"] == "rejected" and done["decider_kind"] == "lead"
+    assert approvals.crew_answered(conn, pid) == 0
+
+
+@pytest.mark.parametrize("payload", [{"question": "Which index?", "kind": "how"},
+                                     {"questions": [{"question": "Which index?"}], "kind": "how"}],
+                         ids=["moshpit_ask", "AskUserQuestion"])
+def test_a_lead_answer_to_a_stuck_question_is_counted(conn, pid, payload):
+    lead_decides(conn, pid, payload=payload, gate="stuck")
+    assert approvals.crew_answered(conn, pid) == 1
+
+
+def test_only_an_answer_or_a_rejection_is_counted(conn, pid):
+    approved = lead_decides(conn, pid, "approve", gate="stuck")
+    assert approved["status"] == "approved"
+    withdrawn = lead_decides(conn, pid)
+    conn.execute("UPDATE approval SET status = 'withdrawn' WHERE project_id = ? AND id = ?", (pid, withdrawn["id"]))
+    conn.commit()
+    assert approvals.crew_answered(conn, pid) == 0
+    lead_decides(conn, pid)
+    lead_decides(conn, pid, "reject")
+    assert approvals.crew_answered(conn, pid) == 2
