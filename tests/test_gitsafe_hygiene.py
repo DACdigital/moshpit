@@ -266,12 +266,12 @@ def test_a_sandbox_value_error_is_a_runner_error_without_its_text(tmp_path, monk
     assert e.value.__cause__ is None and e.value.__suppress_context__
 
 
-@pytest.mark.parametrize("limit,exc", [("timeout", gitsafe.RunnerTimeout), ("output", gitsafe.OutputTooLarge)])
+@pytest.mark.parametrize("limit,exc", [("timeout", "RunnerTimeout"), ("output", "OutputTooLarge")])
 def test_a_sandbox_limit_maps_to_its_runner_error(limit, exc, tmp_path, monkeypatch):
     repo = _worktree_repo(tmp_path)
     monkeypatch.setattr(sandbox, "run_project_command",
                         lambda cmd, **kw: sandbox.RunResult(None, stdout=FAKE_PATH, limit=limit, reason=FAKE_PATH))
-    with pytest.raises(exc) as e:
+    with pytest.raises(getattr(gitsafe, exc)) as e:
         gitsafe.run_agent(repo, "rev-parse", "HEAD", operation="read_head")
     assert FAKE_PATH not in str(e.value)
 
