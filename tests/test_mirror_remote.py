@@ -201,6 +201,10 @@ BAD_LINES = {
 
 @pytest.mark.parametrize("line", BAD_LINES.values(), ids=BAD_LINES.keys())
 def test_a_host_key_line_outside_the_allow_list_is_refused_and_writes_nothing(line, data):
+    """The line's own validation is what refuses it: a matching confirmation cannot rescue a bad line."""
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.host_key_fingerprint(line)
+    assert e.value.category == "host_key"
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.trust_host(data, PID, line, confirmed_fingerprint=KEY_FPR)
     assert e.value.category == "host_key"
@@ -233,6 +237,7 @@ def test_a_known_hosts_dir_that_is_not_private_and_real_is_refused(how, data, tm
         kh.chmod(0o755)
     else:
         kh.write_text("x")
+        kh.chmod(0o700)  # owner and mode are right: only "it is not a directory" refuses it
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     assert e.value.category == "host_key"
@@ -249,7 +254,8 @@ def test_a_project_id_outside_the_allow_list_is_refused_here_too(data):
 BAD_REMOTES = ["", "-oProxyCommand=x", "--upload-pack=x", "ext::sh -c x", "ssh://u:p@fake.invalid/x.git",
                "http://fake.invalid/x.git", "https://fake.invalid/x.git", "git://fake.invalid/x.git",
                "ssh://fake.invalid/x y", "ssh://fake.invalid/x\n", "git@fake.invalid:org/a b.git",
-               "ssh://-oProxyCommand=x/y", "/local/path", "fake.invalid:../../x", "ssh://fake.invalid/x\0"]
+               "ssh://-oProxyCommand=x/y", "/local/path", "fake.invalid:../../x", "ssh://fake.invalid/x\0",
+               "ssh://git@fake.invalid/../etc/x", "git@fake.invalid:../../x"]
 
 
 @pytest.mark.parametrize("bad", BAD_REMOTES)
@@ -380,6 +386,39 @@ def test_without_a_trusted_host_key_no_ssh_runs(made, data, key, tmp_path, monke
             call()
         assert e.value.category == "host_key"
     assert not log.exists()
+
+
+def test_a_known_hosts_file_that_is_not_private_stops_the_call_before_ssh(made, data, key, tmp_path, monkeypatch):
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    mirror_remote.known_hosts_path(data, PID).chmod(0o644)
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key)
+    assert e.value.category == "host_key" and not log.exists()
+
+
+def test_a_hung_remote_call_is_killed_and_reported_without_its_command_line(made, data, key, tmp_path, monkeypatch,
+                                                                           caplog):
+    prog = tmp_path / "bin" / "ssh"
+    prog.parent.mkdir()
+    prog.write_text("#!/bin/sh\nexec sleep 20\n")  # a blocked connection; the call's own timeout ends it
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    with caplog.at_level(logging.DEBUG), pytest.raises(mirror_remote.RemoteFailed) as e:
+        mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key, timeout=0.5)
+    assert e.value.exit_code is None and e.value.category == "remote_failed"
+    assert str(key) not in caplog.text + str(e.value) + repr(vars(e.value)) and "fake.invalid" not in caplog.text
+
+
+def test_a_failure_while_writing_the_known_hosts_file_leaves_no_tmp_and_no_path_in_the_error(data, tmp_path):
+    (data / "known_hosts").mkdir(mode=0o700)
+    (data / "known_hosts" / PID).mkdir()  # the final name is taken by a directory: the replace fails
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    assert e.value.category == "host_key" and str(tmp_path) not in str(e.value)
+    assert [p.name for p in (data / "known_hosts").iterdir()] == [PID]
 
 
 def test_ls_remote_uses_the_projects_pinned_known_hosts_and_the_deploy_key_only(made, data, key, tmp_path,

@@ -28,6 +28,8 @@ from moshpit.mirror import _data, _project_id, _real_dir
 
 log = logging.getLogger(__name__)
 
+TIMEOUT_S = 300  # one network call; the runner kills git when it is over
+
 REMOTE_MESSAGES = {
     "host_key": "the forge host key is not trusted or the host key line is not allowed",
     "bad_remote": "the remote URL is not allowed",
@@ -157,9 +159,10 @@ def _known_hosts_file(data_dir: Path | str, pid: str) -> Path:
     return path
 
 
-def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, known_hosts: Path) -> str:
+def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, known_hosts: Path,
+         timeout: float) -> str:
     try:
-        r = gitsafe.run_remote(m, *args, refs=refs, key=key, known_hosts=known_hosts)
+        r = gitsafe.run_remote(m, *args, refs=refs, key=key, known_hosts=known_hosts, timeout=timeout)
     except gitsafe.HostKeyNotTrusted:
         raise RemoteUnavailable("host_key") from None
     except gitsafe.MirrorRefused as e:
@@ -181,12 +184,13 @@ def _verified_mirror(data_dir: Path | str, pid: str, main_branch: str) -> Path:
         return m
 
 
-def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str) -> dict[str, str]:
+def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str,
+              timeout: float = TIMEOUT_S) -> dict[str, str]:
     """The remote's task branches: `{refs/heads/task/<id>: sha}`. Nothing else the remote advertises is returned."""
     _remote_ok(remote)
     kh = _known_hosts_file(data_dir, pid)
     m = _verified_mirror(data_dir, pid, main_branch)
-    out = _run(m, ("ls-remote", "--refs"), [remote, "refs/heads/task/*"], key, kh)
+    out = _run(m, ("ls-remote", "--refs"), [remote, "refs/heads/task/*"], key, kh, timeout)
     found: dict[str, str] = {}
     for line in out.splitlines():
         sha, _, ref = line.partition("\t")
@@ -195,7 +199,8 @@ def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, 
     return found
 
 
-def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str) -> str:
+def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str,
+             timeout: float = TIMEOUT_S) -> str:
     """Push the mirror's `ref` (only `refs/heads/task/<id>`) to `remote` and return the sha pushed. The sha is read
     once, under the mirror locks, and that sha is what is pushed: the ref cannot move between the check and the use.
     The push itself runs after the locks are released. No `+`, no force, no delete: git refuses a non-fast-forward."""
@@ -207,5 +212,5 @@ def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, k
         sha = r.stdout.strip()
         if r.returncode != 0 or not _SHA.match(sha):
             raise RemoteUnavailable("missing_ref")
-    _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh)
+    _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh, timeout)
     return sha
