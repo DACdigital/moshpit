@@ -84,13 +84,11 @@ def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None
 
 
 def crew_answered(conn: sqlite3.Connection, project_id: str) -> int:
-    """All time, how many crew questions (a question gate, or a stuck gate with a question text) an agent seat, the
-    lead, answered or rejected. A decision a human later reversed is not counted: it has the status `reversed`."""
-    return conn.execute(
-        "SELECT COUNT(*) FROM approval WHERE project_id = ? AND decider_kind = 'lead'"
-        " AND status IN ('answered', 'rejected')"
-        " AND (gate = 'question' OR (gate = 'stuck' AND json_extract(payload, '$.question') IS NOT NULL))",
-        (project_id,)).fetchone()[0]
+    """All time, how many crew questions (routing.is_crew_question) the lead answered or rejected. A human decision,
+    an MCP decision, a decision a human later reversed and a stuck gate that asks nothing are not counted."""
+    rows = conn.execute("SELECT gate, payload FROM approval WHERE project_id = ? AND decider_kind = 'lead'"
+                        " AND status IN ('answered', 'rejected') AND gate IN ('stuck', 'question')", (project_id,))
+    return sum(1 for r in rows if is_crew_question(r["gate"], json.loads(r["payload"] or "{}")))
 
 
 def draft_answer(conn: sqlite3.Connection, project_id: str, approval_id: str, text: str, *, by: str) -> dict:
@@ -142,7 +140,7 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
 def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, raised_by_role: str, actor_type: str,
                            actor_id: str, note: str) -> list[dict]:
     """Close the task's open gates of one kind that an agent of `raised_by_role` raised, inside the caller's
-    transaction (no commit). A question (a payload with `question`) is never closed here: it waits for its answer.
+    transaction (no commit). A crew question (routing.is_crew_question) is never closed here: it waits for its answer.
     A gate with no side effect to run is the status change and its audit row. Returns the gates it closed; the
     caller publishes them after its commit."""
     rows = conn.execute("SELECT a.id FROM approval a JOIN agent g ON g.project_id = a.project_id AND g.id = a.agent_id"
@@ -150,7 +148,7 @@ def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, ra
                         " AND g.role_id = ? ORDER BY a.rowid", (project_id, task_id, gate, raised_by_role)).fetchall()
     closed = []
     for r in rows:
-        if "question" in get(conn, project_id, r["id"])["payload"]:
+        if is_crew_question(gate, get(conn, project_id, r["id"])["payload"]):
             continue
         _update(conn, project_id, r["id"], status="withdrawn", decided_by=actor_id, decision_note=note,
                 decided_at=db.now())

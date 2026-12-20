@@ -259,6 +259,7 @@ def test_checks_running_on_a_task_that_is_not_in_review_also_refuse_a_retry(f, s
     ("the reviewer's own stuck gate", "reviewer", {"reason": "ended without done"}, True),
     ("a builder's question", "backend-dev", {"question": "which table?"}, False),
     ("a reviewer's question", "reviewer", {"question": "which table?"}, False),
+    ("a reviewer's AskUserQuestion", "reviewer", {"questions": [{"question": "which table?"}]}, False),
     ("a builder's stuck gate", "backend-dev", {"reason": "ended without done"}, False),
 ])
 def test_a_retry_closes_only_the_stuck_gates_the_review_step_raised(f, stepless, who, case, role, payload, closed):
