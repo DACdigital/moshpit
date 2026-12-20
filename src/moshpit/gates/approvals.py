@@ -18,6 +18,7 @@ from moshpit import audit, db
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
+from moshpit.gates.routing import classify
 from moshpit.privacy import git_env
 
 log = logging.getLogger(__name__)
@@ -360,7 +361,13 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 def human_only(gate: str, payload: dict) -> bool:
     """Proposals, new dependencies (D-29), blocking PO questions and a merge that went through the mobile check always
     go to the human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile
-    check pass comes from code the agent wrote and can be forged, so it is never the final approval.)"""
+    check pass comes from code the agent wrote and can be forged, so it is never the final approval.)
+
+    A question whose payload has a `kind` key follows its kind (gates/routing.py): only how, what and why may go to an
+    agent seat, a blocking one included ("blocking" means the asker waits, not that the human must answer). Any other
+    kind, a missing value included, is the human's. A question with no `kind` key keeps the old rule."""
+    if gate in ANSWERABLE and "question" in payload and "kind" in payload:
+        return classify(payload["kind"]).to_human
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
                                          or payload.get("reopened") or payload.get("mobile_checked"))))
