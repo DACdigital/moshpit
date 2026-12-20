@@ -419,6 +419,21 @@ def test_external_resources_are_refused(design_flow):
     design.check_html('<a href="#top">link</a><img src="data:image/png;base64,AAAA">')
 
 
+def test_a_pin_names_the_screen_by_its_id_not_its_title(design_flow):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("gate-merge", MOCKUP, "Merge gate \u2013 decide")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    pin = {"x": 1, "y": 1, "text": "tweak"}
+    refused = f.post("/design/comments", {"screen": "Merge gate \u2013 decide", **pin})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (404, "SCREEN_NOT_FOUND")
+    assert f.ok(f.post("/design/comments", {"screen": "gate-merge", **pin}), 201)["screen"] == "gate-merge"
+
+
 def test_comments_request_changes_and_version_two(design_flow):
     f = design_flow
 
