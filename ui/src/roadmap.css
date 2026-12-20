@@ -25,3 +25,33 @@
 .roadmap .rbar { height: 10px; border-radius: 5px; background: var(--well); border: 1.5px solid var(--ink-hard); overflow: hidden; }
 .roadmap .rbar i { display: block; height: 100%; background: var(--gold); }
 .roadmap .chip, .roadmap .pill { font-size: 12px; }
+/* The structured draft as a graph. The graph sits in its own box and scrolls inside it; the page never scrolls sideways. */
+.draft-graph { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.draft-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dg-toggle { display: inline-flex; gap: 6px; }
+.dg-toggle .btn { min-height: 44px; }
+.dg-toggle .btn[aria-pressed="true"] { background: var(--gold); color: var(--ink); }
+.dg-box { overflow: auto; max-width: 100%; border: 1.5px solid var(--seam-soft); border-radius: 12px; background: var(--well); overscroll-behavior-x: contain; }
+.dg-grid { position: relative; }
+.dg-edges { position: absolute; left: 0; top: 0; pointer-events: none; }
+.dg-edge { fill: none; stroke: var(--seam); stroke-width: 1.75; opacity: .85; }
+.dg-edge.phase { stroke-dasharray: 5 4; }
+.dg-edge.dg-hot { stroke: var(--gold); stroke-width: 3; opacity: 1; }
+.dg-edge.dg-faint { opacity: .2; }
+.dg-tip { fill: var(--seam); }
+.dg-head, .dg-node { position: absolute; box-sizing: border-box; margin: 0; text-align: left; font: inherit; color: var(--text); background: var(--panel); border: 2px solid var(--ink-hard); border-radius: 10px; cursor: pointer; overflow: hidden; overflow-wrap: anywhere; }
+.dg-head { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px 10px; }
+.dg-head .pill { font-size: 11px; }
+.dg-name { font-weight: 700; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dg-goal { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dg-exit { font-size: 12px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.dg-node { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
+.dg-t { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.dg-size { flex: none; min-width: 28px; justify-content: center; }
+.dg-sel { outline: 3px solid var(--gold); outline-offset: 1px; }
+.dg-up, .dg-down { outline: 2px solid var(--gold); outline-offset: 1px; }
+.dg-dim { opacity: .35; }
+.dg-detail h3 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.dg-detail p { margin: 2px 0; overflow-wrap: anywhere; }
+.dg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; overflow-wrap: anywhere; }
+.dg-list ul { margin: 4px 0 0; padding-left: 20px; }
