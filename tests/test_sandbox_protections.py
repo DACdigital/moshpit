@@ -99,7 +99,7 @@ def test_a_path_dir_elsewhere_under_home_is_still_bound(world, monkeypatch):
 def _argv(w, inner=("/bin/true",)):
     fds: list[int] = []
     try:
-        return sandbox.build_bwrap(list(inner), cwd=w.wt, kind="test", data_dir=w.data, fds=fds)
+        return sandbox.build_bwrap(list(inner), cwd=w.wt, kind="test", data_dir=w.data, fds=fds, repo=w.repo)
     finally:
         for fd in fds:
             os.close(fd)
@@ -126,7 +126,8 @@ def test_clearenv_is_first_and_a_polluted_host_env_does_not_reach_the_command(wo
     a = _argv(world)
     assert "--clearenv" in a and a.index("--clearenv") < a.index("--setenv")
     fds: list[int] = []
-    argv = sandbox.build_bwrap(["/usr/bin/env"], cwd=world.wt, kind="test", data_dir=world.data, fds=fds)
+    argv = sandbox.build_bwrap(["/usr/bin/env"], cwd=world.wt, kind="test", data_dir=world.data, fds=fds,
+                               repo=world.repo)
     polluted = {"PATH": os.environ["PATH"], "FAKE_LEAK": SECRET, "MOSHPIT_FORGE_TOKEN": SECRET, "GH_TOKEN": SECRET}
     try:
         r = subprocess.run(argv, capture_output=True, text=True, env=polluted, start_new_session=True,

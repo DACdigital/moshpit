@@ -308,7 +308,7 @@ def _tail(path: Path) -> str:
         return ""
 
 
-def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict:
+def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = None, timeout: int = 300) -> dict:
     """Start the app in `worktree`, check every path at every viewport. Returns {status, message, findings} with
     status pass, fail or skipped (and start_failed: True when the app did not start). A 4xx at `url` counts as "did
     not answer". Blocking."""
@@ -333,7 +333,7 @@ def run_project(spec: dict, worktree: Path | str, *, timeout: int = 300) -> dict
     driver = ["import sys; sys.path.insert(0, sys.argv[1]); from moshpit.flow.mobilecheck import main; "
               "sys.exit(main(sys.argv[2:]))"]
     r = sandbox.run_project_command([sys.executable, "-I", "-c", *driver, install, "--drive", json.dumps(job)],
-                                    kind="mobile", cwd=worktree, timeout=total,
+                                    kind="mobile", cwd=worktree, timeout=total, repo=repo,
                                     ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
     if r.limit == "timeout":
         return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}

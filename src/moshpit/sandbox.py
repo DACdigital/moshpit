@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from moshpit import gitsafe
 from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
@@ -289,10 +290,12 @@ def _read_small(fd: int, cap: int = 4096) -> str:
         os.close(rfd)
 
 
-def _git_dirs(cwd: str, dot_git_fd: int) -> tuple[str, str] | None:
-    """(git dir, common dir) named by the worktree's `.git` file, open on `dot_git_fd`; None when it names none. The
-    git dir is the common dir itself, or `<common>/worktrees/<id>` (a linked worktree); its `commondir` file, if any,
-    must lead to that same common dir, and the common dir must be a git dir (HEAD and objects). The whole common dir
+def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, str] | None:
+    """(git dir, common dir) of the worktree `cwd`, whose `.git` file is open on `dot_git_fd`; None when the file names
+    no git dir. The file is the agent's, so what it names is only checked, never trusted: it must be, by identity
+    (device and inode), the git dir the project repo `repo` records for `cwd` (gitsafe.registered_gitdir: the repo's
+    own `.git`, or the `worktrees/<id>` whose `gitdir` file points back at `cwd`). Another repo, another worktree's
+    git dir, a repo at HOME: all refused. The returned dirs come from the repo, not from the file. The whole common dir
     (objects, refs, config, and the worktree's own git dir inside it) is bound read-only, and so is the `.git` file:
     nothing of git is writable, so a test command cannot change what moshpit's later host-side git calls use. The main
     checkout's working files stay hidden."""
@@ -302,24 +305,24 @@ def _git_dirs(cwd: str, dot_git_fd: int) -> tuple[str, str] | None:
         raise BindRefused(f"{cwd}/.git: unreadable") from None
     if not line.startswith("gitdir:"):
         return None
+    if repo is None:
+        raise BindRefused(f"{cwd}/.git names a git dir, and no project repo was given to check it against")
+    try:
+        want = gitsafe.registered_gitdir(repo, cwd)
+        want_st = os.lstat(want)  # a link there is its own inode: it never matches the no-follow open below
+    except (OSError, ValueError) as e:
+        raise BindRefused(f"{cwd}: {e}") from None
     gitdir = os.path.normpath(os.path.join(cwd, line.split(":", 1)[1].strip()))
-    common = os.path.dirname(os.path.dirname(gitdir)) if os.path.basename(os.path.dirname(gitdir)) == "worktrees" \
-        else gitdir
-    cd = os.path.join(gitdir, "commondir")
-    fd = _open_nofollow(cd)
-    if fd is not None:
-        try:
-            named = os.path.normpath(os.path.join(gitdir, _read_small(fd).strip()))
-        finally:
-            os.close(fd)
-        if named != common:
-            raise BindRefused(f"{gitdir}: its commondir is not the dir that holds it")
-    for part in ("HEAD", "objects"):
-        fd = _open_nofollow(os.path.join(common, part))
-        if fd is None:
-            raise BindRefused(f"{common}: not a git dir")
+    fd = _open_nofollow(gitdir)
+    if fd is None:
+        raise BindRefused(f"{cwd}/.git names {gitdir}, which does not exist")
+    try:
+        st = os.fstat(fd)
+    finally:
         os.close(fd)
-    return gitdir, common
+    if (st.st_dev, st.st_ino) != (want_st.st_dev, want_st.st_ino):
+        raise BindRefused(f"{cwd}/.git names {gitdir}, not the git dir {repo} records for this worktree")
+    return str(want), str(Path(repo).resolve() / ".git")
 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
@@ -363,9 +366,12 @@ def _push_keys(data_dir: Path) -> list[Path]:
 
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
                 data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
-                rw: Sequence[Path | str] = (), cwd_rw: bool = True, fds: list[int]) -> list[str]:
+                rw: Sequence[Path | str] = (), cwd_rw: bool = True, fds: list[int],
+                repo: Path | str | None = None) -> list[str]:
     """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
-    nothing else: the hidden paths are masked even when they sit inside a bound tree.
+    nothing else: the hidden paths are masked even when they sit inside a bound tree. `repo` is the project's main
+    checkout: a worktree's `.git` file is accepted only when it names the git dir `repo` records for it (else
+    BindRefused); with no `repo`, a `.git` file that names a git dir is refused.
 
     Only the fixed system dirs are bound by path. Every other source (BIND_SOURCES) is opened here with no symlink
     in its path, checked on that open fd, and bound by the fd (--bind-fd, --ro-bind-fd): an agent that swaps a source
@@ -374,7 +380,7 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     start = len(fds)
     try:
         return _build_bwrap(inner, cwd=cwd, kind=kind, env=env, data_dir=data_dir, hide=hide, ro=ro, rw=rw,
-                            cwd_rw=cwd_rw, fds=fds)
+                            cwd_rw=cwd_rw, fds=fds, repo=repo)
     except BaseException:
         for fd in fds[start:]:
             os.close(fd)
@@ -408,7 +414,7 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
-                 rw: Sequence[Path | str], cwd_rw: bool, fds: list[int]) -> list[str]:
+                 rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None) -> list[str]:
     exe = shutil.which("bwrap") or "bwrap"
     home = Path.home()
     secrets = secret_paths(data_dir, hide)
@@ -496,7 +502,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
         fds.append(dot_git_fd)  # closed with the others; bound below
     git = None
     if dot_git_fd is not None and stat.S_ISREG(os.fstat(dot_git_fd).st_mode):
-        git = _git_dirs(cwd_s, dot_git_fd)
+        git = _git_dirs(cwd_s, dot_git_fd, repo)
     # The main checkout: its files are not bound, so a PATH dir inside it (outside this worktree) is not either.
     checkouts = [Path(git[1]).parent] if git and Path(git[1]).name == ".git" else []
     visible_path = []
@@ -569,11 +575,12 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
                         max_output: int = DEFAULT_MAX_OUTPUT, env: Mapping[str, str] | None = None,
                         term_grace: float = 0, data_dir: Path | str | None = None, hide: Sequence[Path | str] = (),
                         ro: Sequence[Path | str] = (), rw: Sequence[Path | str] = (), cwd_rw: bool = True,
-                        network: str = "none") -> RunResult:
+                        network: str = "none", repo: Path | str | None = None) -> RunResult:
     """Run one project command in the sandbox. `cmd` is a shell string or an argv list; `kind` is one of KINDS.
     `env` holds the site's own variables on top of the default-deny env. `ro` and `rw` name extra trees to bind
     (a toolchain, a cache dir, an output dir); `cwd_rw=False` binds the working dir read-only. `network` is "none"
-    (a private network namespace) or "user" (refused for now: see NO_NETWORK). Blocking: call it from a
+    (a private network namespace) or "user" (refused for now: see NO_NETWORK). `repo` is the project's main checkout,
+    which a worktree `cwd` must be registered in (see build_bwrap). Blocking: call it from a
     thread. The result carries the exit code (None when moshpit killed it or refused to start it), both streams, and
     which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
     if kind not in KINDS:
@@ -594,7 +601,7 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
         try:
             plain = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env,
                                 data_dir=Path(data_dir) if data_dir else None, hide=hide, ro=ro, rw=rw,
-                                cwd_rw=cwd_rw, fds=fds)
+                                cwd_rw=cwd_rw, fds=fds, repo=repo)
         except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)

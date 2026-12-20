@@ -48,7 +48,8 @@ class World:
 
     def run(self, cmd, **kw):
         kw.setdefault("timeout", 60)
-        return sandbox.run_project_command(cmd, kind=kw.pop("kind", "test"), cwd=self.wt, data_dir=self.data, **kw)
+        return sandbox.run_project_command(cmd, kind=kw.pop("kind", "test"), cwd=self.wt, data_dir=self.data,
+                                           repo=self.repo, **kw)
 
 
 @pytest.fixture(params=["data-in-home", "data-inside-worktree"])
@@ -154,8 +155,8 @@ def test_an_output_cap_kills_the_command_and_names_the_limit(world):
 def test_no_sandboxed_process_outlives_moshpit(world):
     marker = f"sleep 300.{secrets.randbelow(10**9):09d}"  # unique: no other run's sleep can match
     code = ("import sys;from moshpit import sandbox;"
-            "sandbox.run_project_command(sys.argv[2], kind='test', cwd=sys.argv[1], timeout=120)")
-    p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker], start_new_session=True)
+            "sandbox.run_project_command(sys.argv[2], kind='test', cwd=sys.argv[1], timeout=120, repo=sys.argv[3])")
+    p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker, str(world.repo)], start_new_session=True)
     until(lambda: _alive(marker), "the sandboxed command started", wait_s=20)
     os.kill(p.pid, 9)  # moshpit dies without cleanup
     p.wait()
@@ -190,7 +191,7 @@ def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
     spec = {"config": {"start_command": "python3 -m http.server {port} --bind 127.0.0.1",
                        "url": "http://127.0.0.1:{port}/", "paths": ["/good.html"]},
             "viewports": ["phone"], "warnings": []}
-    r = mobilecheck.run_project(spec, world.wt, timeout=120)
+    r = mobilecheck.run_project(spec, world.wt, repo=world.repo, timeout=120)
     assert r["status"] in ("pass", "fail", "skipped"), r
     assert not r.get("start_failed"), r  # the app started and answered inside the sandbox
     assert r["status"] != "skipped", r  # and the browser started inside it too
@@ -251,7 +252,7 @@ def test_a_secret_inside_the_main_git_dir_is_still_hidden(world):
     sandbox.protect(inside)
     try:
         r = sandbox.run_project_command(f"cat '{inside}/mcp.token' '{world.repo}/.git/push.key' 2>&1; git log -1 --format=%s",
-                                        kind="test", cwd=world.wt, timeout=30, data_dir=inside,
+                                        kind="test", cwd=world.wt, timeout=30, data_dir=inside, repo=world.repo,
                                         hide=[world.repo / ".git" / "push.key"])
     finally:
         sandbox._protected.remove(inside.resolve())

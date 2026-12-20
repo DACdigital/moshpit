@@ -5,6 +5,7 @@ moshpit calls git. So these calls name the git dir themselves (GIT_DIR, GIT_COMM
 registry of worktrees, never from the worktree's own `.git` file or `commondir`) and turn off fsmonitor and hooks.
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -17,27 +18,41 @@ NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
 def pinned(repo: Path | str, cwd: Path | str | None = None) -> tuple[list[str], dict[str, str]]:
     """(leading git args, env) for a git call in `cwd` (the main repo `repo` when None, else one of its worktrees).
     Raises ValueError for a directory the repo does not list as one of its worktrees."""
-    repo = Path(repo).resolve()
-    common = repo / ".git"
-    if not common.is_dir():
-        raise ValueError(f"{repo} is not the main checkout of a repo")
-    here = repo if cwd is None else Path(cwd).resolve()
-    gitdir: Path | None = common
-    if here != repo:
-        gitdir = None
-        for d in sorted((common / "worktrees").glob("*")):
-            try:
-                recorded = read_text_safe(d / "gitdir", max_bytes=4096).strip()
-            except (OSError, ValueError):
-                continue
-            if Path(recorded).parent.resolve() == here:
-                gitdir = d
-                break
-        if gitdir is None:
-            raise ValueError(f"{here} is not a worktree of {repo}")
+    common = Path(repo).resolve() / ".git"
+    gitdir = registered_gitdir(repo, cwd)
     env = git_env()
     env.update(GIT_DIR=str(gitdir), GIT_COMMON_DIR=str(common))
     return list(NO_PROGRAMS), env
+
+
+def registered_gitdir(repo: Path | str, cwd: Path | str | None = None) -> Path:
+    """The git dir of `cwd` as the main repo `repo` records it: `<repo>/.git` for the main checkout (`cwd` None or the
+    repo), else the `<repo>/.git/worktrees/<id>` whose `gitdir` file points back at `cwd`. Read from the main repo's
+    registry, never from the worktree's own `.git` file; the dirs are compared by identity (device and inode), so
+    another spelling of a path is no way round. A `.git` or a `worktrees/<id>` that is a symlink is never accepted: it
+    could lead to another repo's git dir. Raises ValueError for a dir the repo does not list as a worktree."""
+    repo = Path(repo).resolve()
+    common = repo / ".git"
+    if common.is_symlink() or not common.is_dir():
+        raise ValueError(f"{repo} is not the main checkout of a repo")
+    here = repo if cwd is None else Path(cwd).resolve()
+    if here == repo:
+        return common
+    try:
+        want = os.stat(here)
+    except OSError:
+        raise ValueError(f"{here} is not a worktree of {repo}") from None
+    for d in sorted((common / "worktrees").glob("*")):
+        if d.is_symlink():
+            continue
+        try:
+            recorded = read_text_safe(d / "gitdir", max_bytes=4096).strip()
+            st = os.stat(Path(recorded).parent)
+        except (OSError, ValueError):
+            continue
+        if (st.st_dev, st.st_ino) == (want.st_dev, want.st_ino):
+            return d
+    raise ValueError(f"{here} is not a worktree of {repo}")
 
 
 def branch_sha(repo: Path | str, branch: str) -> str:

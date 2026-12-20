@@ -60,7 +60,8 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
     pid = project["id"]
     out = []
     for kind, cmd in cmds:
-        r = sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=timeout, data_dir=data_dir)
+        r = sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=timeout, data_dir=data_dir,
+                                        repo=project["repo_path"])
         if r.limit:
             outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
         else:
@@ -126,7 +127,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         text = ""
         if project.get("test_command"):
             t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout,
-                                         data_dir=data_dir)
+                                            data_dir=data_dir, repo=repo)
             ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
@@ -136,7 +137,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         warnings = list((mobile_spec or {}).get("warnings") or [])
         mobile_ran = False
         if mobile_spec and mobile_spec.get("config"):
-            m = mobilecheck.run_project(mobile_spec, wt, timeout=timeout)
+            m = mobilecheck.run_project(mobile_spec, wt, repo=repo, timeout=timeout)
             mobile_ran = m["status"] == "pass"
             if m["status"] == "fail":
                 return {"ok": False, "reason": "mobile_fail", "findings": m["findings"], "message": m["message"],

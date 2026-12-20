@@ -67,7 +67,7 @@ class WorktreeManager:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
         if not self.setup_command:
             return
-        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path,
+        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path, repo=self.repo,
                                         timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
         if r.limit == "unavailable":
             raise WorktreeError(f"setup command did not run: {r.reason}")

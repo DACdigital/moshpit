@@ -421,7 +421,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     env = {"MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
-    code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp])
+    code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp], repo=project.get("repo_path"))
     problem = None
     try:
         cases = _read_junit(results)
@@ -459,8 +459,8 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
 
 def _run_group(cmd: str, cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
     """Run the acceptance command through the project-command runner (`env` is the site's own variables, `bind` the
-    runner's data_dir, ro and rw). At a limit the whole process group is killed and the code is None, with the
-    reason first in the text."""
+    runner's data_dir, ro, rw and the project repo). At a limit the whole process group is killed and the code is
+    None, with the reason first in the text."""
     r = sandbox.run_project_command(cmd, kind="acceptance", cwd=cwd, timeout=timeout, env=env, **bind)
     return r.returncode, (f"{r.reason}\n{r.output}" if r.limit else r.output)
 
