@@ -31,7 +31,7 @@ def test_a_read_route_answers_a_lan_host_with_no_cookie(lan):
     assert r.json() == {"items": []}
 
 
-def test_a_write_route_answers_a_lan_host_with_no_cookie_and_the_lan_origin(lan, tmp_path):
+def test_a_write_route_answers_a_lan_host_with_no_cookie_and_the_lan_origin(lan):
     r = lan.post("/v1/projects", json={"name": ""}, headers={"Origin": LAN})
     assert r.status_code == 422, r.text  # the route ran and judged the body; it was not refused at the door
 
