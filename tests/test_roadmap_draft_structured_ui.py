@@ -12,8 +12,9 @@ import pytest
 
 from moshpit.flow import roadmap_draft
 from tests.test_roadmap_draft_ui import ARCH
-from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
+from tests.test_ui_mobile import DIST, BaseUrl, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.waiting import until
 
 IMG = '<img src=x onerror="window.hacked=1">'
@@ -60,12 +61,14 @@ def app(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
+    application = create_app(tmp_path / "m.db", ui_dist=DIST)
+    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}", tmp_path / "repo"
+    base = BaseUrl(f"http://127.0.0.1:{port}")
+    base.app = application
+    yield base, tmp_path / "repo"
     server.should_exit = True
     t.join(timeout=5)
 
@@ -74,29 +77,21 @@ def store(repo, obj):
     assert roadmap_draft.write({"repo_path": str(repo)}, obj) == []
 
 
-# What playwright says when the page is closed while a refresh is still in flight. Nothing else is ignored.
-GONE = ("Response has been disposed", "Target page, context or browser has been closed")
-
-
 def tampered(change):
-    """A route handler that changes the server's roadmap answer with `change(body)`. Only a closed page (the
-    messages in GONE) is ignored; any other error is raised."""
-    from playwright.sync_api import Error
+    """A route handler that changes the server's roadmap answer with `change(body)`. Every error is raised; a page
+    with this route is closed with `close_page`, which drops a refresh still in flight."""
 
     def handler(route):
-        try:
-            body = route.fetch().json()
-            change(body)
-            route.fulfill(content_type="application/json", body=json.dumps(body))
-        except Error as e:
-            if not any(text in str(e) for text in GONE):
-                raise
+        body = route.fetch().json()
+        change(body)
+        route.fulfill(content_type="application/json", body=json.dumps(body))
 
     return handler
 
 
 def open_roadmap(browser, base, width=1200):  # noqa: F811
     page = browser.new_page(viewport={"width": width, "height": 900})
+    base.login(page)  # the API wants the session cookie, as a person's browser has it
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.wait_for_selector("main.content *")
     return page
@@ -268,13 +263,14 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
         body["draft_structured"]["phases"][0]["items"][1]["epics"] = [value]
 
     page = browser.new_page(viewport={"width": 1200, "height": 900})
+    base.login(page)
     page.route("**/roadmap/view*", tampered(change))
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node[data-draft-id='I2']").click()
     assert value in page.locator(".dg-detail").inner_text()
     assert page.locator("main.content a").count() == 0
     assert page.evaluate("window.hacked") is None
-    page.close()
+    close_page(page)
 
 
 def test_without_a_structured_draft_the_markdown_blocks_show(app, browser):  # noqa: F811
@@ -402,11 +398,12 @@ def test_a_repeated_after_is_one_arrow(app, browser):  # noqa: F811
         phases[1]["after"] = ["P1", "P1"]
 
     page = browser.new_page(viewport={"width": 1200, "height": 900})
+    base.login(page)
     page.route("**/roadmap/view*", tampered(change))
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node").first.wait_for()
     assert edges(page) == ["I1>I2", "I1>I4", "I2>I3", "I2>I4", "P1>P2"]
-    page.close()
+    close_page(page)
 
 
 def test_same_column_arrows_stay_out_of_the_node_boxes_and_apart(app, browser):  # noqa: F811
