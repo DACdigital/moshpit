@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, hygiene, merge, mobilecheck, plan, po, replan, sources, start_queue
+from moshpit.flow import acceptance, advisor, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, sources, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor, scrub_paths
@@ -488,13 +488,26 @@ class FlowService:
             "stage": st["stage"], "project_type": st["project_type"],
             "brief": discovery.get_doc(c, p, "brief"), "architecture": discovery.get_doc(c, p, "architecture"),
             "estimate": discovery.estimate_view(c, p), "challenge": discovery.read_challenge(p["repo_path"]),
-            "verdict": st["verdict"], "material": discovery.list_material(p["repo_path"]),
+            "verdict": st["verdict"], "next": self.discovery_next(c, pid), "signed": self.discovery_signed(c, pid),
+            "material": discovery.list_material(p["repo_path"]),
             "sources": sources.list_sources(p["repo_path"]),
             "ready": {"analyst": st["ba_ready"], "architect": st["architect_ready"]},
             "challenged": {"analyst": st["ba_challenged"], "architect": st["architect_challenged"]},
             "runs": {"analyst": self.live_run(pid, "analyst"), "architect": self.live_run(pid, "architect"),
                      "fetcher": self.live_run(pid, "fetcher"),
                      "lead": lead[0][1] if lead else None}}
+
+    def discovery_next(self, c, pid: str, assume_live: tuple[str, ...] = ()) -> dict:
+        """Who acts next in Discovery: {actor, text, can_act}, from the stored state and the live runs.
+        `assume_live` names roles (and "lead") that the caller is about to start or message."""
+        return discovery_next.for_project(c, self.project(c, pid), self.get_mgr(), assume_live)
+
+    def discovery_signed(self, c, pid: str) -> dict | None:
+        return discovery_next.signed_gate(c, pid)
+
+    def next_line(self, c, pid: str, assume_live: tuple[str, ...] = ()) -> str:
+        """The next-actor line that closes every Discovery text moshpit sends to an agent."""
+        return f"Who acts next: {self.discovery_next(c, pid, assume_live)['text']}."
 
     # tools of the Discovery agents ---
 
@@ -530,10 +543,11 @@ class FlowService:
             go = st["ba_ready"] and st["architect_ready"] and st["stage"] == "working"
             if go:
                 discovery.set_state(c, p, self.bus, stage="challenge")
+            line = self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE) if go else ())  # both get the challenge now
         if go:
             self._bg(self._start_challenge(pid), "start challenge", pid)
-            return "ok. Both documents are ready. A challenge round starts: you will get the other document."
-        return "ok. Marked ready. Waiting for the other agent."
+            return f"ok. Both documents are ready. A challenge round starts: you will get the other document. {line}"
+        return f"ok. Marked ready. Waiting for the other agent. {line}"
 
     def challenge_prompt(self, c, project: dict, role: str) -> str:
         other = "architecture" if role == "analyst" else "brief"
@@ -548,7 +562,7 @@ class FlowService:
                 for e in est["epics"] for t in e["tasks"])]
             if est["problems"]:
                 lines += ["Estimate problems: " + "; ".join(est["problems"])]
-        return "\n".join(lines)
+        return "\n".join([*lines, "", self.next_line(c, project["id"], tuple(discovery.DOC_OF_ROLE))])
 
     async def _start_challenge(self, pid: str) -> None:
         for role in discovery.DOC_OF_ROLE:
@@ -561,17 +575,19 @@ class FlowService:
             p = self.project(c, pid)
             self.require_phase(p, "discovery")
             st = discovery.state(c, p)
-            if st["stage"] in ("not_started", "working"):
+            if not discovery_next.accepts("challenge_write", st["stage"]):
                 raise GateError(409, "NO_CHALLENGE_YET", "the challenge round starts when both documents are ready")
             discovery.write_challenge(c, self.bus, p, role, text, verdict, actor_id=agent_id)
             st = discovery.state(c, p)
             go = st["ba_challenged"] and st["architect_challenged"] and st["stage"] == "challenge"
             if go:
                 discovery.set_state(c, p, self.bus, stage="verdict")
+            line = self.next_line(c, pid, ("lead",) if go else ())  # the lead is asked now
         if go:
             self._bg(self._start_verdict(pid), "start verdict", pid)
-            return "ok. Both challenges are written. You get the other challenge once; update your document if it is right."
-        return "ok. Waiting for the other challenge."
+            return ("ok. Both challenges are written. You get the other challenge once; update your document if it is "
+                    f"right. {line}")
+        return f"ok. Waiting for the other challenge. {line}"
 
     def verdict_prompt(self, c, project: dict) -> str:
         st = discovery.state(c, project)
@@ -588,10 +604,12 @@ class FlowService:
             lines.append(f"- {title}: " + (f"[{v['verdict']}] {v['text']}" if v else "none"))
         lines += ["", "Checks:"] + [f"- {x['id']}: {'ok' if x['ok'] else 'FAIL'}{' (warning)' if x['warning'] else ''}. {x['detail']}"
                                      for x in chk["checks"] if x["id"] != "verdict"]
-        return "\n".join(lines)
+        return "\n".join([*lines, "", self.next_line(c, project["id"], ("lead",))])
 
-    async def _ask_lead(self, pid: str, text: str) -> None:
-        """Message the live lead, or start one whose first prompt is the digest plus `text`."""
+    async def _ask_lead(self, pid: str, text: str) -> bool:
+        """Message the live lead, or start one whose first prompt is the digest plus `text`.
+        Returns True when it gave up because the lead never took the message. It writes nothing then: only a caller
+        that waits for an answer (the verdict ask) says so on the Discovery stage."""
         mgr = self.get_mgr()
         for _ in range(self.max_tries):
             live = mgr.lead_runs(pid)
@@ -602,43 +620,52 @@ class FlowService:
                     await mgr.start_lead(pid, prompt)
                 except RunError as e:
                     raise GateError(e.status, e.code, e.message)
-                return
+                return False
             try:
                 await mgr.send_message(pid, live[0][1], text)
-                return
+                return False
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
                     raise
                 await asyncio.sleep(self.poll_s)
+        return True
 
     async def _start_verdict(self, pid: str) -> None:
         """Each agent gets the other's challenge once, then the lead is asked for the verdict."""
         with self.conn() as c:
             p = self.project(c, pid)
+            discovery.set_state(c, p, self.bus, lead_silent=False)
             ch = discovery.read_challenge(p["repo_path"])
             lead_text = self.verdict_prompt(c, p)
+            line = self.next_line(c, pid, ("lead",))
         for role, key in (("analyst", "architect_on_brief"), ("architect", "ba_on_architecture")):
             v = ch[key]
             if v:
                 await self._deliver(pid, role, (
                     f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):\n\n"
-                    f"{v['text']}\n\nUpdate your document if the challenge is right. This is the only round."))
-        await self._ask_lead(pid, lead_text)
+                    f"{v['text']}\n\nUpdate your document if the challenge is right. This is the only round. {line}"))
+        if await self._ask_lead(pid, lead_text):  # gave up: the stage line says so and the human decides
+            with self.conn() as c:
+                discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
+                audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries},
+                             actor_id=self.actor)
+                c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "discovery")
-            if discovery.state(c, p)["stage"] != "verdict":
+            if not discovery_next.accepts("verdict_write", discovery.state(c, p)["stage"]):
                 raise GateError(409, "NO_VERDICT_WANTED", "a verdict is wanted only after both challenges are written")
             discovery.write_verdict(c, self.bus, p, best, summary, tradeoffs, actor_id=agent_id)
             discovery.set_state(c, p, self.bus, stage="ready")
             auto = p["autonomy"] == "autonomous"
-        if auto:  # the lead decides the gate in autonomous mode: raise it now
-            with self.conn() as c:
+        with self.conn() as c:
+            if auto:  # the lead decides the gate in autonomous mode: raise it now
                 with contextlib.suppress(GateError):
                     self.sign_discovery(c, pid)
-        return "ok. The verdict is saved. Discovery is ready to sign."
+            line = self.next_line(c, pid, ("lead",))  # after the gate: the line names who decides it
+        return f"ok. The verdict is saved. Discovery is ready to sign. {line}"
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
@@ -668,7 +695,7 @@ class FlowService:
         note = (note or "").strip()
         if not note:
             raise GateError(422, "NOTE_REQUIRED", "say what to fix")
-        if discovery.state(c, p)["stage"] == "not_started":
+        if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
@@ -682,6 +709,8 @@ class FlowService:
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
+        with self.conn() as c:
+            text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
         for role in discovery.DOC_OF_ROLE:
             await self._deliver(pid, role, text)
 

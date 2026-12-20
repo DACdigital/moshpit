@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS discovery (
   ba_challenged INTEGER NOT NULL DEFAULT 0,
   architect_challenged INTEGER NOT NULL DEFAULT 0,
   verdict TEXT,
+  lead_silent INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 
