@@ -40,6 +40,9 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
                 "NO_AGENT": "Add an active reviewer agent to the crew"}
+# The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
+# start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
+KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -1116,6 +1119,13 @@ class FlowService:
             return str(getattr(e, "code", type(e).__name__))
         return clean_error(e, repo)
 
+    @staticmethod
+    def _known_fix(c, pid: str, code: str) -> str | None:
+        """The fix text of a code in KNOWN_FIX_CODES, else None."""
+        if code not in KNOWN_FIX_CODES:
+            return None
+        return buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES[code]
+
     async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
@@ -1129,7 +1139,7 @@ class FlowService:
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
-            fix = buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES.get(code)
+            fix = self._known_fix(c, pid, code)
             if fix:
                 cause += f" {fix}."
             audit.record(c, pid, action, "task", tid, {"code": code, "message": message},
@@ -1326,8 +1336,7 @@ class FlowService:
         with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
         the commit (the helper is async and has its own connection). No commit here."""
         n = start_queue.fail(c, row, why)
-        # A code with a known fix cannot change by trying again. NO_TEST_COMMAND has its fix text in `buildstart`.
-        fixed = (code in REVIEW_FIXES or code == "NO_TEST_COMMAND") and row["kind"] != "scenarios"
+        fixed = code in KNOWN_FIX_CODES and row["kind"] != "scenarios"  # trying again cannot change it
         if n < start_queue.MAX_FAILURES and not fixed:
             return None
         start_queue.remove(c, row)

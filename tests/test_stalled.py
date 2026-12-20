@@ -130,25 +130,40 @@ def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
     assert t["status"] == "stuck"
 
 
-def test_a_stalled_review_is_started_again_through_the_queue(flow):
-    f, reviews = flow, []
+def test_a_stalled_review_is_started_through_the_queue(build_api):
+    """A task in review that no review run belongs to (the server died after the build, before the review started):
+    the pass at the end of the last live run finds it and starts the review through the queue. A reviewer run that
+    ends without a report is not this case: that already marks the task stuck."""
+    client, f = build_api()
+    reviews = []
 
     async def reviewer(client, text, tools):
-        reviews.append(text)  # its turn ends without a report
+        reviews.append(text)  # the run lingers: its turn ends without a report
 
     async def backend(client, text, tools):
         commit_in(client.options.cwd, {"add.py": GOOD_ADD})
         await tools.done("implemented", [])
 
-    f.script.on["reviewer"] = reviewer
-    f.script.on["backend-dev"] = backend
-    tid = ready_task(f)[0]
-    f.ok(f.post("/build/dispatch"))
-    f.until(lambda: len(reviews) == 1, "the first review started")
-    stop_live_runs(f)  # the review run ends without a report: the task sits in review with nothing on it
-    until(lambda: len(reviews) == 2, "the review was started again",
-          observe=lambda: (f.task(tid)["status"], f.sql("SELECT kind, failures, last_error FROM start_queue")))
-    assert f.task(tid)["status"] == "review"
+    async def process_died(pid, tid, run_id):
+        return None  # the step that checks the build and starts the review never ran
+
+    with client:
+        f.c.app.state.flow._after_build = process_died
+        f.script.on["reviewer"] = reviewer
+        f.script.on["backend-dev"] = backend
+        tid = ready_task(f)[0]
+        f.ok(f.post("/build/dispatch"))
+        f.until(lambda: f.task(tid)["status"] == "review", "in review, with no review started")
+        assert not reviews
+        # the builder's and the planner's runs end: the last end is the event of the stalled pass
+        for r in f.sql("SELECT id FROM run WHERE status = 'running'"):
+            resp = f.post(f"/runs/{r['id']}/stop")
+            assert resp.status_code == 202 or resp.json()["error"]["code"] == "RUN_NOT_ACTIVE", resp.text
+        until(lambda: len(reviews) == 1, "the review was started by the pass",
+              observe=lambda: (f.task(tid)["status"], f.sql("SELECT kind, failures, last_error FROM start_queue")))
+        assert f.task(tid)["status"] == "review"
+        assert f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'restarted stalled task' AND object_id = ?",
+                     tid)[0]["n"] == 1
 
 
 # 3. when the pass runs -------------------------------------------------------------------------

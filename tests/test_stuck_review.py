@@ -122,6 +122,13 @@ def _approve(conn):
     approvals.raise_gate(conn, EventBus(), "demo", "dependency", "Add left-pad", payload={"package": "left-pad"})
 
 
+def _draft_spec(conn):
+    """A task waits for a spec that is a draft, and no approval is open for it."""
+    tid = _task(conn, "spec")
+    conn.execute("UPDATE task SET item_id = 'R-1' WHERE id = ?", (tid,))
+    conn.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('demo', 'R-1', 'body', 'draft')")
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -131,6 +138,7 @@ CARD_CASES = {
     "sign": (_sign, "pin"),
     "approve": (_approve, "pin"),
     "plan": (lambda c: None, "new"),
+    "draft_spec": (_draft_spec, "new"),
     "dispatch": (lambda c: _task(c, "ready"), "new"),
     "idle": (lambda c: _task(c, "done"), "new"),
     "stuck": (lambda c: _task(c, "stuck"), "new"),
@@ -567,3 +575,23 @@ def test_a_reviewer_that_reports_and_ends_does_not_get_the_task_stuck(build_flow
     tid = _to_review(f)
     f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review reported")
     assert f.task(tid)["status"] == "review" and not _notices(f, tid)
+
+
+def test_the_queue_and_the_notice_agree_on_which_codes_have_a_known_fix(build_flow):
+    """One list decides both: a code the queue gives up at its first refusal is a code whose fix text the notice
+    adds, and no other. A second list in either place would let them drift."""
+    from moshpit.flow import service, start_queue
+    f = build_flow
+    flow = f.c.app.state.flow
+    assert service.KNOWN_FIX_CODES >= {"NO_TEST_COMMAND", "NO_WORKTREE", "NO_AGENT"}
+    for code in sorted(service.KNOWN_FIX_CODES) + ["SOME_OTHER_CODE"]:
+        known = code in service.KNOWN_FIX_CODES
+        with flow.conn() as c:
+            start_queue.enqueue(c, "demo", "T-1", "review", "reviewer", {})
+            row = start_queue.pending(c)[0]
+            gave_up = flow._count_failure(c, row, "boom", code)  # the first failure
+            text = flow._known_fix(c, "demo", code)
+            start_queue.remove(c, row)
+            c.commit()
+        assert (gave_up is not None) == known, code
+        assert bool(text) == known, code
