@@ -15,17 +15,20 @@ GIB = 1024 ** 3
 
 
 class FakeDisk:
-    """The free space on the data disk: a number of GiB the test moves, or None for a reading that fails."""
+    """The free space on the data disk: a number of GiB the test moves, or None for a reading that fails.
+    `fail_at` is the 1-based call number that raises OSError, whatever the free space says: one failed reading
+    at a known point of the flow."""
 
     def __init__(self, free_gib: float | None = 100.0):
         self.free_gib = free_gib
         self.calls = 0
         self.paths: list = []
+        self.fail_at: int | None = None
 
     def __call__(self, path):
         self.calls += 1
         self.paths.append(path)
-        if self.free_gib is None:
+        if self.free_gib is None or self.calls == self.fail_at:
             raise OSError("free space unreadable")
         return int(self.free_gib * GIB)
 
@@ -76,7 +79,7 @@ def test_min_free_gb_env_is_parsed_like_the_other_limits(tmp_path, repo, monkeyp
     e.close()
 
 
-# ok -> low: the start waits, the human is told once ---------------------------------------------------------------------------------
+# ok -> low: the start waits, the change is said on the bus once (the event feeds a future global stream; the human sees the disk in the overview) -------
 
 def test_low_disk_queues_the_start_and_publishes_one_low_event(env):
     e, disk = env
@@ -108,7 +111,7 @@ def test_low_reason_names_the_floor_and_holds_no_path(env):
     disk.free_gib = 12
     why = e.mgr.disk_block()
     assert why is not None and "disk space low" in why
-    assert "12 GB free" in why and "20 GB" in why and "MOSHPIT_MIN_FREE_GB=0" in why
+    assert "12 GiB free" in why and "20 GiB" in why and "MOSHPIT_MIN_FREE_GB=0" in why
     assert "/" not in why and str(e.mgr.data_dir) not in why  # no path in the text
 
 
@@ -132,11 +135,12 @@ def test_two_starts_while_low_queue_with_one_event_and_one_timer(env):
     r1, r2, one_timer, out = run(go())
     assert r1["state"] == "queued" and r2["state"] == "queued"
     assert e.agent("A-05")["step"] == "queued" and e.agent("A-06")["step"] == "queued"
-    assert len(disk_events(out)) == 1  # the state stayed low: the human is told once
+    assert len(disk_events(out)) == 1  # the state stayed low: the change is said once, not per start
     assert one_timer  # the second start kept the one timer; it spawned no second
+    assert 60.0 in e.sleeps  # the recheck loop waits 60 s between looks at the disk
 
 
-# low -> ok: the timer's drain launches the queued runs, the human is told ----------------------------------------------------------------
+# low -> ok: the timer's drain launches the queued runs, the change is said on the bus once ---------------------------------------------------------
 
 def test_space_back_drains_the_queue_and_publishes_ok(env):
     e, disk = env
@@ -194,6 +198,34 @@ def test_the_disk_timer_stops_when_the_queue_empties_while_the_disk_stays_low(en
     run(go())
     assert not e.mgr.queue
     assert "disk" not in e.mgr._timers  # nothing waits anymore: the recheck timer stopped
+
+
+def test_a_failed_reading_inside_the_recheck_loop_keeps_the_timer_alive(env):
+    """The loop stops only on a reading that succeeded and is at or above the floor: one failed reading while the
+    disk is low must not end the timer, or the queued run would wait forever. The readings in order: the start's
+    gate (1), the loop's first drain (2), the loop's own check (3, which fails once); then the disk recovers and
+    the run starts by itself, with no new start_run call."""
+    e, disk = env
+    e.sdk.behavior = finish_behavior()
+    disk.free_gib = 5  # under the 20 GiB floor
+    disk.fail_at = 3  # the loop's own check after its first drain fails once
+    tid = e.task()
+
+    async def go():
+        r = await e.mgr.start_run("demo", "A-05", tid)
+        assert r["state"] == "queued"
+        await e.until(lambda: disk.calls >= 3, what="the failed reading inside the loop")
+        disk.free_gib = 100  # space comes back; nobody calls the manager, the timer finds it
+
+        def status():  # the run row appears only when the run launches
+            rows = e.q("SELECT status FROM run WHERE project_id='demo' AND id=?", r["id"])
+            return rows[0]["status"] if rows else "not launched"
+
+        await e.until(lambda: status() == "finished", what="the run starts by itself")
+        return r
+
+    r = run(go())
+    assert e.run(r["id"])["status"] == "finished"  # the timer outlived the failed reading
 
 
 # a run that is already live keeps running ----------------------------------------------------------------
@@ -303,6 +335,21 @@ def test_a_failing_reading_never_blocks_and_is_logged_once(env, caplog):
     assert len(warned) == 1  # logged once per run of failing readings, not once per start
 
 
+def test_a_good_reading_ends_the_run_of_errors_so_the_next_failure_is_said_again(env, caplog):
+    """fail -> ok -> fail: the good reading ends the run of errors, so the next failing reading is a new run and
+    its warning is logged again. Without the reset the first failure would silence every later one for ever."""
+    e, disk = env
+    with caplog.at_level(logging.WARNING):
+        disk.free_gib = None
+        assert e.mgr.disk_block() is None  # the first failing reading: never blocks
+        disk.free_gib = 100
+        assert e.mgr.disk_block() is None  # the good reading ends the run of errors
+        disk.free_gib = None
+        assert e.mgr.disk_block() is None  # a new run of errors: said again
+    warned = [r for r in caplog.records if "disk" in r.getMessage()]
+    assert len(warned) == 2  # once per run of errors, not once for ever
+
+
 # the state is shown: disk_status and the overview ----------------------------------------------------------------
 
 def test_disk_status_reports_the_free_space_the_floor_and_low(env):
@@ -336,3 +383,34 @@ def test_overview_shows_the_disk_state(tmp_path, monkeypatch):
                                                         "low": True}
         app.state.runs.disk_free = lambda p: 100 * GIB
         assert c.get("/v1/overview").json()["disk"]["low"] is False
+
+
+def test_disk_status_says_the_ok_event_when_space_comes_back_after_the_queue_emptied(env):
+    """The queue empties while the disk is low and the recheck timer stops with it; when space comes back nobody
+    is left to say the change, so the overview's look reconciles: disk_status() publishes one "ok" event, and a
+    second call publishes none."""
+    e, disk = env
+    disk.free_gib = 5
+    tid = e.task()
+
+    async def go():
+        q = e.bus.subscribe()
+        r = await e.mgr.start_run("demo", "A-05", tid)
+        assert r["state"] == "queued"
+        started = disk_events(drain(q))  # the start said the disk is low
+        await e.mgr.kill_all()  # the queue empties while the disk stays low; the timer stops with it
+        await e.settle()
+        assert not e.mgr.queue
+        disk.free_gib = 100  # space comes back; only the overview looks now
+        first = e.mgr.disk_status()
+        after_first = drain(q)
+        second = e.mgr.disk_status()
+        after_second = drain(q)
+        return started, first, second, after_first, after_second
+
+    started, first, second, after_first, after_second = run(go())
+    assert [ev["level"] for ev in started] == ["low"]  # the queue filled while the disk was low
+    assert first == {"free_bytes": 100 * GIB, "min_free_bytes": 20 * GIB, "low": False}
+    assert second == first
+    assert [ev["level"] for ev in disk_events(after_first)] == ["ok"]  # the look says the change once
+    assert disk_events(after_second) == []  # the state holds: nothing is repeated
