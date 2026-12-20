@@ -70,7 +70,7 @@ def test_any_error_in_the_review_step_marks_the_task_stuck(build_flow, monkeypat
 def pid(conn, repo):
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
-    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    conn.execute("UPDATE project SET current_phase = 'build', test_command = 'true' WHERE id = 'demo'")
     conn.commit()
     return "demo"
 
@@ -132,6 +132,7 @@ CARD_CASES = {
     "dispatch": (lambda c: _task(c, "ready"), "new"),
     "idle": (lambda c: _task(c, "done"), "new"),
     "stuck": (lambda c: _task(c, "stuck"), "new"),
+    "setup": (lambda c: c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'"), "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.
