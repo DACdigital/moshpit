@@ -303,7 +303,9 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 
 ## Versions
 
-The version is the latest git tag `vX.Y.Z`. After each green merge to `main` the last job of the `tests` workflow (it needs every other job, and runs only for a push to `main`) tags the merged commit with the next patch version (`v0.1.0` is the first). To bump the minor or major number, push a tag by hand, for example `v0.2.0`: the next automatic tag continues from the highest tag (`v0.2.1`). A checkout without tags shows a development version.
+The version is the latest git tag `vX.Y.Z`. After each green merge to `main` the last job of the `tests` workflow (it needs every other job, and runs only for a push to `main`) tags the merged commit with the next patch version (`v0.1.0` is the first). To bump the minor or major number, push a tag by hand, for example `v0.2.0`: the next automatic tag continues from the highest tag (`v0.2.1`). Not every merge gets a tag: when several merges land close together, GitHub runs the tag job for the first and the last and drops the ones in between, so a dropped commit stays untagged. The numbers have no gaps, because the next tag is always the highest plus one.
+
+A checkout without tags shows a development version. A shallow clone (`git clone --depth 1`) builds as `0.0.1.dev1+g<sha>`, and a source archive without `.git` (`git archive`) as `0.0.0`. In a shallow clone, `git fetch --unshallow --tags` and then `uv sync` show the real version.
 
 See the version with `moshpit --version`, in `version` of `GET /v1/overview`, or at the bottom of the UI side bar. After a `git pull` that brings new tags, run `uv sync` so the installed version follows.
 
