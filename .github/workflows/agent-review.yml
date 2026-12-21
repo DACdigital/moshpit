@@ -33,33 +33,37 @@ jobs:
         run: |
           gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
             -f description="awaiting review"
-  verdict:
-    # Only a same-repo PR (a fork PR review has a read-only token). Who may set a verdict is checked in the first
-    # step from the reviewer's real repository permission. The review's author_association is not used: it says
-    # MEMBER only when the reviewer's organisation membership is public, and here it is private.
+  reviewer:
+    # Who may set a verdict is decided here, from the reviewer's real repository permission. The review's
+    # author_association is not used: it says MEMBER only when the reviewer's organisation membership is public,
+    # and here it is private. Same-repo PRs only (a fork PR review has a read-only token).
+    # This job has no concurrency group on purpose: a review by anyone must not replace a queued verdict of a writer.
     if: >-
       github.event_name == 'pull_request_review'
       && github.event.pull_request.head.repo.full_name == github.repository
-    # One verdict at a time per reviewed commit. Only reviews on the same commit replace each other while queued: the newest wins.
-    concurrency:
-      group: agent-review-${{ github.event.review.commit_id }}
-      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
-      statuses: write
       contents: read
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
     steps:
       - name: Check that the reviewer has write access
-        id: reviewer
-        # Fail closed: anything but admin, maintain or write (or an API error) sets no status. The step still
-        # succeeds, so a review from someone else is not a red run. The token needs no extra scope for this call.
+        id: check
+        # Fail closed: a login of an unexpected shape, an API error, or any permission but admin, maintain or write
+        # sets no output, so the verdict job is skipped. The step still succeeds, so this is not a red run.
+        # The API reports maintain as write and triage as read; "maintain" is kept in case that changes.
+        # A "[bot]" login is not accepted: a GitHub App is not a collaborator, so it never sets a verdict.
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           REVIEWER: ${{ github.event.review.user.login }}
         run: |
           set -u
+          if [[ ! "$REVIEWER" =~ ^[A-Za-z0-9-]+$ ]]; then
+            echo "Reviewer login has an unexpected shape, no status set."
+            exit 0
+          fi
           permission=$(gh api "repos/$REPO/collaborators/$REVIEWER/permission" --jq .permission) || permission=""
           case "$permission" in
             admin|maintain|write)
@@ -70,8 +74,21 @@ jobs:
               echo "Reviewer has no write access (permission: '${permission:-unknown}'), no status set."
               ;;
           esac
+  verdict:
+    # Runs only when the reviewer job found write access. One verdict at a time per reviewed commit. Only reviews on
+    # the same commit replace each other while queued: the newest wins. Only writers reach this group.
+    needs: reviewer
+    if: needs.reviewer.outputs.allowed == 'true'
+    concurrency:
+      group: agent-review-${{ github.event.review.commit_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+      contents: read
+    steps:
       - name: Read the verdict and set the status on the reviewed commit
-        if: steps.reviewer.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

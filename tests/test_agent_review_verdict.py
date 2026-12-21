@@ -127,11 +127,11 @@ def _first_index(steps: list[dict[str, Any]], needle: str) -> int:
 
 
 def _expressions_outside_trusted_places(node: Any) -> list[str]:
-    """Every `${{` in a job outside env, if and concurrency: that is, in run scripts, names, with-blocks."""
+    """Every `${{` in a job outside env, if, outputs and concurrency: that is, in run scripts, names, with-blocks."""
     found: list[str] = []
     if isinstance(node, dict):
         for key, value in node.items():
-            if key not in ("env", "if", "concurrency"):
+            if key not in ("env", "if", "concurrency", "outputs"):
                 found += _expressions_outside_trusted_places(value)
     elif isinstance(node, list):
         for item in node:
@@ -166,6 +166,8 @@ def _observed() -> dict[tuple[str, str], Any]:
             (name, "step_count"): len(steps),
             (name, "if_mentions_association"): "author_association" in expr,
             (name, "step_ifs"): [s.get("if") for s in steps],
+            (name, "needs"): job.get("needs"),
+            (name, "outputs"): job.get("outputs"),
             (name, "uses"): [s["uses"] for s in steps if "uses" in s],
             (name, "env_names"): {k for e in envs for k in e},
             (name, "env.SHA"): {k: v for e in envs for k, v in e.items()}.get("SHA"),
@@ -196,7 +198,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("workflow", "pull_request.types"): ["opened", "synchronize", "reopened", "ready_for_review"],
     ("workflow", "pull_request_review.types"): ["submitted"],
     ("workflow", "env"): None,
-    ("workflow", "jobs"): {"pending", "verdict"},
+    ("workflow", "jobs"): {"pending", "reviewer", "verdict"},
     ("workflow", "checkout"): False,
     # pending: set the pending status on the new PR head, same-repo PRs only
     ("pending", "permissions"): {"statuses": "write"},
@@ -206,6 +208,8 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("pending", "step_count"): 1,
     ("pending", "if_mentions_association"): False,
     ("pending", "step_ifs"): [None],
+    ("pending", "needs"): None,
+    ("pending", "outputs"): None,
     ("pending", "env.REVIEWER"): None,
     ("pending", "uses"): [],
     ("pending", "env_names"): {"GH_TOKEN", "REPO", "SHA"},
@@ -217,17 +221,41 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("pending", "untrusted_text_outside_env"): [],
     ("pending", "head_lookup_in_run"): False,
     ("pending", "concurrency"): None,
-    # verdict: a review by an owner or member sets the status on the commit the review was made on
+    # reviewer: reads the reviewer's repository permission; no concurrency group, so a review by anyone cannot
+    # replace a queued verdict of a writer; no statuses scope
+    ("reviewer", "permissions"): {"contents": "read"},
+    ("reviewer", "if_clauses"): _REVIEW_CLAUSES,
+    ("reviewer", "association_list"): None,
+    ("reviewer", "if_mentions_association"): False,
+    ("reviewer", "job_env"): None,
+    ("reviewer", "step_count"): 1,
+    ("reviewer", "step_ifs"): [None],
+    ("reviewer", "needs"): None,
+    ("reviewer", "outputs"): {"allowed": "${{ steps.check.outputs.allowed }}"},
+    ("reviewer", "uses"): [],
+    ("reviewer", "env_names"): {"GH_TOKEN", "REPO", "REVIEWER"},
+    ("reviewer", "env.SHA"): None,
+    ("reviewer", "env.REPO"): "${{ github.repository }}",
+    ("reviewer", "env.GH_TOKEN"): "${{ github.token }}",
+    ("reviewer", "env.DEFAULT_BRANCH"): None,
+    ("reviewer", "env.REVIEWER"): "${{ github.event.review.user.login }}",
+    ("reviewer", "env.BODY"): None,
+    ("reviewer", "untrusted_text_outside_env"): [],
+    ("reviewer", "head_lookup_in_run"): False,
+    ("reviewer", "concurrency"): None,
+    # verdict: a review by a writer sets the status on the commit the review was made on
     ("verdict", "permissions"): {"statuses": "write", "contents": "read"},
-    ("verdict", "if_clauses"): _REVIEW_CLAUSES,
+    ("verdict", "if_clauses"): {"needs.reviewer.outputs.allowed == 'true'"},
     ("verdict", "association_list"): None,
     ("verdict", "job_env"): None,
-    ("verdict", "step_count"): 2,
+    ("verdict", "step_count"): 1,
+    ("verdict", "needs"): "reviewer",
+    ("verdict", "outputs"): None,
     ("verdict", "if_mentions_association"): False,
-    ("verdict", "step_ifs"): [None, "steps.reviewer.outputs.allowed == 'true'"],
-    ("verdict", "env.REVIEWER"): "${{ github.event.review.user.login }}",
+    ("verdict", "step_ifs"): [None],
+    ("verdict", "env.REVIEWER"): None,
     ("verdict", "uses"): [],
-    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "BODY", "REVIEWER"},
+    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "BODY"},
     ("verdict", "env.SHA"): "${{ github.event.review.commit_id }}",
     ("verdict", "env.REPO"): "${{ github.repository }}",
     ("verdict", "env.GH_TOKEN"): "${{ github.token }}",
@@ -254,23 +282,31 @@ def test_workflow_property(key):
 # --- the verdict step, run for real with a fake gh ---------------------------------------------------------------
 
 def _verdict_run_text() -> str:
-    return _workflow()["jobs"]["verdict"]["steps"][1]["run"]
-
-
-def _permission_run_text() -> str:
     return _workflow()["jobs"]["verdict"]["steps"][0]["run"]
 
 
-def test_the_permission_check_comes_before_the_status_step():
-    steps = _workflow()["jobs"]["verdict"]["steps"]
-    check = _first_index(steps, "collaborators/$REVIEWER/permission")
-    status = _first_index(steps, "statuses/$SHA")
-    assert check < status
-    assert steps[status]["if"] == "steps.reviewer.outputs.allowed == 'true'"
-    assert steps[check]["id"] == "reviewer"
+def _permission_run_text() -> str:
+    return _workflow()["jobs"]["reviewer"]["steps"][0]["run"]
 
 
-def _run_permission_step(tmp_path: Path, answer: str, rc: int = 0):
+def test_the_status_job_waits_for_the_permission_job():
+    jobs = _workflow()["jobs"]
+    assert "collaborators/$REVIEWER/permission" in jobs["reviewer"]["steps"][0]["run"]
+    assert "statuses" not in jobs["reviewer"]["steps"][0]["run"]
+    assert "statuses/$SHA" in jobs["verdict"]["steps"][0]["run"]
+    assert jobs["verdict"]["needs"] == "reviewer"
+    assert jobs["verdict"]["if"] == "needs.reviewer.outputs.allowed == 'true'"
+    assert jobs["reviewer"]["outputs"]["allowed"] == "${{ steps.check.outputs.allowed }}"
+    assert jobs["reviewer"]["steps"][0]["id"] == "check"
+
+
+def test_only_the_status_job_has_a_concurrency_group():
+    jobs = _workflow()["jobs"]
+    assert "concurrency" not in jobs["reviewer"]
+    assert jobs["verdict"]["concurrency"]["group"] == "agent-review-${{ github.event.review.commit_id }}"
+
+
+def _run_permission_step(tmp_path: Path, answer: str, rc: int = 0, reviewer: str = "someone"):
     bin_dir = tmp_path / "pbin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -280,12 +316,13 @@ def _run_permission_step(tmp_path: Path, answer: str, rc: int = 0):
     out.write_text("")
     log = tmp_path / "pgh.log"
     env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "GITHUB_OUTPUT": str(out),
-           "GH_TOKEN": "fake", "REPO": "o/r", "REVIEWER": "someone"}
+           "GH_TOKEN": "fake", "REPO": "o/r", "REVIEWER": reviewer}
     r = subprocess.run(["bash", "-c", _permission_run_text()], env=env, capture_output=True, text=True, timeout=60)
-    return r, out.read_text(), log.read_text()
+    return r, out.read_text(), log.read_text() if log.exists() else ""
 
 
-@pytest.mark.parametrize("permission", ["admin", "maintain", "write"])
+# The API answers admin, write, read or none only (maintain is reported as write, triage as read).
+@pytest.mark.parametrize("permission", ["admin", "write"])
 def test_permission_step_allows_a_reviewer_who_can_write(tmp_path, permission):
     r, out, log = _run_permission_step(tmp_path, permission)
     assert r.returncode == 0, r.stderr
@@ -293,7 +330,7 @@ def test_permission_step_allows_a_reviewer_who_can_write(tmp_path, permission):
     assert "repos/o/r/collaborators/someone/permission" in log
 
 
-@pytest.mark.parametrize(("answer", "rc"), [("read", 0), ("triage", 0), ("none", 0), ("", 0), ("write", 1),
+@pytest.mark.parametrize(("answer", "rc"), [("read", 0), ("none", 0), ("", 0), ("write", 1),
                                            ("Not Found", 1)])
 def test_permission_step_fails_closed_without_a_failure(tmp_path, answer, rc):
     r, out, _ = _run_permission_step(tmp_path, answer, rc)
@@ -344,3 +381,10 @@ def test_verdict_step_fails_when_the_parser_fails_for_any_other_reason(tmp_path,
     r, statuses, _ = _run_verdict_step(tmp_path, f"import sys\nsys.exit({code})\n")
     assert r.returncode != 0
     assert statuses == []
+
+
+@pytest.mark.parametrize("login", ["", "a b", "x/../y", "bot[bot]", "a\nwrite", "a;b", "$(id)", "é"])
+def test_permission_step_rejects_a_login_of_an_unexpected_shape(tmp_path, login):
+    r, out, log = _run_permission_step(tmp_path, "admin", reviewer=login)
+    assert r.returncode == 0, r.stderr
+    assert (out, log) == ("", "")
