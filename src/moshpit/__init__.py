@@ -1,4 +1,10 @@
 import sys
+from importlib.metadata import PackageNotFoundError, version as _installed_version
+
+try:
+    __version__ = _installed_version("moshpit")  # the one place the version is read: git tags, through the build
+except PackageNotFoundError:
+    __version__ = "0.0.0"
 
 
 def main() -> None:
