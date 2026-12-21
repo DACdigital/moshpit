@@ -103,8 +103,8 @@ def test_a_task_with_a_live_run_is_not_stalled(flow):
     f.script.on["backend-dev"] = hold
     tid = ready_task(f)[0]
     f.ok(f.post("/build/dispatch"))
-    f.until(lambda: f.task(tid)["status"] == "building" and f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'",
-                                                                  f.task(tid)["agent_id"]), "builder live")
+    f.until(lambda: (t := f.task(tid))["status"] == "building" and f.sql("SELECT 1 FROM run WHERE agent_id = ? AND status = 'running'",
+                                                                         t["agent_id"]), "builder live")
     assert tid not in stalled_ids(f)
     release.set()
 
