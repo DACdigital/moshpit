@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -32,8 +33,8 @@ class SessionInfo:
 
 
 def encode_cwd(path: str) -> str:
-    """The store folder name of an absolute path: every `/` and `.` replaced by `-`."""
-    return path.replace("/", "-").replace(".", "-")
+    """The store folder name of an absolute path: every character outside [A-Za-z0-9] replaced by `-`."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
 def repo_cwds(repo: Path) -> list[str]:
