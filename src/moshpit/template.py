@@ -43,7 +43,6 @@ def head_commit(repo: Path) -> str | None:
 
 
 NO_BRANCH = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
-MAX_BRANCH_LEN = 100
 _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
@@ -65,9 +64,9 @@ def init_branch(repo: Path) -> str:
 
 
 def check_branch_name(repo: Path, name: str) -> None:
-    """Raise NoBranch unless `name` is a branch name moshpit accepts: 1 to 100 characters of [A-Za-z0-9._/-], no
-    leading dash, and one that `git check-ref-format --branch` accepts (that check runs last)."""
-    if (not name or len(name) > MAX_BRANCH_LEN or not _BRANCH_CHARS.fullmatch(name) or name.startswith("-")
+    """Raise NoBranch unless `name` is a branch name moshpit accepts: characters of [A-Za-z0-9._/-], no leading
+    dash, and one that `git check-ref-format --branch` accepts (that check runs last)."""
+    if (not name or not _BRANCH_CHARS.fullmatch(name) or name.startswith("-")
             or git(repo, "check-ref-format", "--branch", name, check=False).returncode != 0):
         raise NoBranch("moshpit init cannot use this branch name; use a branch named with letters, digits, . _ - /")
 

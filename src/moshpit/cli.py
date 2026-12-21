@@ -7,8 +7,8 @@ from pathlib import Path
 from moshpit import db
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
-from moshpit.sync import ProjectExists, sync_project
-from moshpit.template import NoBranch, TemplateError, init_branch, write_template
+from moshpit.sync import sync_project
+from moshpit.template import NoBranch, init_branch, write_template
 
 HOST = "127.0.0.1"  # local only, by design
 
@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     except NoBranch as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except (TemplateError, ProjectExists) as e:
+    except Exception as e:  # TemplateError, ProjectExists, a database error...; not KeyboardInterrupt or SystemExit
         _left(wrote)
         print(f"error: {e}", file=sys.stderr)
         return 1
