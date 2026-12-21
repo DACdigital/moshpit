@@ -1,7 +1,6 @@
 """Command line: `moshpit serve` and `moshpit init <repo>`."""
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
@@ -9,7 +8,7 @@ from moshpit import db
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
-from moshpit.template import NoBranch, TemplateError, init_branch, write_template
+from moshpit.template import CommitFailed, NoBranch, TemplateError, init_branch, write_template
 
 HOST = "127.0.0.1"  # local only, by design
 
@@ -66,9 +65,8 @@ def main(argv: list[str] | None = None) -> int:
             branch = init_branch(repo)  # before anything is written or committed
             try:
                 write_template(repo, args.name or repo.name, main_branch=branch)
-            except subprocess.CalledProcessError:  # git add or git commit failed; the files are on disk
-                print("error: .moshpit/ was written but not committed; commit it yourself, "
-                      "or remove .moshpit/ and run init again", file=sys.stderr)
+            except CommitFailed as e:  # git add or git commit failed; the files are on disk
+                print(f"error: {e}", file=sys.stderr)
                 return 1
             wrote = True
         db.init_db(path)

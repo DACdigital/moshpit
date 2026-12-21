@@ -15,6 +15,11 @@ class TemplateError(Exception):
     pass
 
 
+class CommitFailed(Exception):
+    """`git add` or `git commit` failed after the files were written. Not a TemplateError: the API keeps its
+    answer for it. The text holds no path and no git output."""
+
+
 class NoBranch(TemplateError):
     """`init` has no usable branch to record as the main branch."""
 
@@ -186,7 +191,11 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     if not ignore.exists():
         ignore.write_text(GITIGNORE)
     if commit:
-        git(repo, "add", ".moshpit", ".gitignore")
-        msg = "Add moshpit project definition"
-        git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
+        try:
+            git(repo, "add", ".moshpit", ".gitignore")
+            msg = "Add moshpit project definition"
+            git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
+        except subprocess.CalledProcessError:
+            raise CommitFailed(".moshpit/ was written but not committed; commit it yourself, "
+                               "or remove .moshpit/ and run init again") from None
     return pid
