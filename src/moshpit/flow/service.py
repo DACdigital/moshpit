@@ -1156,10 +1156,11 @@ class FlowService:
         return {"task": tid, "status": "review"}
 
     async def _retry_step(self, pid: str, tid: str) -> None:
-        try:
-            await self._check_and_review(pid, tid)
-        except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
-            await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
+        with self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
+            try:
+                await self._check_and_review(pid, tid)
+            except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
+                await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
 
     def _cause_of(self, pid: str, e: Exception) -> str:
         """The short, path-free reason of a failure: what the card and the lead may show. When the project row is gone
