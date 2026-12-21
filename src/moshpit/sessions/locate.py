@@ -117,13 +117,16 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
     started and last seen is ended, branch is the last `gitBranch`, title the last string `customTitle` of a
     `custom-title` object cut to TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
     object, nested too deep to parse. `drop_tail_first` drops the first line of a tail chunk that starts
-    mid-file (a partial line)."""
+    mid-file (a partial line). When the tail window holds no complete line (the file's last line is longer
+    than TAIL_BYTES), the last-seen values stay None rather than the stale head values."""
     started: str | None = None
     ended: str | None = None
     branch: str | None = None
     title: str | None = None
-    for chunk, drop_first in ((head, False), (tail, drop_tail_first)):
-        for line in _complete_lines(chunk, drop_first):
+    head_lines = _complete_lines(head, False)
+    tail_lines = _complete_lines(tail, drop_tail_first)
+    for lines in (head_lines, tail_lines):
+        for line in lines:
             try:
                 obj = json.loads(line)
             except (ValueError, RecursionError):  # invalid JSON, invalid UTF-8 (one of ValueError), too deep
@@ -139,6 +142,12 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
                 branch = gb
             if obj.get("type") == "custom-title" and isinstance(obj.get("customTitle"), str):
                 title = obj["customTitle"]
+    if tail and drop_tail_first and not tail_lines:
+        # the file's last line is longer than the whole tail window: the last-seen values are unknown,
+        # head values would be stale
+        ended = None
+        branch = None
+        title = None
     return started, ended, branch, title[:TITLE_MAX_CHARS] if title is not None else None
 
 
