@@ -213,6 +213,28 @@ def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, 
     assert _log(repo) == before
 
 
+def test_write_template_names_a_failed_commit_without_a_path(tmp_path):
+    from moshpit.template import CommitFailed, write_template
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    hooks = repo.parent / (repo.name + "-hooks")
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    run_git(repo, "config", "core.hooksPath", str(hooks))
+    with pytest.raises(CommitFailed) as e:
+        write_template(repo, "r")
+    assert str(e.value) == (".moshpit/ was written but not committed; commit it yourself, "
+                            "or remove .moshpit/ and run init again")
+    assert (repo / ".moshpit" / "project.yaml").exists()
+
+
+def test_cli_does_not_import_subprocess():
+    """The process-import guard has no exception for cli.py: git runs only in template.py."""
+    import moshpit.cli as cli
+    assert not hasattr(cli, "subprocess")
+
+
 @pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
 def test_an_interrupt_after_the_commit_is_not_swallowed(tmp_path, monkeypatch, exc):
     repo = _new_repo(tmp_path / "r", "master")
