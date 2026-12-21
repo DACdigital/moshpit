@@ -9,8 +9,8 @@ import yaml
 
 from moshpit.flow import roadmap_draft as rd
 
-# The architect's first roadmap of a real project, mapped to the format.
-MOCKINGBIRB = {"phases": [
+# A first roadmap of a sample project, mapped to the format.
+SAMPLE_ROADMAP = {"phases": [
     {"id": "P0", "name": "PoCs", "goal": "Prove the risky parts in about one week.",
      "exit_check": "Usage and tokens are measurable per run, the CLI is controllable, the sandbox blocks cross-project reads.",
      "items": [{"id": "E0-T1", "title": "Usage and token measurement", "size": "S"},
@@ -257,7 +257,7 @@ def test_a_draft_cannot_be_a_cycle_by_construction():
 # What is accepted -------------------------------------------------------------------------------
 
 def test_the_real_example_is_accepted_and_normalised():
-    draft, problems = rd.validate(MOCKINGBIRB)
+    draft, problems = rd.validate(SAMPLE_ROADMAP)
     assert problems == []
     assert [p["id"] for p in draft["phases"]] == ["P0", "P1", "P2", "P3"]
     p1 = draft["phases"][1]
@@ -280,9 +280,9 @@ def test_an_item_may_wait_for_a_phase_listed_earlier():
 
 
 def test_validate_does_not_change_its_input():
-    obj = copy.deepcopy(MOCKINGBIRB)
+    obj = copy.deepcopy(SAMPLE_ROADMAP)
     rd.validate(obj)
-    assert obj == MOCKINGBIRB
+    assert obj == SAMPLE_ROADMAP
 
 
 # write and read -----------------------------------------------------------------------------------
@@ -299,14 +299,14 @@ def file_of(project):
 
 
 def test_write_then_read_round_trips(project):
-    assert rd.write(project, MOCKINGBIRB) == []
-    assert rd.read(project) == rd.validate(MOCKINGBIRB)[0]
-    assert yaml.safe_load(open(file_of(project)).read()) == rd.validate(MOCKINGBIRB)[0]
+    assert rd.write(project, SAMPLE_ROADMAP) == []
+    assert rd.read(project) == rd.validate(SAMPLE_ROADMAP)[0]
+    assert yaml.safe_load(open(file_of(project)).read()) == rd.validate(SAMPLE_ROADMAP)[0]
 
 
 def test_write_replaces_the_earlier_draft(project):
     rd.write(project, good())
-    rd.write(project, MOCKINGBIRB)
+    rd.write(project, SAMPLE_ROADMAP)
     assert [p["id"] for p in rd.read(project)["phases"]] == ["P0", "P1", "P2", "P3"]
 
 

@@ -54,7 +54,7 @@ def test_an_owner_reserved_or_unclassified_question_stays_with_the_human(conn, p
                              decider_id=decider_id, note="n", answer="yes", **extra)
         assert e.value.code == "HUMAN_ONLY"
     human = approvals.decide(conn, EventBus(), pid, res.approval["id"], "answer", decider_kind="human",
-                             decider_id="marek", answer="yes")
+                             decider_id="alex", answer="yes")
     assert human["status"] == "answered"
 
 
