@@ -3,7 +3,6 @@ CLAUDE_CONFIG_DIR. The read-only gate, the Read deny rules and the sandbox refus
 only."""
 
 import shutil
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -115,3 +114,16 @@ def test_a_bad_seat_value_does_not_break_the_hidden_list(world, value):
     world.conn.execute("UPDATE user SET claude_config_dir = ? WHERE id = 'u0'", (value,))
     world.conn.commit()
     assert world.cfg["second-seat"] / "projects" in sandbox.secret_paths(world.data)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("mode", ["ro", "rw"])
+def test_a_command_still_runs_when_a_store_dir_is_a_symlink_under_a_bound_config_dir(world, tmp_path, mode):
+    cfg = world.cfg["seat"]
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "y.jsonl").write_text(SECRET)
+    shutil.rmtree(cfg / "projects")
+    (cfg / "projects").symlink_to(target)
+    r = world.run(f"echo ran; cat '{cfg}/projects/y.jsonl' 2>&1; true", **{mode: [cfg]})
+    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
