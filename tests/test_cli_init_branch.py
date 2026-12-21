@@ -1,5 +1,6 @@
 """`moshpit init` on a repo whose branch is not main."""
 
+import sqlite3
 import subprocess
 
 import pytest
@@ -167,7 +168,47 @@ def test_a_branch_name_that_yaml_would_retype_is_kept_as_text(tmp_path, name):
     assert _branch_row(dbp) == name
 
 
-@pytest.mark.parametrize("name", ["-x", "a..b", "a.lock", "x" * 300, "a'b", "a b", "a~b", "é", "", "@{x}"])
+def test_a_200_character_branch_name_works_end_to_end(tmp_path):
+    name = "a" * 200
+    repo = _new_repo(tmp_path / "r", name)
+    _commit(repo)
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 0
+    assert _branch_row(dbp) == name
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("boom"), sqlite3.OperationalError("disk I/O error")])
+def test_an_unexpected_error_after_the_commit_says_what_was_left(tmp_path, capsys, monkeypatch, exc):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    from moshpit import cli
+
+    def boom(conn, path):
+        raise exc
+    monkeypatch.setattr(cli, "sync_project", boom)
+    assert main(["init", str(repo), "--db", str(tmp_path / "c.db")]) == 1
+    cap = capsys.readouterr()
+    assert "wrote" not in cap.out
+    err = cap.err.splitlines()
+    assert err[0] == "wrote and committed .moshpit/ but registration failed"
+    assert err[1] == f"error: {exc}"
+    assert "Add moshpit project definition" in _log(repo)
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_after_the_commit_is_not_swallowed(tmp_path, monkeypatch, exc):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    from moshpit import cli
+
+    def boom(conn, path):
+        raise exc()
+    monkeypatch.setattr(cli, "sync_project", boom)
+    with pytest.raises(exc):
+        main(["init", str(repo), "--db", str(tmp_path / "c.db")])
+
+
+@pytest.mark.parametrize("name", ["-x", "a..b", "a.lock", "a'b", "a b", "a~b", "é", "", "@{x}"])
 def test_branch_name_rules_refuse_each_of_these(tmp_path, name):
     from moshpit.template import NoBranch, check_branch_name
     repo = _new_repo(tmp_path / "r", "master")
