@@ -735,7 +735,20 @@ def _status_list(newest_agent_review: str) -> str:
     return json.dumps(entries)
 
 
+def _require_jq() -> None:
+    """The pending-step tests run the workflow's --jq expression with the real jq. A missing jq must fail loudly:
+    skipping would silently drop the pin on the newest-first read, the context filter and the sha. The runner image
+    has jq; the git-matrix container installs it in tests.yml."""
+    try:
+        ok = subprocess.run(["jq", "--version"], capture_output=True, timeout=30).returncode == 0
+    except OSError:
+        ok = False
+    if not ok:
+        pytest.fail("jq is required for the agent-review pending-step tests (apt install jq); it was not found")
+
+
 def _run_pending_step(tmp_path: Path, current: str, read_fails: bool = False):
+    _require_jq()
     bin_dir = tmp_path / "pending_bin"
     bin_dir.mkdir()
     log = tmp_path / "pending.log"
