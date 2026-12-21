@@ -71,3 +71,15 @@ def test_file_over_the_cap_raises_session_read_error(tmp_path):
     with pytest.raises(SessionReadError) as ei:
         list(read_lines(p, max_bytes=5))
     assert str(ei.value) == FIXED_MESSAGE
+
+
+def test_file_grown_past_the_cap_during_read_raises_session_read_error(tmp_path):
+    p = tmp_path / "s.jsonl"
+    p.write_bytes(b'{"n": 1}\n' * 3)  # 27 bytes: under the cap when open_safe checks it
+    lines = read_lines(p, max_bytes=32)
+    with p.open("ab") as fh:
+        fh.write(b'{"n": 2}\n' * 8)  # 72 more bytes: over the cap while the read is in progress
+    with pytest.raises(SessionReadError) as ei:
+        list(lines)
+    assert str(ei.value) == FIXED_MESSAGE
+    assert str(tmp_path) not in str(ei.value)  # the underlying FileTooLarge names the path; the refusal does not
