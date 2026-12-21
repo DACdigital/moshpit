@@ -133,6 +133,16 @@ def test_worktree_session_found_and_cwd_rel_is_never_absolute(repo, tmp_path):
         assert not rel.startswith("/") and str(repo) not in rel and str(wt) not in rel
 
 
+def test_list_sessions_scans_the_real_path_of_a_symlinked_repo_too(repo, tmp_path):
+    link = tmp_path / "repo-link"
+    os.symlink(repo, link)
+    store = make_store(tmp_path)
+    one_session(store, str(repo), ID_A)  # stored under the real path's folder
+    one_session(store, str(link), ID_B)  # and under the link path's folder
+    out = list_sessions(link, store=store, now=NOW)
+    assert {s.id: s.cwd_rel for s in out} == {ID_A: "<repo>", ID_B: "<repo>"}
+
+
 def test_sibling_folder_with_shared_prefix_is_not_matched(repo, tmp_path):
     store = make_store(tmp_path)
     one_session(store, "/proj/app", ID_A)
