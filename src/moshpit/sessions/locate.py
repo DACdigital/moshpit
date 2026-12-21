@@ -72,11 +72,12 @@ def repo_cwds(repo: Path) -> list[str]:
 
 def list_sessions(repo: Path, store: Path | None = None, now: float | None = None) -> list[SessionInfo]:
     """The session files of `repo` and its worktrees under the store (default: the user's Claude projects
-    dir), newest `ended` first and files without an `ended` last. A missing store or folder is an empty
-    list, not an error. `now` is the clock `live` is measured against (default: the real time)."""
+    dir), newest `ended` first and files without an `ended` last, newest file mtime first among themselves.
+    A missing store or folder is an empty list, not an error. `now` is the clock `live` is measured against
+    (default: the real time)."""
     base = Path.home() / ".claude" / "projects" if store is None else store
     when = time.time() if now is None else now
-    out: list[SessionInfo] = []
+    out: list[tuple[SessionInfo, float]] = []  # (record, mtime): the mtime orders records with an unknown ended
     seen: set[str] = set()
     entries = [(cwd, "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>")
                for i, cwd in enumerate(repo_cwds(repo))]
@@ -95,16 +96,18 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
             continue  # no store, no folder, a link or an unreadable folder: nothing to list
         for name in names:
             if name.endswith(".jsonl"):
-                info = _session_info(base / folder / name, rel, when)
-                if info is not None:
-                    out.append(info)
-    out.sort(key=lambda s: s.ended or "", reverse=True)  # None ("") lands last
-    return out
+                found = _session_info(base / folder / name, rel, when)
+                if found is not None:
+                    out.append(found)
+    out.sort(key=lambda item: item[1], reverse=True)  # newest mtime first
+    # stable: newest ended first; the ties — all the unknown ended ones — keep the mtime order from above
+    out.sort(key=lambda item: item[0].ended or "", reverse=True)
+    return [info for info, _ in out]
 
 
-def _session_info(path: Path, rel: str, when: float) -> SessionInfo | None:
-    """One session file as a SessionInfo, or None when it is skipped: a stem that is not a UUID, or a file
-    `open_safe` refuses (a link, not regular, over the cap, gone since the listing)."""
+def _session_info(path: Path, rel: str, when: float) -> tuple[SessionInfo, float] | None:
+    """One session file as (SessionInfo, its mtime), or None when it is skipped: a stem that is not a UUID,
+    or a file `open_safe` refuses (a link, not regular, over the cap, gone since the listing)."""
     try:
         uuid.UUID(path.stem)
     except ValueError:
@@ -123,8 +126,8 @@ def _session_info(path: Path, rel: str, when: float) -> SessionInfo | None:
     except (ReadError, OSError):
         return None
     started, ended, branch, title = _metadata(head, tail, tail_start > 0)
-    return SessionInfo(id=path.stem, title=title, started=started, ended=ended, branch=branch, cwd_rel=rel,
-                       bytes=size, live=abs(st.st_mtime - when) <= LIVE_SECONDS)
+    return (SessionInfo(id=path.stem, title=title, started=started, ended=ended, branch=branch, cwd_rel=rel,
+                        bytes=size, live=abs(st.st_mtime - when) <= LIVE_SECONDS), st.st_mtime)
 
 
 def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | None, str | None, str | None,
