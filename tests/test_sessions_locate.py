@@ -269,6 +269,22 @@ def test_deeply_nested_line_does_not_crash_metadata(repo, tmp_path):
         (ID_A, "2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z")]
 
 
+def test_a_last_line_longer_than_the_tail_leaves_the_last_seen_values_none(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    p = folder / f"{ID_A}.jsonl"
+    long_line = b'{"pad": "' + b"p" * (300 * 1024) + b'"}\n'  # the last line is longer than TAIL_BYTES
+    p.write_bytes(
+        json.dumps({"timestamp": "2026-01-01T10:00:00Z", "gitBranch": "main"}).encode() + b"\n"
+        + json.dumps({"type": "custom-title", "customTitle": "old"}).encode() + b"\n"
+        + long_line
+    )
+    out = list_sessions(repo, store=store, now=NOW)
+    s = out[0]
+    assert s.started == "2026-01-01T10:00:00Z"  # the head is the front of the file: started stays correct
+    assert (s.ended, s.branch, s.title) == (None, None, None)  # no complete line in the tail: not stale head values
+
+
 def test_metadata_reads_only_the_head_and_the_tail(repo, tmp_path):
     # a file over the head (64 KiB) + tail (256 KiB) windows: a title inside the gap must not be seen
     store = make_store(tmp_path)
