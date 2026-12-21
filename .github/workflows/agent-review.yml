@@ -58,7 +58,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          REVIEWER: ${{ github.event.review.user.login }}
+          # Who is checked: on dismissed, the person who dismissed it (only a writer can dismiss; the review's author
+          # may have lost write access since, and the dismissal must still be applied). Otherwise the review's author.
+          REVIEWER: ${{ github.event.action == 'dismissed' && github.event.sender.login || github.event.review.user.login }}
         run: |
           set -u
           if [[ ! "$REVIEWER" =~ ^[A-Za-z0-9-]+$ ]]; then
@@ -121,11 +123,13 @@ jobs:
             esac
           done < "$authors"
           result=$(python3 -I "$script" result "$reviews" "$SHA" "$allowed")
-          if [ -z "$result" ]; then
-            echo "No verdict by a writer on this commit, no status set."
-            exit 0
+          # No verdict by a writer is left (for example the only approval was dismissed, or its first line was edited):
+          # the commit goes back to pending, so a stale success or failure does not stay.
+          state=pending
+          description="no verdict"
+          if [ -n "$result" ]; then
+            state=${result%%$'\t'*}
+            description=${result#*$'\t'}
           fi
-          state=${result%%$'\t'*}
-          description=${result#*$'\t'}
           gh api "repos/$REPO/statuses/$SHA" -f state="$state" -f context=agent-review \
             -f description="$description"

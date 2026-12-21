@@ -193,6 +193,9 @@ _REVIEW_CLAUSES = {
     "github.event.pull_request.head.repo.full_name == github.repository",
 }
 
+_REVIEWER_EXPR = ("${{ github.event.action == 'dismissed' && github.event.sender.login "
+                  "|| github.event.review.user.login }}")
+
 EXPECTED: dict[tuple[str, str], Any] = {
     ("workflow", "permissions"): {},
     ("workflow", "triggers"): {"pull_request", "pull_request_review"},
@@ -240,7 +243,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("reviewer", "env.REPO"): "${{ github.repository }}",
     ("reviewer", "env.GH_TOKEN"): "${{ github.token }}",
     ("reviewer", "env.DEFAULT_BRANCH"): None,
-    ("reviewer", "env.REVIEWER"): "${{ github.event.review.user.login }}",
+    ("reviewer", "env.REVIEWER"): _REVIEWER_EXPR,
     ("reviewer", "env.BODY"): None,
     ("reviewer", "env.PR"): None,
     ("reviewer", "untrusted_text_outside_env"): [],
@@ -409,9 +412,17 @@ def test_verdict_step_sets_the_status_on_the_reviewed_commit(tmp_path, body, sta
     assert [c for c in calls if "pulls" in c] == [c for c in calls if "pulls/7/reviews" in c]
 
 
-def test_verdict_step_without_any_verdict_is_a_quiet_success(tmp_path):
+def _only_status(statuses):
+    assert len(statuses) == 1
+    return statuses[0]
+
+
+def test_verdict_step_without_any_verdict_sets_pending(tmp_path):
     r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[_review(100, "writer", "looks fine", T1)])
-    assert (r.returncode, statuses) == (0, [])
+    assert r.returncode == 0, r.stderr
+    st = _only_status(statuses)
+    assert "state=pending" in st and "description=no verdict" in st
+    assert st.startswith(f"api repos/o/r/statuses/{'a' * 40} ")
 
 
 @pytest.mark.parametrize("code", [2, 3, 127, 137])
@@ -549,15 +560,38 @@ def test_verdict_step_ignores_a_dismissed_review(tmp_path):
     assert r.returncode == 0 and len(statuses) == 1 and "state=success" in statuses[0]
 
 
-def test_verdict_step_sets_nothing_when_there_is_no_review(tmp_path):
+def test_verdict_step_sets_pending_when_there_is_no_review(tmp_path):
     r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[])
-    assert (r.returncode, statuses) == (0, [])
+    assert r.returncode == 0, r.stderr
+    assert "state=pending" in _only_status(statuses)
+
+
+def test_a_dismissed_only_approval_ends_in_pending(tmp_path):
+    dismissed = {**ME, "state": "DISMISSED"}
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[dismissed])
+    assert r.returncode == 0, r.stderr
+    assert "state=pending" in _only_status(statuses)
+
+
+def test_an_edited_approval_that_lost_its_verdict_line_ends_in_pending(tmp_path):
+    edited = {**ME, "body": "Round 4 (Opus) approve"}
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[edited])
+    assert r.returncode == 0, r.stderr
+    assert "state=pending" in _only_status(statuses)
+
+
+def test_a_remaining_writer_verdict_is_kept_when_a_newer_one_is_dismissed(tmp_path):
+    dismissed = {**_review(101, "writer", NO, T2), "state": "DISMISSED"}
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME, dismissed])
+    assert r.returncode == 0, r.stderr
+    assert "state=success" in _only_status(statuses)
 
 
 @pytest.mark.parametrize("answer", ["read", "none", "triage"])
-def test_a_clear_non_writer_answer_skips_the_author_quietly(tmp_path, answer):
+def test_a_clear_non_writer_answer_skips_the_author(tmp_path, answer):
     r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, permissions={"writer": answer})
-    assert (r.returncode, statuses) == (0, [])
+    assert r.returncode == 0, r.stderr
+    assert "state=pending" in _only_status(statuses)
 
 
 @pytest.mark.parametrize("answer", ["ERROR", ""])
@@ -579,15 +613,38 @@ def test_the_shell_loop_refuses_a_bad_login_before_any_lookup(tmp_path):
     fake = 'import sys\nprint("bad;login" if sys.argv[1] == "candidates" else "")\n'
     r, statuses, calls = _run_verdict_step(tmp_path, fake, permissions={"bad;login": "admin"})
     assert r.returncode == 0, r.stderr
-    assert statuses == []
+    assert "state=pending" in _only_status(statuses)
     assert not [c for c in calls if "collaborators" in c]
 
 
 def test_a_dismissed_or_edited_review_event_is_not_short_circuited_by_its_state():
-    # Neither job condition nor any script looks at the review's own state or action, so a dismissed event runs
-    # the same newest-verdict lookup as a submitted one (the lookup itself ignores dismissed reviews, tested above).
+    # No job condition or script looks at the review's own state, so a dismissed event runs the same newest-verdict
+    # lookup as a submitted one (the lookup ignores dismissed reviews, tested above). The only use of the event
+    # action is the choice of who is checked, below.
     text = WORKFLOW.read_text()
     assert "review.state" not in text
-    assert "github.event.action" not in text
+    assert text.count("github.event.action") == 1
     types = _workflow()["triggers"]["pull_request_review"]["types"]
     assert {"submitted", "edited", "dismissed"} <= set(types)
+
+
+def _reviewer_login(action: str, sender: str, author: str) -> str:
+    """Evaluate the REVIEWER expression the way Actions does for `a == b && x || y` (x is a non-empty login)."""
+    expr = _workflow()["jobs"]["reviewer"]["steps"][0]["env"]["REVIEWER"]
+    m = re.fullmatch(r"\$\{\{ github\.event\.action == '(\w+)' && github\.event\.sender\.login "
+                     r"\|\| github\.event\.review\.user\.login \}\}", expr)
+    assert m, expr
+    return sender if action == m.group(1) and sender else author
+
+
+@pytest.mark.parametrize(("action", "who"), [("dismissed", "sender"), ("submitted", "author"), ("edited", "author")])
+def test_the_checked_login_is_the_dismisser_on_dismissed_and_the_author_otherwise(action, who):
+    assert _reviewer_login(action, "sender", "author") == who
+
+
+@pytest.mark.parametrize(("login", "answer", "allowed"), [("bad;login", "admin", False), ("dismisser", "read", False),
+                                                          ("dismisser", "write", True)])
+def test_the_dismisser_login_goes_through_the_same_regex_and_fail_closed_lookup(tmp_path, login, answer, allowed):
+    r, out, _ = _run_permission_step(tmp_path, answer, reviewer=login)
+    assert r.returncode == 0, r.stderr
+    assert out == ("allowed=true\n" if allowed else "")
