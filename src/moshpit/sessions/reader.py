@@ -12,8 +12,8 @@ REFUSAL = "cannot read this session file"  # the fixed error text: it never hold
 
 
 class SessionReadError(ValueError):
-    """The file cannot be read: a symlink, not a regular file, over the cap, or missing. The message is the
-    fixed refusal text and holds no path."""
+    """The file cannot be read: a symlink, not a regular file, over the cap (at open or during the read), or
+    missing. The message is the fixed refusal text and holds no path."""
 
 
 def read_lines(path: Path, max_bytes: int = SESSION_MAX_BYTES) -> Iterator[tuple[int, dict]]:
@@ -37,7 +37,10 @@ def _iter_lines(f: BinaryIO) -> Iterator[tuple[int, dict]]:
     try:
         n = 0
         while True:
-            raw = f.readline()
+            try:
+                raw = f.readline()
+            except ReadError:
+                raise SessionReadError(REFUSAL) from None  # over the cap mid-read: the same fixed refusal
             if not raw:
                 return
             n += 1
