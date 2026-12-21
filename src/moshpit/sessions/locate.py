@@ -116,7 +116,8 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
     """(started, ended, branch, title) from the complete lines of the two chunks: `timestamp` first seen is
     started and last seen is ended, branch is the last `gitBranch`, title the last string `customTitle` of a
     `custom-title` object cut to TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
-    object. `drop_tail_first` drops the first line of a tail chunk that starts mid-file (a partial line)."""
+    object, nested too deep to parse. `drop_tail_first` drops the first line of a tail chunk that starts
+    mid-file (a partial line)."""
     started: str | None = None
     ended: str | None = None
     branch: str | None = None
@@ -125,7 +126,7 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
         for line in _complete_lines(chunk, drop_first):
             try:
                 obj = json.loads(line)
-            except ValueError:  # invalid JSON, and invalid UTF-8 (a UnicodeDecodeError is one)
+            except (ValueError, RecursionError):  # invalid JSON, invalid UTF-8 (one of ValueError), too deep
                 continue
             if not isinstance(obj, dict):
                 continue

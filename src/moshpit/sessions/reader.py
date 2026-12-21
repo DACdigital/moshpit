@@ -18,8 +18,9 @@ class SessionReadError(ValueError):
 
 def read_lines(path: Path, max_bytes: int = SESSION_MAX_BYTES) -> Iterator[tuple[int, dict]]:
     """`(line_number, obj)` for every line of `path` that is a JSON object, 1-based physical line numbers.
-    Skipped: blank lines, invalid JSON, invalid UTF-8, JSON that is not an object, and the truncated last
-    line (no newline). The file is streamed, never loaded whole. A refusal raises SessionReadError."""
+    Skipped: blank lines, invalid JSON, invalid UTF-8, JSON that is not an object, a line nested too deep to
+    parse, and the truncated last line (no newline). The file is streamed, never loaded whole. A refusal
+    raises SessionReadError."""
     return _iter_lines(_open(path, max_bytes))
 
 
@@ -48,8 +49,8 @@ def _iter_lines(f: BinaryIO) -> Iterator[tuple[int, dict]]:
                 continue  # bytes that are not UTF-8: the line is skipped
             try:
                 obj: Any = json.loads(text)
-            except ValueError:
-                continue  # not JSON
+            except (ValueError, RecursionError):
+                continue  # not JSON, or nested too deep for the parser
             if isinstance(obj, dict):
                 yield (n, obj)
     finally:
