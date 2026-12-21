@@ -1,6 +1,6 @@
 """Tag the head commit of main with the next patch version after a green run of the tests workflow.
 
-Usage (the release-tag workflow): HEAD_SHA=<sha> REPO=<owner/name> GH_TOKEN=... python3 tools/release_tag.py
+Usage (the release-tag job of tests.yml, which runs on a push to main after every test job): HEAD_SHA=<sha> REPO=<owner/name> GH_TOKEN=... python3 tools/release_tag.py
 
 The latest tag is the highest vX.Y.Z in semver order; other tags are ignored. No tag yet: v0.1.0. A minor or major bump
 is a tag a human pushes by hand: the next automatic tag continues from the highest one. Nothing is pushed to a branch.
