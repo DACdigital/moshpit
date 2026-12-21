@@ -1,14 +1,15 @@
 """Command line: `moshpit serve` and `moshpit init <repo>`."""
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
 from moshpit import db
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
-from moshpit.sync import sync_project
-from moshpit.template import NoBranch, init_branch, write_template
+from moshpit.sync import ProjectExists, sync_project
+from moshpit.template import NoBranch, TemplateError, init_branch, write_template
 
 HOST = "127.0.0.1"  # local only, by design
 
@@ -63,7 +64,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not (repo / ".moshpit").exists():
             branch = init_branch(repo)  # before anything is written or committed
-            write_template(repo, args.name or repo.name, main_branch=branch)
+            try:
+                write_template(repo, args.name or repo.name, main_branch=branch)
+            except subprocess.CalledProcessError:  # git add or git commit failed; the files are on disk
+                print("error: .moshpit/ was written but not committed; commit it yourself, "
+                      "or remove .moshpit/ and run init again", file=sys.stderr)
+                return 1
             wrote = True
         db.init_db(path)
         conn = db.connect(path)
@@ -81,8 +87,12 @@ def main(argv: list[str] | None = None) -> int:
     except NoBranch as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except Exception as e:  # TemplateError, ProjectExists, a database error...; not KeyboardInterrupt or SystemExit
+    except (TemplateError, ProjectExists) as e:
         _left(wrote)
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # a database error...; not KeyboardInterrupt or SystemExit
+        _left(wrote)
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     return 0
