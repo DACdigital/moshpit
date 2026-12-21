@@ -326,6 +326,21 @@ def test_a_last_line_longer_than_the_tail_leaves_the_last_seen_values_none(repo,
     assert (s.ended, s.branch, s.title) == (None, None, None)  # no complete line in the tail: not stale head values
 
 
+def test_sessions_with_unknown_ended_sort_by_mtime_newest_first(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    pad = b'{"pad": "' + b"p" * (300 * 1024) + b'"}\n'  # the last line is longer than TAIL_BYTES: ended is None
+    older = folder / f"{ID_A}.jsonl"  # created first: the listing order is the opposite of the mtime order
+    older.write_bytes(json.dumps({"timestamp": "2026-01-01T10:00:00Z"}).encode() + b"\n" + pad)
+    os.utime(older, (NOW - 200, NOW - 200))
+    newer = folder / f"{ID_B}.jsonl"
+    newer.write_bytes(json.dumps({"timestamp": "2026-01-01T10:00:00Z"}).encode() + b"\n" + pad)
+    os.utime(newer, (NOW - 10, NOW - 10))
+    out = list_sessions(repo, store=store, now=NOW)
+    assert [s.id for s in out] == [ID_B, ID_A]  # ended unknown on both: the file mtime decides
+    assert all(s.ended is None and s.started == "2026-01-01T10:00:00Z" for s in out)  # the records keep ended None
+
+
 def test_metadata_reads_only_the_head_and_the_tail(repo, tmp_path):
     # a file over the head (64 KiB) + tail (256 KiB) windows: a title inside the gap must not be seen
     store = make_store(tmp_path)
