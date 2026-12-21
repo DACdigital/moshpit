@@ -49,8 +49,11 @@ ready ([rule](../../../docs/worker-brief-template.md)).
 
 - For each line of a guard (a check that refuses, limits or sanitises input), there must
   be a test that **fails when that line is removed**.
-- Check it: remove the line in a scratch copy, run the test, see red. In the copy run
-  `uv sync` and confirm `moshpit.__file__` points into the copy.
+- Check it: copy the worktree to a scratch folder outside the repo, run `uv sync` inside the
+  copy, and confirm `python -c "import moshpit; print(moshpit.__file__)"` points into the copy
+  (a copied `.venv` imports the original source, so every removal looks like it survived).
+  Remove the line with an editor tool, not `sed -i`, run the test, see red. Delete the copy
+  when done.
 - A test that still passes with the line removed does not test the line.
 
 ## Table and property tests for guards

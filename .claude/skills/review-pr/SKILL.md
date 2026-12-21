@@ -20,6 +20,11 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
 - **CI must be green on the head.** Red or pending: do not start, unless the lead says so.
 - Read the "Class ledger" section of the PR body first: class, instances, guard, closing test.
 - Read the spec or design note of this round. You judge the PR against it.
+- **Start from the builder's "Self-check"** (the [finish-task](../finish-task/SKILL.md) answers;
+  in a fix round, the one under that round). Check the answers against the head; do not redo
+  the work from scratch. A missing self-check, a missing item or row, or an answer that is not
+  true for the head is a finding; its severity is that of the gap it hides (an untested guard
+  is test quality, so blocking).
 
 ## 2. How to review
 - **Whole diff** in round 1, after each redesign, and before merge: read every changed file, not
@@ -27,10 +32,17 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
 - **Later rounds are deltas:** review what changed since the last reviewed commit (named first),
   and check that the round changed nothing outside the review's items. Check the ledger for
   repeats. Do not repeat fixed findings or raise new points on unchanged code.
+- **Keep earlier rulings.** Do not reverse a ruling from an earlier round on the same item (you
+  asked for a cap, now you call the cap extra) unless you have new evidence. Name the evidence
+  in the finding.
 - **Judge against the spec.** A rule the spec lacks goes under **requirement, not a finding**.
 - **Merge commits:** only the other side may come in; anything else in a merge is a finding.
   Check with `git show --remerge-diff <merge>`.
-- **Mutation checks:** in a scratch copy outside the repo; steps and `.venv` trap in the checklist.
+- **Mutation checks:** start from the self-check guard table. Re-run the rows you doubt (at
+  least three, and every row marked `no`), and look for added guard lines that have no row.
+  You need not re-run every row. Steps and the `.venv` trap are in the checklist.
+- **Guard PRs** (a PR that adds or changes a check that refuses input): before you approve,
+  name in the summary three inputs you tried to break the guard with, and what happened.
 - **Tools:** `scripts/test.sh --basetemp=$PWD/.pt <test files> -q` (changed code only; sets a
   memory limit and a per-test timeout), `scripts/fail-to-pass.sh --base origin/main
   --pr-body-file <body file>`, `scripts/check-tracker-ids.sh`, `scripts/check-safe-reads.sh`.
@@ -82,9 +94,18 @@ Number findings 1, 2, 3 for a later "Round N". One clear sentence each, with fil
 - **nit**: style or taste. Keep nits few.
 - **advisory**: counts as a nit. It is accepted by `moshpit_review_report`.
 
-A problem that was there before the PR or is outside its scope is a should-fix or a nit with
-origin "pre-existing"; the lead files it as a follow-up item. "Follow-up" is not a severity word.
-An unknown severity is treated as blocking.
+**Older code.** A problem in code this PR did not add (older code, even inside a function it
+touches) or outside its scope is not a numbered finding. List it under **Follow-ups**; it does
+not change the verdict, and the lead files it. One exception: this PR's stated guarantee depends
+on it (the PR says X is refused, and older code on the same path lets X through). Then it is a
+numbered finding with origin "pre-existing". "Follow-up" is not a severity word. An unknown
+severity is treated as blocking.
+
+**Body fix.** A problem only in the PR body, a code comment or a doc line, where the code and
+tests are right, is not a finding. List it under **Body fixes** with the exact new text. It does
+not change the verdict. The lead applies it (a body edit, or one commit that changes only those
+lines) and no review round follows. A false claim that hides a code or test gap (a wrong
+exemption reason, a "yes" for an untested guard) is a finding about that gap, not a body fix.
 
 **Origin:** new in this PR, made by a fix (a later round caused it), missed earlier (you should
 have caught it before; say so), or pre-existing.
@@ -114,12 +135,20 @@ Blocking or should-fix findings: `changes requested`. Only nits and advisories, 
 `approve`. In `moshpit_review_report` the value for changes requested is `changes`. `approve` with
 a blocking finding is refused, and `approve` with a should-fix is recorded as `changes`.
 
-After the verdict: a short summary, then the numbered findings, then a section **requirement, not
-a finding** if there is anything for it, then what you did not run.
+After the verdict: a short summary (for a guard PR, the three inputs you tried), then the
+numbered findings, then the sections **Body fixes**, **Follow-ups** and **requirement, not a
+finding** if there is anything for them, then what you did not run.
+
+**Approve with only nits is the last round.** Its nits and body fixes are applied by the lead or
+filed as follow-ups; no fix round and no re-review follows for them. After an approve, the lead
+does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
+A merge of main with an empty `git show --remerge-diff` needs no review round. The pre-merge
+whole-diff pass reports only blocking and should-fix findings; its nits are follow-ups.
 
 ## 8. After the review
 Send the full review as your `[done]` message; only the lead posts it. The posting protocol is in
-[checklist.md](checklist.md), section "Posting protocol". No limit on review rounds.
+[checklist.md](checklist.md), section "Posting protocol". No limit on rounds with changes
+requested; an approve with only nits ends them (section 7).
 
 ### GitHub comment format
 The lead posts a short comment on GitHub, built from your review. The repo is public, so:
