@@ -206,3 +206,8 @@ INLINE = [  # the shapes the other readers (loader, discovery, plan, handoff, so
 @pytest.mark.parametrize("text", INLINE, ids=range(len(INLINE)))
 def test_documents_other_readers_are_fed_load_like_safe_load(text):
     assert load(text) == yaml.safe_load(text)
+
+
+def test_an_alias_to_its_own_collection_is_refused():
+    with pytest.raises(YamlRefused):
+        load("a: &a [x, *a]\n")  # safe_load builds a list that contains itself; every recursive walk then never ends
