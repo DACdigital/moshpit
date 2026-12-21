@@ -47,7 +47,7 @@ def env(tmp_path, repo, conn, data_dir):
         return run_git(repo, "rev-parse", "HEAD")
     e.commit = commit
     e.actions = lambda: [x["action"] for x in audit.list_events(conn, "p")[0]]
-    e.run = lambda sha: push.push_after_merge(conn, e.bus, e.project, sha, actor_type="human", actor_id="marek")
+    e.run = lambda sha: push.push_after_merge(conn, e.bus, e.project, sha, actor_type="human", actor_id="alex")
     return e
 
 
@@ -75,7 +75,7 @@ def test_push_succeeds_and_is_audited(env):
     assert out["outcome"] == "pushed" and out["old"] == old and out["new"] == sha
     assert run_git(env.bare, "rev-parse", "main") == sha
     ev = audit.list_events(env.conn, "p")[0][0]
-    assert ev["action"] == "pushed" and ev["actor_id"] == "marek"
+    assert ev["action"] == "pushed" and ev["actor_id"] == "alex"
     assert ev["detail"]["remote"] == str(env.bare) and ev["detail"]["ref"] == "refs/heads/main"
     assert ev["detail"]["range"] == f"{old[:8]}..{sha[:8]}"
     assert env.bus.events[-1]["kind"] == "push" and env.bus.events[-1]["outcome"] == "pushed"
