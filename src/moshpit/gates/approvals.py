@@ -407,7 +407,10 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
     if a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role:
         raise GateError(403, "SELF_APPROVAL", "the lead agent cannot decide its own request")
     if a["mode"] != "lead":
-        raise GateError(403, "NOT_LEAD_MODE", f"approval {a['id']} is not set to be decided by the lead agent")
+        why = _payload(a).get("human_reason")
+        escalated = f"; it went to the human because {why}" if a["escalated"] and why else ""
+        raise GateError(403, "NOT_LEAD_MODE",
+                        f"approval {a['id']} is not set to be decided by the lead agent{escalated}")
 
 
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
@@ -536,6 +539,31 @@ def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, n
     _publish(bus, "escalated", new)
     if parked:
         tasks.publish_task(bus, project_id, parked)
+    return new
+
+
+def escalate_unanswered(conn, bus, project_id: str, approval_id: str, reason: str) -> dict | None:
+    """The lead has not answered this question within the project's timeout: it goes to the human.
+
+    The same row keeps its number, its text and its `open` status, so the question is not duplicated and the asker
+    keeps waiting on it; only the mode changes, and a late lead answer is then refused (`_check_lead` says why).
+    The write is conditional on the row still being the lead's open question, so an answer, an escalation or a
+    take-over that landed between the read and the write wins and nothing is written: a question is never handled
+    twice. Returns the row, or None when it was left alone. This function owns the transaction: it commits on
+    success and rolls back when there was nothing to write."""
+    a = get(conn, project_id, approval_id)
+    payload = {**_payload(a), "human_reason": reason}  # only moshpit says why the human is needed
+    cur = conn.execute("UPDATE approval SET mode = 'human', escalated = 1, payload = ?"
+                       " WHERE project_id = ? AND id = ? AND status = 'open' AND mode = 'lead' AND escalated = 0",
+                       (db.dumps(payload), project_id, approval_id))
+    if cur.rowcount != 1:  # decided, escalated or taken over in the same instant
+        conn.rollback()
+        return None
+    audit.record(conn, project_id, "escalated approval", "approval", approval_id, {"reason": reason},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    new = get(conn, project_id, approval_id)
+    _publish(bus, "escalated", new)
     return new
 
 
