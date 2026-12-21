@@ -42,7 +42,7 @@ def test_repo_on_master_registers_with_master(tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"wrote {repo / '.moshpit'}" in out and "registered" in out
     assert _branch_row(dbp) == "master"
-    assert "main_branch: master" in (repo / ".moshpit" / "project.yaml").read_text()
+    assert 'main_branch: "master"' in (repo / ".moshpit" / "project.yaml").read_text()
     assert "Add moshpit project definition" in _log(repo)
 
 
@@ -61,7 +61,7 @@ def test_main_wins_when_head_is_on_another_branch(tmp_path):
     dbp = tmp_path / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 0
     assert _branch_row(dbp) == "main"
-    assert "main_branch: main" in (repo / ".moshpit" / "project.yaml").read_text()
+    assert 'main_branch: "main"' in (repo / ".moshpit" / "project.yaml").read_text()
 
 
 def test_repo_on_main_is_unchanged(repo, tmp_path):

@@ -43,6 +43,7 @@ def head_commit(repo: Path) -> str | None:
 
 
 NO_BRANCH = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
+MAX_BRANCH_LEN = 100
 _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
@@ -59,10 +60,16 @@ def init_branch(repo: Path) -> str:
     name = r.stdout.strip() if r.returncode == 0 else ""
     if not name:
         raise NoBranch(NO_BRANCH)
-    if (not _BRANCH_CHARS.fullmatch(name) or name.startswith("-")
+    check_branch_name(repo, name)
+    return name
+
+
+def check_branch_name(repo: Path, name: str) -> None:
+    """Raise NoBranch unless `name` is a branch name moshpit accepts: 1 to 100 characters of [A-Za-z0-9._/-], no
+    leading dash, and one that `git check-ref-format --branch` accepts (that check runs last)."""
+    if (not name or len(name) > MAX_BRANCH_LEN or not _BRANCH_CHARS.fullmatch(name) or name.startswith("-")
             or git(repo, "check-ref-format", "--branch", name, check=False).returncode != 0):
         raise NoBranch("moshpit init cannot use this branch name; use a branch named with letters, digits, . _ - /")
-    return name
 
 
 def _copy(src, dest: Path, subst: dict[str, str]) -> None:
@@ -173,7 +180,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         raise TemplateError(f"{target} already exists")
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
+    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": json.dumps(main_branch)})  # quoted: yes, 1.0 or a date stay text
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     ignore = repo / ".gitignore"  # D-30: build output never reaches a commit (an agent committed .pyc files)

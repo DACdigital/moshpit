@@ -36,6 +36,12 @@ def _env_poll_s() -> float:
     return v if v > 0 else 300.0
 
 
+def _left(wrote: bool) -> None:
+    """After a failure that follows the commit, say what init left behind."""
+    if wrote:
+        print("wrote and committed .moshpit/ but registration failed", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "serve":
@@ -66,8 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote {repo / '.moshpit'}")
         print(f"project '{pid}' registered in {path}")
     except LoadError as e:
-        if wrote:
-            print("wrote and committed .moshpit/ but registration failed", file=sys.stderr)
+        _left(wrote)
         print("invalid .moshpit files:", *e.problems, sep="\n  ", file=sys.stderr)
         if any("is not a branch of this repository" in x for x in e.problems):
             print("set main_branch in .moshpit/project.yaml to your branch name, commit it, then run init again",
@@ -77,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     except (TemplateError, ProjectExists) as e:
+        _left(wrote)
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0
