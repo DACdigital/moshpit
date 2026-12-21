@@ -229,16 +229,16 @@ def test_the_cap_counts_what_the_agent_sent_not_the_text_after_home_expansion(tm
 @pytest.mark.parametrize("tail", ["/etc/sh''adow", "/etc/sha\\dow", '/etc/"shadow"'])
 def test_a_quoted_denied_path_is_still_denied_after_many_home_words_grow_the_text_past_the_cap(
         tmp_path, monkeypatch, tail):
-    monkeypatch.setenv("HOME", "/home/marek")
+    monkeypatch.setenv("HOME", "/home/user")
     cmd = "cat " + "~/x " * 2000 + tail
-    assert len(cmd) < CAP < len(cmd.replace("~/", "/home/marek/"))
+    assert len(cmd) < CAP < len(cmd.replace("~/", "/home/user/"))
     assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == readonly.OUTSIDE_DENY
 
 
 def test_a_quoted_home_path_is_still_denied_after_many_home_words_grow_the_text_past_the_cap(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", "/home/marek")
+    monkeypatch.setenv("HOME", "/home/user")
     cmd = "ls " + "~/x " * 1900 + 'cat "$HOME/../../etc/shadow"'
-    assert len(cmd) < CAP < len(cmd.replace("~/", "/home/marek/"))
+    assert len(cmd) < CAP < len(cmd.replace("~/", "/home/user/"))
     assert claude.bash_reads_denied(cmd, ("/etc/shadow",), str(tmp_path)) == readonly.OUTSIDE_DENY
 
 

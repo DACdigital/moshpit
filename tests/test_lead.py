@@ -145,14 +145,14 @@ def test_supervised_a_human_decides_and_the_lead_is_not_asked(env):
         with pytest.raises(GateError) as e:  # the lead cannot decide a human approval
             await env.mgr.gate.decide(ap["id"], "approve", "mine now", "A-01", project_id="demo")
         assert e.value.code == "NOT_LEAD_MODE"
-        approvals.decide(env.conn, env.bus, "demo", ap["id"], "approve", decider_kind="human", decider_id="marek")
+        approvals.decide(env.conn, env.bus, "demo", ap["id"], "approve", decider_kind="human", decider_id="alex")
         await env.until(lambda: crew.worker_results)
         await lead.stop()
         await env.mgr.stop_all()
 
     asyncio.run(go())
     [ap] = approvals_of(env)
-    assert ap["decider_kind"] == "human" and ap["decided_by"] == "marek"
+    assert ap["decider_kind"] == "human" and ap["decided_by"] == "alex"
     assert isinstance(crew.worker_results[0], PermissionResultAllow)
     assert len(crew.lead_prompts) == 1
 
@@ -172,7 +172,7 @@ def test_lead_escalates_and_the_human_decides(env):
         [ap] = approvals_of(env)
         assert ap["escalated"] == 1 and ap["mode"] == "human" and ap["status"] == "open"
         assert ap["decision_note"] == "unsure about publishing, I suggest no"
-        approvals.decide(env.conn, env.bus, "demo", ap["id"], "reject", decider_kind="human", decider_id="marek",
+        approvals.decide(env.conn, env.bus, "demo", ap["id"], "reject", decider_kind="human", decider_id="alex",
                          note="agreed")
         await env.until(lambda: crew.worker_results)
         await lead.stop()
@@ -197,7 +197,7 @@ def test_switching_to_autonomous_moves_open_human_approvals_to_the_lead(env):
         # the lead's own request stays with the human: it cannot approve itself
         own = approvals.raise_gate(env.conn, env.bus, "demo", "risky", "Allow Bash(git push)", agent_id="A-01",
                                    role="lead", action="Bash(git push)", payload={})
-        out = set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="marek")
+        out = set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="alex")
         assert out["moved_to_lead"] == ["AP-1"] and own.approval["id"] not in out["moved_to_lead"]
         await env.until(lambda: crew.worker_results)  # the lead decided AP-1
         await lead.stop()
