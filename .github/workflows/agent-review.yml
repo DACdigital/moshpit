@@ -30,8 +30,14 @@ jobs:
       github.event_name == 'pull_request'
       && contains(fromJSON('["opened","synchronize"]'), github.event.action)
       && github.event.pull_request.head.repo.full_name == github.repository
+    # One pending run per PR, the newest wins: a push cancels the pending run of the previous push. The group is not the
+    # verdict group, so a pending run can never cancel or replace a queued verdict run.
+    concurrency:
+      group: agent-review-pending-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    # statuses: write includes read, which the check below needs.
     permissions:
       statuses: write
     steps:
@@ -41,6 +47,16 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # A late pending run must not reset a verdict that a fast review already set on this sha. If the read fails,
+          # pending is written anyway: it is the safe state.
+          current=$(gh api "repos/$REPO/commits/$SHA/statuses" \
+            --jq '[.[] | select(.context == "agent-review")][0].state // empty') || current=""
+          case "$current" in
+            success|failure|error)
+              echo "A verdict ($current) is already set on this commit, not resetting it to pending."
+              exit 0
+              ;;
+          esac
           gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
             -f description="awaiting review"
   reviewer:

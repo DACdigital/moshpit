@@ -231,7 +231,8 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("pending", "env.PR"): None,
     ("pending", "untrusted_text_outside_env"): [],
     ("pending", "head_lookup_in_run"): False,
-    ("pending", "concurrency"): None,
+    ("pending", "concurrency"): {"group": "agent-review-pending-${{ github.event.pull_request.number }}",
+                                 "cancel-in-progress": True},
     # reviewer: reads the reviewer's repository permission; no concurrency group, so a review by anyone cannot
     # replace a queued verdict of a writer; no statuses scope
     ("reviewer", "permissions"): {},
@@ -678,19 +679,69 @@ def test_every_pull_request_action_goes_to_exactly_one_job():
 
 def test_the_recompute_path_is_the_verdict_job_and_does_not_need_a_reviewer_check():
     job = _workflow()["jobs"]["verdict"]
-    # the reviewer job is skipped on pull_request events, so the job must not be skipped with it
-    assert job["if"].lstrip().startswith("!cancelled()")
-    assert "needs.reviewer.outputs.allowed == 'true'" in job["if"]
-    # the review path still needs the writer check; the pull_request path is same-repo only
-    review_part, pr_part = job["if"].split("||")
-    assert "pull_request_review" in review_part and "allowed == 'true'" in review_part
-    assert "head.repo.full_name == github.repository" in pr_part and "allowed" not in pr_part
+    # the reviewer job is skipped on pull_request events, so the job must not be skipped with it (!cancelled()).
+    # The exact condition is pinned: the review path needs the writer check, the pull_request path is same-repo only.
+    assert " ".join(job["if"].split()) == _VERDICT_IF
+    assert job["if"].count("needs.reviewer.outputs.allowed") == 1
 
 
-def test_the_pending_step_still_writes_a_blind_pending_only_for_a_new_head(tmp_path):
+def test_the_pending_step_writes_pending_only_for_a_new_head_and_never_over_a_verdict():
     step = _workflow()["jobs"]["pending"]["steps"][0]
     assert "state=pending" in step["run"] and "awaiting review" in step["run"]
     assert step["env"]["SHA"] == "${{ github.event.pull_request.head.sha }}"
+
+
+def test_pending_has_its_own_per_pr_group_where_the_newest_run_wins():
+    jobs = _workflow()["jobs"]
+    pending, verdict = jobs["pending"]["concurrency"], jobs["verdict"]["concurrency"]
+    assert pending == {"group": "agent-review-pending-${{ github.event.pull_request.number }}",
+                       "cancel-in-progress": True}
+    # never the verdict group, and no prefix relation, so a pending run cannot cancel or replace a verdict run
+    assert pending["group"] != verdict["group"]
+    assert not verdict["group"].startswith(pending["group"].split("$")[0])
+    assert verdict["cancel-in-progress"] is False
+    assert "concurrency" not in jobs["reviewer"]
+
+
+def _run_pending_step(tmp_path: Path, current: str, read_fails: bool = False):
+    bin_dir = tmp_path / "pending_bin"
+    bin_dir.mkdir()
+    log = tmp_path / "pending.log"
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/usr/bin/env python3\nimport os, sys\nline = ' '.join(sys.argv[1:])\n"
+        "open(os.environ['GH_LOG'], 'a').write(line + '\\n')\n"
+        "if '/statuses' in line and 'commits/' in line:\n"
+        "    if os.environ.get('FAKE_READ_FAILS'):\n        sys.exit(1)\n"
+        "    print(os.environ['FAKE_CURRENT'])\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "GH_TOKEN": "x", "REPO": "o/r",
+           "SHA": "a" * 40, "FAKE_CURRENT": current}
+    if read_fails:
+        env["FAKE_READ_FAILS"] = "1"
+    run = _workflow()["jobs"]["pending"]["steps"][0]["run"]
+    r = subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True, timeout=60)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return r, [c for c in calls if c.startswith("api repos/o/r/statuses/")]
+
+
+@pytest.mark.parametrize("current", ["success", "failure", "error"])
+def test_a_late_pending_does_not_reset_a_verdict_already_set_on_the_sha(tmp_path, current):
+    r, writes = _run_pending_step(tmp_path, current)
+    assert (r.returncode, writes) == (0, [])
+
+
+@pytest.mark.parametrize("current", ["", "pending"])
+def test_pending_is_written_when_the_sha_has_no_verdict(tmp_path, current):
+    r, writes = _run_pending_step(tmp_path, current)
+    assert r.returncode == 0, r.stderr
+    assert len(writes) == 1 and "state=pending" in writes[0] and "awaiting review" in writes[0]
+
+
+def test_pending_is_written_when_the_status_read_fails(tmp_path):
+    r, writes = _run_pending_step(tmp_path, "success", read_fails=True)
+    assert r.returncode == 0, r.stderr
+    assert len(writes) == 1 and "state=pending" in writes[0]
 
 
 def test_ready_for_review_on_a_sha_with_a_writer_approval_keeps_success(tmp_path):
