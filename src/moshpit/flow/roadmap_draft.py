@@ -21,6 +21,7 @@ from typing import Any
 
 import yaml
 
+from moshpit import safe_yaml
 from moshpit.safe_read import ReadError, read_bytes_under, write_bytes_under
 
 log = logging.getLogger(__name__)
@@ -237,12 +238,12 @@ def read(project: dict) -> dict | None:
     """The stored draft, or None for anything that is not a good draft: missing, a link, not a regular file, too
     big, not UTF-8, bad YAML, or content that fails `validate`. The file is checked again because an agent can edit it.
 
-    Any failure gives None. `yaml.safe_load` raises more than YAMLError (ValueError for `2020-02-30` or an int over
-    4300 digits, KeyError for `!!bool maybe`, RecursionError), and this runs on every page load, so the list of
+    Any failure gives None. The loader raises more than YAMLError (ValueError for `2020-02-30` or an int over
+    4300 digits, KeyError for `!!bool maybe`, YamlRefused for deep nesting), and this runs on every page load, so the list of
     errors is not trusted to be complete."""
     try:
         data = read_bytes_under(Path(project["repo_path"]), PARTS, NAME, max_bytes=READ_CAP)
-        draft, _ = validate(yaml.safe_load(data.decode()))
+        draft, _ = validate(safe_yaml.load(data))
     except ReadError:
         return None  # missing, a link, not a regular file, too big: the normal ways to have no draft
     except Exception as e:  # agent-written file; any parse failure falls back

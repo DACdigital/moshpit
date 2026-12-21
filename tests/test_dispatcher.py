@@ -117,7 +117,7 @@ def test_auto_dispatch_starts_tasks_when_their_spec_gates_are_approved(build_api
         def dispatched():  # the audit rows, which are committed after the history entry
             return [a["object_id"] for a in f.get("/audit").json()["items"] if a["action"] == "dispatched"]
 
-        f.until(lambda: t3 in dispatched() and len(set(dispatched()) & {t1, t2}) == 1, "auto dispatch")
+        f.until(lambda: t3 in (d := dispatched()) and len(set(d) & {t1, t2}) == 1, "auto dispatch")
         done = dispatched()
         assert len(done) == 2 and t3 in done and len(set(done) & {t1, t2}) == 1  # each started once
         waiting = f.get("/build/dispatcher").json()["waiting"]
