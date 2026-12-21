@@ -43,10 +43,11 @@ def one_session(store: Path, cwd: str, stem: str = ID_A) -> Path:
 # --- encode_cwd
 
 
-def test_encode_cwd_replaces_slashes_and_dots():
+def test_encode_cwd_maps_non_alphanumeric_to_dash():
     assert encode_cwd("/home/a/my.repo") == "-home-a-my-repo"
     assert encode_cwd("/a.b/c.d/e") == "-a-b-c-d-e"
     assert encode_cwd("/plain/path") == "-plain-path"
+    assert encode_cwd("/home/a/my repo_v2.x") == "-home-a-my-repo-v2-x"
 
 
 # --- repo_cwds
@@ -76,6 +77,15 @@ def test_missing_store_and_missing_folder_give_empty_list(repo, tmp_path):
     empty = tmp_path / "empty-store"
     empty.mkdir()
     assert list_sessions(repo, store=empty, now=NOW) == []
+
+
+def test_session_folder_for_a_repo_path_with_space_and_underscore_is_found(tmp_path):
+    store = make_store(tmp_path)
+    folder = store / "-proj-my-repo-v2-x"  # the literal store folder of "/proj/my repo_v2.x"
+    folder.mkdir()
+    write_session(folder / f"{ID_A}.jsonl", [json.dumps({"timestamp": "2026-01-01T10:00:00Z"})])
+    out = list_sessions(Path("/proj/my repo_v2.x"), store=store, now=NOW)
+    assert [s.id for s in out] == [ID_A]
 
 
 def test_two_sessions_sorted_by_ended_newest_first_none_last(repo, tmp_path):
