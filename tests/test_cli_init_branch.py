@@ -191,8 +191,26 @@ def test_an_unexpected_error_after_the_commit_says_what_was_left(tmp_path, capsy
     assert "wrote" not in cap.out
     err = cap.err.splitlines()
     assert err[0] == "wrote and committed .moshpit/ but registration failed"
-    assert err[1] == f"error: {exc}"
+    assert err[1] == f"error: {type(exc).__name__}: {exc}"
     assert "Add moshpit project definition" in _log(repo)
+
+
+def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, capsys):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    hooks = repo.parent / (repo.name + "-hooks")  # a hook that refuses the commit; set for this tmp repo only
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    run_git(repo, "config", "core.hooksPath", str(hooks))
+    before, dbp = _log(repo), tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 1
+    cap = capsys.readouterr()
+    assert cap.err.strip() == ("error: .moshpit/ was written but not committed; commit it yourself, "
+                               "or remove .moshpit/ and run init again")
+    assert "wrote" not in cap.out and str(tmp_path) not in cap.err
+    assert (repo / ".moshpit" / "project.yaml").exists() and not dbp.exists()
+    assert _log(repo) == before
 
 
 @pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
