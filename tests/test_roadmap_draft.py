@@ -193,3 +193,18 @@ def test_a_deep_draft_is_refused_by_the_loader_not_by_the_recursion_limit(tmp_pa
     (d / "roadmap-draft.yaml").write_bytes(b"phases: " + b"[" * 6000 + b"]" * 6000 + b"\n")
     assert roadmap_draft.read({"repo_path": str(tmp_path)}) is None
     assert "RecursionError" not in caplog.text and "YamlRefused" in caplog.text
+
+
+@pytest.mark.parametrize("body, name", [
+    (b"phases: [\n  TOPSECRET", "ParserError"), (b"phases: *TOPSECRET", "ComposerError"),
+    (b"phases: !!set [TOPSECRET]", "ConstructorError"), (b"phases: !!float TOPSECRET", "ValueError"),
+    (b"phases: !!bool TOPSECRET", "KeyError"), (b"phases: !!timestamp TOPSECRET", "AttributeError"),
+    (b"phases: \xff TOPSECRET", "UnicodeDecodeError"), (b"phases: &a [TOPSECRET, *a]", "YamlRefused")])
+def test_a_bad_draft_logs_the_class_name_and_none_of_its_text(tmp_path, caplog, body, name):
+    from moshpit.flow import roadmap_draft
+
+    d = tmp_path / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "roadmap-draft.yaml").write_bytes(body)
+    assert roadmap_draft.read({"repo_path": str(tmp_path)}) is None
+    assert name in caplog.text and "TOPSECRET" not in caplog.text and str(tmp_path) not in caplog.text

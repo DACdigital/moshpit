@@ -11,7 +11,7 @@ import yaml
 from moshpit.flow import roadmap_draft
 from moshpit.safe_yaml import YamlRefused, load
 from moshpit.template import write_template
-from tests.test_roadmap_draft_format import MOCKINGBIRB
+from tests.test_roadmap_draft_format import SAMPLE_ROADMAP
 from tests.test_roadmap_view import PLAN
 
 SMALL_STACK = 400  # frames. Plain safe_load of a 200-deep document already dies here.
@@ -183,7 +183,7 @@ def test_what_the_template_writer_produces_loads_like_safe_load(repo):
 
 
 def test_what_the_roadmap_draft_writer_produces_loads_like_safe_load(tmp_path):
-    assert roadmap_draft.write({"repo_path": str(tmp_path)}, MOCKINGBIRB) == []
+    assert roadmap_draft.write({"repo_path": str(tmp_path)}, SAMPLE_ROADMAP) == []
     raw = (tmp_path / ".moshpit" / "discovery" / "roadmap-draft.yaml").read_bytes()
     assert load(raw) == yaml.safe_load(raw.decode()) and load(raw)["phases"][0]["id"] == "P0"
 
@@ -211,3 +211,26 @@ def test_documents_other_readers_are_fed_load_like_safe_load(text):
 def test_an_alias_to_its_own_collection_is_refused():
     with pytest.raises(YamlRefused):
         load("a: &a [x, *a]\n")  # safe_load builds a list that contains itself; every recursive walk then never ends
+
+
+# Every class `load` documents, with an input that raises it. A caller catches these (roadmap_draft.read catches
+# Exception) and must never log the message: all but YamlRefused can quote the input.
+RAISES = [
+    ("YamlRefused", YamlRefused, "a: &a [*a]"),
+    ("UnicodeDecodeError", UnicodeDecodeError, b"a: \xff"),
+    ("ParserError", yaml.parser.ParserError, "a: ["),
+    ("ComposerError", yaml.composer.ComposerError, "a: *x"),
+    ("ConstructorError", yaml.constructor.ConstructorError, "a: !!set [1]"),
+    ("ValueError", ValueError, "a: !!float abc"),
+    ("ValueError", ValueError, "a: 2020-02-30"),
+    ("ValueError", ValueError, "a: !!int " + "1" * 5000),
+    ("KeyError", KeyError, "a: !!bool maybe"),
+    ("AttributeError", AttributeError, "a: !!timestamp nonsense"),
+]
+
+
+@pytest.mark.parametrize("name, cls, text", RAISES, ids=[f"{n}-{i}" for i, (n, _, _) in enumerate(RAISES)])
+def test_the_documented_exception_classes_are_what_load_raises(name, cls, text):
+    with pytest.raises(cls) as e:
+        load(text)
+    assert type(e.value).__name__ == name

@@ -38,10 +38,9 @@ class _Loader(yaml.SafeLoader):
             node = super().compose_node(parent, index)  # resolves the anchor, or raises ComposerError
             if id(node) not in self.shape:
                 raise YamlRefused("YAML alias points to a collection that is still open")
-            levels, nodes = self.shape[id(node)]  # a node with an alias inside is counted whole, aliases expanded
+            levels = self.shape[id(node)][0]  # its size needs no check here: `measure` refused it when it was built
             if self.open_collections + levels > self.max_depth:
                 raise YamlRefused(f"YAML is nested deeper than max_depth={self.max_depth} (through an alias)")
-            self.limit_nodes(nodes)
             return node
         is_collection = self.check_event(yaml.SequenceStartEvent, yaml.MappingStartEvent)
         if is_collection:
@@ -72,8 +71,18 @@ class _Loader(yaml.SafeLoader):
 
 
 def load(text: str | bytes, *, max_depth: int = MAX_DEPTH, max_nodes: int = MAX_NODES) -> Any:
-    """Parse one YAML document like `yaml.safe_load`, or raise YamlRefused (too deep, too many nodes). Bytes are
-    UTF-8 (UnicodeDecodeError, a ValueError, if not). Malformed YAML raises yaml.YAMLError as usual."""
+    """Parse one YAML document like `yaml.safe_load`. It can raise:
+      YamlRefused           too deep, too many nodes, or an alias to its own collection (a ValueError)
+      UnicodeDecodeError    bytes that are not UTF-8 (a ValueError)
+      yaml.YAMLError        malformed YAML, including ComposerError (undefined alias) and ConstructorError (unknown
+                            tag, or a tag on the wrong kind of node)
+      ValueError            a bad scalar for its type: `!!float abc`, `!!int abc`, an int over 4300 digits,
+                            `2020-02-30`, `!!timestamp 2020-02-30`
+      KeyError              a bad `!!bool maybe`
+      AttributeError        a bad `!!timestamp nonsense`
+    Callers must catch Exception, not only YAMLError. The messages of YAMLError and of the ValueErrors can hold
+    pieces of the input: log the class name only, never the message. Only YamlRefused's message is
+    free of input text."""
     if isinstance(text, bytes):
         text = text.decode("utf-8")
     loader = _Loader(text, max_depth, max_nodes)
