@@ -109,7 +109,9 @@ class FakeRunner:
         self.calls.append(list(argv))
         if argv[:2] == ["git", "merge-base"]:
             a, b = argv[-2], argv[-1]
-            if b == "HEAD":
+            if b == "HEAD":  # on a push the job has checked out the commit itself: always an ancestor of HEAD
+                return 0, "", ""
+            if b == "origin/main":  # main as the job fetched it
                 return (0 if self.on_main else 1), "", ""
             return (0 if a == b or (a, b) in self.ancestors else 1), "", ""
         if argv[:2] == ["gh", "api"] and any("matching-refs" in x for x in argv):
