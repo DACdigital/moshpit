@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from moshpit.sessions import reader
 from moshpit.sessions.reader import SessionReadError, read_lines
 
 FIXED_MESSAGE = "cannot read this session file"
@@ -37,6 +38,20 @@ def test_deeply_nested_line_does_not_kill_the_read(tmp_path):
 def test_truncated_last_line_is_skipped(tmp_path):
     p = tmp_path / "s.jsonl"
     p.write_bytes(b'{"n": 1}\n{"n": 2')  # the last line has no newline: a writer died mid-line
+    assert list(read_lines(p)) == [(1, {"n": 1})]
+
+
+def test_a_line_longer_than_the_cap_is_skipped_and_numbering_stays(tmp_path, monkeypatch):
+    monkeypatch.setattr(reader, "MAX_LINE_BYTES", 16)
+    p = tmp_path / "s.jsonl"
+    p.write_bytes(b'{"n": 1}\n' + b'{"big": "' + b"x" * 100 + b'"}\n' + b'{"n": 3}\n')
+    assert list(read_lines(p)) == [(1, {"n": 1}), (3, {"n": 3})]
+
+
+def test_a_truncated_last_line_longer_than_the_cap_is_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(reader, "MAX_LINE_BYTES", 16)
+    p = tmp_path / "s.jsonl"
+    p.write_bytes(b'{"n": 1}\n{"n": 2' + b"x" * 100)  # unterminated last line, over the cap
     assert list(read_lines(p)) == [(1, {"n": 1})]
 
 
