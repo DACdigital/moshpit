@@ -67,12 +67,17 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
     when = time.time() if now is None else now
     out: list[SessionInfo] = []
     seen: set[str] = set()
-    for i, cwd in enumerate(repo_cwds(repo)):
+    entries = [(cwd, "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>")
+               for i, cwd in enumerate(repo_cwds(repo))]
+    # a symlinked repo: repo_cwds dedupe drops its real path, so scan both folders, each once
+    real = Path(repo).resolve()
+    if str(real) != str(repo):
+        entries.append((str(real), "<repo>"))
+    for cwd, rel in entries:
         folder = encode_cwd(cwd)
         if folder in seen:
             continue  # the encoding is lossy: two cwds can name one folder, its files are listed once
         seen.add(folder)
-        rel = "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>"
         try:
             names = plain_files_under(base, [folder])
         except ReadError:
