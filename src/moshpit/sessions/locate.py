@@ -38,7 +38,8 @@ def encode_cwd(path: str) -> str:
 
 
 def repo_cwds(repo: Path) -> list[str]:
-    """The repo path plus every worktree path git lists for it, repo first, no duplicates.
+    """The repo path plus every worktree path git lists for it, repo first, no duplicates. Duplicates are
+    decided by resolved path, so a symlinked repo path is not listed again as its real worktree.
     A git failure (not a repo, no git) gives just the repo path."""
     cwds = [str(repo)]
     try:
@@ -47,10 +48,13 @@ def repo_cwds(repo: Path) -> list[str]:
         return cwds
     if r.returncode != 0:
         return cwds
+    seen = {Path(repo).resolve()}
     for field in r.stdout.split("\0"):  # `-z` NUL-terminates fields: paths keep spaces and newlines
         if field.startswith("worktree "):
             p = field[len("worktree "):]
-            if p not in cwds:
+            real = Path(p).resolve()
+            if real not in seen:
+                seen.add(real)
                 cwds.append(p)
     return cwds
 
