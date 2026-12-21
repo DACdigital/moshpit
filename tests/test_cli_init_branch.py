@@ -13,6 +13,7 @@ COMMIT = ("-c", "user.name=x", "-c", "user.email=x@example.com")
 
 
 def _new_repo(path, branch):
+    path = path.parent.parent / f"{path.parent.name}-repo"  # beside tmp_path: init refuses a folder around the db
     path.mkdir()
     run_git(path, "init", "-q", "-b", branch)
     return path
@@ -26,7 +27,7 @@ def _commit(path, msg="first"):
 
 def _log(path):
     r = subprocess.run(["git", "-C", str(path), "log", "--format=%s", "--all"], capture_output=True, text=True)
-    return r.stdout.split("\n") if r.returncode == 0 else []
+    return r.stdout.splitlines() if r.returncode == 0 else []
 
 
 def _branch_row(dbp):
@@ -91,7 +92,7 @@ def test_repo_without_a_commit_is_refused_and_nothing_is_written(tmp_path, capsy
     assert _log(repo) == []
 
 
-@pytest.mark.parametrize("name", ["-x", "a'b", "a#b", "a$b", "a;b", "a&b", 'a"b', "a{b", "é", "a%b", "a#\\x"])
+@pytest.mark.parametrize("name", ["-x", "a'b", "a#b", "a$b", "a;b", "a&b", 'a"b', "a{b", "é", "a%b", "a@b"])
 def test_hostile_branch_name_is_refused_and_nothing_is_written(tmp_path, capsys, name):
     repo = _new_repo(tmp_path / "r", "master")
     _commit(repo)

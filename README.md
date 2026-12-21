@@ -12,7 +12,7 @@ You need Python 3.12, [uv](https://docs.astral.sh/uv/), git 2.43 or newer (the r
 uv sync
 (cd ui && npm install && npm run build)
 uv run moshpit serve                 # http://127.0.0.1:8765, local only
-uv run moshpit init /path/to/repo    # write .moshpit/ into a git repo and register the project
+uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's current branch (main when it exists), register the project
 ```
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.

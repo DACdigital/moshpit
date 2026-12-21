@@ -15,6 +15,10 @@ class TemplateError(Exception):
     pass
 
 
+class NoBranch(TemplateError):
+    """`init` has no usable branch to record as the main branch."""
+
+
 def slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     if not slug:
@@ -36,6 +40,29 @@ def identity_args(repo: Path) -> list[str]:
 def head_commit(repo: Path) -> str | None:
     r = git(repo, "rev-parse", "--verify", "HEAD", check=False)
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+NO_BRANCH = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
+_BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+def init_branch(repo: Path) -> str:
+    """The branch `init` records as the main branch: main when it exists, else the branch HEAD is on.
+    Raises TemplateError (before anything is written) for an unborn or detached HEAD or a name moshpit refuses."""
+    if not (repo / ".git").exists():
+        raise TemplateError(f"{repo} is not a git repository")
+    if head_commit(repo) is None:
+        raise NoBranch(NO_BRANCH)
+    if git(repo, "show-ref", "--verify", "--quiet", "refs/heads/main", check=False).returncode == 0:
+        return "main"
+    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    name = r.stdout.strip() if r.returncode == 0 else ""
+    if not name:
+        raise NoBranch(NO_BRANCH)
+    if (not _BRANCH_CHARS.fullmatch(name) or name.startswith("-")
+            or git(repo, "check-ref-format", "--branch", name, check=False).returncode != 0):
+        raise NoBranch("moshpit init cannot use this branch name; use a branch named with letters, digits, . _ - /")
+    return name
 
 
 def _copy(src, dest: Path, subst: dict[str, str]) -> None:
@@ -130,8 +157,9 @@ node_modules/
 
 def write_template(repo: Path | str, name: str, project_id: str | None = None, commit: bool = True,
                    project_type: str | list[str] | None = None, share: float | None = None,
-                   max_agents: int | None = None) -> str:
+                   max_agents: int | None = None, main_branch: str = "main") -> str:
     """Write the default template into <repo>/.moshpit. Returns the project id.
+    `main_branch` is written into project.yaml; the caller has checked the name (see init_branch).
 
     Refuses to overwrite an existing .moshpit folder. Commits the files when asked.
     `project_type` is one type id or a list of them (ValueError for an unknown one).
@@ -145,7 +173,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         raise TemplateError(f"{target} already exists")
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name)})
+    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     ignore = repo / ".gitignore"  # D-30: build output never reaches a commit (an agent committed .pyc files)

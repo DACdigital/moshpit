@@ -8,7 +8,7 @@ from moshpit import db
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
-from moshpit.template import TemplateError, write_template
+from moshpit.template import NoBranch, TemplateError, init_branch, write_template
 
 HOST = "127.0.0.1"  # local only, by design
 
@@ -53,16 +53,28 @@ def main(argv: list[str] | None = None) -> int:
     except FsError as e:
         print(f"error: {e.message} ({e.code})", file=sys.stderr)
         return 1
+    wrote = False
     try:
         if not (repo / ".moshpit").exists():
-            write_template(repo, args.name or repo.name)
-            print(f"wrote {repo / '.moshpit'}")
+            branch = init_branch(repo)  # before anything is written or committed
+            write_template(repo, args.name or repo.name, main_branch=branch)
+            wrote = True
         db.init_db(path)
         conn = db.connect(path)
         pid = sync_project(conn, repo)
+        if wrote:  # said only once the files are written, committed and registered
+            print(f"wrote {repo / '.moshpit'}")
         print(f"project '{pid}' registered in {path}")
     except LoadError as e:
+        if wrote:
+            print("wrote and committed .moshpit/ but registration failed", file=sys.stderr)
         print("invalid .moshpit files:", *e.problems, sep="\n  ", file=sys.stderr)
+        if any("is not a branch of this repository" in x for x in e.problems):
+            print("set main_branch in .moshpit/project.yaml to your branch name, commit it, then run init again",
+                  file=sys.stderr)
+        return 2
+    except NoBranch as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
     except (TemplateError, ProjectExists) as e:
         print(f"error: {e}", file=sys.stderr)
