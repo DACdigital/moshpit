@@ -232,6 +232,8 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
              Path(db.default_db_path()).resolve().parent,
              Path.home() / ".ssh", Path.home() / ".config" / "gh", Path.home() / ".claude.json"]
+    # The Claude session store: full transcripts with secrets and client data (the rest of ~/.claude stays readable).
+    cands += [Path.home() / ".claude" / d for d in ("projects", "todos", "sessions")]
     # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).
     cands += [Path.home() / ".claude" / ".credentials.json"] + _claude_binaries()
