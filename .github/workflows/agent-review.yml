@@ -5,12 +5,17 @@ name: agent-review
 # (github.event.review.commit_id), so a push after the review does not inherit it.
 # The verdict parser is fetched from the default branch (trusted code) and gets the review text through env only.
 # Reviews on fork PRs have a read-only token and are skipped: their status is set by hand.
+# The verdict job recomputes the status from the API on every writer review event (submitted, edited, dismissed),
+# not from the review that started the run. A status set by hand on a same-repo sha is therefore replaced on the next
+# such event (for example an inline reply or a comment-only review): by the newest writer verdict, or by `pending`
+# "no verdict" if there is none. This fails safe.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
-    types: [submitted]
+    # edited and dismissed recompute the status: the newest verdict is read again from the API on every event.
+    types: [submitted, edited, dismissed]
 
 permissions: {}
 
@@ -33,14 +38,54 @@ jobs:
         run: |
           gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
             -f description="awaiting review"
-  verdict:
-    # Only a repository owner or organisation member can set a verdict, and only on a same-repo PR (a fork PR
-    # review has a read-only token).
+  reviewer:
+    # Who may set a verdict is decided here, from the reviewer's real repository permission. The review's
+    # author_association is not used: it says MEMBER only when the reviewer's organisation membership is public,
+    # and here it is private. Same-repo PRs only (a fork PR review has a read-only token).
+    # This job has no concurrency group on purpose: a review by anyone must not replace a queued verdict of a writer.
     if: >-
       github.event_name == 'pull_request_review'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(fromJSON('["OWNER","MEMBER"]'), github.event.review.author_association)
-    # One verdict at a time per reviewed commit. Only reviews on the same commit replace each other while queued: the newest wins.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # Empty on purpose: the permission endpoint needs only Metadata read, which GITHUB_TOKEN always has.
+    permissions: {}
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+    steps:
+      - name: Check that the reviewer has write access
+        id: check
+        # Fail closed: a login of an unexpected shape, an API error, or any permission but admin, maintain or write
+        # sets no output, so the verdict job is skipped. The step still succeeds, so this is not a red run.
+        # The API reports maintain as write and triage as read; "maintain" is kept in case that changes.
+        # A "[bot]" login is not accepted: a GitHub App is not a collaborator, so it never sets a verdict.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # Who is checked: on dismissed, the person who dismissed it (only a writer can dismiss; the review's author
+          # may have lost write access since, and the dismissal must still be applied). Otherwise the review's author.
+          REVIEWER: ${{ github.event.action == 'dismissed' && github.event.sender.login || github.event.review.user.login }}
+        run: |
+          set -u
+          if [[ ! "$REVIEWER" =~ ^[A-Za-z0-9-]+$ ]]; then
+            echo "Reviewer login has an unexpected shape, no status set."
+            exit 0
+          fi
+          permission=$(gh api "repos/$REPO/collaborators/$REVIEWER/permission" --jq .permission) || permission=""
+          case "$permission" in
+            admin|maintain|write)
+              echo "Reviewer permission: $permission."
+              echo "allowed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Reviewer has no write access (permission: '${permission:-unknown}'), no status set."
+              ;;
+          esac
+  verdict:
+    # Runs only when the reviewer job found write access. One verdict at a time per reviewed commit. Only reviews on
+    # the same commit replace each other while queued: the newest wins. Only writers reach this group.
+    needs: reviewer
+    if: needs.reviewer.outputs.allowed == 'true'
     concurrency:
       group: agent-review-${{ github.event.review.commit_id }}
       cancel-in-progress: false
@@ -56,23 +101,39 @@ jobs:
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SHA: ${{ github.event.review.commit_id }}
-          BODY: ${{ github.event.review.body }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           set -eu
           script="$RUNNER_TEMP/agent_review_verdict.py"
           gh api -H "Accept: application/vnd.github.raw" \
             "repos/$REPO/contents/scripts/agent_review_verdict.py?ref=$DEFAULT_BRANCH" > "$script"
-          rc=0
-          result=$(python3 -I "$script") || rc=$?
-          if [ "$rc" -eq 1 ]; then
-            echo "No verdict on the first line, nothing to do."
-            exit 0
+          # The status comes from the newest verdict on this commit, read from the API, never from the review that
+          # started this run: a later review without a verdict (a reply, an empty body) must not leave the status stale,
+          # and an older review that finishes late must not overwrite a newer one. Only reviews by writers count.
+          reviews="$RUNNER_TEMP/reviews.json"
+          authors="$RUNNER_TEMP/authors.txt"
+          allowed="$RUNNER_TEMP/allowed.txt"
+          gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" > "$reviews"
+          python3 -I "$script" candidates "$reviews" "$SHA" > "$authors"
+          : > "$allowed"
+          while IFS= read -r login; do
+            [[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || continue
+            # A failed lookup or an empty answer ends the job here with exit 1 (red, no status); this check does not
+            # rely on set -e. Only a clear non-writer answer (read, none, triage) skips the author.
+            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission) || permission=""
+            [ -n "$permission" ] || { echo "::error::no permission answer for a reviewer"; exit 1; }
+            case "$permission" in
+              admin|maintain|write) echo "$login" >> "$allowed" ;;
+            esac
+          done < "$authors"
+          result=$(python3 -I "$script" result "$reviews" "$SHA" "$allowed")
+          # No verdict by a writer is left (for example the only approval was dismissed, or its first line was edited):
+          # the commit goes back to pending, so a stale success or failure does not stay.
+          state=pending
+          description="no verdict"
+          if [ -n "$result" ]; then
+            state=${result%%$'\t'*}
+            description=${result#*$'\t'}
           fi
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::verdict parser failed with exit code $rc"
-            exit "$rc"
-          fi
-          state=${result%%$'\t'*}
-          description=${result#*$'\t'}
           gh api "repos/$REPO/statuses/$SHA" -f state="$state" -f context=agent-review \
             -f description="$description"
