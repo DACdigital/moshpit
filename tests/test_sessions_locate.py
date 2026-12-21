@@ -69,6 +69,14 @@ def test_repo_cwds_keeps_a_worktree_path_with_a_newline(repo, tmp_path):
     assert repo_cwds(repo) == [str(repo), str(wt)]
 
 
+def test_repo_cwds_on_a_symlinked_repo_does_not_list_the_real_path(repo, tmp_path):
+    link = tmp_path / "repo-link"
+    os.symlink(repo, link)
+    wt = tmp_path / "wt-one"
+    run_git(repo, "worktree", "add", "-b", "wt-one", str(wt), "main")
+    assert repo_cwds(link) == [str(link), str(wt)]
+
+
 def test_repo_cwds_on_git_failure_is_just_the_repo(tmp_path):
     plain = tmp_path / "not-a-repo"
     plain.mkdir()
