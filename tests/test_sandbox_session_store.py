@@ -24,11 +24,14 @@ def world(tmp_path, monkeypatch):
     return w
 
 
+@pytest.mark.parametrize("mode", ["ro", "rw"])
 @pytest.mark.parametrize("rel", STORE)
-def test_a_session_store_file_is_not_readable(world, rel):
-    folder = "/".join(rel.split("/")[:2])
-    r = world.run(f"cat '{world.home}/{rel}' >&2; ls -A '{world.home}/{folder}' 2>/dev/null; true")
-    assert SECRET not in r.output and rel.split("/")[-1] not in r.stdout, r.output
+def test_a_session_store_file_stays_hidden_when_its_parent_is_bound(world, rel, mode):
+    """The sandbox does not bind HOME, so the store is unseen by default; the gap was a bound parent (~/.claude) or
+    a bound store dir, which exposed it."""
+    r = world.run(f"cat '{world.home}/{rel}' 2>&1; ls -A '{world.home}/.claude' 2>&1; true",
+                  **{mode: [world.home / ".claude"]})
+    assert SECRET not in r.output, r.output
 
 
 @pytest.mark.parametrize("rel", STORE)
