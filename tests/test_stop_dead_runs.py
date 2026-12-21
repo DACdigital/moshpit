@@ -1,0 +1,187 @@
+"""A stop must never leave a run shown as running: the DB can say `running` while the run manager holds no entry
+for it and no process exists. Per-run stop and kill the amps end such a run (the row goes interrupted with
+exit_reason stopped, the agent pauses saying so, a building task is left alone); queued and starting runs keep
+their behaviour, and a second stop of the same run gives the normal not-active error."""
+
+import asyncio
+
+import pytest
+
+from moshpit import db
+from moshpit.runs.manager import RunError
+from moshpit.sync import sync_project
+from moshpit.template import write_template
+from tests.conftest import init_repo
+from tests.run_env import Env
+from tests.test_runs import run
+
+
+@pytest.fixture
+def env(tmp_path, repo, monkeypatch):
+    e = Env(tmp_path, repo, monkeypatch)
+    yield e
+    e.close()
+
+
+def dead_run(e, project, rid, agent, status="running"):
+    """A run row the DB says is running while the manager holds no entry and no process exists: what a run is left
+    in when its process died without the row being settled."""
+    e.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
+                   " VALUES (?, ?, ?, ?, 'build', ?, ?, ?)",
+                   (project, rid, f"u-{rid}", agent, status, db.now(), db.now()))
+    e.conn.commit()
+
+
+def drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+# a dead run: per-run stop ends it and releases the agent -------------------------------------------
+
+def test_stop_ends_a_run_with_no_process(env):
+    e = env
+    tid = e.task()
+    e.conn.execute("UPDATE agent SET status = 'running', task_id = ? WHERE project_id='demo' AND id='A-05'", (tid,))
+    e.conn.commit()
+    dead_run(e, "demo", "A-05.1", "A-05")
+
+    async def go():
+        q = e.bus.subscribe()
+        await e.mgr.stop("demo", "A-05.1")
+        await e.settle()  # the bus delivers through call_soon: give the event a turn to arrive
+        return drain(q)
+
+    out = run(go())
+    row = e.run("A-05.1")
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    agent = e.agent("A-05")
+    assert agent["status"] == "paused"  # the agent is released: it runs nothing any more
+    assert "no process" in agent["step"]  # the step says the run was stopped with no process
+    said = [ev for ev in out if ev.get("kind") == "agent" and ev.get("agent_id") == "A-05"]
+    assert said and said[-1]["fields"]["status"] == "paused"  # the pause is said on the bus, as a normal stop says it
+
+
+# a second stop of the same run: the normal not-active error ---------------------------------------
+
+def test_a_second_stop_gives_the_not_active_error(env):
+    e = env
+    dead_run(e, "demo", "A-05.1", "A-05")
+
+    async def go():
+        await e.mgr.stop("demo", "A-05.1")
+        with pytest.raises(RunError) as err:
+            await e.mgr.stop("demo", "A-05.1")
+        return err.value
+
+    err = run(go())
+    assert (err.status, err.code) == (409, "RUN_NOT_ACTIVE")
+
+
+def test_an_unknown_or_already_ended_run_keeps_the_error(env):
+    e = env
+    dead_run(e, "demo", "A-05.1", "A-05", status="finished")
+
+    async def go():
+        with pytest.raises(RunError) as unknown:
+            await e.mgr.stop("demo", "A-99.9")  # no row at all
+        with pytest.raises(RunError) as ended:
+            await e.mgr.stop("demo", "A-05.1")  # the row already ended
+        return unknown.value, ended.value
+
+    unknown, ended = run(go())
+    assert (unknown.status, unknown.code) == (409, "RUN_NOT_ACTIVE")
+    assert (ended.status, ended.code) == (409, "RUN_NOT_ACTIVE")
+
+
+# kill the amps: every dead run of every project is ended and listed -------------------------------
+
+def test_kill_all_ends_dead_runs_of_every_project_and_lists_them(env, tmp_path):
+    e = env
+    repo2 = init_repo(tmp_path / "repo2")
+    write_template(repo2, "Demo2", "demo2")
+    sync_project(e.conn, repo2)
+    other = e.q("SELECT id FROM agent WHERE project_id='demo2' ORDER BY id LIMIT 1")[0]["id"]
+    dead_run(e, "demo", "A-05.1", "A-05")
+    dead_run(e, "demo2", f"{other}.1", other)
+
+    res = run(e.mgr.kill_all())
+    assert sorted((d["project_id"], d["run_id"]) for d in res["stopped"]) == \
+        sorted([("demo", "A-05.1"), ("demo2", f"{other}.1")])
+    for project, rid in (("demo", "A-05.1"), ("demo2", f"{other}.1")):
+        row = e.q("SELECT status, exit_reason, ended_at FROM run WHERE project_id=? AND id=?", project, rid)[0]
+        assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    assert e.agent("A-05")["status"] == "paused"
+    assert e.q("SELECT status FROM agent WHERE project_id='demo2' AND id=?", other)[0]["status"] == "paused"
+
+
+# a queued run and a starting run are not dead runs: they keep their behaviour ---------------------
+
+def test_a_queued_run_is_not_ended_as_a_dead_run(env):
+    e = env
+    e.mgr.seats["default"] = {"windows": {}, "paused_until": e.now + 9999}  # the seat holds the run back: it queues
+    tid = e.task()
+
+    async def go():
+        r = await e.mgr.start_run("demo", "A-05", tid)
+        assert r["state"] == "queued"
+        with pytest.raises(RunError) as err:
+            await e.mgr.stop("demo", r["id"])  # a queued run keeps its error: it has no process to stop
+        res = await e.mgr.kill_all()
+        return r, err.value, res
+
+    r, err, res = run(go())
+    assert (err.status, err.code) == (409, "RUN_NOT_ACTIVE")
+    assert res["stopped"] == []
+    assert res["dropped_from_queue"] == [{"project_id": "demo", "run_id": r["id"]}]
+    assert not e.q("SELECT 1 AS x FROM run WHERE project_id='demo' AND id=?", r["id"])  # no row was ever made
+
+
+def test_a_starting_run_is_not_ended_as_a_dead_run(env):
+    e = env
+    tid = e.task()
+    up, gate = asyncio.Event(), asyncio.Event()
+    real_start = e.mgr.adapter.start
+
+    async def slow_start(spec):  # the worker boundary: the process is not up yet, the run sits in live without one
+        up.set()
+        await gate.wait()
+        return await real_start(spec)
+
+    e.mgr.adapter.start = slow_start
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        await e.until(lambda: ("demo", "A-05.1") in e.mgr.live and e.mgr.live[("demo", "A-05.1")].handle is None,
+                      what="the run is live but has no handle")
+        with pytest.raises(RunError) as err:
+            await e.mgr.stop("demo", "A-05.1")  # today's behaviour: a run that still starts is not active
+        res = await e.mgr.kill_all()
+        gate.set()  # the start completes; the stopped flag ends the run as usual
+        await starter
+        await e.until(lambda: e.run("A-05.1")["status"] != "running", what="the run ends")
+        return err.value, res
+
+    err, res = run(go())
+    assert (err.status, err.code) == (409, "RUN_NOT_ACTIVE")
+    assert res["stopped"] == []  # a run that still starts is not listed as stopped
+
+
+# a task that was building on the agent is left alone, as recover leaves it ------------------------
+
+def test_a_building_task_is_left_alone(env):
+    e = env
+    tid = e.task()
+    e.conn.execute("UPDATE task SET status = 'building', agent_id = 'A-05' WHERE project_id='demo' AND id=?", (tid,))
+    e.conn.execute("UPDATE agent SET status = 'running', task_id = ? WHERE project_id='demo' AND id='A-05'", (tid,))
+    e.conn.commit()
+    dead_run(e, "demo", "A-05.1", "A-05")
+
+    run(e.mgr.stop("demo", "A-05.1"))
+    task = e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]
+    assert task["status"] == "building"  # left as it is, as recover leaves it: the lead decides
+    agent = e.agent("A-05")
+    assert agent["status"] == "paused" and tid in agent["step"]  # the step names the task, as recover's does
