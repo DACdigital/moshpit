@@ -242,8 +242,8 @@ def test_listing_failure_after_the_post_still_returns_the_posted_review():
 # second review round ---------------------------------------------------------------------------------------------
 
 def test_home_path_scrub_ignores_the_case_of_the_user_name():
-    out = forge.clean("see /home/Marek/p/x.py and /home/ZED/q.py")
-    assert "Marek" not in out and "ZED" not in out and "~/p/x.py" in out
+    out = forge.clean("see /home/Alex/p/x.py and /home/ZED/q.py")
+    assert "Alex" not in out and "ZED" not in out and "~/p/x.py" in out
 
 
 def test_thread_cursor_is_sent_as_a_string_field():
