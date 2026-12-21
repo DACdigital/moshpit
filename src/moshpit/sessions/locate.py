@@ -42,14 +42,14 @@ def repo_cwds(repo: Path) -> list[str]:
     A git failure (not a repo, no git) gives just the repo path."""
     cwds = [str(repo)]
     try:
-        r = gitsafe.run(repo, "worktree", "list", "--porcelain")
+        r = gitsafe.run(repo, "worktree", "list", "--porcelain", "-z")
     except (ValueError, OSError):
         return cwds
     if r.returncode != 0:
         return cwds
-    for line in r.stdout.splitlines():
-        if line.startswith("worktree "):
-            p = line[len("worktree "):]
+    for field in r.stdout.split("\0"):  # `-z` NUL-terminates fields: paths keep spaces and newlines
+        if field.startswith("worktree "):
+            p = field[len("worktree "):]
             if p not in cwds:
                 cwds.append(p)
     return cwds
