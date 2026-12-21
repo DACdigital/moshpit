@@ -144,17 +144,24 @@ def test_the_card_does_not_call_the_task_stalled_while_its_retry_step_runs(f, mo
 
 
 def test_a_retry_step_that_raises_lets_go_of_the_task(f, monkeypatch):
-    """The in flight mark is a count the step must release, also when it raises: a task left marked is never listed
-    by the Stalled panel again, which hides the next real stall. A stuck task is listed whatever covers it, so the
-    card cannot show this; the only place to see the mark is the record the panel reads."""
+    """The in flight mark is a count the step must release, also when it raises: a task left marked is never listed by
+    the Stalled panel again, which hides the next real stall. The step is held first, so the raise lands while the task
+    is moving on and the mark is all that covers it. A stuck task is listed whatever covers it, so the card cannot show
+    a leak; the only place to see the mark is the record the panel reads."""
     tid = _first_task(f)
     _stick(f, tid)
+    release, entered = threading.Event(), []
 
-    async def boom(pid, t, auto=False):
+    async def held_then_raise(pid, t, auto=False):
+        entered.append(t)
+        await hold_open(release)
         raise RuntimeError("the reviewer could not start")
 
-    monkeypatch.setattr(_svc(f), "run_checks", boom)
+    monkeypatch.setattr(_svc(f), "run_checks", held_then_raise)
     f.ok(_retry(f, tid))
+    f.until(lambda: entered == [tid], "the review step started")
+    assert f.get("/next").json()["action"]["kind"] != "stuck"
+    release.set()
     f.wait_task(tid, "stuck")
     assert f.get("/next").json()["action"]["kind"] == "stuck"
     f.until(lambda: not _svc(f).inflight, "the step let go of the task")
