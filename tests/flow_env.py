@@ -186,7 +186,7 @@ class Flow:
         return [t["id"] for t in self.get("/tasks").json()["items"]]
 
     def wait_task(self, tid, status):
-        return self.until(lambda: self.task(tid)["status"] == status and self.task(tid), f"{tid} {status}")
+        return self.until(lambda: (t := self.task(tid))["status"] == status and t, f"{tid} {status}")
 
 
 BRIEF = {

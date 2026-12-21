@@ -123,7 +123,7 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
     cancel, listing = plan(f)
     f.script.on["advisor"] = proposing(2)
     f.ok(f.post("/advisor", {}), 201)
-    props = f.until(lambda: len(f.get("/inbox").json()["proposals"]) == 2 and f.get("/inbox").json()["proposals"], "2")
+    props = f.until(lambda: len(p := f.get("/inbox").json()["proposals"]) == 2 and p, "2")
     keep, cut = props[0]["id"], props[1]["id"]
 
     flow = f.c.app.state.flow
