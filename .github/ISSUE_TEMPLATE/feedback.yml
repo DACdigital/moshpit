@@ -1,0 +1,23 @@
+name: Idea or feedback
+description: Share an idea, or tell us where moshpit got in your way
+labels: ["feedback"]
+body:
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried to do
+    validations:
+      required: true
+  - type: textarea
+    id: in-the-way
+    attributes:
+      label: What got in the way
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Your suggestion
+      description: What would have made it easier? Leave empty if you have none.
+    validations:
+      required: false
