@@ -301,6 +301,12 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 - **Not in agent prompts.** `reorder` decisions are left out of task prompts, the lead digest and the advisor prompt.
 - **"Human only" means HTTP only.** Nothing checks who calls the route; it is not an MCP tool, and that is the whole boundary. `POST /roadmap/item/{item}/done` is the same. Authentication for human-only routes is a follow-up.
 
+## Versions
+
+The version is the latest git tag `vX.Y.Z`. After each green merge to `main` a workflow tags the merged commit with the next patch version (`v0.1.0` is the first). To bump the minor or major number, push a tag by hand, for example `v0.2.0`: the next automatic tag continues from the highest tag (`v0.2.1`). A checkout without tags shows a development version.
+
+See the version with `moshpit --version`, in `version` of `GET /v1/overview`, or at the bottom of the UI side bar. After a `git pull` that brings new tags, run `uv sync` so the installed version follows.
+
 ## License
 
 MIT. Copyright (c) 2026 DAC.Infomotion Sp. z o.o. See [LICENSE](LICENSE).
