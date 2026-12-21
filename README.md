@@ -22,7 +22,9 @@ Main settings, all optional:
 | Variable | Meaning |
 |---|---|
 | `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects (default 30) |
+| `MOSHPIT_WARN_AT` | Warn when the seat's usage window reaches this share (default `0.75`). A value that is not above 0 and at most 1 is ignored |
 | `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
+| `MOSHPIT_MIN_FREE_GB` | Free disk, in GiB, that a new run waits for (default 20). `0` turns the check off |
 | `MOSHPIT_METER_POLL_S` | Seconds between polls of each seat's usage (default 300) |
 | `MOSHPIT_METER_STALE_S` | A reading older than this is stale (default 900, three missed polls). Nothing new starts on a seat with a stale or missing reading, and the panel says why. Running agents are not touched. Local models are exempt. `0` turns the stale rule off. If it is not above the poll interval, moshpit uses 3 times the poll interval. |
 | `MOSHPIT_DENY_READ` | Extra paths agents may not read, split by `:` |
@@ -298,3 +300,7 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 - **`roadmap.yaml` comments are not kept.** The file is read and written as plain YAML, so comments and hand formatting are lost on a move. Keys that moshpit does not know are kept. The planner writes no comments.
 - **Not in agent prompts.** `reorder` decisions are left out of task prompts, the lead digest and the advisor prompt.
 - **"Human only" means HTTP only.** Nothing checks who calls the route; it is not an MCP tool, and that is the whole boundary. `POST /roadmap/item/{item}/done` is the same. Authentication for human-only routes is a follow-up.
+
+## License
+
+MIT. Copyright (c) 2026 DAC.Infomotion Sp. z o.o. See [LICENSE](LICENSE).
