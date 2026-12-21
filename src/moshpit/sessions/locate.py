@@ -37,6 +37,15 @@ def encode_cwd(path: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
+def _resolved(path: Path) -> Path:
+    """`path.resolve()`, or `path` itself when it cannot resolve: a symlink loop raises `RuntimeError` naming
+    the path, and one unresolvable path must not kill the whole listing."""
+    try:
+        return path.resolve()
+    except (RuntimeError, OSError):
+        return path
+
+
 def repo_cwds(repo: Path) -> list[str]:
     """The repo path plus every worktree path git lists for it, repo first, no duplicates. Duplicates are
     decided by resolved path, so a symlinked repo path is not listed again as its real worktree.
@@ -44,15 +53,17 @@ def repo_cwds(repo: Path) -> list[str]:
     cwds = [str(repo)]
     try:
         r = gitsafe.run(repo, "worktree", "list", "--porcelain", "-z")
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):
+        # RuntimeError: resolve() of a symlink-loop repo path raises inside gitsafe, naming the path; it is
+        # not ours to catch there, so a loop counts as a git failure here and no path-carrying error escapes
         return cwds
     if r.returncode != 0:
         return cwds
-    seen = {Path(repo).resolve()}
+    seen = {_resolved(repo)}
     for field in r.stdout.split("\0"):  # `-z` NUL-terminates fields: paths keep spaces and newlines
         if field.startswith("worktree "):
             p = field[len("worktree "):]
-            real = Path(p).resolve()
+            real = _resolved(Path(p))
             if real not in seen:
                 seen.add(real)
                 cwds.append(p)
@@ -70,7 +81,7 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
     entries = [(cwd, "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>")
                for i, cwd in enumerate(repo_cwds(repo))]
     # a symlinked repo: repo_cwds dedupe drops its real path, so scan both folders, each once
-    real = Path(repo).resolve()
+    real = _resolved(repo)
     if str(real) != str(repo):
         entries.append((str(real), "<repo>"))
     for cwd, rel in entries:
