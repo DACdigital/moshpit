@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
+import moshpit
 from moshpit import db
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
@@ -15,6 +16,7 @@ HOST = "127.0.0.1"  # local only, by design
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="moshpit")
+    p.add_argument("--version", action="version", version=f"moshpit {moshpit.__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the API on 127.0.0.1")
     s.add_argument("--port", type=int, default=8765)

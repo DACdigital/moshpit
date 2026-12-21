@@ -184,7 +184,7 @@ export default function Shell() {
             ))}
           </nav>
           <div className="grow" />
-          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.</div>
+          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
         </aside>
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}

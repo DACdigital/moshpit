@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
+import moshpit
 from moshpit import audit, db, models, seat, seats, startup
 from moshpit import sandbox as project_sandbox
 from moshpit.compare import install as install_compare_routes
@@ -262,7 +263,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
-            "sandbox": sandbox_status(), "disk": mgr.disk_status()}
+            "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
 
 def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -283,7 +284,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         startup.refuse_github_token_env(conn0)
     finally:
         conn0.close()
-    app = FastAPI(title="moshpit", version="0.1.0")
+    app = FastAPI(title="moshpit", version=moshpit.__version__)
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
