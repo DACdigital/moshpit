@@ -703,25 +703,54 @@ def test_pending_has_its_own_per_pr_group_where_the_newest_run_wins():
     assert "concurrency" not in jobs["reviewer"]
 
 
+# A fake gh for the pending step. The statuses read is checked for real: the URL must hold the exact head sha
+# (any other sha fails the call), and the --jq expression of the workflow is applied with the real jq to a
+# newest-first fixture list.
+FAKE_PENDING_GH = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+open(os.environ["GH_LOG"], "a").write(" ".join(args) + "\\n")
+if len(args) >= 2 and "/commits/" in args[1] and args[1].endswith("/statuses"):
+    if os.environ.get("FAKE_READ_FAILS") or args[1] != "repos/o/r/commits/" + os.environ["SHA"] + "/statuses":
+        sys.exit(1)
+    expr = args[args.index("--jq") + 1]
+    out = subprocess.run(["jq", "-r", expr], input=os.environ["FAKE_STATUS_LIST"], capture_output=True, text=True)
+    sys.stderr.write(out.stderr)
+    sys.stdout.write(out.stdout)
+    sys.exit(out.returncode)
+"""
+
+
+def _status_list(newest_agent_review: str) -> str:
+    """Newest-first commit statuses: other contexts, an older agent-review entry of the opposite kind, and the
+    newest agent-review entry (empty: none at all). Each wrong read form (first/last entry, no context filter)
+    then gives a different answer."""
+    verdict = newest_agent_review in ("success", "failure", "error")
+    other = "pending" if verdict else "success"       # newest overall, a different context
+    older = "pending" if verdict else "success"       # older agent-review entry, opposite kind
+    entries = [{"context": "ci", "state": other}]
+    if newest_agent_review:
+        entries.append({"context": "agent-review", "state": newest_agent_review})
+        entries.append({"context": "agent-review", "state": older})
+    return json.dumps(entries)
+
+
 def _run_pending_step(tmp_path: Path, current: str, read_fails: bool = False):
     bin_dir = tmp_path / "pending_bin"
     bin_dir.mkdir()
     log = tmp_path / "pending.log"
     gh = bin_dir / "gh"
-    gh.write_text(
-        "#!/usr/bin/env python3\nimport os, sys\nline = ' '.join(sys.argv[1:])\n"
-        "open(os.environ['GH_LOG'], 'a').write(line + '\\n')\n"
-        "if '/statuses' in line and 'commits/' in line:\n"
-        "    if os.environ.get('FAKE_READ_FAILS'):\n        sys.exit(1)\n"
-        "    print(os.environ['FAKE_CURRENT'])\n")
+    gh.write_text(FAKE_PENDING_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
     env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "GH_TOKEN": "x", "REPO": "o/r",
-           "SHA": "a" * 40, "FAKE_CURRENT": current}
+           "SHA": "a" * 40, "FAKE_STATUS_LIST": _status_list(current)}
     if read_fails:
         env["FAKE_READ_FAILS"] = "1"
     run = _workflow()["jobs"]["pending"]["steps"][0]["run"]
     r = subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True, timeout=60)
     calls = log.read_text().splitlines() if log.exists() else []
+    reads = [c for c in calls if "/commits/" in c]
+    assert len(reads) == 1 and reads[0].startswith(f"api repos/o/r/commits/{'a' * 40}/statuses ")
     return r, [c for c in calls if c.startswith("api repos/o/r/statuses/")]
 
 
