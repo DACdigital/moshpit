@@ -100,20 +100,20 @@ def test_human_approves_and_rejects(conn, bus, pid):
     set_rules(conn, pid, ("spec", "human", None, None))
     a1 = raise_(conn, bus, pid).approval["id"]
     a2 = raise_(conn, bus, pid).approval["id"]
-    r1 = approvals.decide(conn, bus, pid, a1, "approve", decider_kind="human", decider_id="marek")
-    r2 = approvals.decide(conn, bus, pid, a2, "reject", decider_kind="human", decider_id="marek", note="no")
-    assert (r1["status"], r1["decider_kind"], r1["decided_by"]) == ("approved", "human", "marek")
+    r1 = approvals.decide(conn, bus, pid, a1, "approve", decider_kind="human", decider_id="alex")
+    r2 = approvals.decide(conn, bus, pid, a2, "reject", decider_kind="human", decider_id="alex", note="no")
+    assert (r1["status"], r1["decider_kind"], r1["decided_by"]) == ("approved", "human", "alex")
     assert r2["status"] == "rejected" and r2["decision_note"] == "no" and r2["decided_at"]
     assert audit_actions(conn)[-2:] == ["approved approval", "rejected approval"]
     with pytest.raises(GateError) as e:
-        approvals.decide(conn, bus, pid, a1, "reject", decider_kind="human", decider_id="marek")
+        approvals.decide(conn, bus, pid, a1, "reject", decider_kind="human", decider_id="alex")
     assert e.value.code == "APPROVAL_NOT_OPEN"
 
 
 def test_answer_only_for_stuck_gate(conn, bus, pid):
     set_rules(conn, pid, ("stuck", "human", None, None), ("spec", "human", None, None))
     q = raise_(conn, bus, pid, "stuck", payload={"question": "which db?"}).approval["id"]
-    out = approvals.decide(conn, bus, pid, q, "answer", decider_kind="human", decider_id="marek",
+    out = approvals.decide(conn, bus, pid, q, "answer", decider_kind="human", decider_id="alex",
                            answer={"text": "sqlite"})
     assert out["status"] == "answered" and out["answer"] == {"text": "sqlite"}
     s = raise_(conn, bus, pid, "spec").approval["id"]
@@ -177,7 +177,7 @@ def test_reverse_lead_decision_by_human(conn, bus, pid):
     set_rules(conn, pid, ("spec", "lead", None, None))
     a = raise_(conn, bus, pid, agent_id=DEV).approval["id"]
     approvals.decide(conn, bus, pid, a, "approve", decider_kind="lead", decider_id=LEAD, note="ok")
-    out = approvals.reverse(conn, bus, pid, a, decider_id="marek", note="wrong call")
+    out = approvals.reverse(conn, bus, pid, a, decider_id="alex", note="wrong call")
     assert out["status"] == "reversed" and out["decider_kind"] == "lead"
     last = conn.execute("SELECT detail FROM audit_event WHERE action='reversed approval'").fetchone()
     d = json.loads(last[0])
@@ -201,7 +201,7 @@ def test_reverse_rules(conn, bus, pid):
 def test_take_over(conn, bus, pid):
     set_rules(conn, pid, ("spec", "lead", None, None))
     a = raise_(conn, bus, pid, agent_id=DEV).approval["id"]
-    out = approvals.take_over(conn, bus, pid, a, decider_id="marek")
+    out = approvals.take_over(conn, bus, pid, a, decider_id="alex")
     assert out["mode"] == "human" and out["status"] == "open" and out["configured_mode"] == "lead"
     with pytest.raises(GateError):
         approvals.decide(conn, bus, pid, a, "approve", decider_kind="lead", decider_id=LEAD, note="x")
