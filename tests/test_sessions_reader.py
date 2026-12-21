@@ -41,6 +41,12 @@ def test_truncated_last_line_is_skipped(tmp_path):
     assert list(read_lines(p)) == [(1, {"n": 1})]
 
 
+def test_a_valid_last_line_without_a_newline_is_not_yielded(tmp_path):
+    p = tmp_path / "s.jsonl"
+    p.write_bytes(b'{"n": 1}\n{"n": 2}')  # complete valid JSON, no newline: a record half written is dropped
+    assert list(read_lines(p)) == [(1, {"n": 1})]
+
+
 def test_a_line_longer_than_the_cap_is_skipped_and_numbering_stays(tmp_path, monkeypatch):
     monkeypatch.setattr(reader, "MAX_LINE_BYTES", 16)
     p = tmp_path / "s.jsonl"

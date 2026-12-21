@@ -269,6 +269,20 @@ def test_deeply_nested_line_does_not_crash_metadata(repo, tmp_path):
         (ID_A, "2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z")]
 
 
+def test_a_valid_last_line_without_a_newline_does_not_contribute_metadata(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    p = folder / f"{ID_A}.jsonl"
+    p.write_bytes(
+        json.dumps({"timestamp": "2026-01-01T10:00:00Z", "gitBranch": "main"}).encode() + b"\n"
+        + json.dumps({"timestamp": "2026-01-02T00:00:00Z", "gitBranch": "feat/x"}).encode()  # valid, no \n
+    )
+    out = list_sessions(repo, store=store, now=NOW)
+    s = out[0]
+    assert (s.started, s.ended, s.branch) == (
+        "2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z", "main")  # the unterminated line contributed nothing
+
+
 def test_a_last_line_longer_than_the_tail_leaves_the_last_seen_values_none(repo, tmp_path):
     store = make_store(tmp_path)
     folder = session_folder(store, str(repo))
