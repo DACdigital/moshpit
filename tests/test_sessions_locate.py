@@ -5,6 +5,7 @@ Everything is synthetic: a fake store under tmp_path, fake UUIDs, fixed timestam
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 from moshpit.sessions import locate
@@ -83,6 +84,14 @@ def test_repo_cwds_on_git_failure_is_just_the_repo(tmp_path):
     assert repo_cwds(plain) == [str(plain)]
 
 
+def test_repo_cwds_keeps_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
+    wt = tmp_path / "wt-loop"
+    run_git(repo, "worktree", "add", "-b", "wt-loop", str(wt), "main")
+    shutil.rmtree(wt)        # git keeps the worktree metadata; the path itself becomes the loop below
+    os.symlink(str(wt), wt)  # a self-referencing symlink: resolve() raises RuntimeError naming this path
+    assert repo_cwds(repo) == [str(repo), str(wt)]  # the unresolved path is kept, the listing survives
+
+
 # --- list_sessions: the store and its folders
 
 
@@ -141,6 +150,14 @@ def test_list_sessions_scans_the_real_path_of_a_symlinked_repo_too(repo, tmp_pat
     one_session(store, str(link), ID_B)  # and under the link path's folder
     out = list_sessions(link, store=store, now=NOW)
     assert {s.id: s.cwd_rel for s in out} == {ID_A: "<repo>", ID_B: "<repo>"}
+
+
+def test_list_sessions_survives_a_repo_path_that_is_a_symlink_loop(tmp_path):
+    loop = tmp_path / "repo-loop"
+    os.symlink(str(loop), loop)  # git cannot read it and resolve() raises RuntimeError naming this path
+    store = make_store(tmp_path)
+    out = list_sessions(loop, store=store, now=NOW)  # no crash, no error carrying the path: an empty list
+    assert out == []
 
 
 def test_sibling_folder_with_shared_prefix_is_not_matched(repo, tmp_path):
