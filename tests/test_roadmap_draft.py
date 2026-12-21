@@ -183,3 +183,13 @@ def test_the_structured_draft_is_gone_once_the_planner_roadmap_exists(build_api)
         f.plan_and_approve_specs(PLAN)
         v = view(f)
         assert v["draft_structured"] is None and v["draft"] is None
+
+
+def test_a_deep_draft_is_refused_by_the_loader_not_by_the_recursion_limit(tmp_path, caplog):
+    from moshpit.flow import roadmap_draft
+
+    d = tmp_path / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "roadmap-draft.yaml").write_bytes(b"phases: " + b"[" * 6000 + b"]" * 6000 + b"\n")
+    assert roadmap_draft.read({"repo_path": str(tmp_path)}) is None
+    assert "RecursionError" not in caplog.text and "YamlRefused" in caplog.text
