@@ -28,6 +28,12 @@ def test_skips_invalid_json_list_and_bad_utf8_lines(tmp_path):
     assert list(read_lines(p)) == [(3, {"ok": 1}), (5, {"ok": 2})]
 
 
+def test_deeply_nested_line_does_not_kill_the_read(tmp_path):
+    p = tmp_path / "s.jsonl"
+    p.write_bytes(b"[" * 100_000 + b"\n" + b'{"n": 1}\n')  # a parser recursion bomb, then a valid line
+    assert list(read_lines(p)) == [(2, {"n": 1})]
+
+
 def test_truncated_last_line_is_skipped(tmp_path):
     p = tmp_path / "s.jsonl"
     p.write_bytes(b'{"n": 1}\n{"n": 2')  # the last line has no newline: a writer died mid-line

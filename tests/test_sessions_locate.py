@@ -258,6 +258,17 @@ def test_invalid_and_truncated_lines_do_not_crash_metadata(repo, tmp_path):
     assert [(s.id, s.started, s.ended) for s in out] == [(ID_A, "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z")]
 
 
+def test_deeply_nested_line_does_not_crash_metadata(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    p = folder / f"{ID_A}.jsonl"
+    p.write_bytes(b"[" * 100_000 + b"\n"  # a parser recursion bomb
+                  + json.dumps({"timestamp": "2026-01-01T10:00:00Z"}).encode() + b"\n")
+    out = list_sessions(repo, store=store, now=NOW)
+    assert [(s.id, s.started, s.ended) for s in out] == [
+        (ID_A, "2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z")]
+
+
 def test_metadata_reads_only_the_head_and_the_tail(repo, tmp_path):
     # a file over the head (64 KiB) + tail (256 KiB) windows: a title inside the gap must not be seen
     store = make_store(tmp_path)
