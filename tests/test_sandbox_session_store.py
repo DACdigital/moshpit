@@ -42,5 +42,12 @@ def test_a_session_store_dir_bound_on_request_stays_hidden(world, rel):
 
 
 def test_the_rest_of_the_claude_dir_is_unchanged(world):
+    """A file (or subfolder) of ~/.claude can still be bound. The whole dir read-only cannot: see below."""
     r = world.run(f"cat '{world.home}/.claude/CLAUDE.md' 2>&1; true", ro=[world.home / ".claude" / "CLAUDE.md"])
     assert "fine-notes" in r.output, r.output
+
+
+def test_a_read_only_bind_of_the_whole_claude_dir_is_skipped(world):
+    """It holds the hidden store, so like ~/.config (which holds gh) it is not bound at all."""
+    r = world.run(f"cat '{world.home}/.claude/CLAUDE.md' 2>&1; true", ro=[world.home / ".claude"])
+    assert "fine-notes" not in r.output, r.output

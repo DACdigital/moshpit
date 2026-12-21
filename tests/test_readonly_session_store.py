@@ -22,8 +22,10 @@ def world(tmp_path, monkeypatch):
     repo.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("MOSHPIT_DENY_READ", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE project (id TEXT, repo_path TEXT)")
+    conn.execute("CREATE TABLE user (claude_config_dir TEXT)")
     deny = deny_read(conn, {"id": "p", "repo_path": str(repo)}, tmp_path / "data")
     return home, repo, deny
 
