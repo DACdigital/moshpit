@@ -63,6 +63,12 @@ def test_repo_cwds_includes_worktree_paths(repo, tmp_path):
     assert repo_cwds(repo) == [str(repo), str(wt)]
 
 
+def test_repo_cwds_keeps_a_worktree_path_with_a_newline(repo, tmp_path):
+    wt = tmp_path / "wt\none"
+    run_git(repo, "worktree", "add", "-b", "wt-one", str(wt), "main")
+    assert repo_cwds(repo) == [str(repo), str(wt)]
+
+
 def test_repo_cwds_on_git_failure_is_just_the_repo(tmp_path):
     plain = tmp_path / "not-a-repo"
     plain.mkdir()
