@@ -10,8 +10,9 @@ test, an error path nobody tried, a missed site of the same pattern, a PR body t
 true, and a fix that adds a new problem. This self-check closes them before the reviewer looks.
 
 **When:** after `scripts/prepush.sh` ends with `prepush: PASS`, before `gh pr ready` (or, if
-the lead opens your PR, before your `[done]`), and before every push of a fix round. Early draft pushes may skip it. The answers must be true for
-the head the reviewer gets.
+the lead opens your PR, before your `[done]`), and before every push of a fix round. Early
+draft pushes may skip it. If the self-check makes you change code or tests, run prepush again.
+The answers must be true for the head the reviewer gets.
 
 **Where:** in the PR body, section "Self-check". In a fix round, put a new self-check under
 that round's "Round N" section; it covers only that round's diff. A worker that cannot edit
