@@ -197,7 +197,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("workflow", "permissions"): {},
     ("workflow", "triggers"): {"pull_request", "pull_request_review"},
     ("workflow", "pull_request.types"): ["opened", "synchronize", "reopened", "ready_for_review"],
-    ("workflow", "pull_request_review.types"): ["submitted"],
+    ("workflow", "pull_request_review.types"): ["submitted", "edited", "dismissed"],
     ("workflow", "env"): None,
     ("workflow", "jobs"): {"pending", "reviewer", "verdict"},
     ("workflow", "checkout"): False,
@@ -581,3 +581,13 @@ def test_the_shell_loop_refuses_a_bad_login_before_any_lookup(tmp_path):
     assert r.returncode == 0, r.stderr
     assert statuses == []
     assert not [c for c in calls if "collaborators" in c]
+
+
+def test_a_dismissed_or_edited_review_event_is_not_short_circuited_by_its_state():
+    # Neither job condition nor any script looks at the review's own state or action, so a dismissed event runs
+    # the same newest-verdict lookup as a submitted one (the lookup itself ignores dismissed reviews, tested above).
+    text = WORKFLOW.read_text()
+    assert "review.state" not in text
+    assert "github.event.action" not in text
+    types = _workflow()["triggers"]["pull_request_review"]["types"]
+    assert {"submitted", "edited", "dismissed"} <= set(types)

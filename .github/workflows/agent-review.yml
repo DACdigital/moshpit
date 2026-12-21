@@ -10,7 +10,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
-    types: [submitted]
+    # edited and dismissed recompute the status: the newest verdict is read again from the API on every event.
+    types: [submitted, edited, dismissed]
 
 permissions: {}
 
@@ -111,8 +112,9 @@ jobs:
           : > "$allowed"
           while IFS= read -r login; do
             [[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || continue
-            # A failed lookup stops the job (set -e): red, no status. Only a clear non-writer answer skips the author.
-            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission)
+            # A failed lookup or an empty answer ends the job here with exit 1 (red, no status); this check does not
+            # rely on set -e. Only a clear non-writer answer (read, none, triage) skips the author.
+            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission) || permission=""
             [ -n "$permission" ] || { echo "::error::no permission answer for a reviewer"; exit 1; }
             case "$permission" in
               admin|maintain|write) echo "$login" >> "$allowed" ;;
