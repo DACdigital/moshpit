@@ -1,0 +1,136 @@
+"""`moshpit init` on a repo whose branch is not main."""
+
+import subprocess
+
+import pytest
+
+from moshpit import db
+from moshpit.cli import main
+from tests.conftest import run_git
+
+REFUSAL = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
+COMMIT = ("-c", "user.name=x", "-c", "user.email=x@example.com")
+
+
+def _new_repo(path, branch):
+    path.mkdir()
+    run_git(path, "init", "-q", "-b", branch)
+    return path
+
+
+def _commit(path, msg="first"):
+    (path / "f.txt").write_text(msg)
+    run_git(path, "add", ".")
+    subprocess.run(["git", "-C", str(path), *COMMIT, "commit", "-q", "-m", msg], check=True)
+
+
+def _log(path):
+    r = subprocess.run(["git", "-C", str(path), "log", "--format=%s", "--all"], capture_output=True, text=True)
+    return r.stdout.split("\n") if r.returncode == 0 else []
+
+
+def _branch_row(dbp):
+    return db.connect(dbp).execute("SELECT main_branch FROM project").fetchone()["main_branch"]
+
+
+def test_repo_on_master_registers_with_master(tmp_path, capsys):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 0
+    out = capsys.readouterr().out
+    assert f"wrote {repo / '.moshpit'}" in out and "registered" in out
+    assert _branch_row(dbp) == "master"
+    assert "main_branch: master" in (repo / ".moshpit" / "project.yaml").read_text()
+    assert "Add moshpit project definition" in _log(repo)
+
+
+def test_repo_on_a_slash_branch_registers_with_it(tmp_path):
+    repo = _new_repo(tmp_path / "r", "release/v1")
+    _commit(repo)
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 0
+    assert _branch_row(dbp) == "release/v1"
+
+
+def test_main_wins_when_head_is_on_another_branch(tmp_path):
+    repo = _new_repo(tmp_path / "r", "main")
+    _commit(repo)
+    run_git(repo, "checkout", "-q", "-b", "master")
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 0
+    assert _branch_row(dbp) == "main"
+    assert "main_branch: main" in (repo / ".moshpit" / "project.yaml").read_text()
+
+
+def test_repo_on_main_is_unchanged(repo, tmp_path):
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 0
+    assert _branch_row(dbp) == "main"
+
+
+def test_detached_head_is_refused_and_nothing_is_written(tmp_path, capsys):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    run_git(repo, "checkout", "-q", "--detach")
+    before, dbp = _log(repo), tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 2
+    cap = capsys.readouterr()
+    assert cap.err.strip() == f"error: {REFUSAL}" and "wrote" not in cap.out
+    assert not (repo / ".moshpit").exists() and not (repo / ".gitignore").exists() and not dbp.exists()
+    assert _log(repo) == before
+
+
+def test_repo_without_a_commit_is_refused_and_nothing_is_written(tmp_path, capsys):
+    repo = _new_repo(tmp_path / "r", "master")
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 2
+    cap = capsys.readouterr()
+    assert cap.err.strip() == f"error: {REFUSAL}" and "wrote" not in cap.out
+    assert not (repo / ".moshpit").exists() and not (repo / ".gitignore").exists() and not dbp.exists()
+    assert _log(repo) == []
+
+
+@pytest.mark.parametrize("name", ["-x", "a'b", "a#b", "a$b", "a;b", "a&b", 'a"b', "a{b", "é", "a%b", "a#\\x"])
+def test_hostile_branch_name_is_refused_and_nothing_is_written(tmp_path, capsys, name):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    # a branch name git accepts but the name rules do not: make it with update-ref, then point HEAD at it
+    run_git(repo, "update-ref", f"refs/heads/{name}", "HEAD")
+    run_git(repo, "symbolic-ref", "HEAD", f"refs/heads/{name}")
+    before, dbp = _log(repo), tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 2
+    cap = capsys.readouterr()
+    assert cap.err.startswith("error: ") and "wrote" not in cap.out
+    assert not (repo / ".moshpit").exists() and not dbp.exists()
+    assert _log(repo) == before
+
+
+def test_registration_failure_is_said_plainly_with_a_hint(tmp_path, capsys):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    # the state the old bug left behind: .moshpit committed on master with main_branch: main
+    from moshpit.template import write_template
+    write_template(repo, "r")
+    capsys.readouterr()
+    assert main(["init", str(repo), "--db", str(tmp_path / "c.db")]) == 2
+    cap = capsys.readouterr()
+    assert "is not a branch of this repository" in cap.err
+    assert "set main_branch in .moshpit/project.yaml to your branch name, commit it, then run init again" in cap.err
+    assert "wrote" not in cap.out
+
+
+def test_wrote_is_not_printed_when_registration_fails(tmp_path, capsys, monkeypatch):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    from moshpit import cli
+    from moshpit.loader import LoadError
+
+    def boom(conn, path):
+        raise LoadError(["gates.yaml: broken"])
+    monkeypatch.setattr(cli, "sync_project", boom)
+    assert main(["init", str(repo), "--db", str(tmp_path / "c.db")]) == 2
+    cap = capsys.readouterr()
+    assert "wrote" not in cap.out
+    assert "wrote and committed .moshpit/ but registration failed" in cap.err
+    assert "gates.yaml: broken" in cap.err
