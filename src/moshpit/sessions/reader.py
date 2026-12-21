@@ -9,6 +9,7 @@ from moshpit.safe_read import ReadError, open_safe
 from moshpit.sessions import SESSION_MAX_BYTES
 
 REFUSAL = "cannot read this session file"  # the fixed error text: it never holds a path or any content
+MAX_LINE_BYTES = 8 * 1024 * 1024  # a line longer than this is skipped: no single line is ever buffered whole
 
 
 class SessionReadError(ValueError):
@@ -19,8 +20,9 @@ class SessionReadError(ValueError):
 def read_lines(path: Path, max_bytes: int = SESSION_MAX_BYTES) -> Iterator[tuple[int, dict]]:
     """`(line_number, obj)` for every line of `path` that is a JSON object, 1-based physical line numbers.
     Skipped: blank lines, invalid JSON, invalid UTF-8, JSON that is not an object, a line nested too deep to
-    parse, and the truncated last line (no newline). The file is streamed, never loaded whole. A refusal
-    raises SessionReadError."""
+    parse, a line longer than MAX_LINE_BYTES, and the truncated last line (no newline). The file is streamed,
+    never loaded whole and no single line is buffered beyond MAX_LINE_BYTES. A refusal raises
+    SessionReadError."""
     return _iter_lines(_open(path, max_bytes))
 
 
@@ -34,18 +36,25 @@ def _open(path: Path, max_bytes: int) -> BinaryIO:
 
 def _iter_lines(f: BinaryIO) -> Iterator[tuple[int, dict]]:
     """Decode and parse the lines of the open reader; the file is closed when the iteration ends or dies."""
+    def bounded_readline() -> bytes:
+        try:
+            return f.readline(MAX_LINE_BYTES)
+        except ReadError:
+            raise SessionReadError(REFUSAL) from None  # over the cap mid-read: the same fixed refusal
+
     try:
         n = 0
         while True:
-            try:
-                raw = f.readline()
-            except ReadError:
-                raise SessionReadError(REFUSAL) from None  # over the cap mid-read: the same fixed refusal
+            raw = bounded_readline()
             if not raw:
                 return
             n += 1
             if not raw.endswith(b"\n"):
-                continue  # the truncated last line: a writer died mid-line, it is not a record
+                while True:  # a line of MAX_LINE_BYTES or more: drain the rest without accumulating it
+                    nxt = bounded_readline()
+                    if not nxt or nxt.endswith(b"\n"):
+                        break
+                continue  # too long to be a record; the line count stays correct
             try:
                 text = raw.decode("utf-8", errors="strict")
             except UnicodeDecodeError:
