@@ -87,7 +87,7 @@ def test_one_message_runs_discovery_to_a_signed_gate(flow):
     assert all(c["ok"] for c in pl["checks"]), [c for c in pl["checks"] if not c["ok"]]
     f.ok(f.decide(res["approval"]["id"]))
     assert f.phase() == {"discovery": "done", "design": "active", "build": "pending"}
-    f.until(lambda: "analyst" not in live_roles(f) and "architect" not in live_roles(f), "discovery runs stopped")
+    f.until(lambda: not {"analyst", "architect"} & set(live_roles(f)), "discovery runs stopped")
     assert f.get("/discovery/checks").json()["ok"] is True
 
 

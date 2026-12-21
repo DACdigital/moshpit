@@ -443,7 +443,7 @@ def test_a_pin_names_the_screen_by_its_id_not_its_title(design_flow):
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     pin = {"x": 1, "y": 1, "text": "tweak"}
     refused = f.post("/design/comments", {"screen": "Merge gate \u2013 decide", **pin})
     assert (refused.status_code, refused.json()["error"]["code"]) == (404, "SCREEN_NOT_FOUND")
