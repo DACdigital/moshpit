@@ -170,11 +170,16 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
                    project_type: str | list[str] | None = None, share: float | None = None,
                    max_agents: int | None = None, main_branch: str = "main") -> str:
     """Write the default template into <repo>/.moshpit. Returns the project id.
-    `main_branch` is written into project.yaml; the caller has checked the name (see init_branch).
+    `main_branch` is the repository's main branch, named in project.yaml and in the process rule. A name that is
+    empty, starts with "-" or uses a character outside letters, digits, . _ - / is a TemplateError (the same
+    characters init_branch accepts; init_branch checks names further and asks git).
 
     Refuses to overwrite an existing .moshpit folder. Commits the files when asked.
     `project_type` is one type id or a list of them (ValueError for an unknown one).
     """
+    if not main_branch or not _BRANCH_CHARS.fullmatch(main_branch) or main_branch.startswith("-"):
+        raise TemplateError("the main branch name must not be empty or start with '-' and may use only "
+                            "letters, digits, . _ - /")
     types = as_list(project_type) if project_type is not None else None
     repo = Path(repo).resolve()
     if not (repo / ".git").exists():
@@ -184,7 +189,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         raise TemplateError(f"{target} already exists")
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": json.dumps(main_branch)})  # quoted: yes, 1.0 or a date stay text
+    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     ignore = repo / ".gitignore"  # D-30: build output never reaches a commit (an agent committed .pyc files)
