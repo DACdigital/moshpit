@@ -20,7 +20,8 @@ def test_sandbox_enabled_helper(monkeypatch):
 def test_status_ok_when_the_tools_are_there(monkeypatch):
     monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
-    assert claude.sandbox_status() == {"ok": True, "enabled": True, "missing": [], "message": None}
+    notes = ["sandboxed network not available yet: setup commands and package installs do not run"]
+    assert claude.sandbox_status() == {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
 
 
 def test_status_names_the_missing_tools(monkeypatch):

@@ -165,8 +165,9 @@ def test_a_gate_rule_that_decides_by_itself_refuses_the_whole_batch(conn, pid):
     conn.execute("INSERT INTO gate_rule (project_id, uid, gate, role_id, action_pattern, mode, level, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?)", (pid, db.new_uid(), "stuck", None, None, "auto", 4, db.now()))
     conn.commit()
+    items = questions.check_batch([item(question=f"Question {i}?", kind="how") for i in range(3)])
     with pytest.raises(questions.QuestionError) as e:
-        raise_batch(conn, pid, 3)
+        questions.raise_batch(conn, EventBus(), pid, items, role="analyst", agent_id=DEV, run_id=None, task_id=None)
     assert "gate rule" in str(e.value)
     assert approvals.list_approvals(conn, pid, None) == []
 

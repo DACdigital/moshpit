@@ -396,6 +396,14 @@ async def dispatch(pid: str, request: Request):
     return await _flow(request).dispatch(pid)
 
 
+@router.post("/tasks/{tid}/retry-review")
+async def retry_review(pid: str, tid: str, request: Request):
+    """Send a task whose review step failed through the step again. The task id is the only input: any body is
+    ignored, and the command that runs is the project's test_command."""
+    f = _flow(request)
+    return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
+
+
 class Reason(BaseModel):
     reason: str = ""
 
@@ -542,6 +550,8 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
     app.router.on_startup.append(flow.start_watch)
+    app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
+    app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
     app.router.on_shutdown.append(flow.stop_watch)
     if dispatch_auto:  # moshpit starts ready tasks by itself
         app.router.on_startup.append(flow.dispatcher.start)

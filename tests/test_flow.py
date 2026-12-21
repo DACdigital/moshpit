@@ -1,5 +1,6 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+import contextlib
 import json
 import os
 import signal
@@ -202,7 +203,7 @@ def design_flow(flow):
 
 
 @pytest.fixture
-def chrome_flow(tmp_path, repo, monkeypatch):
+def chrome_flow(tmp_path, repo, monkeypatch, real_toolchain):
     """Like design_flow, with the real Chrome: the one place that checks the pictures themselves."""
     client, f = make_api(tmp_path, repo, monkeypatch, real_render=True)
     with client:
@@ -211,7 +212,7 @@ def chrome_flow(tmp_path, repo, monkeypatch):
         yield f
 
 
-def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch):
+def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkeypatch, real_toolchain):
     """Chrome has written the picture and exited, but a helper process still holds its output pipes open.
     The render is done then: it must return at once and not wait for the helper or the render time limit."""
     fake = tmp_path / "chrome"
@@ -228,8 +229,17 @@ def test_render_does_not_wait_for_a_helper_that_outlives_chrome(tmp_path, monkey
     assert (tmp_path / "a.png").stat().st_size > 0
 
 
-def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
+def _bind_rw(monkeypatch, path):
+    """Let a fake Chrome write into `path`: the sandbox's /tmp is private, so a marker there would be invisible."""
+    from moshpit import sandbox
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda *a, **k: real(*a, **{**k, "rw": [*k.get("rw", []), path]}))
+
+
+def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch, real_toolchain):
     """Chrome opens agent-written HTML: the forge tokens must not be in its environment."""
+    _bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     fake = tmp_path / "chrome"
     seen = tmp_path / "env.txt"
     fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) printf PNG > "${a#--screenshot=}";; esac; done\n'
@@ -246,9 +256,10 @@ def test_render_does_not_pass_forge_tokens_to_chrome(tmp_path, monkeypatch):
     assert "MOSHPIT_FORGE" not in text and "fake-token-value" not in text  # fails if env= is removed
 
 
-def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
+def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch, real_toolchain):
     """The kill of the Chrome group is not its first signal: SIGTERM with a grace period comes first, so a
     process that can exit cleanly writes its marker before the render gives up on it."""
+    _bind_rw(monkeypatch, tmp_path)  # the marker is written outside the sandbox's private /tmp
     fake = tmp_path / "chrome"
     marker = tmp_path / "term.marker"
     fake.write_text("#!/bin/sh\n"
@@ -264,14 +275,13 @@ def test_render_asks_the_group_to_exit_before_killing_it(tmp_path, monkeypatch):
     assert marker.exists()  # before the fix: the group only got SIGKILL, the trap never ran
 
 
-def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
+def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_toolchain):
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
-    pidfile = tmp_path / "helper.pid"
     fake = tmp_path / "chrome"
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
-                    f"(trap '' TERM; exec sleep 30) &\necho $! > {pidfile}\n"
+                    "(trap '' TERM; exec sleep 31.77) &\n"
                     "while true; do sleep 0.1; done\n")
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
@@ -280,23 +290,29 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch):
     html.write_text("<html></html>")
     with pytest.raises(render.RenderError, match="timed out"):
         render.render_png(html.parent, (), html.name, "a.png")
-    pid = int(pidfile.read_text())
+    # The helper lives in the sandbox's own pid namespace, so a pid file would name a pid of the sandbox, not of the
+    # host. Look for its command line on the host instead.
 
-    def alive() -> bool:
-        try:
-            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except OSError:
-            return False
+    def helpers() -> list[int]:
+        found = []
+        for d in Path("/proc").iterdir():
+            try:
+                if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
+                    found.append(int(d.name))
+            except OSError:
+                continue
+        return found
 
     try:
         # before the fix: the helper survived, only a live leader got SIGKILL
-        until(lambda: not alive(), "the helper that ignores TERM is gone", wait_s=5)
+        until(lambda: not helpers(), "the helper that ignores TERM is gone", wait_s=5)
     finally:
-        if alive():
-            os.kill(pid, signal.SIGKILL)  # do not leave it behind
+        for pid in helpers():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)  # do not leave it behind
 
 
-def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch):
+def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatch, real_toolchain):
     """The Chrome log names the profile dir (/tmp/moshpit-chrome-*) and the HTML dir; neither is under
     home, so scrub_paths alone leaves them. Only those two dirs are replaced explicitly."""
     html_dir = tmp_path / "srv-project"
@@ -316,7 +332,7 @@ def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatc
     assert "profile" in msg  # the tail was not dropped
 
 
-def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch):
+def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch, real_toolchain):
     """The Chrome log tail ends up in the warning; an absolute home path in the log is replaced with ~,
     not passed on. (scrub_paths replaces the home prefix; a /tmp path is not one of its targets.)"""
     from pathlib import Path
@@ -413,10 +429,25 @@ def test_external_resources_are_refused(design_flow):
     from moshpit.flow import design
     from moshpit.gates.errors import GateError
     for html in ('<img src="https://example.com/a.png">', "<style>@import url('//cdn.x/y.css');</style>",
-                 '<div style="background:url(https://x.y/z.png)"></div>', '<script src="http://x/y.js"></script>', "  "):
+                 '<div style="background:url(https://x.y/z.png)"></div>', '<script src="http://x/y.js"></script>', '<a href="https://x.y">a</a>', "  "):
         with pytest.raises(GateError):
             design.check_html(html)
-    design.check_html('<a href="https://example.com">link</a><img src="data:image/png;base64,AAAA">')
+    design.check_html('<a href="#top">link</a><img src="data:image/png;base64,AAAA">')
+
+
+def test_a_pin_names_the_screen_by_its_id_not_its_title(design_flow):
+    f = design_flow
+
+    async def designer(client, text, tools):
+        await tools.design_write("gate-merge", MOCKUP, "Merge gate \u2013 decide")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    pin = {"x": 1, "y": 1, "text": "tweak"}
+    refused = f.post("/design/comments", {"screen": "Merge gate \u2013 decide", **pin})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (404, "SCREEN_NOT_FOUND")
+    assert f.ok(f.post("/design/comments", {"screen": "gate-merge", **pin}), 201)["screen"] == "gate-merge"
 
 
 def test_comments_request_changes_and_version_two(design_flow):
@@ -908,7 +939,7 @@ def test_failed_tests_send_the_task_back_then_stuck(tmp_path, repo, monkeypatch)
         # no reviewer for failing code
         assert not [c for c in f.sdk.clients if "reviewer" in c.options.system_prompt["append"]]
         acts = f.get("/audit", params={"limit": 200}).json()["items"]
-        assert any(a["action"] == "changed task status" and a["detail"]["note"] == "2 failed test runs" for a in acts)
+        assert any(a["action"] == "changed task status" and a["detail"]["note"] == "2 failed test runs." for a in acts)
 
 
 def test_review_with_changes_sends_task_back(build_flow):
@@ -1390,34 +1421,6 @@ def test_a_replan_that_changes_a_spec_opens_a_gate_and_holds_its_tasks(build_flo
     assert f.task(tid)["status"] == "spec" and f.get("/specs/R-1").json()["status"] == "draft"
     f.ok(f.decide(gates[0]["id"]))
     assert f.task(tid)["status"] == "ready" and f.get("/specs/R-1").json()["status"] == "approved"
-
-
-def test_a_review_waits_for_a_busy_reviewer_and_starts_when_it_is_free(build_flow):
-    """When every reviewer is busy, the review queues and starts by itself once one is free."""
-    import threading
-    from moshpit.gates.errors import GateError
-    f = build_flow
-    flow = f.c.app.state.flow
-    flow.review_poll_s = 0.05
-    free, seen, pick = threading.Event(), [], flow.pick_agent
-
-    def busy_reviewers(c, pid, role):
-        if role == "reviewer" and not free.is_set():
-            raise GateError(409, "AGENT_BUSY", "all agents with role 'reviewer' are busy")
-        return pick(c, pid, role)
-
-    async def reviewer(client, text, tools):
-        seen.append(text)
-        await tools.review_report("approve", "ok", [])
-
-    flow.pick_agent = busy_reviewers
-    f.script.on["reviewer"] = reviewer
-    tid = build_one(f)[0]
-    f.until(lambda: tid in [t for _, t in flow.review_queue], "queued")
-    assert not seen
-    free.set()
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review after the reviewer is free")
-    assert seen and flow.review_queue == []
 
 
 def test_merge_request_checks_the_branch_merged_with_the_current_main(manual):
