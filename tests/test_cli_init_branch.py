@@ -229,6 +229,12 @@ def test_write_template_names_a_failed_commit_without_a_path(tmp_path):
     assert (repo / ".moshpit" / "project.yaml").exists()
 
 
+def test_commit_failed_is_not_a_template_error():
+    """api.py turns a TemplateError into a 409; a failed commit must stay outside that class."""
+    from moshpit.template import CommitFailed, TemplateError
+    assert issubclass(CommitFailed, Exception) and not issubclass(CommitFailed, TemplateError)
+
+
 def test_cli_does_not_import_subprocess():
     """The process-import guard has no exception for cli.py: git runs only in template.py."""
     import moshpit.cli as cli
