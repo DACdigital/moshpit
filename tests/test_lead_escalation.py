@@ -184,7 +184,7 @@ def test_a_late_lead_answer_after_the_escalation_is_refused_and_says_why(world):
     assert row["status"] == "open" and not row["answer"] and row["mode"] == "human"
     assert world.lead.escalate_unanswered() == []  # the scan does not take it again
     done = approvals.decide(world.conn, world.bus, "demo", a["id"], "answer", decider_kind="human",
-                            decider_id="marek", answer="the btree index")
+                            decider_id="alex", answer="the btree index")
     assert done["status"] == "answered" and done["decider_kind"] == "human"  # the first answer that lands wins
 
 
@@ -195,14 +195,14 @@ def test_a_row_that_is_no_longer_the_lead_s_open_question_is_left_alone(world, c
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
     if change == "answered":
         approvals.decide(world.conn, world.bus, "demo", a["id"], "answer", decider_kind="human",
-                         decider_id="marek", answer="btree")
+                         decider_id="alex", answer="btree")
     elif change == "escalated":
         approvals.escalate(world.conn, world.bus, "demo", a["id"], decider_id=LEAD, note="cannot decide")
     elif change == "taken over":
-        approvals.take_over(world.conn, world.bus, "demo", a["id"], decider_id="marek")
+        approvals.take_over(world.conn, world.bus, "demo", a["id"], decider_id="alex")
     else:
         approvals.decide(world.conn, world.bus, "demo", a["id"], "reject", decider_kind="human",
-                         decider_id="marek", note="no")
+                         decider_id="alex", note="no")
     before, actions = world.row(a["id"]), world.audit()
     reason = f"the lead did not answer in {DEFAULT_ANSWER_TIMEOUT_MIN} min"
     assert approvals.escalate_unanswered(world.conn, world.bus, "demo", a["id"], reason) is None
