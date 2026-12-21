@@ -160,7 +160,7 @@ def _observed() -> dict[tuple[str, str], Any]:
         expr = job.get("if", "")
         out |= {
             (name, "permissions"): job.get("permissions", "MISSING"),
-            (name, "if_clauses"): _clauses(expr),
+            (name, "if_clauses"): _clauses(expr) if name != "verdict" else {" ".join(expr.split())},
             (name, "association_list"): _association_list(expr),
             (name, "job_env"): job.get("env"),
             (name, "step_count"): len(steps),
@@ -186,6 +186,7 @@ def _observed() -> dict[tuple[str, str], Any]:
 
 _PR_CLAUSES = {
     "github.event_name == 'pull_request'",
+    "contains(fromJSON('[\"opened\",\"synchronize\"]'), github.event.action)",
     "github.event.pull_request.head.repo.full_name == github.repository",
 }
 _REVIEW_CLAUSES = {
@@ -193,6 +194,11 @@ _REVIEW_CLAUSES = {
     "github.event.pull_request.head.repo.full_name == github.repository",
 }
 
+_VERDICT_IF = (
+    "!cancelled() && ( (github.event_name == 'pull_request_review' && needs.reviewer.outputs.allowed == 'true') "
+    "|| (github.event_name == 'pull_request' "
+    "&& contains(fromJSON('[\"reopened\",\"ready_for_review\"]'), github.event.action) "
+    "&& github.event.pull_request.head.repo.full_name == github.repository) )")
 _REVIEWER_EXPR = ("${{ github.event.action == 'dismissed' && github.event.sender.login "
                   "|| github.event.review.user.login }}")
 
@@ -251,7 +257,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("reviewer", "concurrency"): None,
     # verdict: a review by a writer sets the status on the commit the review was made on
     ("verdict", "permissions"): {"statuses": "write", "contents": "read"},
-    ("verdict", "if_clauses"): {"needs.reviewer.outputs.allowed == 'true'"},
+    ("verdict", "if_clauses"): {_VERDICT_IF},
     ("verdict", "association_list"): None,
     ("verdict", "job_env"): None,
     ("verdict", "step_count"): 1,
@@ -262,7 +268,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("verdict", "env.REVIEWER"): None,
     ("verdict", "uses"): [],
     ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "PR"},
-    ("verdict", "env.SHA"): "${{ github.event.review.commit_id }}",
+    ("verdict", "env.SHA"): "${{ github.event.review.commit_id || github.event.pull_request.head.sha }}",
     ("verdict", "env.REPO"): "${{ github.repository }}",
     ("verdict", "env.GH_TOKEN"): "${{ github.token }}",
     ("verdict", "env.DEFAULT_BRANCH"): "${{ github.event.repository.default_branch }}",
@@ -271,7 +277,7 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("verdict", "untrusted_text_outside_env"): [],
     ("verdict", "head_lookup_in_run"): False,
     ("verdict", "concurrency"): {
-        "group": "agent-review-${{ github.event.review.commit_id }}",
+        "group": "agent-review-${{ github.event.review.commit_id || github.event.pull_request.head.sha }}",
         "cancel-in-progress": False,
     },
 }
@@ -302,7 +308,7 @@ def test_the_status_job_waits_for_the_permission_job():
     assert "statuses" not in jobs["reviewer"]["steps"][0]["run"]
     assert "statuses/$SHA" in jobs["verdict"]["steps"][0]["run"]
     assert jobs["verdict"]["needs"] == "reviewer"
-    assert jobs["verdict"]["if"] == "needs.reviewer.outputs.allowed == 'true'"
+    assert "needs.reviewer.outputs.allowed == 'true'" in jobs["verdict"]["if"]
     assert jobs["reviewer"]["outputs"]["allowed"] == "${{ steps.check.outputs.allowed }}"
     assert jobs["reviewer"]["steps"][0]["id"] == "check"
 
@@ -310,7 +316,8 @@ def test_the_status_job_waits_for_the_permission_job():
 def test_only_the_status_job_has_a_concurrency_group():
     jobs = _workflow()["jobs"]
     assert "concurrency" not in jobs["reviewer"]
-    assert jobs["verdict"]["concurrency"]["group"] == "agent-review-${{ github.event.review.commit_id }}"
+    assert jobs["verdict"]["concurrency"]["group"] == (
+        "agent-review-${{ github.event.review.commit_id || github.event.pull_request.head.sha }}")
 
 
 def _run_permission_step(tmp_path: Path, answer: str, rc: int = 0, reviewer: str = "someone"):
@@ -619,11 +626,12 @@ def test_the_shell_loop_refuses_a_bad_login_before_any_lookup(tmp_path):
 
 def test_a_dismissed_or_edited_review_event_is_not_short_circuited_by_its_state():
     # No job condition or script looks at the review's own state, so a dismissed event runs the same newest-verdict
-    # lookup as a submitted one (the lookup ignores dismissed reviews, tested above). The only use of the event
-    # action is the choice of who is checked, below.
+    # lookup as a submitted one (the lookup ignores dismissed reviews, tested above). The event action is used in
+    # exactly three places: which pull_request actions go to `pending` and to the recompute (two job conditions,
+    # tested below), and the choice of who is checked on a review event (below).
     text = WORKFLOW.read_text()
     assert "review.state" not in text
-    assert text.count("github.event.action") == 1
+    assert text.count("github.event.action") == 3
     types = _workflow()["triggers"]["pull_request_review"]["types"]
     assert {"submitted", "edited", "dismissed"} <= set(types)
 
@@ -648,3 +656,54 @@ def test_the_dismisser_login_goes_through_the_same_regex_and_fail_closed_lookup(
     r, out, _ = _run_permission_step(tmp_path, answer, reviewer=login)
     assert r.returncode == 0, r.stderr
     assert out == ("allowed=true\n" if allowed else "")
+
+
+# --- ready_for_review and reopened recompute instead of writing a blind pending -----------------------------
+
+def _action_list(expr: str) -> set[str]:
+    m = re.search(r"contains\(fromJSON\('(\[[^']*\])'\), github\.event\.action\)", expr)
+    assert m, expr
+    return set(json.loads(m.group(1)))
+
+
+def test_every_pull_request_action_goes_to_exactly_one_job():
+    wf = _workflow()
+    to_pending = _action_list(wf["jobs"]["pending"]["if"])
+    to_recompute = _action_list(wf["jobs"]["verdict"]["if"])
+    assert to_pending == {"opened", "synchronize"}
+    assert to_recompute == {"reopened", "ready_for_review"}
+    assert to_pending.isdisjoint(to_recompute)
+    assert to_pending | to_recompute == set(wf["triggers"]["pull_request"]["types"])
+
+
+def test_the_recompute_path_is_the_verdict_job_and_does_not_need_a_reviewer_check():
+    job = _workflow()["jobs"]["verdict"]
+    # the reviewer job is skipped on pull_request events, so the job must not be skipped with it
+    assert job["if"].lstrip().startswith("!cancelled()")
+    assert "needs.reviewer.outputs.allowed == 'true'" in job["if"]
+    # the review path still needs the writer check; the pull_request path is same-repo only
+    review_part, pr_part = job["if"].split("||")
+    assert "pull_request_review" in review_part and "allowed == 'true'" in review_part
+    assert "head.repo.full_name == github.repository" in pr_part and "allowed" not in pr_part
+
+
+def test_the_pending_step_still_writes_a_blind_pending_only_for_a_new_head(tmp_path):
+    step = _workflow()["jobs"]["pending"]["steps"][0]
+    assert "state=pending" in step["run"] and "awaiting review" in step["run"]
+    assert step["env"]["SHA"] == "${{ github.event.pull_request.head.sha }}"
+
+
+def test_ready_for_review_on_a_sha_with_a_writer_approval_keeps_success(tmp_path):
+    # the verdict step is what a ready_for_review run executes (SHA is the head sha)
+    r, statuses, calls = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME])
+    assert r.returncode == 0, r.stderr
+    st = _only_status(statuses)
+    assert "state=success" in st and "state=pending" not in st
+    assert not [c for c in calls if "awaiting review" in c]
+
+
+def test_ready_for_review_with_no_verdict_gives_pending_no_verdict(tmp_path):
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[])
+    assert r.returncode == 0, r.stderr
+    st = _only_status(statuses)
+    assert "state=pending" in st and "description=no verdict" in st

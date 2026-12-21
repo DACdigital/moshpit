@@ -9,6 +9,9 @@ name: agent-review
 # not from the review that started the run. A status set by hand on a same-repo sha is therefore replaced on the next
 # such event (for example an inline reply or a comment-only review): by the newest writer verdict, or by `pending`
 # "no verdict" if there is none. This fails safe.
+# A new or changed head (opened, synchronize) gets `pending` "awaiting review": no review can exist on that sha yet.
+# ready_for_review and reopened may keep a sha that already has a verdict, so they never write a blind `pending`:
+# they run the same recompute as the review events (the verdict job below).
 
 on:
   pull_request:
@@ -22,8 +25,10 @@ permissions: {}
 jobs:
   pending:
     # A pull_request run from a fork gets a read-only token, so it cannot write a status: skip it there.
+    # Only a new or changed head: ready_for_review and reopened are handled by the verdict job.
     if: >-
       github.event_name == 'pull_request'
+      && contains(fromJSON('["opened","synchronize"]'), github.event.action)
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -82,12 +87,21 @@ jobs:
               ;;
           esac
   verdict:
-    # Runs only when the reviewer job found write access. One verdict at a time per reviewed commit. Only reviews on
-    # the same commit replace each other while queued: the newest wins. Only writers reach this group.
+    # Two ways in, one code path. (1) A review event: only when the reviewer job found write access. (2) A pull_request
+    # event for ready_for_review or reopened on a same-repo PR: the status is recomputed from the reviews on the head
+    # sha. The reviewer job is skipped then, so this job must say it runs anyway (!cancelled()); nothing in the
+    # recompute depends on who triggered it, because only writers' reviews count.
+    # One verdict at a time per commit. Only runs on the same commit replace each other while queued: the newest wins.
     needs: reviewer
-    if: needs.reviewer.outputs.allowed == 'true'
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request_review' && needs.reviewer.outputs.allowed == 'true')
+        || (github.event_name == 'pull_request'
+          && contains(fromJSON('["reopened","ready_for_review"]'), github.event.action)
+          && github.event.pull_request.head.repo.full_name == github.repository)
+      )
     concurrency:
-      group: agent-review-${{ github.event.review.commit_id }}
+      group: agent-review-${{ github.event.review.commit_id || github.event.pull_request.head.sha }}
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -95,12 +109,12 @@ jobs:
       statuses: write
       contents: read
     steps:
-      - name: Read the verdict and set the status on the reviewed commit
+      - name: Read the newest verdict and set the status on the reviewed or head commit
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SHA: ${{ github.event.review.commit_id }}
+          SHA: ${{ github.event.review.commit_id || github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -eu
