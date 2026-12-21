@@ -1,8 +1,34 @@
 """Where the session files of a repo live: the encoded store folder of the repo and of each of its worktrees."""
 
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe
+from moshpit.safe_read import ReadError, open_safe, plain_files_under
+from moshpit.sessions import SESSION_MAX_BYTES
+
+HEAD_BYTES = 64 * 1024  # the front of a session file the metadata is read from
+TAIL_BYTES = 256 * 1024  # the back of a session file the metadata is read from
+LIVE_SECONDS = 120  # a session whose file changed within this many seconds of `now` is live
+TITLE_MAX_CHARS = 120
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    """One session file as the listing sees it: identity and metadata, never the conversation itself."""
+
+    id: str  # the file stem, a UUID
+    title: str | None
+    started: str | None  # the first `timestamp` seen, a string or None
+    ended: str | None  # the last `timestamp` seen; None sorts last
+    branch: str | None  # the last `gitBranch` seen
+    cwd_rel: str  # "<repo>" or "<worktree:NAME>", never an absolute path
+    bytes: int  # the size of the file
+    live: bool  # the file mtime is within LIVE_SECONDS of `now`
 
 
 def encode_cwd(path: str) -> str:
@@ -26,3 +52,92 @@ def repo_cwds(repo: Path) -> list[str]:
             if p not in cwds:
                 cwds.append(p)
     return cwds
+
+
+def list_sessions(repo: Path, store: Path | None = None, now: float | None = None) -> list[SessionInfo]:
+    """The session files of `repo` and its worktrees under the store (default: the user's Claude projects
+    dir), newest `ended` first and files without an `ended` last. A missing store or folder is an empty
+    list, not an error. `now` is the clock `live` is measured against (default: the real time)."""
+    base = Path.home() / ".claude" / "projects" if store is None else store
+    when = time.time() if now is None else now
+    out: list[SessionInfo] = []
+    seen: set[str] = set()
+    for i, cwd in enumerate(repo_cwds(repo)):
+        folder = encode_cwd(cwd)
+        if folder in seen:
+            continue  # the encoding is lossy: two cwds can name one folder, its files are listed once
+        seen.add(folder)
+        rel = "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>"
+        try:
+            names = plain_files_under(base, [folder])
+        except ReadError:
+            continue  # no store, no folder, a link or an unreadable folder: nothing to list
+        for name in names:
+            if name.endswith(".jsonl"):
+                info = _session_info(base / folder / name, rel, when)
+                if info is not None:
+                    out.append(info)
+    out.sort(key=lambda s: s.ended or "", reverse=True)  # None ("") lands last
+    return out
+
+
+def _session_info(path: Path, rel: str, when: float) -> SessionInfo | None:
+    """One session file as a SessionInfo, or None when it is skipped: a stem that is not a UUID, or a file
+    `open_safe` refuses (a link, not regular, over the cap, gone since the listing)."""
+    try:
+        uuid.UUID(path.stem)
+    except ValueError:
+        return None
+    try:
+        with open_safe(path, max_bytes=SESSION_MAX_BYTES) as f:
+            fd = f.fileno()
+            st = os.fstat(fd)
+            size = st.st_size
+            # The reader from open_safe is not seekable, so the bounded read goes to the checked descriptor:
+            # os.read for the head, os.pread for the tail (pread leaves the descriptor offset alone). Both
+            # together are at most HEAD_BYTES + TAIL_BYTES; the cap itself was checked at the open.
+            tail_start = max(0, size - TAIL_BYTES)
+            head = os.read(fd, min(size, HEAD_BYTES))
+            tail = b"" if size <= HEAD_BYTES else os.pread(fd, TAIL_BYTES, tail_start)
+    except (ReadError, OSError):
+        return None
+    started, ended, branch, title = _metadata(head, tail, tail_start > 0)
+    return SessionInfo(id=path.stem, title=title, started=started, ended=ended, branch=branch, cwd_rel=rel,
+                       bytes=size, live=abs(st.st_mtime - when) <= LIVE_SECONDS)
+
+
+def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | None, str | None, str | None,
+                                                                        str | None]:
+    """(started, ended, branch, title) from the complete lines of the two chunks: `timestamp` first seen is
+    started and last seen is ended, branch is the last `gitBranch`, title the last string `customTitle` of a
+    `custom-title` object cut to TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
+    object. `drop_tail_first` drops the first line of a tail chunk that starts mid-file (a partial line)."""
+    started: str | None = None
+    ended: str | None = None
+    branch: str | None = None
+    title: str | None = None
+    for chunk, drop_first in ((head, False), (tail, drop_tail_first)):
+        for line in _complete_lines(chunk, drop_first):
+            try:
+                obj = json.loads(line)
+            except ValueError:  # invalid JSON, and invalid UTF-8 (a UnicodeDecodeError is one)
+                continue
+            if not isinstance(obj, dict):
+                continue
+            ts = obj.get("timestamp")
+            if isinstance(ts, str):
+                started = started if started is not None else ts
+                ended = ts
+            gb = obj.get("gitBranch")
+            if isinstance(gb, str):
+                branch = gb
+            if obj.get("type") == "custom-title" and isinstance(obj.get("customTitle"), str):
+                title = obj["customTitle"]
+    return started, ended, branch, title[:TITLE_MAX_CHARS] if title is not None else None
+
+
+def _complete_lines(chunk: bytes, drop_first: bool) -> list[bytes]:
+    """The complete lines of a chunk: an unterminated last line is dropped (partial), and with `drop_first`
+    the first line too (a chunk that starts mid-file has a partial first line)."""
+    lines = chunk.split(b"\n")[:-1]
+    return lines[1:] if drop_first and lines else lines
