@@ -15,7 +15,7 @@ We answer when we can. We make no promise about response or fix times.
 
 ## Supported versions
 
-Only the latest release tag is supported.
+Only the latest release tag is supported. Until the first release tag, only the latest commit on main is supported.
 
 ## Scope
 

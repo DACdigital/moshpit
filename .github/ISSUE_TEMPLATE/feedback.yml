@@ -2,6 +2,9 @@ name: Idea or feedback
 description: Share an idea, or tell us where moshpit got in your way
 labels: ["feedback"]
 body:
+  - type: markdown
+    attributes:
+      value: Do not paste secrets, tokens or private repo content anywhere in this form.
   - type: textarea
     id: tried
     attributes:

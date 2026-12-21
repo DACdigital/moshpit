@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Do not report a security problem here. Use "Report a security vulnerability" on the issue chooser instead.
+
+        Do not paste secrets, tokens or private repo content anywhere in this form.
   - type: textarea
     id: what-happened
     attributes:
@@ -51,6 +53,20 @@ body:
       description: The output of `python --version`.
     validations:
       required: true
+  - type: input
+    id: git
+    attributes:
+      label: Git version
+      description: The output of `git --version`. We support 2.43 and newer.
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node version
+      description: The output of `node --version`. Only needed if you build the UI.
+    validations:
+      required: false
   - type: textarea
     id: logs
     attributes:
