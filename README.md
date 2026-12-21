@@ -8,7 +8,7 @@ Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
 A short video of moshpit at work:
 
-https://github.com/user-attachments/assets/5d238e1e-58bd-4b4f-9abf-a8a89a6e38d6
+https://github.com/user-attachments/assets/085ecb60-b979-4f6c-b10a-32c5f4d47dc4
 
 ## Install and run
 
