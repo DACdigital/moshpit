@@ -137,3 +137,45 @@ def test_wrote_is_not_printed_when_registration_fails(tmp_path, capsys, monkeypa
     assert "wrote" not in cap.out
     assert "wrote and committed .moshpit/ but registration failed" in cap.err
     assert "gates.yaml: broken" in cap.err
+
+
+def test_any_error_after_the_commit_says_what_was_left(tmp_path, capsys, monkeypatch):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    from moshpit import cli
+    from moshpit.sync import ProjectExists
+
+    def boom(conn, path):
+        raise ProjectExists("a project with this folder exists")
+    monkeypatch.setattr(cli, "sync_project", boom)
+    assert main(["init", str(repo), "--db", str(tmp_path / "c.db")]) == 1
+    cap = capsys.readouterr()
+    assert "wrote" not in cap.out
+    assert "wrote and committed .moshpit/ but registration failed" in cap.err
+    assert "error: a project with this folder exists" in cap.err
+    assert "Add moshpit project definition" in _log(repo)
+
+
+@pytest.mark.parametrize("name", ["yes", "no", "on", "off", "12", "1.0", "null", "2024-01-01", "1e3", "0x10"])
+def test_a_branch_name_that_yaml_would_retype_is_kept_as_text(tmp_path, name):
+    repo = _new_repo(tmp_path / "r", "master")
+    _commit(repo)
+    run_git(repo, "update-ref", f"refs/heads/{name}", "HEAD")
+    run_git(repo, "symbolic-ref", "HEAD", f"refs/heads/{name}")
+    dbp = tmp_path / "c.db"
+    assert main(["init", str(repo), "--db", str(dbp)]) == 0
+    assert _branch_row(dbp) == name
+
+
+@pytest.mark.parametrize("name", ["-x", "a..b", "a.lock", "x" * 300, "a'b", "a b", "a~b", "é", "", "@{x}"])
+def test_branch_name_rules_refuse_each_of_these(tmp_path, name):
+    from moshpit.template import NoBranch, check_branch_name
+    repo = _new_repo(tmp_path / "r", "master")
+    with pytest.raises(NoBranch):
+        check_branch_name(repo, name)
+
+
+@pytest.mark.parametrize("name", ["master", "main", "release/v1", "feature/a-b_c.d", "v1.2"])
+def test_branch_name_rules_accept_normal_names(tmp_path, name):
+    from moshpit.template import check_branch_name
+    check_branch_name(_new_repo(tmp_path / "r", "master"), name)
