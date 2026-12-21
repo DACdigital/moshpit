@@ -25,7 +25,7 @@ def on_a_small_stack(fn, *args, **kw):
     def run() -> None:
         try:
             out["value"] = fn(*args, **kw)
-        except BaseException as e:  # noqa: BLE001: the test reports what came out
+        except BaseException as e:  # the test reports what came out
             out["error"] = e
 
     old = sys.getrecursionlimit()

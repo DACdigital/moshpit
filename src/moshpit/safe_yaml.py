@@ -1,0 +1,83 @@
+"""A YAML loader that refuses deep or exploding input instead of recursing on it.
+
+`yaml.safe_load` composes nested collections by recursion, about five frames per level, so a few hundred nested
+`[` (or indented `-` lines) in an agent-written file reach Python's recursion limit. A file can also hide depth and
+size behind aliases (`a1: &a1 [*a0]`, ...), which PyYAML shares instead of copying but which every later walk over
+the data pays for in full.
+
+`load` counts both while it composes, and refuses BEFORE it recurses past the limit, so the stack never gets near
+Python's limit. Refusal is `YamlRefused`, a ValueError whose message names the limit and never contains the text.
+Everything else behaves like `yaml.safe_load` (same tags, same YAMLError for malformed input).
+
+It uses the pure-Python SafeLoader on purpose: the guard is an override of its `compose_node`, which the C loader
+(CSafeLoader) does not have. tests/test_safe_yaml.py runs it on a 400-frame stack, so a PyYAML that renames the
+hook fails a test instead of silently going back to unbounded recursion."""
+
+from typing import Any
+
+import yaml
+
+MAX_DEPTH = 32  # collections nested inside collections. The deepest document moshpit writes is about 5.
+MAX_NODES = 20_000  # nodes in the document once every alias is counted as many times as it is used
+
+
+class YamlRefused(ValueError):
+    """The document nests deeper, or expands to more nodes, than the limits allow. Says which limit; no content."""
+
+
+class _Loader(yaml.SafeLoader):
+    def __init__(self, stream: str, max_depth: int, max_nodes: int) -> None:
+        super().__init__(stream)
+        self.max_depth = max_depth
+        self.max_nodes = max_nodes
+        self.open_collections = 0
+        self.shape: dict[int, tuple[int, int]] = {}  # id(node) -> (levels of collections below it, nodes incl. aliases)
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            node = super().compose_node(parent, index)  # resolves the anchor, or raises ComposerError
+            if id(node) not in self.shape:
+                raise YamlRefused("YAML alias points to a collection that is still open")
+            levels, nodes = self.shape[id(node)]  # a node with an alias inside is counted whole, aliases expanded
+            if self.open_collections + levels > self.max_depth:
+                raise YamlRefused(f"YAML is nested deeper than max_depth={self.max_depth} (through an alias)")
+            self.limit_nodes(nodes)
+            return node
+        is_collection = self.check_event(yaml.SequenceStartEvent, yaml.MappingStartEvent)
+        if is_collection:
+            self.open_collections += 1
+            if self.open_collections > self.max_depth:  # before super(): nothing deeper is ever composed
+                raise YamlRefused(f"YAML is nested deeper than max_depth={self.max_depth}")
+        try:
+            node = super().compose_node(parent, index)
+        finally:
+            if is_collection:
+                self.open_collections -= 1
+        if node is not None:  # PyYAML's signature allows None; a composed node never is
+            self.shape[id(node)] = self.measure(node)
+        return node
+
+    def measure(self, node: yaml.Node) -> tuple[int, int]:
+        if isinstance(node, yaml.ScalarNode):
+            return 0, 1
+        kids = node.value if isinstance(node, yaml.SequenceNode) else [n for pair in node.value for n in pair]
+        levels = 1 + max((self.shape[id(k)][0] for k in kids), default=0)
+        nodes = 1 + sum(self.shape[id(k)][1] for k in kids)
+        self.limit_nodes(nodes)
+        return levels, nodes
+
+    def limit_nodes(self, nodes: int) -> None:
+        if nodes > self.max_nodes:
+            raise YamlRefused(f"YAML has more than max_nodes={self.max_nodes} nodes once aliases are expanded")
+
+
+def load(text: str | bytes, *, max_depth: int = MAX_DEPTH, max_nodes: int = MAX_NODES) -> Any:
+    """Parse one YAML document like `yaml.safe_load`, or raise YamlRefused (too deep, too many nodes). Bytes are
+    UTF-8 (UnicodeDecodeError, a ValueError, if not). Malformed YAML raises yaml.YAMLError as usual."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    loader = _Loader(text, max_depth, max_nodes)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
