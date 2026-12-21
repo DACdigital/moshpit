@@ -1,6 +1,6 @@
-"""A question routed to the lead that the lead never answers goes to the human: after the project's timeout, and
-at a restart for the ones already overdue. Real gate engine, real database, a clock the test moves: no run, no SDK
-and no real sleep."""
+"""A question routed to the lead that the lead never answers goes to the human: after the project's timeout, at a
+restart for the ones already overdue, and from the ticker while moshpit runs. Real gate engine, real database, a
+clock the test moves and a bounded wait for the ticker: no run, no SDK and no fixed sleep."""
 
 import asyncio
 import json
@@ -19,6 +19,7 @@ from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.test_approvals import DEV, LEAD, set_rules
+from tests.waiting import until_async, until_event
 
 RAISED = "2024-01-01T12:00:00+00:00"
 RAISED_AT = datetime.fromisoformat(RAISED).timestamp()
@@ -267,3 +268,84 @@ def test_a_restart_gives_the_overdue_questions_to_the_human_and_leaves_the_fresh
     assert row["payload"]["human_reason"] == f"the lead did not answer in {DEFAULT_ANSWER_TIMEOUT_MIN} min"
     fresh_row = world.row(fresh["id"])
     assert fresh_row["mode"] == "lead" and not fresh_row["escalated"] and not fresh_row["payload"].get("human_reason")
+
+
+# a scan that meets a row it cannot use ---------------------------------------------------------
+
+def test_a_row_whose_time_cannot_be_read_is_left_alone(world):
+    """A time moshpit cannot read is not a question it may age: the row stays with the lead, the others still go."""
+    unreadable = world.ask()
+    other = world.ask()
+    world.conn.execute("UPDATE approval SET created_at = ? WHERE id = ?", ("not a time", unreadable["id"]))
+    world.conn.commit()
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN * 2)
+    assert world.lead.escalate_unanswered() == [other["id"]]
+    row = world.conn.execute("SELECT mode, escalated FROM approval WHERE id = ?", (unreadable["id"],)).fetchone()
+    assert tuple(row) == ("lead", 0)  # no guess about how long it has waited
+
+
+def test_one_row_that_cannot_be_escalated_does_not_stop_the_others(world):
+    """A row the gate engine cannot read must not stop the scan: the questions behind it still reach the human."""
+    unreadable = world.ask()
+    other = world.ask()
+    world.conn.execute("UPDATE approval SET payload = ? WHERE id = ?", ("{not json", unreadable["id"]))
+    world.conn.commit()
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
+    assert world.lead.escalate_unanswered() == [other["id"]]
+    assert world.row(other["id"])["mode"] == "human"
+    row = world.conn.execute("SELECT mode, escalated FROM approval WHERE id = ?", (unreadable["id"],)).fetchone()
+    assert tuple(row) == ("lead", 0)
+
+
+def test_a_bad_setting_is_audited_once_per_project_not_once_per_scan(world):
+    """The scan runs every minute: a setting that cannot be read is audited once per project, not once per scan."""
+    world.lead_section(answer_timeout_min=0)
+    old = world.ask()
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 5)
+    fresh = world.ask()  # not overdue, so the next scan reads the setting for this project again
+    world.lead.escalate_unanswered()
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 10)
+    world.lead.escalate_unanswered()
+    actions = [action for action, _ in world.audit()]
+    assert actions.count("defaulted lead answer timeout") == 1  # once per project, not once per scan
+    assert actions.count("escalated approval") == 1
+    assert world.row(fresh["id"])["mode"] == "lead"
+
+
+# the ticker and the start-up ------------------------------------------------------------------
+
+def test_the_ticker_gives_an_overdue_question_to_the_human(world):
+    """The scan is not only at start-up: the ticker runs it, so a question that goes overdue while moshpit runs
+    reaches the human without a restart."""
+    lead = LeadAgent(lambda: None, world.db_path, world.bus, clock=world.clock, tick_s=0.01)
+    a = world.ask()
+
+    async def go():
+        await lead.start()  # the start-up scan sees a fresh question and leaves it with the lead
+        try:
+            world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
+            await until_async(lambda: world.row(a["id"])["escalated"], "the ticker to give it to the human")
+            return world.row(a["id"])["mode"]
+        finally:
+            await lead.stop()
+
+    assert asyncio.run(go()) == "human"
+
+
+def test_a_start_up_scan_that_cannot_read_the_database_does_not_stop_the_app(tmp_path):
+    """A database that cannot be read must not keep the app from starting: the questions wait for the next start,
+    and moshpit is still up and still publishing."""
+    bus = EventBus()
+    lead = LeadAgent(lambda: None, tmp_path / "missing" / "m.db", bus, clock=lambda: 0.0)
+
+    async def go():
+        q = bus.subscribe()
+        await lead.start()  # the scan cannot open the database and must not raise out of start()
+        bus.publish({"project_id": "demo", "kind": "approval", "event": "escalated", "approval_id": "q1"})
+        try:
+            event = await until_event(q, lambda e: e["event"] == "escalated", "moshpit to still publish")
+            return event["event"]
+        finally:
+            await lead.stop()
+
+    assert asyncio.run(go()) == "escalated"
