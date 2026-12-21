@@ -5,6 +5,10 @@ name: agent-review
 # (github.event.review.commit_id), so a push after the review does not inherit it.
 # The verdict parser is fetched from the default branch (trusted code) and gets the review text through env only.
 # Reviews on fork PRs have a read-only token and are skipped: their status is set by hand.
+# The verdict job recomputes the status from the API on every writer review event (submitted, edited, dismissed),
+# not from the review that started the run. A status set by hand on a same-repo sha is therefore replaced on the next
+# such event (for example an inline reply or a comment-only review): by the newest writer verdict, or by `pending`
+# "no verdict" if there is none. This fails safe.
 
 on:
   pull_request:
