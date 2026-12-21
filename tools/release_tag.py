@@ -5,6 +5,10 @@ Usage (the release-tag job of tests.yml, which runs on a push to main after ever
 The latest tag is the highest vX.Y.Z in semver order; other tags are ignored. No tag yet: v0.1.0. A minor or major bump
 is a tag a human pushes by hand: the next automatic tag continues from the highest one. Nothing is pushed to a branch.
 
+Not every merge gets a tag. GitHub keeps one waiting run per concurrency group, so when three merges land close
+together the middle one is dropped while the first runs, and its commit stays untagged. The version numbers have no
+gaps: the next tag is always the highest plus one.
+
 The rules are pure functions (parse_tag, latest_tag, next_tag, plan). run() is the thin caller: every git and gh
 command goes through one runner function, so tests give it a fake."""
 
@@ -18,6 +22,9 @@ from dataclasses import dataclass
 TAG_RE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+# main as the job fetched it (the checkout is the pushed commit itself, so HEAD would prove nothing)
+MAIN_REF = "origin/main"
 
 Runner = Callable[[list[str]], tuple[int, str, str]]  # argv -> (exit code, stdout, stderr)
 
@@ -99,7 +106,7 @@ def run(head: str, repo: str, runner: Runner, log: Callable[[str], None]) -> int
         for attempt in (1, 2):
             tags = list_tags(repo, runner)
             check = _is_ancestor(runner)
-            p = plan(tags, head, check, on_main=check(head, "HEAD"))
+            p = plan(tags, head, check, on_main=check(head, MAIN_REF))
             if p.tag is None:
                 log(f"release-tag skipped: {p.reason}")
                 return 0
