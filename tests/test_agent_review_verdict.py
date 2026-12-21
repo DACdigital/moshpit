@@ -176,8 +176,7 @@ def _observed() -> dict[tuple[str, str], Any]:
             (name, "env.DEFAULT_BRANCH"): {k: v for e in envs for k, v in e.items()}.get("DEFAULT_BRANCH"),
             (name, "env.REVIEWER"): {k: v for e in envs for k, v in e.items()}.get("REVIEWER"),
             (name, "env.PR"): {k: v for e in envs for k, v in e.items()}.get("PR"),
-            (name, "env.REVIEW_ID"): {k: v for e in envs for k, v in e.items()}.get("REVIEW_ID"),
-            (name, "env.BODY"): {k: v for e in envs for k, v in e.items()}.get("BODY"),
+                        (name, "env.BODY"): {k: v for e in envs for k, v in e.items()}.get("BODY"),
             (name, "untrusted_text_outside_env"): _expressions_outside_trusted_places(job),
             (name, "head_lookup_in_run"): bool(re.search(r"head\.sha|head_sha|pulls(?!/\$PR/reviews)", run)),
             (name, "concurrency"): job.get("concurrency"),
@@ -221,7 +220,6 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("pending", "env.DEFAULT_BRANCH"): None,
     ("pending", "env.BODY"): None,
     ("pending", "env.PR"): None,
-    ("pending", "env.REVIEW_ID"): None,
     ("pending", "untrusted_text_outside_env"): [],
     ("pending", "head_lookup_in_run"): False,
     ("pending", "concurrency"): None,
@@ -245,7 +243,6 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("reviewer", "env.REVIEWER"): "${{ github.event.review.user.login }}",
     ("reviewer", "env.BODY"): None,
     ("reviewer", "env.PR"): None,
-    ("reviewer", "env.REVIEW_ID"): None,
     ("reviewer", "untrusted_text_outside_env"): [],
     ("reviewer", "head_lookup_in_run"): False,
     ("reviewer", "concurrency"): None,
@@ -261,14 +258,13 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("verdict", "step_ifs"): [None],
     ("verdict", "env.REVIEWER"): None,
     ("verdict", "uses"): [],
-    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "BODY", "PR", "REVIEW_ID"},
+    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "PR"},
     ("verdict", "env.SHA"): "${{ github.event.review.commit_id }}",
     ("verdict", "env.REPO"): "${{ github.repository }}",
     ("verdict", "env.GH_TOKEN"): "${{ github.token }}",
     ("verdict", "env.DEFAULT_BRANCH"): "${{ github.event.repository.default_branch }}",
-    ("verdict", "env.BODY"): "${{ github.event.review.body }}",
+    ("verdict", "env.BODY"): None,
     ("verdict", "env.PR"): "${{ github.event.pull_request.number }}",
-    ("verdict", "env.REVIEW_ID"): "${{ github.event.review.id }}",
     ("verdict", "untrusted_text_outside_env"): [],
     ("verdict", "head_lookup_in_run"): False,
     ("verdict", "concurrency"): {
@@ -353,8 +349,27 @@ def _review(rid, login, body, when, sha="a" * 40):
 ME = _review(100, "writer", "Round 4 (Opus): approve", "2026-01-01T10:00:00Z")
 
 
-def _run_verdict_step(tmp_path: Path, parser_source: str, body: str = "Round 4 (Opus): approve", reviews=None,
-                      permissions=None, review_id="100"):
+# A fake gh: logs every call, serves the parser, the review list and a permission per login.
+# A permission of "ERROR" makes the call fail; "" answers with nothing.
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+line = " ".join(args)
+open(os.environ["GH_LOG"], "a").write(line + "\\n")
+if "contents" in line:
+    sys.stdout.write(open(os.environ["FAKE_PARSER"]).read())
+elif "--slurp" in line and "pulls/7/reviews" in line:
+    sys.stdout.write(open(os.environ["FAKE_REVIEWS"]).read())
+elif "collaborators/" in line:
+    login = line.split("collaborators/")[1].split("/")[0]
+    answer = json.load(open(os.environ["FAKE_PERMS"])).get(login, "none")
+    if answer == "ERROR":
+        sys.exit(1)
+    print(answer)
+"""
+
+
+def _run_verdict_step(tmp_path: Path, parser_source: str, reviews=None, permissions=None):
     reviews = [ME] if reviews is None else reviews
     permissions = {"writer": "write"} if permissions is None else permissions
     bin_dir = tmp_path / "bin"
@@ -365,20 +380,13 @@ def _run_verdict_step(tmp_path: Path, parser_source: str, body: str = "Round 4 (
     gh = bin_dir / "gh"
     (tmp_path / "fake_reviews.json").write_text(json.dumps([reviews]))
     (tmp_path / "fake_perms.json").write_text(json.dumps(permissions))
-    gh.write_text(
-        '#!/bin/bash\necho "$*" >> "$GH_LOG"\n'
-        'case "$*" in\n'
-        '  *contents*) cat "$FAKE_PARSER" ;;\n'
-        '  *--slurp*pulls/7/reviews*) cat "$FAKE_REVIEWS" ;;\n'
-        '  *collaborators/*/permission*) l=${2#*collaborators/}; l=${l%%/*}\n'
-        '    python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],\'none\'))" "$FAKE_PERMS" "$l" ;;\n'
-        'esac\n')
+    gh.write_text(FAKE_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "FAKE_PARSER": str(parser),
         "RUNNER_TEMP": str(tmp_path), "GH_TOKEN": "fake", "REPO": "o/r", "DEFAULT_BRANCH": "main",
-        "SHA": "a" * 40, "BODY": body,
-        "PR": "7", "REVIEW_ID": review_id, "FAKE_REVIEWS": str(tmp_path / "fake_reviews.json"),
+        "SHA": "a" * 40, "BODY": "Round 9 (Poison): approve",  # the triggering body must never be used
+        "PR": "7", "FAKE_REVIEWS": str(tmp_path / "fake_reviews.json"),
         "FAKE_PERMS": str(tmp_path / "fake_perms.json"),
     }
     r = subprocess.run(["bash", "-c", _verdict_run_text()], env=env, capture_output=True, text=True, timeout=60)
@@ -392,16 +400,17 @@ REAL_PARSER = SCRIPT.read_text()
 @pytest.mark.parametrize(("body", "state"), [("Round 4 (Opus): approve", "success"),
                                              ("Round 4 (Opus): changes requested", "failure")])
 def test_verdict_step_sets_the_status_on_the_reviewed_commit(tmp_path, body, state):
-    r, statuses, calls = _run_verdict_step(tmp_path, REAL_PARSER, body)
+    r, statuses, calls = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[_review(100, "writer", body, T1)])
     assert r.returncode == 0, r.stderr
     assert len(statuses) == 1
     assert statuses[0].startswith(f"api repos/o/r/statuses/{'a' * 40} ")
     assert f"state={state}" in statuses[0]
+    assert "Poison" not in statuses[0]
     assert [c for c in calls if "pulls" in c] == [c for c in calls if "pulls/7/reviews" in c]
 
 
-def test_verdict_step_without_a_verdict_is_a_quiet_success(tmp_path):
-    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, "looks fine to me")
+def test_verdict_step_without_any_verdict_is_a_quiet_success(tmp_path):
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[_review(100, "writer", "looks fine", T1)])
     assert (r.returncode, statuses) == (0, [])
 
 
@@ -475,6 +484,18 @@ def test_malformed_reviews_are_ignored(broken):
     assert win([broken]) is None
 
 
+def test_dismissed_reviews_are_not_candidates_or_winners():
+    dismissed = {**_review(2, "w", NO, T2), "state": "DISMISSED"}
+    assert win([_review(1, "w", OK, T1), dismissed]) == 1
+    assert verdict.candidate_authors([dismissed], SHA) == []
+
+
+def test_the_winning_verdict_comes_from_the_winning_review_body():
+    reviews = [_review(1, "w", OK, T1), _review(2, "w", "Round 5 (Opus): changes requested", T2)]
+    assert verdict.winning_verdict(reviews, {"w"}, SHA) == ("failure", "round 5: changes requested")
+    assert verdict.winning_verdict([], {"w"}, SHA) is None
+
+
 def test_pages_from_slurp_are_flattened():
     pages = [[_review(1, "w", OK, T1)], [_review(2, "w", NO, T2)]]
     assert verdict.winning_review(pages, {"w"}, SHA) == 2
@@ -500,25 +521,63 @@ def test_cli_modes(tmp_path):
     assert run("nonsense").returncode == 2
 
 
-# --- the verdict step with the newest-wins check ------------------------------------------------------------
+# --- the verdict step: the status comes from the newest verdict, not from the triggering review -------------
 
-def test_verdict_step_skips_when_a_newer_verdict_exists(tmp_path):
+def test_a_review_without_a_verdict_still_sets_the_newest_verdict(tmp_path):
+    reply = _review(102, "writer", "", T3)
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME, reply])
+    assert r.returncode == 0, r.stderr
+    assert len(statuses) == 1 and "state=success" in statuses[0] and "round 4" in statuses[0]
+
+
+def test_the_newest_verdict_is_set_even_when_an_older_review_triggered_the_run(tmp_path):
     newer = _review(101, "writer", NO, T2)
     r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME, newer])
-    assert (r.returncode, statuses) == (0, [])
+    assert r.returncode == 0, r.stderr
+    assert len(statuses) == 1 and "state=failure" in statuses[0]
 
 
 def test_verdict_step_ignores_a_newer_review_by_a_non_writer(tmp_path):
     newer = _review(101, "outsider", NO, T2)
     r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME, newer])
-    assert r.returncode == 0 and len(statuses) == 1
+    assert r.returncode == 0 and len(statuses) == 1 and "state=success" in statuses[0]
 
 
-def test_verdict_step_sets_nothing_when_the_review_list_lacks_this_review(tmp_path):
+def test_verdict_step_ignores_a_dismissed_review(tmp_path):
+    newer = {**_review(101, "writer", NO, T2), "state": "DISMISSED"}
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME, newer])
+    assert r.returncode == 0 and len(statuses) == 1 and "state=success" in statuses[0]
+
+
+def test_verdict_step_sets_nothing_when_there_is_no_review(tmp_path):
     r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[])
     assert (r.returncode, statuses) == (0, [])
 
 
-def test_verdict_step_fails_closed_when_a_permission_lookup_fails(tmp_path):
-    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, permissions={})
+@pytest.mark.parametrize("answer", ["read", "none", "triage"])
+def test_a_clear_non_writer_answer_skips_the_author_quietly(tmp_path, answer):
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, permissions={"writer": answer})
     assert (r.returncode, statuses) == (0, [])
+
+
+@pytest.mark.parametrize("answer", ["ERROR", ""])
+def test_a_failed_permission_lookup_stops_the_job_with_no_status(tmp_path, answer):
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, permissions={"writer": answer})
+    assert r.returncode != 0
+    assert statuses == []
+
+
+def test_a_failed_lookup_for_any_one_author_stops_the_job(tmp_path):
+    other = _review(101, "other", NO, T2)
+    r, statuses, _ = _run_verdict_step(tmp_path, REAL_PARSER, reviews=[ME, other],
+                                       permissions={"writer": "write", "other": "ERROR"})
+    assert r.returncode != 0
+    assert statuses == []
+
+
+def test_the_shell_loop_refuses_a_bad_login_before_any_lookup(tmp_path):
+    fake = 'import sys\nprint("bad;login" if sys.argv[1] == "candidates" else "")\n'
+    r, statuses, calls = _run_verdict_step(tmp_path, fake, permissions={"bad;login": "admin"})
+    assert r.returncode == 0, r.stderr
+    assert statuses == []
+    assert not [c for c in calls if "collaborators" in c]

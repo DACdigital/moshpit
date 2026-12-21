@@ -15,6 +15,8 @@ Exit 1 is reserved for "no verdict"; the workflow treats any other non-zero exit
 Two more modes pick the newest verdict among the reviews of a pull request (all input from files, never the command line):
   candidates REVIEWS_FILE SHA              print the logins whose review on SHA has a verdict, one per line
   winner REVIEWS_FILE SHA ALLOWED_FILE     print the id of the newest verdict review on SHA by an allowed login
+  result REVIEWS_FILE SHA ALLOWED_FILE     print `state<TAB>description` of that review, from its body in the list
+Dismissed reviews do not count.
 REVIEWS_FILE is the JSON of `gh api --paginate --slurp .../reviews`. ALLOWED_FILE has one login per line.
 Nothing is printed when there is no such review.
 """
@@ -54,31 +56,43 @@ def _flatten(reviews: list) -> list[dict]:
     return out
 
 
-def _verdict_reviews(reviews: list, sha: str) -> list[tuple[str, int, str]]:
-    """(submitted_at, id, lower-case login) of every review on sha with a verdict and a usable login."""
+def _verdict_reviews(reviews: list, sha: str) -> list[tuple[str, int, str, tuple[str, str]]]:
+    """(submitted_at, id, lower-case login, verdict) of every live review on sha with a verdict and a usable login."""
     found = []
     for r in _flatten(reviews):
         user = r.get("user")
         login = user.get("login") if isinstance(user, dict) else None
         rid, when = r.get("id"), r.get("submitted_at")
-        if (r.get("commit_id") != sha or not isinstance(login, str) or LOGIN.fullmatch(login) is None
+        verdict = parse(r.get("body") or "") if isinstance(r.get("body") or "", str) else None
+        if (r.get("commit_id") != sha or r.get("state") == "DISMISSED" or not isinstance(login, str) or LOGIN.fullmatch(login) is None
                 or not isinstance(rid, int) or isinstance(rid, bool) or not isinstance(when, str) or not when
-                or parse(r.get("body") or "") is None):
+                or verdict is None):
             continue
-        found.append((when, rid, login.lower()))
+        found.append((when, rid, login.lower(), verdict))
     return found
 
 
 def candidate_authors(reviews: list, sha: str) -> list[str]:
     """The distinct logins that have a verdict review on sha: the ones whose permission must be looked up."""
-    return sorted({login for _, _, login in _verdict_reviews(reviews, sha)})
+    return sorted({login for _, _, login, _ in _verdict_reviews(reviews, sha)})
+
+
+def _winner(reviews: list, allowed: set[str], sha: str) -> tuple[str, int, str, tuple[str, str]] | None:
+    allowed = {a.lower() for a in allowed}
+    ranked = [r for r in _verdict_reviews(reviews, sha) if r[2] in allowed]
+    return max(ranked, key=lambda r: (r[0], r[1])) if ranked else None
 
 
 def winning_review(reviews: list, allowed: set[str], sha: str) -> int | None:
     """Id of the newest verdict review on sha by an allowed author (submitted_at, then the higher id), else None."""
-    allowed = {a.lower() for a in allowed}
-    ranked = [(when, rid) for when, rid, login in _verdict_reviews(reviews, sha) if login in allowed]
-    return max(ranked)[1] if ranked else None
+    w = _winner(reviews, allowed, sha)
+    return w[1] if w else None
+
+
+def winning_verdict(reviews: list, allowed: set[str], sha: str) -> tuple[str, str] | None:
+    """(state, description) of the newest verdict review on sha by an allowed author, else None."""
+    w = _winner(reviews, allowed, sha)
+    return w[3] if w else None
 
 
 def _read_json(path: str) -> list:
@@ -97,7 +111,13 @@ def selection(argv: list[str]) -> int:
         if winner is not None:
             print(winner)
         return 0
-    print("usage: candidates REVIEWS SHA | winner REVIEWS SHA ALLOWED", file=sys.stderr)
+    if mode == "result" and len(argv) == 4:
+        allowed = set(open(argv[3], encoding="utf-8").read().split())
+        found = winning_verdict(_read_json(argv[1]), allowed, argv[2])
+        if found is not None:
+            print(f"{found[0]}\t{found[1]}")
+        return 0
+    print("usage: candidates REVIEWS SHA | winner|result REVIEWS SHA ALLOWED", file=sys.stderr)
     return 2
 
 

@@ -94,26 +94,15 @@ jobs:
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SHA: ${{ github.event.review.commit_id }}
-          BODY: ${{ github.event.review.body }}
           PR: ${{ github.event.pull_request.number }}
-          REVIEW_ID: ${{ github.event.review.id }}
         run: |
           set -eu
           script="$RUNNER_TEMP/agent_review_verdict.py"
           gh api -H "Accept: application/vnd.github.raw" \
             "repos/$REPO/contents/scripts/agent_review_verdict.py?ref=$DEFAULT_BRANCH" > "$script"
-          rc=0
-          result=$(python3 -I "$script") || rc=$?
-          if [ "$rc" -eq 1 ]; then
-            echo "No verdict on the first line, nothing to do."
-            exit 0
-          fi
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::verdict parser failed with exit code $rc"
-            exit "$rc"
-          fi
-          # The newest verdict on this commit wins, so an older review that finishes late cannot overwrite a newer one.
-          # Only reviews by writers count. Any error here stops the job before a status is set (fail closed).
+          # The status comes from the newest verdict on this commit, read from the API, never from the review that
+          # started this run: a later review without a verdict (a reply, an empty body) must not leave the status stale,
+          # and an older review that finishes late must not overwrite a newer one. Only reviews by writers count.
           reviews="$RUNNER_TEMP/reviews.json"
           authors="$RUNNER_TEMP/authors.txt"
           allowed="$RUNNER_TEMP/allowed.txt"
@@ -122,14 +111,16 @@ jobs:
           : > "$allowed"
           while IFS= read -r login; do
             [[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || continue
-            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission) || permission=""
+            # A failed lookup stops the job (set -e): red, no status. Only a clear non-writer answer skips the author.
+            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission)
+            [ -n "$permission" ] || { echo "::error::no permission answer for a reviewer"; exit 1; }
             case "$permission" in
               admin|maintain|write) echo "$login" >> "$allowed" ;;
             esac
           done < "$authors"
-          winner=$(python3 -I "$script" winner "$reviews" "$SHA" "$allowed")
-          if [ "$winner" != "$REVIEW_ID" ]; then
-            echo "A newer verdict exists on this commit (or none was found), no status set."
+          result=$(python3 -I "$script" result "$reviews" "$SHA" "$allowed")
+          if [ -z "$result" ]; then
+            echo "No verdict by a writer on this commit, no status set."
             exit 0
           fi
           state=${result%%$'\t'*}
