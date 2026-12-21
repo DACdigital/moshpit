@@ -4,9 +4,19 @@ moshpit is a local control room for a team of Claude Code agents. It takes a pro
 
 Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
+![The Crew page of moshpit: one card per agent, with its role, state (working, waiting, done or stuck) and current task](docs/img/crew.png)
+
 ## Install and run
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/), git 2.43 or newer (the range CI tests), Node.js (for the UI) and a signed-in Claude Code.
+You need:
+
+- Python 3.12 and [uv](https://docs.astral.sh/uv/).
+- git 2.43 or newer (the range CI tests).
+- Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
+- [Claude Code](https://docs.claude.com/en/docs/claude-code), signed in (see "Sign-in" below).
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no run starts.
+
+macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
 ```
 uv sync
@@ -14,6 +24,15 @@ uv sync
 uv run moshpit serve                 # http://127.0.0.1:8765, local only
 uv run moshpit init /path/to/repo    # write .moshpit/ into a git repo and register the project
 ```
+
+Open http://127.0.0.1:8765 in a browser.
+
+`moshpit init` changes your repo. The repo must already be a git repository, its main branch must be called `main` (the template sets `main_branch: main` in `gates.yaml`; for another name, edit it there and run `moshpit init` again), and it must be under your home folder (to allow other folders, set `fs: {roots: [/abs/path]}` in `~/.moshpit/config.yaml`). It writes a `.moshpit/` folder (project settings, roles, agents, rules and gates) and, if the repo has none, a `.gitignore`. Then it **commits** both with the message "Add moshpit project definition". If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
+
+### Sign-in
+
+- **Claude:** agents run as Claude Code sessions on your seat. Sign in with the `claude` command before you start moshpit. moshpit never asks for or stores your login.
+- **GitHub or GitLab:** not needed to try moshpit. A token is only for posting reviews on pull requests, and a deploy key only for pushing merged branches. Both are optional and set in `integrations.yaml` (see Integrations). Without them nothing is posted or pushed.
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
