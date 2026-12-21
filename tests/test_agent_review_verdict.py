@@ -122,6 +122,10 @@ def _association_list(expr: str) -> list[str] | None:
     return json.loads(m.group(1)) if m else None
 
 
+def _first_index(steps: list[dict[str, Any]], needle: str) -> int:
+    return next(i for i, s in enumerate(steps) if needle in s.get("run", ""))
+
+
 def _expressions_outside_trusted_places(node: Any) -> list[str]:
     """Every `${{` in a job outside env, if and concurrency: that is, in run scripts, names, with-blocks."""
     found: list[str] = []
@@ -160,12 +164,15 @@ def _observed() -> dict[tuple[str, str], Any]:
             (name, "association_list"): _association_list(expr),
             (name, "job_env"): job.get("env"),
             (name, "step_count"): len(steps),
+            (name, "if_mentions_association"): "author_association" in expr,
+            (name, "step_ifs"): [s.get("if") for s in steps],
             (name, "uses"): [s["uses"] for s in steps if "uses" in s],
             (name, "env_names"): {k for e in envs for k in e},
             (name, "env.SHA"): {k: v for e in envs for k, v in e.items()}.get("SHA"),
             (name, "env.REPO"): {k: v for e in envs for k, v in e.items()}.get("REPO"),
             (name, "env.GH_TOKEN"): {k: v for e in envs for k, v in e.items()}.get("GH_TOKEN"),
             (name, "env.DEFAULT_BRANCH"): {k: v for e in envs for k, v in e.items()}.get("DEFAULT_BRANCH"),
+            (name, "env.REVIEWER"): {k: v for e in envs for k, v in e.items()}.get("REVIEWER"),
             (name, "env.BODY"): {k: v for e in envs for k, v in e.items()}.get("BODY"),
             (name, "untrusted_text_outside_env"): _expressions_outside_trusted_places(job),
             (name, "head_lookup_in_run"): bool(re.search(r"pulls|head\.sha|head_sha", run)),
@@ -181,7 +188,6 @@ _PR_CLAUSES = {
 _REVIEW_CLAUSES = {
     "github.event_name == 'pull_request_review'",
     "github.event.pull_request.head.repo.full_name == github.repository",
-    "contains(fromJSON('[\"OWNER\",\"MEMBER\"]'), github.event.review.author_association)",
 }
 
 EXPECTED: dict[tuple[str, str], Any] = {
@@ -198,6 +204,9 @@ EXPECTED: dict[tuple[str, str], Any] = {
     ("pending", "association_list"): None,
     ("pending", "job_env"): None,
     ("pending", "step_count"): 1,
+    ("pending", "if_mentions_association"): False,
+    ("pending", "step_ifs"): [None],
+    ("pending", "env.REVIEWER"): None,
     ("pending", "uses"): [],
     ("pending", "env_names"): {"GH_TOKEN", "REPO", "SHA"},
     ("pending", "env.SHA"): "${{ github.event.pull_request.head.sha }}",
@@ -211,11 +220,14 @@ EXPECTED: dict[tuple[str, str], Any] = {
     # verdict: a review by an owner or member sets the status on the commit the review was made on
     ("verdict", "permissions"): {"statuses": "write", "contents": "read"},
     ("verdict", "if_clauses"): _REVIEW_CLAUSES,
-    ("verdict", "association_list"): ["OWNER", "MEMBER"],
+    ("verdict", "association_list"): None,
     ("verdict", "job_env"): None,
-    ("verdict", "step_count"): 1,
+    ("verdict", "step_count"): 2,
+    ("verdict", "if_mentions_association"): False,
+    ("verdict", "step_ifs"): [None, "steps.reviewer.outputs.allowed == 'true'"],
+    ("verdict", "env.REVIEWER"): "${{ github.event.review.user.login }}",
     ("verdict", "uses"): [],
-    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "BODY"},
+    ("verdict", "env_names"): {"GH_TOKEN", "REPO", "DEFAULT_BRANCH", "SHA", "BODY", "REVIEWER"},
     ("verdict", "env.SHA"): "${{ github.event.review.commit_id }}",
     ("verdict", "env.REPO"): "${{ github.repository }}",
     ("verdict", "env.GH_TOKEN"): "${{ github.token }}",
@@ -242,7 +254,51 @@ def test_workflow_property(key):
 # --- the verdict step, run for real with a fake gh ---------------------------------------------------------------
 
 def _verdict_run_text() -> str:
+    return _workflow()["jobs"]["verdict"]["steps"][1]["run"]
+
+
+def _permission_run_text() -> str:
     return _workflow()["jobs"]["verdict"]["steps"][0]["run"]
+
+
+def test_the_permission_check_comes_before_the_status_step():
+    steps = _workflow()["jobs"]["verdict"]["steps"]
+    check = _first_index(steps, "collaborators/$REVIEWER/permission")
+    status = _first_index(steps, "statuses/$SHA")
+    assert check < status
+    assert steps[status]["if"] == "steps.reviewer.outputs.allowed == 'true'"
+    assert steps[check]["id"] == "reviewer"
+
+
+def _run_permission_step(tmp_path: Path, answer: str, rc: int = 0):
+    bin_dir = tmp_path / "pbin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f'#!/bin/bash\necho "$*" >> "$GH_LOG"\necho "{answer}"\nexit {rc}\n')
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    out = tmp_path / "out"
+    out.write_text("")
+    log = tmp_path / "pgh.log"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "GITHUB_OUTPUT": str(out),
+           "GH_TOKEN": "fake", "REPO": "o/r", "REVIEWER": "someone"}
+    r = subprocess.run(["bash", "-c", _permission_run_text()], env=env, capture_output=True, text=True, timeout=60)
+    return r, out.read_text(), log.read_text()
+
+
+@pytest.mark.parametrize("permission", ["admin", "maintain", "write"])
+def test_permission_step_allows_a_reviewer_who_can_write(tmp_path, permission):
+    r, out, log = _run_permission_step(tmp_path, permission)
+    assert r.returncode == 0, r.stderr
+    assert out.strip() == "allowed=true"
+    assert "repos/o/r/collaborators/someone/permission" in log
+
+
+@pytest.mark.parametrize(("answer", "rc"), [("read", 0), ("triage", 0), ("none", 0), ("", 0), ("write", 1),
+                                           ("Not Found", 1)])
+def test_permission_step_fails_closed_without_a_failure(tmp_path, answer, rc):
+    r, out, _ = _run_permission_step(tmp_path, answer, rc)
+    assert r.returncode == 0, r.stderr
+    assert out == ""
 
 
 def _run_verdict_step(tmp_path: Path, parser_source: str, body: str = "Round 4 (Opus): approve"):

@@ -34,12 +34,12 @@ jobs:
           gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
             -f description="awaiting review"
   verdict:
-    # Only a repository owner or organisation member can set a verdict, and only on a same-repo PR (a fork PR
-    # review has a read-only token).
+    # Only a same-repo PR (a fork PR review has a read-only token). Who may set a verdict is checked in the first
+    # step from the reviewer's real repository permission. The review's author_association is not used: it says
+    # MEMBER only when the reviewer's organisation membership is public, and here it is private.
     if: >-
       github.event_name == 'pull_request_review'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(fromJSON('["OWNER","MEMBER"]'), github.event.review.author_association)
     # One verdict at a time per reviewed commit. Only reviews on the same commit replace each other while queued: the newest wins.
     concurrency:
       group: agent-review-${{ github.event.review.commit_id }}
@@ -50,7 +50,28 @@ jobs:
       statuses: write
       contents: read
     steps:
+      - name: Check that the reviewer has write access
+        id: reviewer
+        # Fail closed: anything but admin, maintain or write (or an API error) sets no status. The step still
+        # succeeds, so a review from someone else is not a red run. The token needs no extra scope for this call.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REVIEWER: ${{ github.event.review.user.login }}
+        run: |
+          set -u
+          permission=$(gh api "repos/$REPO/collaborators/$REVIEWER/permission" --jq .permission) || permission=""
+          case "$permission" in
+            admin|maintain|write)
+              echo "Reviewer permission: $permission."
+              echo "allowed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Reviewer has no write access (permission: '${permission:-unknown}'), no status set."
+              ;;
+          esac
       - name: Read the verdict and set the status on the reviewed commit
+        if: steps.reviewer.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
