@@ -6,6 +6,10 @@ Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
 ![The Crew page of moshpit: one card per agent, with its role, state (working, waiting, done or stuck) and current task](docs/img/crew.png)
 
+A short video of moshpit at work:
+
+https://github.com/user-attachments/assets/5d238e1e-58bd-4b4f-9abf-a8a89a6e38d6
+
 ## Install and run
 
 You need:
