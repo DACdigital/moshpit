@@ -8,7 +8,7 @@ import asyncio
 import pytest
 
 from moshpit import db
-from moshpit.runs.manager import RunError
+from moshpit.runs.manager import RunError, RunManager
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import init_repo
@@ -62,6 +62,16 @@ def test_stop_ends_a_run_with_no_process(env):
     assert "no process" in agent["step"]  # the step says the run was stopped with no process
     said = [ev for ev in out if ev.get("kind") == "agent" and ev.get("agent_id") == "A-05"]
     assert said and said[-1]["fields"]["status"] == "paused"  # the pause is said on the bus, as a normal stop says it
+
+def test_a_stop_with_no_bus_still_ends_the_dead_run(env):
+    e = env
+    dead_run(e, "demo", "A-05.1", "A-05")
+    quiet = RunManager(e.mgr.db_path, None, e.mgr.adapter, e.mgr.gate, e.mgr.data_dir)  # a bus is optional
+
+    run(quiet.stop("demo", "A-05.1"))
+    row = e.run("A-05.1")
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    assert e.agent("A-05")["status"] == "paused"  # the agent is released even with no bus to say it on
 
 
 # a second stop of the same run: the normal not-active error ---------------------------------------
