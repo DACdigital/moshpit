@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import termios
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileTooLarge, NotARegularFile, ReadError, open_safe, read_bytes_safe, read_text_safe
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -97,6 +98,7 @@ def test_a_package_resource_can_be_read():
 # a file an agent replaced with a FIFO, a socket or a device must never block a read ----------------------
 
 CHILD_EXTRA_MEMORY = 256 * 1024 * 1024  # what a child may allocate on top of what it inherits from pytest
+START_TIMEOUT = 10  # how long the parent waits for the child's ready marker: start-up is not part of a call's budget
 
 
 def _child(conn, fn, args, kw):
@@ -105,6 +107,7 @@ def _child(conn, fn, args, kw):
             used = int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
         limit = used + CHILD_EXTRA_MEMORY  # an unbounded read fails with MemoryError here, it never fills the machine
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        conn.send(("ready", None))  # start-up is over: the parent starts the result clock only now
         try:
             out = ("ok", fn(*args, **kw))
         except BaseException as e:  # noqa: BLE001 - the test reports whatever came out
@@ -121,7 +124,8 @@ def _child(conn, fn, args, kw):
 def _call_within(seconds, fn, *args, **kw):
     """Run fn in a forked child process with its own memory limit. Returns ("ok", value) or ("err", exception).
     A call still running after `seconds` is KILLED (a thread cannot be stopped, and a runaway read in one would go on
-    filling memory after the test failed) and the test fails. `_call_within.pid` is the last child's pid."""
+    filling memory after the test failed) and the test fails. The clock starts when the child reports ready, so
+    start-up (fork, the statm read, setrlimit) is not part of the budget. `_call_within.pid` is the last child's pid."""
     ctx = multiprocessing.get_context("fork")
     reader, writer = ctx.Pipe(duplex=False)
     proc = ctx.Process(target=_child, args=(writer, fn, args, kw), daemon=True)
@@ -130,11 +134,16 @@ def _call_within(seconds, fn, *args, **kw):
     _call_within.pid = proc.pid
     name = getattr(fn, "__name__", fn)
     try:
-        if not reader.poll(seconds):
+        if not reader.poll(START_TIMEOUT):
             proc.kill()
             proc.join(5)
-            pytest.fail(f"{name} still running after {seconds}s: the child was killed")
+            pytest.fail(f"{name}: the child did not start within {START_TIMEOUT}s")
         try:
+            reader.recv()  # the ready marker: the result clock starts now
+            if not reader.poll(seconds):
+                proc.kill()
+                proc.join(5)
+                pytest.fail(f"{name} still running after {seconds}s: the child was killed")
             return reader.recv()
         except EOFError:
             proc.join(5)
@@ -512,6 +521,49 @@ def test_the_helper_kills_a_read_that_never_ends():
         os.kill(_call_within.pid, 0)
 
 
+def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
+    """Start-up is not part of the result budget: on a loaded runner a fork, the statm read and setrlimit can take
+    seconds, and the clock must start when the child is ready, not when the parent called proc.start()."""
+    real_child = _child
+
+    def slow_child(conn, fn, args, kw):
+        select.select([], [], [], 2)  # a bounded wait in the child: it stands in for a slow start-up
+        real_child(conn, fn, args, kw)
+
+    monkeypatch.setattr(sys.modules[__name__], "_child", slow_child)
+    assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
+
+
+def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
+    """The start timeout is a bound, not a courtesy: a child alive but silent past it fails the test with the start
+    message instead of hanging the suite, and the child is gone afterwards, reaped and not a zombie."""
+
+    def silent_child(conn, fn, args, kw):
+        select.select([], [], [], 5)  # a bounded wait in the child: it stays alive but never sends the ready marker
+
+    monkeypatch.setattr(sys.modules[__name__], "START_TIMEOUT", 0.5)
+    monkeypatch.setattr(sys.modules[__name__], "_child", silent_child)
+    with pytest.raises(pytest.fail.Exception, match="the child did not start within"):
+        _call_within(1, lambda: "never-starts")
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps running in the background
+        os.kill(_call_within.pid, 0)
+
+
+def test_a_child_that_dies_without_a_result_is_reported(monkeypatch):
+    """A child that closes the pipe without sending anything (a crash in start-up, or a kill from outside) must not
+    leave the helper waiting on recv(): it fails with the child's exit code, and the child is gone afterwards."""
+
+    def dying_child(conn, fn, args, kw):
+        conn.close()  # the pipe ends with nothing sent: the parent's reader sees EOF instead of a result
+        os._exit(0)  # leave the forked child at once, as the real _child does in its finally block
+
+    monkeypatch.setattr(sys.modules[__name__], "_child", dying_child)
+    with pytest.raises(pytest.fail.Exception, match="the child died without a result"):
+        _call_within(1, lambda: "never-answers")
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps running in the background
+        os.kill(_call_within.pid, 0)
+
+
 def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
     kind, val = _call_within(5, _grow_for_ever)  # a child still growing after 5 s is killed: the test fails then
     assert kind == "err" and isinstance(val, MemoryError)
@@ -738,3 +790,134 @@ def test_the_accepted_design_file_that_cannot_be_read_raises_a_clean_error(conn,
     with pytest.raises(GateError) as e:
         design.write_accepted(conn, {"id": "demo", "repo_path": str(repo)})
     assert e.value.code == "ACCEPTED_UNREADABLE" and "IsADirectoryError" in e.value.message
+
+
+# read_bytes_under and write_bytes_under: a walk from a root, no link below it ---------------------------------
+
+def under_tree(tmp_path):
+    root, out = tmp_path / "root", tmp_path / "out"
+    (root / "d" / "e").mkdir(parents=True)
+    (out / "e").mkdir(parents=True)
+    (root / "d" / "e" / "f.txt").write_text("INSIDE")
+    (out / "secret.txt").write_text("OUTSIDE")
+    (out / "e" / "f.txt").write_text("OUTSIDE")
+    (root / "d" / "link.txt").symlink_to(out / "secret.txt")
+    (root / "d" / "linkdir").symlink_to(out)
+    (root / "linkd").symlink_to(root / "d")  # a link to a folder inside the root is a link too
+    (root / "d" / "dir.txt").mkdir()
+    os.mkfifo(root / "d" / "pipe.txt")
+    (root / "d" / "big.txt").write_bytes(b"x" * 100)
+    return root, out
+
+
+@pytest.mark.parametrize(("parts", "name", "error"), [
+    (("d", "e"), "f.txt", None),
+    (("d",), "link.txt", NotARegularFile), (("d", "linkdir"), "secret.txt", ReadError), (("linkd", "e"), "f.txt", ReadError),
+    (("d",), "dir.txt", ReadError), (("d",), "pipe.txt", NotARegularFile), (("d",), "big.txt", FileTooLarge),
+    (("d",), "missing.txt", FileMissing), (("nope",), "f.txt", ReadError), (("d", "e", "f.txt"), "x", ReadError),
+])
+def test_read_bytes_under_refuses_every_link_and_every_other_kind(tmp_path, parts, name, error):
+    root, _ = under_tree(tmp_path)
+    if error is None:
+        assert read_bytes_under(root, parts, name, max_bytes=50) == b"INSIDE"
+        return
+    with pytest.raises(error) as err:
+        read_bytes_under(root, parts, name, max_bytes=50)
+    assert str(tmp_path) not in str(err.value) and "OUTSIDE" not in str(err.value)
+
+
+def test_read_bytes_under_follows_the_root_only(tmp_path):
+    root, _ = under_tree(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root)  # the root is the operator's: a link to it is fine
+    assert read_bytes_under(alias, ("d", "e"), "f.txt") == b"INSIDE"
+
+
+def outside_state(out):
+    return {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("name", ["link.txt", "pipe.txt", "hard.txt", "new.txt"])
+def test_write_bytes_under_replaces_the_name_and_never_writes_through_it(tmp_path, name):
+    """A link, a FIFO or a hard link at the name is replaced as a name: the file behind it keeps its bytes."""
+    root, out = under_tree(tmp_path)
+    os.link(out / "secret.txt", root / "d" / "hard.txt")
+    before = outside_state(out)
+    write_bytes_under(root, ("d",), name, b"NEW")
+    target = root / "d" / name
+    assert stat.S_ISREG(target.lstat().st_mode) and target.read_bytes() == b"NEW"
+    assert outside_state(out) == before
+    assert [p.name for p in (root / "d").iterdir() if p.name.endswith(".tmp")] == []
+
+
+@pytest.mark.parametrize(("parts", "name"), [
+    (("d", "linkdir"), "secret.txt"), (("linkd",), "new.txt"), (("d",), "dir.txt"), (("d", "link.txt"), "x.txt"),
+])
+def test_write_bytes_under_refuses_a_link_in_the_folder_chain_and_a_folder_at_the_name(tmp_path, parts, name):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    with pytest.raises((ReadError, IsADirectoryError)) as err:  # a link in the chain: ReadError; a folder at the name
+        write_bytes_under(root, parts, name, b"NEW")
+    assert str(tmp_path) not in str(err.value) or isinstance(err.value, IsADirectoryError)
+    assert outside_state(out) == before
+    assert not (root / "d" / "new.txt").exists()
+    assert [p.name for p in (root / "d").iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_unlink_under_removes_the_name_and_not_what_a_link_points_at(tmp_path):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    unlink_under(root, ("d",), "link.txt")
+    unlink_under(root, ("d",), "missing.txt")  # missing is fine
+    assert not (root / "d" / "link.txt").is_symlink() and outside_state(out) == before
+    with pytest.raises(ReadError):
+        unlink_under(root, ("d", "linkdir"), "secret.txt")
+    assert outside_state(out) == before
+
+
+BAD_COMPONENTS = ["..", ".", "", "a/b", "/abs", "../x", "x/..", "a\0b"]
+
+
+@pytest.mark.parametrize("bad", BAD_COMPONENTS)
+@pytest.mark.parametrize("helper", ["read name", "read part", "write name", "write part", "unlink name",
+                                    "unlink part", "list part"])
+def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path, helper, bad):
+    """`..`, `.`, an empty name, a slash and a NUL in a folder part or in the file name are refused with a
+    ReadError, and nothing is read, written or removed outside the root."""
+    root = tmp_path / "root"
+    (root / "d").mkdir(parents=True)
+    (root / "d" / "f").write_bytes(b"IN")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_bytes(b"OUT")
+    (tmp_path / "abs").write_bytes(b"OUT")
+    calls = {
+        "read name": lambda: read_bytes_under(root, ["d"], bad),
+        "read part": lambda: read_bytes_under(root, ["d", bad], "f"),
+        "write name": lambda: write_bytes_under(root, ["d"], bad, b"NEW"),
+        "write part": lambda: write_bytes_under(root, ["d", bad], "f", b"NEW"),
+        "unlink name": lambda: unlink_under(root, ["d"], bad),
+        "unlink part": lambda: unlink_under(root, ["d", bad], "f"),
+        "list part": lambda: plain_files_under(root, ["d", bad]),
+    }
+    with pytest.raises(ReadError) as err:
+        calls[helper]()
+    assert str(tmp_path) not in str(err.value)
+    assert (root / "d" / "f").read_bytes() == b"IN" and (outside / "x").read_bytes() == b"OUT"
+    assert (tmp_path / "abs").read_bytes() == b"OUT" and sorted(p.name for p in root.iterdir()) == ["d"]
+    assert sorted(p.name for p in (root / "d").iterdir()) == ["f"]  # no temp file left behind
+
+
+def test_write_bytes_under_refuses_dotdot_before_it_makes_any_folder(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ReadError):
+        write_bytes_under(root, ["new", "..", ".."], "f", b"x")
+    assert list(root.iterdir()) == [] and list(tmp_path.iterdir()) == [root]
+
+
+def test_write_bytes_under_makes_folders_and_replaces_a_file(tmp_path):
+    root, _ = under_tree(tmp_path)
+    write_bytes_under(root, ("n", "m"), "a.txt", b"ONE")
+    write_bytes_under(root, ("n", "m"), "a.txt", b"2")
+    assert (root / "n" / "m" / "a.txt").read_bytes() == b"2"  # replaced, not appended

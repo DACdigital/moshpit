@@ -6,10 +6,11 @@ Pins are stored as fractions 0 to 1 (design_comment); the API speaks percent 0 t
 
 import json
 import re
-import shutil
 import sqlite3
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import yaml
 
@@ -19,14 +20,30 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, plain_files_under, read_bytes_under, read_text_safe, write_bytes_under
 
 SCREEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_HTML = 1_000_000
-# Anything that would fetch from the network when the page loads.
-_EXTERNAL = re.compile(
-    r"""(<(?:script|img|iframe|link|source|video|audio|embed)\b[^>]*\b(?:src|href|srcset)\s*=\s*["']?\s*(?:https?:)?//"""
-    r"""|url\(\s*["']?\s*(?:https?:)?//|@import\s+(?:url\()?\s*["']?\s*(?:https?:)?//)""", re.I)
+# check_html is a strict backstop, not the render boundary: the render runs from a loopback origin with a CSP, and
+# that is what keeps a page from fetching anything. This check refuses what a mockup has no need for, so a mistake or
+# a parser difference costs less. Parser differences with Chrome are an accepted residual; the known ones are
+# refused below and the render boundary is the loopback origin. It is an allowlist: a reference is allowed only in the two forms below.
+_SCHEME_START = re.compile(r"^[^/?#]*:")  # a colon before the first / ? or #: a scheme, whatever its letters
+_URL_NAME_PARTS = ("src", "href", "url", "action", "poster", "background")
+_URL_NAMES = frozenset({"data", "codebase", "manifest", "cite", "longdesc", "usemap", "icon", "profile", "classid",
+                        "archive", "ping"})
+_LIST_ATTRS = frozenset({"archive", "ping"})  # several URLs separated by spaces
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))""", re.I)
+_CSS_IMPORT = re.compile(r"""@import\s*(?:"([^"]*)"|'([^']*)'|(url\())""", re.I)
+_CSS_URL_FUNC = re.compile(r"(?<![\w-])(?:-webkit-)?(?:image-set|image|src|cross-fade)\(", re.I)
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(\r\n|[^\n\r\f0-9a-fA-F])|(\n|\r|\f))")
+_SRCSET_WS = " \t\n\f\r"
+_REFUSED_TAGS = frozenset({"base", "script", "noscript"})  # noscript is raw text in Chrome, markup in html.parser
+_META_EQUIV = frozenset({"content-type", "x-ua-compatible"})
+_FOREIGN_ROOTS = frozenset({"svg", "math"})
+_ANIMATED_TAGS = frozenset({"animate", "set"})
+# Parsed differently by browsers and html.parser: refused, not guessed. "<!-->" and "<!--->" are abrupt comments.
+_MARKUP_QUIRKS = ("\x00", "--!>", "<![", "<!-->", "<!--->")
 
 
 def design_dir(repo: Path | str) -> Path:
@@ -35,6 +52,11 @@ def design_dir(repo: Path | str) -> Path:
 
 def vdir(repo: Path | str, version: int) -> Path:
     return design_dir(repo) / f"v{version}"
+
+
+def vparts(version: int) -> tuple[str, str, str]:
+    """The version folder below the repo root, as names (what render_png and the safe writers take)."""
+    return (".moshpit", "design", f"v{version}")
 
 
 def current_version(conn, pid: str) -> int | None:
@@ -54,48 +76,300 @@ def _ensure_row(conn, pid: str, version: int) -> None:
                  (pid, version, db.now()))
 
 
-def read_screens(repo: Path | str, version: int) -> list[dict]:
+def _read_screens_raw(repo: Path | str, version: int) -> list:
+    """The `screens` list of screens.yaml as an agent left it: any entry, of any type. Only rerender looks at it."""
     f = vdir(repo, version) / "screens.yaml"
     if not f.exists():
         return []
-    return (yaml.safe_load(read_text_safe(f)) or {}).get("screens", [])
+    try:
+        data = yaml.safe_load(read_text_safe(f))
+    except (yaml.YAMLError, RecursionError):  # agent-written: a fixed sentence, never the parser's text
+        raise ReadError("screens.yaml cannot be read: not valid YAML") from None
+    screens = data.get("screens") if isinstance(data, dict) else None
+    return screens if isinstance(screens, list) else []
+
+
+def _screen_names_ok(s: Any) -> bool:
+    """An entry is a dict whose id is a screen id and whose file, png and phone_png are that screen's own names:
+    `<id>.html`, `<id>.png`, `<id>.phone.png`."""
+    if not isinstance(s, dict):
+        return False
+    sid = s.get("id")
+    if not isinstance(sid, str) or not SCREEN_RE.fullmatch(sid):
+        return False
+    return (s.get("file"), s.get("png"), s.get("phone_png")) == (f"{sid}.html", f"{sid}.png", f"{sid}.phone.png")
+
+
+def read_screens_strict(repo: Path | str, version: int) -> list[dict]:
+    """The well-formed screens, in file order, the first entry of each id. An entry that is not (agent-written
+    screens.yaml) or repeats an id already kept is left out, so no caller meets a missing key, a name that points
+    out of the folder, or two screens with one id whose pins merge. A screens.yaml that cannot be read (a link, a
+    FIFO, not UTF-8, not YAML) raises ReadError: the writers refuse on it."""
+    out, seen = [], set()
+    for s in _read_screens_raw(repo, version):
+        if not _screen_names_ok(s) or s["id"] in seen:
+            continue
+        seen.add(s["id"])
+        out.append(_clean(s))
+    return out
+
+
+MAX_TITLE = 200
+
+
+def _clean(s: dict) -> dict:
+    """A screen built from the known keys only. screens.yaml is agent-written and YAML aliases make a few bytes into a
+    huge value once it is encoded, so no other key and no non-text title is carried on. A title that is not a text
+    of at most MAX_TITLE characters is dropped (the entry stays, titled by its id)."""
+    title = s.get("title")
+    ok = isinstance(title, str) and len(title) <= MAX_TITLE
+    return {"id": s["id"], "title": title if ok else s["id"], "file": s["file"], "png": s["png"],
+            "phone_png": s["phone_png"]}
+
+
+def read_screens(repo: Path | str, version: int) -> list[dict]:
+    """Like `read_screens_strict`, for a page that only shows the screens: a screens.yaml that cannot be read
+    shows no screens."""
+    try:
+        return read_screens_strict(repo, version)
+    except ReadError:
+        return []
+
+
+def _refuse(why: str) -> GateError:
+    return GateError(422, "EXTERNAL_RESOURCE", f"mockups must be self-contained: {why}. Allowed references are a "
+                     "relative path inside the design folder or a data: URL; scripts are not allowed")
+
+
+def _bare(url: str) -> str:
+    """The URL as a browser reads it: control characters (tab, LF, CR included) dropped, edge spaces trimmed."""
+    return "".join(c for c in url if ord(c) > 0x1F and c != "\x7f").strip(" ")
+
+
+def _allowed_ref(url: str) -> bool:
+    """True for a whole data: URL, or a relative path with no leading slash, no .. segment and no scheme. Decoded
+    first: percent escapes (repeatedly, until stable) and a backslash read as a slash."""
+    u = _bare(url)
+    if u[:5].lower() == "data:":
+        return not re.match(r"data:\s*(text/html|application/xhtml)", u, re.I)
+    for _ in range(5):
+        d = unquote(u)
+        if d == u:
+            break
+        u = _bare(d)
+    u = u.replace("\\", "/")
+    if u.startswith("/") or _SCHEME_START.match(u):
+        return False
+    path = re.split(r"[?#]", u, maxsplit=1)[0]
+    return ".." not in path.split("/")
+
+
+def _srcset_urls(value: str) -> list[str]:
+    """The URL of every candidate, split the way the HTML standard does (a data: URL may hold a comma)."""
+    out, i, n = [], 0, len(value)
+    while i < n:
+        while i < n and (value[i] in _SRCSET_WS or value[i] == ","):
+            i += 1
+        j = i
+        while j < n and value[j] not in _SRCSET_WS:
+            j += 1
+        url, i = value[i:j], j
+        if url:
+            out.append(url.rstrip(","))
+        if url.endswith(","):
+            continue
+        depth = 0  # a descriptor, up to the next comma outside parentheses
+        while i < n:
+            c = value[i]
+            i += 1
+            depth += (c == "(") - (c == ")" and depth > 0)
+            if c == "," and depth == 0:
+                break
+    return out
+
+
+def _css_plain(css: str) -> str:
+    """CSS as its tokens read it: comments dropped (not inside a string, not after a backslash), then escapes decoded."""
+    out, i, n, quote = [], 0, len(css), ""
+    while i < n:
+        c = css[i]
+        if c == "\\" and i + 1 < n:
+            out.append(css[i:i + 2])
+            i += 2
+        elif quote:
+            quote = "" if c in (quote, "\n") else quote
+            out.append(c)
+            i += 1
+        elif c in "\"'":
+            quote = c
+            out.append(c)
+            i += 1
+        elif css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+
+    def esc(m: re.Match[str]) -> str:
+        if m.group(3):
+            return ""  # a backslash before a newline continues a string
+        if m.group(2) is not None:
+            return m.group(2)
+        cp = int(m.group(1), 16)
+        return chr(cp) if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF else "\ufffd"
+
+    return _CSS_ESCAPE.sub(esc, "".join(out))
+
+
+def _css_strings(text: str) -> list[str]:
+    return [a or b for a, b in re.findall(r"""(?:"([^"]*)"|'([^']*)')""", text)]
+
+
+def _check_css(css: str) -> None:
+    text = _css_plain(css)
+    for m in _CSS_URL.finditer(text):
+        if not _allowed_ref(next(g for g in m.groups() if g is not None)):
+            raise _refuse("a CSS url() holds a reference that is not allowed")
+    for m in _CSS_IMPORT.finditer(text):
+        if m.group(3) is None and not _allowed_ref(m.group(1) if m.group(1) is not None else m.group(2)):
+            raise _refuse("a CSS @import holds a reference that is not allowed")
+    for m in _CSS_URL_FUNC.finditer(text):
+        end = text.find(")", m.end())
+        for ref in _css_strings(text[m.end():len(text) if end < 0 else end]):
+            if not _allowed_ref(ref):
+                raise _refuse("a CSS image function holds a reference that is not allowed")
+    if "@import" in text.lower() and not _CSS_IMPORT.search(text):
+        raise _refuse("a CSS @import has no readable reference")
+
+
+def _is_url_attr(name: str) -> bool:
+    return name in _URL_NAMES or any(part in name for part in _URL_NAME_PARTS)
+
+
+class _Checker(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._style = False
+        self._css: list[str] = []
+        # open <svg> and <math> elements, counted apart so an unmatched </math> cannot close an <svg>: <style> there is
+        # markup in Chrome, raw text in html.parser
+        self._foreign = dict.fromkeys(_FOREIGN_ROOTS, 0)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _REFUSED_TAGS:
+            raise _refuse(f"<{tag}> is not allowed")
+        if tag == "style" and any(self._foreign.values()):
+            raise _refuse("<style> inside <svg> or <math> is not allowed")
+        if tag in _FOREIGN_ROOTS:
+            self._foreign[tag] += 1
+        self._style = tag == "style"
+        values = {name: value or "" for name, value in attrs}
+        if tag == "meta" and "http-equiv" in values and values["http-equiv"].strip().lower() not in _META_EQUIV:
+            raise _refuse("<meta http-equiv> is allowed only as Content-Type or X-UA-Compatible")
+        if tag in _ANIMATED_TAGS and re.search(r"(href|src)\s*$", values.get("attributename", ""), re.I):
+            raise _refuse(f"<{tag}> may not set a reference")
+        for name, value in attrs:
+            self._attr(name, value or "")
+
+    def _attr(self, name: str, value: str) -> None:
+        if name.startswith("on") or name == "srcdoc":
+            raise _refuse(f"the {name} attribute is not allowed")
+        if "javascript:" in _bare(value).lower():
+            raise _refuse("a javascript: URL is not allowed")
+        if _is_url_attr(name):
+            if name.endswith("srcset"):
+                refs = _srcset_urls(value)
+            else:
+                refs = value.split() if name in _LIST_ATTRS else [value]
+            if not all(_allowed_ref(r) for r in refs):
+                raise _refuse(f"the {name} attribute holds a reference that is not allowed")
+        _check_css(value)  # every attribute value, not only style: a value is cheap to check and a name is easy to miss
+
+    def _end_style(self, tail: str = "") -> None:
+        css = "".join(self._css) + tail
+        self._css = []
+        if "<" in css:  # a "<" in style text is markup in some browser paths, so it is not read as CSS
+            raise _refuse('"<" inside <style> is not allowed')
+        _check_css(css)
+
+    def handle_data(self, data: str) -> None:
+        if self._style:
+            self._css.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._foreign.get(tag):
+            self._foreign[tag] -= 1
+        if tag == "style":
+            self._style = False
+            self._end_style()
+
+    def finish(self) -> None:
+        self.close()
+        if self._style:  # an unclosed <style> runs to the end; some Python versions leave that tail unread
+            self._end_style(self.rawdata)
+
+
+def _lf(text: str) -> str:
+    """Line breaks as the HTML input stream has them: CRLF and a lone CR read as LF."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def check_html(html: str) -> None:
+    html = _lf(html)  # a browser reads CRLF as LF, for example after a backslash in CSS
     if not html.strip():
         raise GateError(422, "EMPTY_MOCKUP", "the mockup is empty")
     if len(html) > MAX_HTML:
         raise GateError(422, "MOCKUP_TOO_LARGE", f"a mockup is limited to {MAX_HTML} characters")
-    if _EXTERNAL.search(html):
-        raise GateError(422, "EXTERNAL_RESOURCE", "mockups must be self-contained: inline CSS, JS, images (data: URLs) "
-                        "and fonts; no http(s) resources")
+    if any(q in html for q in _MARKUP_QUIRKS):
+        raise _refuse("the markup holds a construct that browsers and the checker may read differently")
+    checker = _Checker()
+    try:
+        checker.feed(html)
+        checker.finish()
+    except GateError:
+        raise
+    except Exception:
+        raise _refuse("the markup cannot be parsed") from None
 
 
 def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html: str, title: str | None = None, *,
                  actor_type: str, actor_id: str) -> dict:
     """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised."""
-    if not SCREEN_RE.match(screen or ""):
+    if not SCREEN_RE.fullmatch(screen or ""):
         raise GateError(422, "BAD_SCREEN", "screen id: lowercase letters, digits, - and _, at most 40 characters")
+    html = scrub_paths(_lf(html))  # the text that is checked is the text that is written
     check_html(html)
     pid, repo = project["id"], Path(project["repo_path"])
     version = current_version(conn, pid) or 1
     _ensure_row(conn, pid, version)
     conn.commit()  # never hold the write lock while rendering and committing to git
-    d = vdir(repo, version)
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{screen}.html").write_text(scrub_paths(html))
+    unsafe = GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
+                       "or not valid")
+    try:  # screens.yaml first: a link in its place is refused before anything is written
+        known = read_screens_strict(repo, version)
+    except ReadError:
+        raise unsafe from None
+    try:  # no link below the repo is followed, and a link in place of the file is replaced, not written through
+        write_bytes_under(repo, vparts(version), f"{screen}.html", html.encode())
+    except (ReadError, OSError):  # OSError: a folder at the name, permission, a full disk
+        raise unsafe from None
     warning = None
     try:
-        render.render_png(d / f"{screen}.html", d / f"{screen}.png", render.DESKTOP)
-        render.render_png(d / f"{screen}.html", d / f"{screen}.phone.png", render.PHONE)
+        render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.png", render.DESKTOP)
+        render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.phone.png", render.PHONE)
     except render.RenderError as e:
         warning = str(e)
-    screens = [s for s in read_screens(repo, version) if s["id"] != screen]
-    prev = next((s for s in read_screens(repo, version) if s["id"] == screen), {})
+    screens = [s for s in known if s["id"] != screen]
+    prev = next((s for s in known if s["id"] == screen), {})
     screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
                     "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
     screens.sort(key=lambda s: s["id"])
-    (d / "screens.yaml").write_text(yaml.safe_dump({"screens": screens}, sort_keys=False))
+    try:
+        write_bytes_under(repo, vparts(version), "screens.yaml", yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
+    except (ReadError, OSError):
+        raise unsafe from None
     commit = commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: {screen}")
     audit.record(conn, pid, "wrote mockup", "design", f"v{version}/{screen}",
                  {"rendered": warning is None, "commit": commit}, actor_type=actor_type, actor_id=actor_id)
@@ -107,16 +381,33 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
 def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     """Render every screen of a version again (for example after Chrome was installed)."""
     repo = Path(project["repo_path"])
-    screens = read_screens(repo, version)
+    try:
+        screens = _read_screens_raw(repo, version)
+    except ReadError:
+        raise GateError(422, "UNSAFE_DESIGN_PATH", "screens.yaml is a link, not a plain file, or not valid") from None
     if not screens:
         raise GateError(404, "VERSION_NOT_FOUND", f"design version v{version} has no screens")
+    for s in screens:  # the same gate as write_mockup, for every screen, before any render
+        if not _screen_names_ok(s):  # the render loop below reports an entry like this
+            continue
+        try:  # no link below the repo is followed; at most 4 bytes a character, the character cap is check_html's
+            raw = read_bytes_under(repo, vparts(version), s["file"], max_bytes=4 * MAX_HTML)
+            check_html(_lf(raw.decode("utf-8")))
+        except (ReadError, UnicodeDecodeError):
+            raise GateError(422, "MOCKUP_UNREADABLE", f"{s['id']}: the mockup file cannot be read") from None
+        except GateError as e:
+            raise GateError(e.status, e.code, f"{s['id']}: {e.message}") from None
     errors = []
-    for s in screens:
+    for n, s in enumerate(screens, 1):
+        ok = _screen_names_ok(s)  # screens.yaml is agent-written: any entry, any type
+        label = s["id"] if ok else f"screen {n}"  # an id that is not a screen id is never echoed
         try:
-            render.render_png(vdir(repo, version) / s["file"], vdir(repo, version) / s["png"], render.DESKTOP)
-            render.render_png(vdir(repo, version) / s["file"], vdir(repo, version) / s["phone_png"], render.PHONE)
+            if not ok:
+                raise render.RenderError("an entry in screens.yaml is not a screen with its own plain file names")
+            render.render_png(repo, vparts(version), s["file"], s["png"], render.DESKTOP)
+            render.render_png(repo, vparts(version), s["file"], s["phone_png"], render.PHONE)
         except render.RenderError as e:
-            errors.append(f"{s['id']}: {e}")
+            errors.append(f"{label}: {e}")
     commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: render")
     audit.record(conn, project["id"], "rendered design", "design", f"v{version}",
                  {"errors": errors}, actor_id=actor_id)
@@ -131,7 +422,16 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
     if not cur:
         raise GateError(409, "NO_DESIGN", "there is no design version yet")
     new = cur + 1
-    shutil.copytree(vdir(repo, cur), vdir(repo, new))
+    try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
+        for name in plain_files_under(repo, vparts(cur)):
+            try:
+                data = read_bytes_under(repo, vparts(cur), name)
+            except ReadError:  # swapped for a link or a FIFO since the listing: left out
+                continue
+            write_bytes_under(repo, vparts(new), name, data)
+    except (ReadError, OSError):
+        raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
+                        "or not valid") from None
     _ensure_row(conn, pid, new)
     commit = commit_paths(repo, [f".moshpit/design/v{new}"], f"Design v{new}: start from v{cur}")
     audit.record(conn, pid, "started design version", "design", f"v{new}", {"from": cur, "commit": commit},
@@ -155,14 +455,23 @@ def write_accepted(conn, project: dict) -> None:
     repo = project["repo_path"]
     if cur.strip() == str(v):
         try:  # a file left on disk by an earlier failed commit is not committed: do it now
-            if head_blob(repo, rel) == f.read_bytes():
+            if head_blob(repo, rel) == read_bytes_under(repo, (".moshpit", "design"), "accepted"):
                 return
+        except ReadError:  # a link raced in since the text read
+            raise GateError(422, "ACCEPTED_UNREADABLE", "the accepted file is a link or not a plain file") from None
         except (GitReadError, OSError):
             pass
-    old = snapshot(repo, rel)
+    try:
+        old = snapshot(repo, rel)
+    except ReadError:  # a link raced in since the text read: never read through it
+        raise GateError(422, "ACCEPTED_UNREADABLE", "the accepted file is a link or not a plain file") from None
     try:
         if cur.strip() != str(v):
-            f.write_text(f"{v}\n")
+            try:
+                write_bytes_under(repo, (".moshpit", "design"), "accepted", f"{v}\n".encode())
+            except OSError as e:  # a folder at the name, permission, a full disk: the error type, no path
+                raise GateError(422, "UNSAFE_DESIGN_PATH", f"the accepted file cannot be written ({type(e).__name__}: "
+                                f"{e.strerror or 'refused'})") from None
         commit_paths(repo, [rel], f"Accept design v{v}")
     except Exception as e:
         if not restore_file(repo, rel, old):  # the old bytes back, nothing staged

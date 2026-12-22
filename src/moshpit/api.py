@@ -17,7 +17,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
+import moshpit
 from moshpit import audit, db, models, seat, seats, startup
+from moshpit import sandbox as project_sandbox
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -45,7 +47,7 @@ from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
-from moshpit.workers.claude import sandbox_status, stage_wrapper
+from moshpit.workers.claude import forge_mode_refusal, sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +168,14 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
+    p["blocking_warnings"] = blocking_warnings()
     return p
+
+
+def blocking_warnings() -> list[str]:
+    """Warnings every project shows and that stop forge mode: the Bash sandbox switch is off."""
+    why = forge_mode_refusal()
+    return [why] if why else []
 
 
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
@@ -249,11 +258,12 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
                     "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
-                    "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on")})
+                    "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
+                    "blocking_warnings": blocking_warnings()})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
-            "sandbox": sandbox_status()}
+            "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
 
 def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -274,11 +284,12 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         startup.refuse_github_token_env(conn0)
     finally:
         conn0.close()
-    app = FastAPI(title="moshpit", version="0.1.0")
+    app = FastAPI(title="moshpit", version=moshpit.__version__)
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
+    project_sandbox.protect(path.parent, db_path=path)  # database, tokens and keys: no project command may see this dir
     sandbox = sandbox_status()
     if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])
@@ -368,6 +379,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
             sync_project(conn, p["repo_path"], actor_id=app.state.actor)
         except LoadError as e:
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
+        flow = getattr(app.state, "flow", None)
+        if flow:  # a sync can add or activate agents: a start that waited for one can go now
+            flow.kick_start_queue()
         return project_detail(conn, pid, app.state.runs.data_dir)
 
     @app.get("/v1/projects/{pid}/agents")
@@ -420,6 +434,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         audit.record(conn, pid, "created agent", "agent", aid,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()
+        flow = getattr(app.state, "flow", None)
+        if flow:  # a start that waited for an agent of this role can go now
+            flow.kick_start_queue()
         row = conn.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (pid, aid)).fetchone()
         return _row(row, ("setup", "avatar"))
 
@@ -480,7 +497,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                        conn: sqlite3.Connection = Conn):
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox)}
+        return {"items": approvals.list_approvals(conn, pid, status, inbox),
+                "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")
     def list_audit(pid: str, cursor: int | None = None, limit: int = Query(50, ge=1, le=200),

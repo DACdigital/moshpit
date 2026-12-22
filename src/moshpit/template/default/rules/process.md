@@ -1,6 +1,6 @@
 - Work on one task at a time, in your own worktree and branch.
 - Commit small steps with one-line messages.
 - Never push. A human or the merge gate does that.
-- Never fetch or pull. The main branch is local and current: to update your branch, run `git rebase main` in your worktree.
+- Never fetch or pull. The main branch is local and current: to update your branch, run `git rebase __MAIN_BRANCH__` in your worktree.
 - If the spec is unclear, ask through the stuck gate instead of guessing.
 - Write the test first when you add behaviour.

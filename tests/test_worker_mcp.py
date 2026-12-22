@@ -11,12 +11,12 @@ class Recorder:
         self.calls.append(("status", text))
         return "ok"
 
-    async def ask(self, question, options, recommendation):
-        self.calls.append(("ask", question, options, recommendation))
+    async def ask(self, question, options, recommendation, kind=None):
+        self.calls.append(("ask", question, options, recommendation, kind))
         return "answer"
 
-    async def ask_po(self, question, context, options, recommendation, blocking):
-        self.calls.append(("ask_po", question, context, options, recommendation, blocking))
+    async def ask_po(self, question, context, options, recommendation, blocking, kind=None):
+        self.calls.append(("ask_po", question, context, options, recommendation, blocking, kind))
         return "recorded"
 
     async def answer(self, approval_id, answer, reason):
@@ -50,6 +50,24 @@ def by_name(tools):
     return {t.name: t for t in tools}
 
 
+def test_the_roadmap_draft_tool_passes_the_object_on_and_survives_a_missing_one():
+    from moshpit.workers.mcp import ALL_NAMES
+
+    assert "roadmap_draft_write" in ALL_NAMES  # the worker only lets a tool through that is listed here
+
+    class Draft(Recorder):
+        async def roadmap_draft_write(self, draft):
+            self.calls.append(("roadmap_draft_write", draft))
+            return "saved"
+
+    rec = Draft()
+    t = by_name(build_tools(rec, False, "architect"))["moshpit_roadmap_draft_write"]
+    out = asyncio.run(t.handler({"draft": {"phases": []}}))
+    assert out["content"][0]["text"] == "saved" and rec.calls == [("roadmap_draft_write", {"phases": []})]
+    out = asyncio.run(t.handler({}))  # the model sent no draft: the run gets None and answers, the session lives
+    assert rec.calls[-1] == ("roadmap_draft_write", None)
+
+
 def test_worker_gets_four_tools_and_lead_gets_seven():
     assert sorted(by_name(build_tools(Recorder(), lead=False))) == sorted(tool_names(False))
     assert sorted(by_name(build_tools(Recorder(), lead=True))) == sorted(tool_names(True))
@@ -77,7 +95,7 @@ def test_tools_call_the_run_and_return_text():
     out = asyncio.run(go())
     assert [o["content"][0]["text"] for o in out] == ["ok", "answer", "answer", "done", "done", "decided",
                                                       "escalated", "proposed", "saved"]
-    assert rec.calls[1] == ("ask", "q?", [], None) and rec.calls[2] == ("ask", "q?", ["a"], "a")
+    assert rec.calls[1] == ("ask", "q?", [], None, None) and rec.calls[2] == ("ask", "q?", ["a"], "a", None)
     assert rec.calls[4] == ("done", "s", ["c1"])
 
 
@@ -94,17 +112,22 @@ def test_build_server_is_an_sdk_server_named_moshpit():
 
 def test_discovery_tools_are_routed_by_role():
     analyst, architect = tool_names(False, "analyst"), tool_names(False, "architect")
-    base = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done", "moshpit_html_text"}
+    base = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done", "moshpit_html_text",
+            "moshpit_ask_batch"}
     assert "moshpit_ask_po" not in tool_names(False, "fetcher")              # the fetcher never asks the PO
     assert "moshpit_answer" in tool_names(True, "lead") and "moshpit_answer" not in analyst
     assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write"}
     assert set(architect) == base | {"moshpit_architecture_update", "moshpit_estimate_write", "moshpit_discovery_ready",
-                                     "moshpit_challenge_write", "moshpit_feasibility_write"}
+                                     "moshpit_challenge_write", "moshpit_feasibility_write",
+                                     "moshpit_roadmap_draft_write"}
     assert "moshpit_verdict_write" in tool_names(True, "lead") and "moshpit_verdict_write" not in analyst + architect
     for role in ("designer", "planner", "reviewer", "backend-dev", None):
         names = tool_names(False, role)
         assert not {"moshpit_estimate_write", "moshpit_discovery_ready", "moshpit_challenge_write",
                     "moshpit_architecture_update", "moshpit_verdict_write"} & set(names)
+    for role in ("analyst", "designer", "planner", "reviewer", "po-agent", "fetcher", "advisor", "backend-dev", "qa", None):
+        assert "moshpit_roadmap_draft_write" not in tool_names(False, role)
+    assert "moshpit_roadmap_draft_write" not in tool_names(True, "lead")
     assert sorted(by_name(build_tools(Recorder(), False, "architect"))) == sorted(architect)
     assert sorted(by_name(build_tools(Recorder(), True, "lead"))) == sorted(tool_names(True, "lead"))
     assert "moshpit_intake" not in " ".join(analyst) and "moshpit_brief_update" not in architect
@@ -115,4 +138,17 @@ def test_ask_po_and_answer_reach_the_run_tools():
     tools = by_name(build_tools(rec, True, "lead"))
     asyncio.run(tools["moshpit_ask_po"].handler({"question": "Q?", "blocking": True}))
     asyncio.run(tools["moshpit_answer"].handler({"approval_id": "AP-1", "answer": "yes", "reason": "fits the goal"}))
-    assert rec.calls == [("ask_po", "Q?", "", [], None, True), ("answer", "AP-1", "yes", "fits the goal")]
+    assert rec.calls == [("ask_po", "Q?", "", [], None, True, None), ("answer", "AP-1", "yes", "fits the goal")]
+
+
+def test_the_kind_of_a_question_reaches_the_run_tools_and_is_in_the_tool_schema():
+    rec = Recorder()
+    tools = by_name(build_tools(rec, False, "backend-dev"))
+    asyncio.run(tools["moshpit_ask_po"].handler({"question": "Which lib?", "kind": "how"}))
+    assert rec.calls[-1][-1] == "how"
+    asyncio.run(tools["moshpit_ask"].handler({"question": "Which index?", "kind": "why"}))
+    assert rec.calls[-1] == ("ask", "Which index?", [], None, "why")
+    assert "kind" in tools["moshpit_ask_po"].input_schema["properties"]
+    assert "kind" in tools["moshpit_ask"].input_schema["properties"]
+    batch = tools["moshpit_ask_batch"].input_schema["properties"]["questions"]["items"]["properties"]
+    assert "kind" in batch
