@@ -3,6 +3,7 @@ that another lead takes over from (restart, handoff) keeps the question with the
 manager, fake SDK."""
 
 import asyncio
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -540,3 +541,75 @@ def test_one_project_s_unreadable_end_time_does_not_stop_the_others(env, asked, 
     env.conn.commit()
     assert LeadAgent(lambda: env.mgr, env.db_path, env.bus).escalate_run_ended() == [second["id"]]
     assert state(env.conn, asked) == WITH_LEAD
+
+
+# what the hook is told about a human's stop -----------------------------------------------------
+
+@pytest.mark.parametrize("path", ["a queued lead is dropped", "a run with no process is stopped"])
+def test_a_human_stop_tells_the_hook_it_was_a_stop(env, path):  # noqa: F811
+    told = []
+    env.mgr.lead_gone_hook = lambda project_id, **how: told.append(how["stopped"])
+
+    async def go():
+        if path == "a queued lead is dropped":
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
+            await LeadAgent(lambda: env.mgr, env.db_path, env.bus).ensure("demo")
+            await env.mgr.kill_all()
+        else:
+            dead_lead_run(env.conn)
+            await env.mgr.stop("demo", "A-01.9")
+
+    asyncio.run(go())
+    assert told == [True]  # so the messages still waiting for that lead are dropped
+
+
+# a lead that was still queued when the server went down -----------------------------------------
+
+@pytest.mark.parametrize("ran_before", [True, False], ids=["a fresh lead after a handoff", "the first lead"])
+def test_a_restart_that_loses_a_queued_lead_gives_its_questions_to_the_human(env, ran_before):  # noqa: F811
+    autonomous(env.conn)
+    hand_off_to_a_lead_that_waits(env)
+    held = []
+
+    async def go():
+        lead = wire(env)
+        if ran_before:
+            await lead.ensure("demo")
+            await env.settle()
+            await env.mgr.request_handoff("demo", "A-01.1")
+            await ended(env, "A-01.1")
+        else:
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
+            await lead.ensure("demo")
+        held.append(ask(env.conn, env.bus))
+        env.conn.execute("UPDATE approval SET lead_at = '2999-01-01T00:00:00+00:00'")  # after any run ended
+        env.conn.commit()
+        assert env.mgr.queued("demo") and state(env.conn, held[0]) == WITH_LEAD
+        env.mgr.queue.clear()  # the process dies: the queue lives only in memory
+        env.mgr.recover()
+
+    asyncio.run(go())
+    assert state(env.conn, held[0]) == WITH_HUMAN
+
+
+def test_a_restart_that_loses_a_queued_run_of_another_role_escalates_nothing(env, asked):  # noqa: F811
+    env.conn.execute("UPDATE agent SET status = 'starting', step = 'queued' WHERE project_id = 'demo' AND id = ?",
+                     (DEV,))
+    env.conn.commit()
+    wire(env)
+    env.mgr.recover()
+    assert state(env.conn, asked) == WITH_LEAD
+
+
+def test_a_run_end_scan_that_fails_at_start_does_not_cost_the_overdue_scan(env, asked):  # noqa: F811
+    class Broken(LeadAgent):
+        def escalate_run_ended(self, *args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+    async def go():
+        lead = Broken(lambda: env.mgr, env.db_path, env.bus, clock=lambda: 10**11)
+        await lead.start()
+        await lead.stop()
+
+    asyncio.run(go())
+    assert row(env.conn, asked)["payload"]["human_reason"].startswith("the lead did not answer in")
