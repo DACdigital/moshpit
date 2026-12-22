@@ -124,10 +124,10 @@ LINKS = [("default", "projects"), ("seat", "projects"), ("env", "projects"), ("s
          ("env", ".credentials.json")]
 
 
-def _link(world, tmp_path, source, name) -> Path:
-    """Replace the entry by a symlink to a place outside the config dir; returns the target."""
+def _link(world, parent, source, name) -> Path:
+    """Replace the entry by a symlink to a place in `parent`; returns the target."""
     entry = world.cfg[source] / name
-    target = tmp_path / "elsewhere"
+    target = parent / "elsewhere"
     entry.rename(target)
     entry.symlink_to(target)
     return target
@@ -143,11 +143,12 @@ def test_the_target_of_a_symlinked_entry_is_refused(world, tmp_path, source, nam
 
 
 @needs_bwrap
+@pytest.mark.parametrize("where", ["outside", "inside"])
 @pytest.mark.parametrize("mode", ["ro", "rw"])
 @pytest.mark.parametrize("source,name", LINKS)
-def test_a_command_still_runs_when_an_entry_is_a_symlink(world, tmp_path, source, name, mode):
+def test_a_command_still_runs_when_an_entry_is_a_symlink(world, tmp_path, source, name, mode, where):
     cfg = world.cfg[source]
-    _link(world, tmp_path, source, name)
+    _link(world, tmp_path if where == "outside" else cfg, source, name)
     r = world.run(f"echo ran; cat '{_file(cfg, name)}' 2>&1; true", **{mode: [cfg]})
     assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
 
@@ -166,3 +167,8 @@ def test_a_bad_seat_value_does_not_break_the_hidden_list(world, value):
     world.conn.execute("UPDATE user SET claude_config_dir = ? WHERE id = 'u0'", (value,))
     world.conn.commit()
     assert world.cfg["second-seat"] / "projects" in sandbox.secret_paths(world.data)
+
+
+def test_a_home_relative_seat_value_is_read_from_home_and_an_empty_one_is_left_out(world):
+    assert world.home / "other" in sandbox.claude_config_dirs(["~/other"])
+    assert Path.cwd() not in sandbox.claude_config_dirs([""])
