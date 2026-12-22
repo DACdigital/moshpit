@@ -309,6 +309,17 @@ def test_a_remote_url_the_runner_refuses_is_a_bad_remote_and_no_ssh_runs(bad, ma
     assert not log.exists()
 
 
+def test_a_key_path_ssh_cannot_take_is_a_bad_path_and_no_ssh_runs(made, data, key, tmp_path, monkeypatch):
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    bad = key.parent / "${HOME}"
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=bad)
+    assert e.value.category == "bad_path" and str(tmp_path) not in str(e.value)
+    assert not log.exists()
+
+
 def test_a_file_remote_is_refused_by_default_even_with_git_env_asking_for_it(made, data, key, remote, monkeypatch):
     """The `file` protocol is a test seam: nothing in the environment can turn it on."""
     assert gitsafe.EXTRA_PROTOCOLS == ()

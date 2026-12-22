@@ -298,6 +298,52 @@ def test_the_ssh_command_survives_a_path_with_spaces_and_quotes(tmp_path):
     assert f"UserKnownHostsFile={kh}" in words
 
 
+# What ssh does to a path after the shell: it splits an option value at spaces, expands `%` tokens and `${VAR}`, and
+# reads backslash escapes. So the tests ask the real ssh what it took. `-G` prints a split list joined by spaces, which
+# reads like the whole path: the `~` after the space is what gives a split away, because ssh would then expand it.
+ODD_DIRS = {"space": "a data ~", "percent": "p%h%%d", "backslash": "b\\\\s\\t", "quote-and-hash": "it's #1 = $HOME"}
+
+
+def _real_ssh(cmd: str, *extra: str) -> str:
+    words = _ssh_words(cmd)
+    r = subprocess.run([words[0], *extra, *words[1:], "nobody@fake.invalid"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}, timeout=30)
+    return r.stdout + r.stderr
+
+
+def _identity_files(cmd: str) -> list[str]:
+    """The key files ssh loads. The proxy command ends the connection at once: no network."""
+    out = _real_ssh(cmd, "-v", "-o", "ProxyCommand=/bin/false")
+    return [line.split("identity file ", 1)[1].rsplit(" type ", 1)[0] for line in out.splitlines()
+            if "identity file " in line and "-cert type " not in line]
+
+
+@pytest.mark.parametrize("name", ODD_DIRS.values(), ids=ODD_DIRS.keys())
+def test_the_real_ssh_takes_both_paths_unchanged(name, tmp_path):
+    d = tmp_path / name
+    d.mkdir()
+    key, kh = d / "push.key", d / "known_hosts"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    cmd = gitsafe.ssh_command(key, kh)
+    assert f"userknownhostsfile {kh}" in _real_ssh(cmd, "-G").splitlines()
+    assert _identity_files(cmd) == [str(key)]
+
+
+def test_a_missing_deploy_key_never_falls_back_to_the_users_own_keys(tmp_path):
+    key = tmp_path / "none" / "push.key"
+    assert _identity_files(gitsafe.ssh_command(key, tmp_path / "known_hosts")) == [str(key)]
+
+
+@pytest.mark.parametrize("bad", ['a"b', "a\nb", "a${HOME}b"], ids=["double-quote", "newline", "variable"])
+@pytest.mark.parametrize("which", ["key", "known_hosts"])
+def test_a_path_ssh_cannot_take_is_refused_without_showing_it(which, bad, tmp_path):
+    paths = {"key": tmp_path / "push.key", "known_hosts": tmp_path / "known_hosts", which: tmp_path / bad}
+    with pytest.raises(gitsafe.SshPathRefused) as e:
+        gitsafe.ssh_command(paths["key"], paths["known_hosts"])
+    assert str(e.value) == gitsafe.SshPathRefused.TEXT
+    assert str(tmp_path) not in str(e.value)
+
+
 def test_the_ssh_program_is_a_module_constant_for_tests():
     assert gitsafe.SSH == "/usr/bin/ssh"
     assert gitsafe.EXTRA_PROTOCOLS == ()
