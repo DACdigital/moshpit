@@ -9,6 +9,7 @@ import threading
 import pytest
 
 from moshpit import privacy
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates.errors import GateError
 from tests.flow_env import ARCH, BRIEF, _analyst_script, _architect_script, make_api
 
@@ -190,6 +191,34 @@ def test_the_lead_cannot_approve_a_gate_left_from_before_a_send_back(flow):
         asyncio.run(engine.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
     assert e.value.code == "NOT_READY"
     assert f.phase()["discovery"] != "done" and f.approvals("phase")
+
+
+def test_a_rejection_by_the_lead_does_not_restart_the_round_count(flow):
+    f = flow
+    start(f, lead_says(False, True), autonomous=True)
+    gate = f.until(lambda: f.approvals("phase"), "gate after the second verdict")[0]
+    f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})
+    engine = f.c.app.state.runs.gate
+    engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a human one
+    lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+    asyncio.run(engine.decide(gate["id"], "reject", "Too wide", lead_id, project_id="demo"))
+    assert disc(f)["stage"] == "working" and disc(f)["next"]["text"].startswith("Fix round 1:")
+
+
+def test_a_sign_that_races_a_verdict_sees_it(flow):
+    f = flow
+    fill_docs(f)
+    set_verdict_stage(f)
+    signer = threading.Thread(target=lambda: f.post("/discovery/sign"))
+    judge = threading.Thread(target=lambda: verdict(f))
+    with REPO_LOCK:  # the verdict holds the write lock and waits here for the repo
+        judge.start()
+        judge.join(timeout=1)
+        signer.start()
+        signer.join(timeout=1)
+    judge.join(timeout=30)
+    signer.join(timeout=30)
+    assert f.approvals("phase")[0]["payload"]["override_reason"] == "the last verdict is not yet"
 
 
 def test_a_project_stuck_on_not_yet_waits_and_nothing_starts(flow):
