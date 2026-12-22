@@ -122,3 +122,17 @@ def test_the_draft_is_not_written_while_another_writer_holds_the_repo(flow):
         assert writer.is_alive() and not path.exists()
     writer.join(timeout=30)
     assert got == [[]] and path.exists()
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_link_in_place_of_the_file_is_refused_and_not_written_through(flow, tmp_path, writer):
+    f = flow
+    name, write = WRITERS[writer]
+    target = tmp_path / "outside.txt"
+    target.write_text("outside\n")
+    path = f.repo / ".moshpit" / "discovery" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(target)
+    with pytest.raises((GateError, ValueError)):
+        call(f, Bus(), write("one"))
+    assert target.read_text() == "outside\n" and path.is_symlink()

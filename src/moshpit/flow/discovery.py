@@ -8,13 +8,15 @@ This module has no agent logic; flow/service.py drives the stages and talks to t
 import json
 import re
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
 
 from moshpit import audit, db
 from moshpit.flow import roadmap_draft
-from moshpit.flow.gitio import REPO_LOCK, commit_paths
+from moshpit.flow.gitio import REPO_LOCK, clean_error, commit_paths, restore_file, snapshot
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.project_types import DEFAULT_TYPES, as_list, dump_stored, parse_stored
 from moshpit.gates.errors import GateError
@@ -63,6 +65,24 @@ def ddir(repo: Path | str) -> Path:
 
 def rel(*parts: str) -> str:
     return "/".join((".moshpit", "discovery", *parts))
+
+
+@contextmanager
+def _saving(repo: Path, name: str) -> Iterator[None]:
+    """Write one Discovery file and commit it, as one step under the repo lock. When the step fails, the earlier file
+    comes back (a new one is removed) and the error holds no path. Take no database write lock inside: the lock order
+    is the database first, then the repo."""
+    path = rel(name)
+    with REPO_LOCK:
+        try:
+            old = snapshot(repo, path)
+        except ReadError:  # never write through a link, and never overwrite what cannot be put back
+            raise GateError(422, "DISCOVERY_FILE_UNREADABLE", f"{name} is a link or cannot be read") from None
+        try:
+            yield
+        except Exception as e:
+            restore_file(repo, path, old)  # never raises
+            raise GateError(409, "NOT_SAVED", f"saving {name} failed: {clean_error(e, repo)}") from None
 
 
 # settings and state ---------------------------------------------------------------------------------
@@ -157,9 +177,13 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
         raise GateError(422, "BAD_SECTION_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
     pid, repo = project["id"], Path(project["repo_path"])
     sections = read_sections(repo, doc)
+    title = DOCS[doc][section][0]
+    commit = None
     if text is not None:
         sections[section] = text.strip()
-        _write_doc(repo, doc, sections)
+        with _saving(repo, f"{doc}.md"):
+            _write_doc(repo, doc, sections)
+            commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}")
     if not sections.get(section):
         raise GateError(409, "SECTION_EMPTY", f"section '{section}' has no text yet")
     ts = db.now()
@@ -169,8 +193,6 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
         "INSERT INTO brief_section (project_id, section, doc, uid, complete, updated_at, created_at)"
         " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = excluded.complete,"
         " updated_at = excluded.updated_at", (pid, section, doc, db.new_uid(), flag, ts, ts))
-    title = DOCS[doc][section][0]
-    commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}") if text is not None else None
     audit.record(conn, pid, "updated discovery section", doc, section,
                  {"complete": bool(flag), "text_changed": text is not None, "commit": commit},
                  actor_type=actor_type, actor_id=actor_id)
@@ -329,9 +351,10 @@ def estimate_view(conn: sqlite3.Connection, project: dict) -> dict | None:
 def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_type: str, actor_id: str) -> dict:
     est = normalize_estimate(raw)
     repo = Path(project["repo_path"])
-    ddir(repo).mkdir(parents=True, exist_ok=True)
-    estimate_path(repo).write_text(yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
-    commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
+    with _saving(repo, "estimate.yaml"):
+        ddir(repo).mkdir(parents=True, exist_ok=True)
+        estimate_path(repo).write_text(yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
+        commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
     view = estimate_view(conn, project)
     assert view is not None  # the estimate was written just above
     audit.record(conn, project["id"], "wrote estimate", "estimate", "estimate",
@@ -350,7 +373,7 @@ def write_roadmap_draft(conn: sqlite3.Connection, bus, project: dict, raw, *, ac
     if draft is None:
         return problems
     repo = Path(project["repo_path"])
-    with REPO_LOCK:  # the file and its commit belong together: a second writer waits
+    with _saving(repo, roadmap_draft.NAME):
         problems = roadmap_draft.write(project, scrub_data(draft))
         if problems:
             return problems
@@ -403,9 +426,10 @@ def write_challenge(conn: sqlite3.Connection, bus, project: dict, role: str, tex
         entry = cur[k]
         if entry:
             parts.append(f"## {k}\n\nVerdict: {entry['verdict']}\n\n{entry['text']}\n")
-    ddir(repo).mkdir(parents=True, exist_ok=True)
-    (ddir(repo) / "challenge.md").write_text(scrub_paths("\n".join(parts)))
-    commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
+    with _saving(repo, "challenge.md"):
+        ddir(repo).mkdir(parents=True, exist_ok=True)
+        (ddir(repo) / "challenge.md").write_text(scrub_paths("\n".join(parts)))
+        commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
     flag = "ba_challenged" if role == "analyst" else "architect_challenged"
     set_state(conn, project, bus, **{flag: True})
     audit.record(conn, project["id"], "wrote challenge", "challenge", key, {"verdict": verdict, "commit": commit},
@@ -422,11 +446,12 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
     tradeoffs = [str(t).strip() for t in tradeoffs if str(t).strip()]
     v = {"best": bool(best), "summary": summary.strip(), "tradeoffs": tradeoffs}
     repo = Path(project["repo_path"])
-    ddir(repo).mkdir(parents=True, exist_ok=True)
     body = (f"# Verdict\n\n## best_we_can_ship\n\n{'yes' if v['best'] else 'no'}: {v['summary']}\n\n"
             "## tradeoffs\n\n" + ("\n".join(f"- {t}" for t in tradeoffs) or "none") + "\n")
-    (ddir(repo) / "verdict.md").write_text(scrub_paths(body))
-    commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
+    with _saving(repo, "verdict.md"):
+        ddir(repo).mkdir(parents=True, exist_ok=True)
+        (ddir(repo) / "verdict.md").write_text(scrub_paths(body))
+        commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
     set_state(conn, project, bus, verdict=v)
     audit.record(conn, project["id"], "wrote verdict", "verdict", "verdict", {"best": v["best"], "commit": commit},
                  actor_type="agent", actor_id=actor_id)

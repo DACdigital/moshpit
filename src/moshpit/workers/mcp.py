@@ -260,7 +260,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_roadmap_draft_write",
               "Write the structured roadmap draft shown on the Roadmap page until the planner makes the real one: "
               "{phases: [{id, name, goal, exit_check, after: [ids], items: [{id, title, size (S, M or L), exit_check, "
-              "after: [ids], epics: [ids]}]}]}. It replaces the earlier draft. Returns {saved, problems}; each problem "
+              "after: [ids], epics: [ids]}]}]}. At most 6 entries in each after or epics list, 24 KB stored. It replaces the earlier draft. Returns {saved, problems}; each problem "
               "has a path and a message. Nothing is saved while there is a problem: fix them and call again.",
               {"type": "object", "properties": {"draft": {"type": "object"}}, "required": ["draft"]})
         async def roadmap_draft_write(args):

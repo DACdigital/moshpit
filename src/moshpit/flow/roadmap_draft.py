@@ -9,9 +9,7 @@ Format: {"phases": [phase, ...]}, 1 to 8 phases, at most 40 items in all, at mos
   item:  id, title (80), size S|M|L, exit_check (300), after [ids] (6), epics [ids] (6)
 An id is 1 to 20 of A-Z a-z 0-9 . _ - and is unique in the whole draft. `after` names a phase or an item that is
 listed EARLIER in the draft, so a loop cannot be written: a loop is refused as "reorder" or as a wait for itself.
-Text fields are one line: control characters (newline, NUL, escape), line separators and bidi marks are refused.
-
-Nothing calls `write` yet: the tool that does comes in a later change."""
+Text fields are one line: control characters (newline, NUL, escape), line separators and bidi marks are refused."""
 
 import logging
 import re
