@@ -47,7 +47,7 @@ def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: 
 
 
 def _seed_runs(conn, agent) -> None:
-    """Seven runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
+    """Eight runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
 
     R-times is live: 24 short steps 5 s apart, then a step that took 5 m 5 s (over five minutes, warned about),
     then a tool call, its result and the current step, which started 65 s ago.
@@ -58,7 +58,9 @@ def _seed_runs(conn, agent) -> None:
     R-broken is live with bad data: a timestamp that is not a date and one in the future, and a very long step.
     R-empty is live and has no events yet.
     R-kinds is live with one event of each label the log renders that R-times does not: a question, an error and
-    the four plumbing kinds, so a phone test can measure every label."""
+    the four plumbing kinds, so a phone test can measure every label.
+    R-labels is live with the three labels that can outgrow the column: tool_call, tool_result and
+    permission_request."""
     _add_run(conn, agent, "R-times", 600, "running")
     for i in range(1, 25):
         _add_event(conn, "R-times", i, "assistant", {"text": f"Earlier message {i}"}, 540 - 5 * (i - 1))
@@ -88,6 +90,11 @@ def _seed_runs(conn, agent) -> None:
     _add_event(conn, "R-kinds", 4, "rate_limit", {"status": "allowed"}, 100)
     _add_event(conn, "R-kinds", 5, "system", {"event": "message_queued", "id": "M-9", "text": "please hurry"}, 50)
     _add_event(conn, "R-kinds", 6, "turn_end", {"reason": "tool_use"}, 20)
+    _add_run(conn, agent, "R-labels", 300, "running")
+    _add_event(conn, "R-labels", 1, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 250)
+    _add_event(conn, "R-labels", 2, "tool_result", {"text": "all tests passed"}, 200)
+    _add_event(conn, "R-labels", 3, "permission_request",
+               {"tool": "write_file", "path": "src/report.md", "reason": "outside the sandbox"}, 100)
 
 
 @pytest.fixture
@@ -439,6 +446,7 @@ def test_a_failed_poll_keeps_the_run_page(run_server, browser):
     pytest.param(("agent", "waiting", "idle"), "idle", id="agent-waiting-idle"),
     pytest.param(("agent", "paused", "waiting for the PO: sign the brief"), "waiting for the PO: sign the brief",
                  id="agent-paused-for-the-po"),
+    pytest.param(("agent", "paused", None), "paused", id="agent-paused-no-step"),
 ])
 def test_a_held_or_idle_run_names_its_state_and_stops_ticking(run_server, browser, tmp_path, injected, expected):
     """A held run — paused, waiting or queued, or live while its agent waits (idle, at a gate) or is paused (waiting
@@ -549,3 +557,81 @@ def test_the_step_label_stays_on_one_line_and_off_the_text_on_a_phone(run_server
                                              f" (ink ends at {ink}, text starts at {pre['x']})")
         finally:
             ctx.close()
+
+
+@pytest.mark.parametrize("viewport,mobile", [
+    pytest.param(PHONE, True, id="phone-390"),
+    pytest.param({"width": 1440, "height": 900}, False, id="wide-1440"),
+])
+def test_the_labels_that_grow_fit_their_column_at_any_width(run_server, browser, viewport, mobile):
+    """Every label that can outgrow the column fits it at phone and wide widths: the label does not scroll out of its
+    track and its box lies over no step text. tool_call, tool_result and permission_request are the three; a label
+    with an underscore breaks at the underscore instead of overflowing."""
+    ctx, page = open_run(browser, run_server, "R-labels", viewport, mobile=mobile)
+    try:
+        rows = page.locator(f"{RUNLOG} .ev")
+        seen = set()
+        for i in range(rows.count()):
+            row = rows.nth(i)
+            kind = row.locator(".k").text_content()
+            if kind not in ("tool_call", "tool_result", "permission_request"):
+                continue
+            seen.add(kind)
+            scroll, client = row.locator(".k").evaluate("el => [el.scrollWidth, el.clientWidth]")
+            assert scroll <= client, (f"{viewport['width']} px {kind}: the label overflows its column"
+                                      f" (scrollWidth {scroll} > clientWidth {client})")
+            box = row.locator(".k").bounding_box()
+            pre = row.locator("pre").bounding_box()
+            assert box["x"] + box["width"] <= pre["x"] + 1, (f"{viewport['width']} px {kind}: the label box lies over"
+                                                             f" the step text (ends at {box['x'] + box['width']},"
+                                                             f" text starts at {pre['x']})")
+        assert seen == {"tool_call", "tool_result", "permission_request"}, f"the seeded labels did not render: {seen}"
+    finally:
+        ctx.close()
+
+
+def test_a_failed_refresh_shows_not_updating_until_the_next_good_one(run_server, browser):
+    """useAsync keeps the last error until the next success, so with data on screen a failed refresh marks the page
+    stale: the log stays, the one-second timer stops, and the pinned line says "not updating" in place of the elapsed
+    time. The next good refresh clears it and the clock runs again."""
+    ctx = browser.new_context(viewport=DESKTOP)
+    page = ctx.new_page()
+    mode = {"fail": False}
+    failed = []
+
+    def fail_then_recover(route):
+        if mode["fail"]:
+            failed.append(1)
+            route.abort()
+        else:
+            route.fulfill(response=route.fetch())
+
+    page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+    page.locator(f"{RUNLOG} .ev").first.wait_for()
+    el = page.locator(f"{NOWLINE} .el")
+    el.wait_for()
+    assert DUR.match(el.text_content() or ""), "the elapsed time shows before the failures"
+    page.route(re.compile(r".*/v1/projects/[^/]+/runs/R-slow$"), fail_then_recover)
+    try:
+        mode["fail"] = True
+        # the sync API runs a route handler only inside a playwright call: pump one per poll of the wait
+        until(lambda: page.evaluate("1") == 1 and len(failed) >= 2, "two refreshes failed",
+              observe=lambda: len(failed))
+        row_d = page.locator(f"{RUNLOG} .ev").last.locator(".d")
+        assert row_d.count() == 1, "the last row still shows its duration"
+        frozen = row_d.text_content()
+        page.wait_for_timeout(2200)
+        assert el.text_content() == "not updating", "the pinned line says the page is not updating"
+        assert row_d.text_content() == frozen, "the timer stopped while the refreshes fail"
+        assert page.locator(f"{RUNLOG} .ev").count() == 1, "the data stays"
+        assert page.locator("text=Could not load the run").count() == 0, "a failed refresh shows no error box"
+        mode["fail"] = False
+        until(lambda: page.evaluate("1") == 1 and el.text_content() != "not updating", "the next good refresh",
+              observe=lambda: el.text_content())
+        assert DUR.match(el.text_content() or ""), "the elapsed time is back"
+        ticking = el.text_content()
+        page.wait_for_timeout(2200)
+        assert el.text_content() != ticking, "the timer runs again"
+    finally:
+        close_page(page)
+        ctx.close()
