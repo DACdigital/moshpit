@@ -251,6 +251,18 @@ def start_up(env) -> None:
     asyncio.run(go())
 
 
+def test_an_unreadable_end_time_does_not_stop_the_scan_of_overdue_questions(env, asked):  # noqa: F811
+    dead_lead_run(env.conn, ended_at="not a time")
+
+    async def go():
+        lead = LeadAgent(lambda: env.mgr, env.db_path, env.bus, clock=lambda: 10**11)
+        await lead.start()
+        await lead.stop()
+
+    asyncio.run(go())
+    assert row(env.conn, asked)["payload"]["human_reason"].startswith("the lead did not answer in")
+
+
 def test_after_a_restart_interrupted_the_lead_its_question_goes_to_the_human(env, asked):  # noqa: F811
     dead_lead_run(env.conn)
     env.mgr.recover()
@@ -394,17 +406,24 @@ def test_the_end_of_a_run_that_is_not_the_lead_s_escalates_nothing(env, asked, s
     assert state(env.conn, asked) == WITH_LEAD
 
 
-def test_a_lead_that_waits_in_the_queue_keeps_the_question(env, asked):  # noqa: F811
-    env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}  # the seat holds the start back
+def test_a_fresh_lead_that_waits_in_the_queue_keeps_the_question(env, asked):  # noqa: F811
+    async def behavior(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await env.tools["A-01.1"].handoff("watch T-1")
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}  # the fresh run must wait
+        yield result_msg()
+
+    env.sdk.behavior = behavior
 
     async def go():
-        lead = wire(env)
-        await lead.ensure("demo")
-        dead_lead_run(env.conn)
-        await env.mgr.stop("demo", "A-01.9")
+        await wire(env).ensure("demo")
+        await env.settle()
+        await env.mgr.request_handoff("demo", "A-01.1")
+        await ended(env, "A-01.1")
+        assert env.mgr.queued("demo")
 
     asyncio.run(go())
-    assert env.mgr.queued("demo") and env.run("A-01.9")["status"] == "interrupted"
     assert state(env.conn, asked) == WITH_LEAD
 
 
