@@ -133,6 +133,7 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
                 if not isinstance(owns, list) or not owns or not all(isinstance(x, str) and x.strip() for x in owns):
                     raise GateError(422, "BAD_PLAN", f"task '{t.get('title')}' of {iid}: owns must list the files or "
                                     "folders the task creates or changes (like [app/store.py, tests/test_store.py])")
+                t["owns"] = tasks.clean_owns(owns)  # the one cleaning rule of the task API: two spellings of a path are one path
     if not n_items or n_items > MAX_ITEMS:
         raise GateError(422, "BAD_PLAN", f"the plan needs 1 to {MAX_ITEMS} items")
     for m in ms:
