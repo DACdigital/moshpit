@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit import seats
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
@@ -70,7 +71,17 @@ def test_the_owner_chip_is_neutral_and_names_the_seat_and_file(browser, base_url
         chip = owner.first
         assert "warn" not in (chip.get_attribute("class") or "").split(), "the chip still uses the warning colour"
         title = chip.get_attribute("title") or ""
-        assert "seats.label" in title, f"the tooltip does not name the seat to set: {title!r}"
+        assert DEMO_ID in title, f"the tooltip does not name the project id: {title!r}"
+        assert "seats: {label: {kind: human, name: Your name}}" in title, f"the tooltip does not give the config shape: {title!r}"
         assert "integrations.yaml" in title, f"the tooltip does not name the file: {title!r}"
     finally:
         ctx.close()
+
+
+def test_the_tooltip_instruction_resolves_to_an_owner(tmp_path):
+    """The config line the tooltip tells the user to add really works: an owner of kind human, no ConfigError."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "integrations.yaml").write_text(f"{DEMO_ID}:\n  seats: {{label: {{kind: human, name: Your name}}}}\n")
+    out = seats.resolve(data, DEMO_ID, roles=set(), lead_role=None)
+    assert out["label"] == {"kind": "human", "name": "Your name", "role": None, "source": "configured"}
