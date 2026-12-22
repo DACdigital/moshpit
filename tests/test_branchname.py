@@ -57,7 +57,7 @@ def test_init_records_a_slash_branch(tmp_path):
 
 
 BAD = ["", "-x", "a b", "é", "a\n", "a\0", "a~b", "a..b", "a//b", "/a", "a/", ".a", "a/.b", "a.lock",
-       "a.lock/b", "a."]
+       "a.lock/b", "a.", "HEAD"]
 TASK = ["task", "task/a", "task/a/b"]
 
 
