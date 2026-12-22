@@ -120,6 +120,9 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
             fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
         except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
             fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
+    mgr = getattr(request.app.state, "runs", None)
+    if stopped := (mgr.stopped_line(pid) if mgr else None):  # the answer is saved, and nothing starts on it
+        a = {**a, "stopped": stopped}
     return {**a, "effects": fx} if fx else a
 
 

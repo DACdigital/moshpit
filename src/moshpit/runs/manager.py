@@ -21,10 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models, sandbox, seats
+from moshpit import audit, db, models, sandbox, seats, stops
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
+from moshpit.flow import start_queue
 from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
@@ -346,6 +347,8 @@ class _Entry:
     seq: int = 0
     task_id: str | None = None  # the task the run was started for; a failed start moves it out of building
     seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
+    manual: bool = False  # a person asked for this start: a stop does not refuse it
+    kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -475,6 +478,7 @@ class RunManager:
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
+        self._kills = 0
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
@@ -635,7 +639,7 @@ class RunManager:
         if self.bus:
             self.bus.publish({"project_id": pid, "run_id": None, "kind": "task", "task_id": task_id, "status": status})
 
-    async def start_lead(self, project_id: str, prompt: str | None = None) -> dict:
+    async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
         with self._db() as c:
             project = c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
@@ -656,6 +660,7 @@ class RunManager:
         if orphans:  # queued for a lead that died: the new lead gets them, in order
             text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
+        entry.manual = manual
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -899,6 +904,7 @@ class RunManager:
         entry = self._entry(project_id, agent_id, f"{agent_id}.{n}", prompt or "Continue.", task,
                             project["lead_role"] == role["id"], agent)
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
+        entry.manual = True  # only a person resumes a run
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
     def _load(self, c, pid: str, agent_id: str, task_id: str | None, phase: bool = False):
@@ -1019,11 +1025,16 @@ class RunManager:
         with self._db() as c:
             role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
-        return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created,
+        return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=self._kills,
                       seq=self._seq, task_id=task["id"] if task else None,
                       seat_key=f"local:{loc[0]}" if loc else seat_key)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
+        if entry.lead and entry.manual:  # a person starts the lead: the project is not stopped any more
+            with self._db() as c:
+                stops.lift(c, entry.project_id)
+                c.commit()
+        self._refuse_stopped(entry)
         if self._can_start(entry):
             await self._launch(entry)
             return self.get_run(entry.project_id, entry.run_id)
@@ -1032,6 +1043,45 @@ class RunManager:
             self._set_agent(entry.project_id, entry.agent_id, status="starting", step="queued")
         self._schedule_drain()
         return self.get_run(entry.project_id, entry.run_id)
+
+    # the stop ----------------------------------------------------------------------------
+
+    def stopped_line(self, pid: str) -> str | None:
+        """What to tell the person about a stopped project, else None."""
+        with self._db() as c:
+            at = stops.stopped_at(c, pid)
+        return stops.message(at) if at else None
+
+    def _refuse_stopped(self, e: _Entry) -> None:
+        """The one check before a start. A start asked for before a Kill the amps never happens; while a stop holds,
+        no lead starts unless a person asks."""
+        line = self.stopped_line(e.project_id) if e.lead and not e.manual else None
+        if line or e.kills != self._kills:
+            raise RunError(409, "START_STOPPED", line or "stopped by you while it was starting")
+
+    def _note_lead_stop(self, pid: str, run_id: str) -> None:
+        """A person stopped a run. When it was the lead's, no lead starts on its own until a person starts it."""
+        with self._db() as c:
+            if c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                         " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND r.id = ?"
+                         " AND a.role_id = p.lead_role", (pid, run_id)).fetchone():
+                stops.stop(c, pid, stops.LEAD)
+                c.commit()
+
+    def _store_kill(self) -> None:
+        """Kill the amps, the part that must be on record before anything is awaited: every project is stopped, and
+        the starts the flow parked are dropped."""
+        self._kills += 1
+        with self._db() as c:
+            db.begin_write(c)
+            for p in c.execute("SELECT id FROM project").fetchall():
+                stops.stop(c, p["id"], stops.PROJECT)
+            for row in start_queue.pending(c):
+                start_queue.remove(c, row)
+                audit.record(c, row["project_id"], "dropped queued start",
+                             "scenarios" if row["task_id"].startswith("item:") else "task", row["task_id"],
+                             {"kind": row["kind"], "why": "Kill the amps"}, actor_type="moshpit", actor_id="moshpit")
+            c.commit()
 
     # capacity and queue ----------------------------------------------------------------------
 
@@ -1157,6 +1207,9 @@ class RunManager:
             try:
                 await self._launch(nxt)
             except Exception as e:  # a RunError for one agent must not stop the others
+                if getattr(e, "code", None) == "START_STOPPED":  # dropped, not failed
+                    self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    continue
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
                     self._fail_start(nxt, "start", _start_failure(e))
@@ -1323,6 +1376,7 @@ class RunManager:
             local_env, warning = models.local_env(target[0], target[1])
         tools = _Tools(self, live)
         budget = setup["budget"]
+        self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
         programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
@@ -1904,6 +1958,8 @@ class RunManager:
             try:
                 await self._handoff_run(live)
             except Exception as ex:  # no fresh session: say so once, with the scrubbed reason, never the raw text
+                if getattr(ex, "code", None) == "START_STOPPED":
+                    self._set_agent(live.project_id, live.agent_id, status="stopped", step=None)
                 self._event(live, None, "error", {"kind": "handoff", "message": _start_failure(ex)})
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
@@ -2276,8 +2332,10 @@ class RunManager:
         if (pid, run_id) not in self.live:
             if self._end_untracked_run(pid, run_id) is None:
                 raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
+            self._note_lead_stop(pid, run_id)
             return
         lv = self._live(pid, run_id)
+        self._note_lead_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
         lv.exit_reason = "stopped"
         if self.switching.get(pid) == run_id:
             for nl in [x for x in self.live.values() if x.project_id == pid and x.entry.predecessor == run_id]:
@@ -2301,6 +2359,7 @@ class RunManager:
         """The global stop ("kill the amps"): drop every queued run (its agent is paused), stop every live run
         in every project, and end every run the DB still shows as running while no process is behind it. The UI
         button stops the same runs one by one."""
+        self._store_kill()
         queued = list(self.queue)
         self.queue.clear()
         for e in queued:

@@ -13,6 +13,9 @@ export class ApiError extends Error {
   }
 }
 
+/** An approval was saved while the person's stop holds; the detail is the line to show. */
+export const STOPPED_EVENT = 'moshpit:stopped'
+
 export const isMissing = (e: unknown): boolean =>
   e instanceof ApiError && (e.status === 404 || e.status === 405) && (e.code === 'HTTP_404' || e.code === 'HTTP_405')
 
@@ -70,6 +73,8 @@ export interface Next {
   stalled?: StalledTask[]
 }
 export interface OverviewProject {
+  /** The line to show while the person's stop holds. */
+  stopped?: string | null
   id: string; name: string; phase: string; phases: PhaseInfo[]; progress: Progress
   pending_approvals: number; agents_running: number; agents_total: number; autonomy: Autonomy; next: NextAction
 }
@@ -95,6 +100,7 @@ export interface GateRule { level: string; gate: string; [k: string]: unknown }
 export type SeatName = 'label' | 'po' | 'tech_lead' | 'delivery'
 export interface SeatHolder { kind: 'human' | 'agent' | 'external' | 'moshpit' | null; name: string | null; role: string | null; source: 'configured' | 'default' }
 export interface ProjectDetail {
+  stopped?: string | null
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
   seat_owner?: { id: string; name: string }; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; gates_uncommitted?: string | null; push_note?: string | null; review_note?: string | null
@@ -245,7 +251,13 @@ export const api = {
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
   askAdvisor: (pid: string, note?: string) => post<unknown>(`${P(pid)}/advisor`, { note: note || '' }),
   decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string) =>
-    post<Approval>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) }),
+    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) })
+      .then((a) => {
+        if (a.stopped) window.dispatchEvent(new CustomEvent(STOPPED_EVENT, { detail: a.stopped }))
+        return a
+      }),
+  /** Kill the amps: stop every run and drop every queued start, in every project. */
+  stopAll: () => post<{ stopped: unknown[]; dropped_from_queue: unknown[] }>('/v1/stop-all'),
   acceptance: (pid: string) => get<{ enabled: boolean; items: AcceptanceItem[] }>(`${P(pid)}/acceptance`),
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),
   acceptanceTask: (pid: string, tid: string) =>

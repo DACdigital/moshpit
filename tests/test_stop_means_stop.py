@@ -7,11 +7,11 @@ import asyncio
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
-from moshpit.runs.manager import RunError, RunManager
+from moshpit.runs.manager import HANDOFF_PROMPT, RunError, RunManager
 from moshpit.workers.base import AuthStatus
-from tests.fakes import init_msg
+from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
-from tests.test_lead import env, lead_agent  # noqa: F401  (env is a fixture)
+from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
 
 LEAD_RUN = "A-01.1"
 
@@ -51,7 +51,7 @@ def lead_runs_in_db(env) -> list:
 
 
 def audited(env, action: str) -> bool:
-    return bool(env.q("SELECT 1 FROM audit_event WHERE action = ?", (action,)))
+    return bool(env.q("SELECT 1 FROM audit_event WHERE action = ?", action))
 
 
 def test_kill_during_the_restart_backoff_starts_no_lead(env):  # noqa: F811
@@ -95,7 +95,7 @@ def test_a_human_start_after_a_kill_works_and_lifts_the_stop(env):  # noqa: F811
         first, started = await lead.ensure("demo", manual=True)
         assert started
         await env.settle()
-        assert env.mgr.stopped_at("demo") is None
+        assert env.mgr.stopped_line("demo") is None
         await env.mgr.stop_all()  # server shutdown, not a human stop
 
     asyncio.run(go())
@@ -177,7 +177,7 @@ def test_the_api_says_the_project_is_stopped_until_the_human_starts_the_lead(tmp
         with TestClient(app) as http:
             def stopped() -> list:
                 row = next(p for p in http.get("/v1/overview").json()["projects"] if p["id"] == "demo")
-                return [row["stopped_at"], http.get("/v1/projects/demo").json()["stopped_at"]]
+                return [row["stopped"], http.get("/v1/projects/demo").json()["stopped"]]
 
             assert stopped() == [None, None]
             http.post("/v1/stop-all")
@@ -186,3 +186,34 @@ def test_the_api_says_the_project_is_stopped_until_the_human_starts_the_lead(tmp
             assert stopped() == [None, None]
     finally:
         e.close()
+
+
+def test_a_kill_during_a_lead_hand_off_starts_no_fresh_lead(env):  # noqa: F811
+    async def behavior(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await tools_of(client).handoff("note")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def check(seat):
+            entered.set()
+            await release.wait()
+            return AuthStatus(True, "ok")
+
+        env.mgr.auth_check, env.mgr.adapter.check = True, check
+        await env.mgr.request_handoff("demo", LEAD_RUN)
+        await entered.wait()  # the old lead ended and the fresh one waits for its login check
+        await env.mgr.kill_all()
+        release.set()
+        await env.until(lambda: env.agent("A-01")["status"] == "stopped")
+
+    asyncio.run(go())
+    assert lead_runs_in_db(env) == [LEAD_RUN]

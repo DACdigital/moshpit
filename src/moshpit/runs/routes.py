@@ -234,7 +234,7 @@ async def resume(pid: str, rid: str, request: Request, body: ResumeRun | None = 
 @router.post("/projects/{pid}/lead", status_code=201)
 async def start_lead(pid: str, request: Request):
     """Start the lead agent (a long-lived run with the project digest as its first prompt), if not running."""
-    run_id, started = await request.app.state.lead.ensure(pid)
+    run_id, started = await request.app.state.lead.ensure(pid, manual=True)
     return {"run_id": run_id, "started": started}
 
 

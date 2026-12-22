@@ -78,7 +78,17 @@ class LeadAgent:
             conn.close()
         self._restarts[project_id] = [*recent, now]
         await asyncio.sleep(self.restart_base_s * 2 ** len(recent))
-        new_id, started = await self.ensure(project_id)
+        ensured = await self._ensure_unasked(project_id)
+        if ensured is None:  # stopped during the backoff, or before it
+            conn = db.connect(self.db_path)
+            try:
+                audit.record(conn, project_id, "did not restart lead", "run", run_id, {"why": "stopped"},
+                             actor_type="moshpit", actor_id="moshpit")
+                conn.commit()
+            finally:
+                conn.close()
+            return False
+        new_id, started = ensured
         conn = db.connect(self.db_path)
         try:
             audit.record(conn, project_id, "restarted lead", "run", new_id,
@@ -98,14 +108,24 @@ class LeadAgent:
         finally:
             conn.close()
 
-    async def ensure(self, project_id: str) -> tuple[str, bool]:
-        """Return (run id, started) of the lead run, starting one with a fresh digest if none is live."""
+    async def ensure(self, project_id: str, manual: bool = False) -> tuple[str, bool]:
+        """Return (run id, started) of the lead run, starting one with a fresh digest if none is live. `manual`: a
+        person asked, which also lifts a stop."""
         mgr = self.get_mgr()
         live = mgr.lead_runs(project_id)
         if live:
             return live[0][1], False
-        run = await mgr.start_lead(project_id)
+        run = await mgr.start_lead(project_id, manual=manual)
         return run["id"], True
+
+    async def _ensure_unasked(self, project_id: str) -> tuple[str, bool] | None:
+        """`ensure` for a start nobody asked for: None when a stop refuses it."""
+        try:
+            return await self.ensure(project_id)
+        except RunError as e:
+            if e.code != "START_STOPPED":
+                raise
+            return None
 
     # approvals -------------------------------------------------------------------------------
 
@@ -148,7 +168,7 @@ class LeadAgent:
         if not mgr.lead_runs(project_id):
             if not self.auto_start:
                 return
-            await self.ensure(project_id)
+            await self._ensure_unasked(project_id)
             return
         conn = db.connect(self.db_path)
         try:
@@ -170,7 +190,7 @@ class LeadAgent:
             if not runs:  # the lead ended: a fresh one gets the digest, which lists what is open
                 self._pending[project_id].clear()
                 if self.auto_start:
-                    await self.ensure(project_id)
+                    await self._ensure_unasked(project_id)
                 return
             text = "\n\n".join(self._pending[project_id])
             try:
