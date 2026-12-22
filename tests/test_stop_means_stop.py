@@ -800,3 +800,36 @@ def test_a_persons_start_of_a_worker_leaves_the_kill_in_place(env):  # noqa: F81
         await env.mgr.stop_all()
 
     asyncio.run(go())
+
+
+def test_a_start_while_the_kill_is_still_stopping_workers_gets_a_new_lead(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        lead = wire(env)
+        await env.mgr.start_run("demo", "A-05", tid)  # live before the lead: the Kill ends it first
+        await lead.ensure("demo")
+        await env.settle()
+        entered, release = asyncio.Event(), asyncio.Event()
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):
+            entered.set()
+            await release.wait()
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
+        kill = asyncio.create_task(env.mgr.kill_all())
+        await entered.wait()  # the Kill waits on the worker; the lead's turn has not come
+        start = asyncio.create_task(lead.ensure("demo", manual=True))
+        await env.settle()
+        release.set()
+        await kill
+        run_id, started = await start
+        await env.settle()
+        assert started and run_id != LEAD_RUN
+        assert env.run(run_id)["status"] == "running" and env.run(LEAD_RUN)["status"] == "interrupted"
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
