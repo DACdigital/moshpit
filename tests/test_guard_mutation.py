@@ -84,6 +84,16 @@ def lines_of(out, word):
     return [ln for ln in out.splitlines() if ln.startswith(f"guard-mutation: {word} ")]
 
 
+def test_a_worker_count_in_the_environment_does_not_hide_a_caught_guard(repo, capsys, monkeypatch):
+    monkeypatch.setenv("TEST_SH_WORKERS", "2")
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    code, out = check(repo, capsys)
+
+    assert [ln.split()[2] for ln in lines_of(out, "caught")] == ["src/calc.py:2"], out
+    assert code == 1, out  # the other guard still survives
+
+
 TABLE = [
     # id, head files, guards reported as surviving, exit code
     ("a guard with a test is not reported",
