@@ -47,11 +47,7 @@ export function useStickToBottom(log: RefObject<HTMLElement | null>, deps: unkno
   const seen = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     const el = log.current
-    if (!el) {
-      seen.current = null
-      return
-    }
-    if (el === seen.current) return
+    if (!el || el === seen.current) return
     seen.current = el
     follow(el)
   })
