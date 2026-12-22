@@ -2296,14 +2296,19 @@ class RunManager:
         return {"stopped": stopped, "dropped_from_queue": [{"project_id": e.project_id, "run_id": e.run_id}
                                                            for e in queued]}
 
+    def _end_row(self, c: sqlite3.Connection, pid: str, run_id: str, exit_reason: str) -> None:
+        """The run row goes interrupted with this exit reason, inside an open write transaction: the two end paths
+        of a dead run write it the same way."""
+        c.execute("UPDATE run SET status = 'interrupted', exit_reason = ?, ended_at = ?"
+                  " WHERE project_id = ? AND id = ?", (exit_reason, db.now(), pid, run_id))
+
     def _end_run_row(self, c: sqlite3.Connection, pid: str, run_id: str, agent_id: str,
                      exit_reason: str, why: str) -> str:
         """End one running row inside an open write transaction — recover's step, shared with a stop of a run that
         has no process behind it: the row goes interrupted with `exit_reason`, the agent pauses saying `why`. A task
         still building on that agent is named in the step but left as it is: the lead decides what happens to it.
         Returns the new step."""
-        c.execute("UPDATE run SET status = 'interrupted', exit_reason = ?, ended_at = ?"
-                  " WHERE project_id = ? AND id = ?", (exit_reason, db.now(), pid, run_id))
+        self._end_row(c, pid, run_id, exit_reason)
         building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
                              " ORDER BY id LIMIT 1", (pid, agent_id)).fetchone()
         step = why + (f" (task {building['id']} is still building)" if building else "")
@@ -2331,8 +2336,7 @@ class RunManager:
             if any(lv.project_id == pid and lv.agent_id == agent_id for lv in self.live.values()) or \
                     any(e.project_id == pid and e.agent_id == agent_id for e in self.queue):
                 # the agent has another run of its own: end the dead row, leave the agent as it is
-                c.execute("UPDATE run SET status = 'interrupted', exit_reason = ?, ended_at = ?"
-                          " WHERE project_id = ? AND id = ?", ("stopped", db.now(), pid, run_id))
+                self._end_row(c, pid, run_id, "stopped")
                 c.commit()
                 return STOPPED_NO_PROCESS
             step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
