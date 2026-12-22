@@ -17,6 +17,7 @@ from moshpit.gates.client import EngineGate
 from moshpit.gates.errors import GateError
 from moshpit.lead import LeadAgent
 from moshpit.runs.manager import HANDOFF_PROMPT
+from moshpit.workers.mcp import build_tools
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 
@@ -254,6 +255,47 @@ def test_a_list_of_long_questions_keeps_every_question_and_its_options(env, key)
     assert [q["options"] for q in shown] == [["red", "blue"], ["cat", "dog"]]
     assert [q[key].split()[0] for q in shown] == ["first", "second"]
     assert all(q[key].endswith(" (cut)") and len(q[key]) <= 400 for q in shown)
+
+
+def test_the_message_names_the_tool_that_accepts_the_answer_and_answering_it_works(env):
+    """A crew-question approval names moshpit_answer whichever shape it has: a stuck gate with a questions list
+    (AskUserQuestion) or one with a single question (moshpit_ask). Calling the named tool answers the approval."""
+    set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="t")
+    questions_list = approvals.raise_gate(env.conn, env.bus, "demo", "stuck", "PO: which database?", role="backend-dev",
+                                          agent_id="A-05",
+                                          payload={"questions": [{"text": "which database?", "multi": False,
+                                                                  "options": ["sqlite", "postgres"]}],
+                                                   "kind": "how"})
+    single = approvals.raise_gate(env.conn, env.bus, "demo", "stuck", "PO: which cache?", role="backend-dev",
+                                  agent_id="A-05",
+                                  payload={"question": "which cache?", "options": ["redis", "memcached"], "kind": "how"})
+
+    class LeadSeat:
+        """The lead's answer path as the run wires it: the MCP tool delegates to the gate."""
+
+        async def answer(self, approval_id, answer, reason):
+            out = await env.mgr.gate.answer(approval_id, answer, reason, "A-01", project_id="demo")
+            return json.dumps({k: out.get(k) for k in ("id", "status", "effects")})
+
+    answer_tool = {t.name: t for t in build_tools(LeadSeat(), lead=True)}["moshpit_answer"]
+
+    async def go():
+        results = []
+        for r, text in ((questions_list, "sqlite"), (single, "redis")):
+            a = r.approval
+            assert a["mode"] == "lead"
+            msg = approval_message(env.conn, "demo", a["id"])
+            assert msg.startswith("Crew question waiting for you")
+            assert f"moshpit_answer({a['id']}" in msg and "moshpit_decide" not in msg
+            out = await answer_tool.handler({"approval_id": a["id"], "answer": text, "reason": "the template ships it"})
+            assert "is_error" not in out
+            results.append(json.loads(out["content"][0]["text"]))
+        return results
+
+    results = asyncio.run(go())
+    assert [res["status"] for res in results] == ["answered", "answered"]
+    for r, text in ((questions_list, "sqlite"), (single, "redis")):
+        assert approvals.get(env.conn, "demo", r.approval["id"])["answer"] == text
 
 
 # exit check: autonomous -> lead decides with a reason, supervised -> human decides ------------------
