@@ -277,7 +277,7 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 
 /* run view */
 .runlog { background: var(--well); border-radius: 6px; border: 1.5px solid var(--ink-hard); padding: 10px 12px; font: 13px/1.45 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; max-height: 62vh; overflow: auto; }
-.runlog .ev { display: grid; grid-template-columns: 70px minmax(0,1fr) auto; gap: 8px; padding: 2px 0; border-bottom: 1px dashed rgba(128,128,150,.15); }
+.runlog .ev { display: grid; grid-template-columns: 90px minmax(0,1fr) auto; gap: 8px; padding: 2px 0; border-bottom: 1px dashed rgba(128,128,150,.15); }
 .runlog .k { color: var(--text-2); text-transform: uppercase; font-size: 11px; letter-spacing: .06em; padding-top: 2px; }
 .runlog .ev.assistant .k { color: var(--cyan); } .runlog .ev.tool_call .k { color: var(--gold); } .runlog .ev.error .k, .runlog .ev.question .k { color: var(--danger); }
 .runlog pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
@@ -408,8 +408,6 @@ a.chip { text-decoration: none; }
   .tabs { overflow-x: auto; flex-wrap: nowrap; }
   .tabs button { white-space: nowrap; }
   .row.wrap, .acts { gap: 8px; }
-  /* the label column is wide enough for the longest label (tool_result): nothing breaks mid-word, nothing lies over the step text */
-  .runlog .ev { grid-template-columns: 90px minmax(0,1fr) auto; }
   .kv { grid-template-columns: 1fr; gap: 0 }
   .kv dd { margin-bottom: 8px; }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useInterval, useProjectEvents } from '../hooks'
@@ -192,10 +192,13 @@ export function RunView() {
   // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
   const held = state === 'waiting' || state === 'paused' || state === 'queued'
     || (live && (ag?.status === 'waiting' || ag?.status === 'paused'))
-  const label = held ? ((state === 'running' ? ag?.step : state) ?? undefined) : 'Doing now'
+  const label = held ? ((state === 'running' ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
+  // useAsync keeps the last error until the next success: with data on screen, a failed refresh means the page is
+  // stale — the timer stops and the pinned line says so instead of counting an elapsed time it cannot trust
+  const stale = run != null && q.error != null
   // while the run is live the pinned "doing now" line and the current step count up every second
   const [now, setNow] = useState(() => Date.now())
-  useInterval(() => { if (live) setNow(Date.now()) }, 1000)
+  useInterval(() => { if (live && !stale) setNow(Date.now()) }, 1000)
   const ctx = useMemo(() => {
     const u = run?.context_used ?? [...events].reverse().find((e) => e.kind === 'usage' && e.payload?.context_used != null)?.payload.context_used
     return u == null ? null : ctxPct(Number(u))
@@ -227,7 +230,7 @@ export function RunView() {
                 <div className={`nowline${!held && nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label={label}>
                   <span className="lbl">{label}</span>
                   <span className="act">{last ? `${last.kind} · ${line(last)}` : 'No output yet. The log fills as the agent works.'}</span>
-                  {!held && nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
+                  {stale ? <b className="el">not updating</b> : !held && nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
                 </div>
               )}
               <div className="runlog" ref={log} tabIndex={0} aria-label="Run log" aria-live="polite" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollTop + t.clientHeight >= t.scrollHeight - 30) }}>
@@ -236,7 +239,8 @@ export function RunView() {
                   const secs = stepSeconds(events, i, live, now, run?.ended_at)
                   return (
                     <div key={e.seq} className={`ev ${e.kind}`}>
-                      <span className="k">{e.kind}</span>
+                      {/* the label breaks at its underscores, never mid-word: one column width at every width */}
+                      <span className="k">{e.kind.split(/(?<=_)/).map((p, i, a) => <Fragment key={i}>{p}{i < a.length - 1 && <wbr />}</Fragment>)}</span>
                       <pre>{line(e)}</pre>
                       <span className="t">
                         <span className="clock">{clockOf(e.ts)}</span>
