@@ -19,6 +19,7 @@ from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
+DESKTOP = {"width": 1280, "height": 800}
 LOG = "section[aria-label='Discovery chat'] .log"
 
 
@@ -82,6 +83,7 @@ def browser():
 
 
 ROLES = re.compile(rf"/v1/projects/{DEMO_ID}$")  # the request for the roles and agents; the messages are another one
+DOC = re.compile(rf"/v1/projects/{DEMO_ID}/discovery$")  # the discovery document that draws the chat; the messages are another one
 
 
 def open_chat(browser, base_url):
@@ -114,6 +116,30 @@ def open_chat_before_the_roles_arrive(browser, base_url):
         page.locator(f"{LOG} .rl").first.wait_for()
 
     return ctx, page, release
+
+
+def open_chat_with_the_messages_first(browser, base_url, viewport, mobile):
+    """Open the Discovery chat while the discovery document is held back until the messages are in — the order that
+    left the chat open above the newest message. The messages are stored while the chat is not drawn yet, so whatever
+    follows them finds no element to scroll. Returns (ctx, page) once the chat has its final height."""
+    ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile)
+    page = ctx.new_page()
+    held = []
+    answered = []
+    page.route(DOC, held.append)
+    page.on("response", lambda r: answered.append(r.url) if r.url.endswith("/discovery/messages") else None)
+    page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+    until(lambda: answered, "the messages answered", observe=lambda: len(answered), pump=pump(page))
+    until(lambda: held, "the discovery document was held", observe=lambda: len(held), pump=pump(page))
+    next_frames(page)  # the messages are in state while the chat is still gated
+    for route in held:
+        route.continue_()
+    page.unroute(DOC)  # a later reload must not be held
+    page.get_by_text("Earlier message 29").wait_for()
+    page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
+    page.evaluate("() => document.fonts.ready")  # no late text reflow may move the chat after the test looks
+    next_frames(page)
+    return ctx, page
 
 
 def scroll_to(page, where):
@@ -336,3 +362,19 @@ def test_the_jump_after_your_own_send_happens_once(browser, chat):
         assert top(page) == 0
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("viewport, mobile", [(PHONE, True), (DESKTOP, False)], ids=["390px", "1280px"])
+def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_the_document(browser, chat, viewport, mobile):
+    """20 loads, like the report: whichever request answers first, the chat must open at the newest message."""
+    base_url, _, _ = chat
+    above = []
+    for load in range(20):
+        ctx, page = open_chat_with_the_messages_first(browser, base_url, viewport, mobile)
+        try:
+            gap = gap_to_bottom(page)
+            if gap > 1:
+                above.append((load, gap))
+        finally:
+            ctx.close()
+    assert not above, f"{len(above)}/20 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
