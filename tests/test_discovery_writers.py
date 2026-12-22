@@ -65,17 +65,20 @@ def test_a_text_write_keeps_a_complete_flag_set_meanwhile(flow, monkeypatch):
     assert f.sql("SELECT complete FROM brief_section WHERE section = 'goal'")[0]["complete"] == 1
 
 
-def plant_after_check(monkeypatch, plant) -> None:
-    """Run `plant` right after the writer has checked that its file is not a link."""
+def plant_after_check(monkeypatch, plant) -> list:
+    """Run `plant` right after the writer has checked that its file is not a link. The list is filled when it ran."""
     snapshot = discovery.snapshot
+    ran: list = []
 
     def checked(repo, path):
         old = snapshot(repo, path)
         monkeypatch.setattr(discovery, "snapshot", snapshot)
         plant()
+        ran.append(True)
         return old
 
     monkeypatch.setattr(discovery, "snapshot", checked)
+    return ran
 
 
 @pytest.mark.parametrize("writer", PLAIN_WRITERS)
@@ -86,8 +89,9 @@ def test_a_link_planted_at_the_file_is_not_written_through(flow, tmp_path, monke
     target.write_text("outside\n")
     path = f.repo / ".moshpit" / "discovery" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    plant_after_check(monkeypatch, lambda: path.symlink_to(target))
+    planted = plant_after_check(monkeypatch, lambda: path.symlink_to(target))
     call(f, Bus(), write("one"))
+    assert planted
     assert target.read_text() == "outside\n"
     assert not path.is_symlink() and path.is_file()
 
