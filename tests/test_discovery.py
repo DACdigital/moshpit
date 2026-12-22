@@ -291,6 +291,45 @@ def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
     assert checks(f)["extras_listed"]["ok"]
 
 
+def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
+    """A line that is no longer open — closed, decided, or pointing at a recorded D-n decision — needs no owner or date."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text, complete=True):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": complete}).status_code == 200
+
+    put("open_decisions", "\n".join([
+        "- OD-01 Pick the provider. CLOSED",
+        "- OD-02 Pick a name. decided: postpone to Q3",
+        "- OD-03 Pick the vendor. see D-4",
+    ]))
+    put("prework", "- Export last year's data. closed")
+    assert checks(f)["owners_dates"]["ok"] is True
+
+
+def test_owners_dates_reads_the_usual_owner_forms_and_flags_open_lines_without_one(flow):
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text, complete=True):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": complete}).status_code == 200
+
+    # an open line passes when it carries an owner in any of the usual forms, with a date
+    put("open_decisions", "\n".join([
+        "- OD-04 Pick the provider. owner: Sam Example, date: 2026-02-01",
+        "- OD-05 Pick a name. owned by Pat Placeholder, 2026-02-02",
+        "- OD-06 Set the price. Sam Example owns it, due 2026-02-03",
+        "- OD-07 Pick the vendor. @sam, 2026-02-04",
+    ]))
+    assert checks(f)["owners_dates"]["ok"] is True
+
+    # an open line without an owner or a date is still flagged, and the detail lists every flagged line
+    put("open_decisions", "- OD-08 Pick a name\n- OD-09 Pick the vendor")
+    c = checks(f)["owners_dates"]
+    assert c["ok"] is False and "OD-08" in c["detail"] and "OD-09" in c["detail"]
+
+
 # acceptance 4: feasibility -------------------------------------------------------------------
 
 def test_new_design_version_asks_the_architect_for_a_feasibility_note(flow):
