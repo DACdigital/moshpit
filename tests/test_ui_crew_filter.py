@@ -40,13 +40,14 @@ BUCKET = {"running": "Running", "starting": "Running", "waiting": "Waiting", "pa
           "done": "Done", "failed": "Failed", "stuck": "Failed"}
 
 
-def _serve(tmp_path, states):
+def _serve(tmp_path, states, retired=False):
     """Seed the demo project and serve the built UI. Yields (base_url, expected): expected maps a filter state to the
     stage names the cards of that state show.
 
     Every agent of the crew gets the state of `states`, or idle when it is not in it. That is written after the server
     started, because at start the run manager puts every agent that is starting, running or waiting back to done or
-    paused: no run of a previous process is alive any more."""
+    paused: no run of a previous process is alive any more. With `retired`, every agent is retired first: the crew page
+    then has no crew at all."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     import uvicorn
@@ -61,6 +62,8 @@ def _serve(tmp_path, states):
     conn = db.connect(path)
     try:
         conn.execute("UPDATE task SET status = 'done' WHERE project_id = ?", (DEMO_ID,))
+        if retired:
+            conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = ?", (DEMO_ID,))
         conn.commit()
     finally:
         conn.close()
@@ -87,8 +90,9 @@ def _serve(tmp_path, states):
     expected = {state: [] for state in STATES}
     expected["All"] = sorted(stage.values())
     expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
-    for aid, (status, _step) in states.items():
-        expected[BUCKET[status]].append(stage[aid])
+    for aid, name in stage.items():
+        if aid in states:
+            expected[BUCKET[states[aid][0]]].append(name)
     yield f"http://127.0.0.1:{port}", expected
     server.should_exit = True
     t.join(timeout=5)
@@ -104,6 +108,12 @@ def crew_url(tmp_path):
 def idle_url(tmp_path):
     """The demo crew as it is seeded: every agent idle, no run yet."""
     yield from _serve(tmp_path, {})
+
+
+@pytest.fixture
+def retired_url(tmp_path):
+    """The demo project with every agent retired: no crew left to filter."""
+    yield from _serve(tmp_path, LIVE, retired=True)
 
 
 @pytest.fixture(scope="module")
@@ -199,6 +209,18 @@ def test_the_filter_works_at_phone_and_desktop_width(browser, crew_url, viewport
         if viewport["width"] < 500:  # a thumb has to reach it
             box = last.bounding_box()
             assert box["height"] >= 44 and box["width"] >= 44, box
+    finally:
+        page.close()
+
+
+def test_a_crew_with_no_live_agents_has_nothing_to_filter(browser, retired_url):
+    base_url, _expected = retired_url
+    page = browser.new_page(viewport=DESKTOP)  # no card to wait for: there is no crew
+    page.goto(f"{base_url}/#{CREW}")
+    try:
+        page.get_by_text("No agents yet").wait_for()
+        assert page.get_by_role("tab").count() == 0
+        assert page.locator(CARDS).count() == 0
     finally:
         page.close()
 
