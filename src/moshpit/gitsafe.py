@@ -172,7 +172,7 @@ class SshPathRefused(RunnerError):
 
 class KeyFileRefused(RunnerError):
     """The deploy key is not a file ssh can be given: no network call runs."""
-    TEXT = "the deploy key must be a readable plain file, named by its absolute path"
+    TEXT = "the deploy key must be a readable plain file that only its owner can reach, named by its absolute path"
 
     def __init__(self) -> None:
         super().__init__(self.TEXT)
@@ -655,20 +655,21 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
 
 
 def _check_key_file(key: Path | str) -> None:
-    """Refuse a deploy key that is missing, unreadable or not a plain file, before ssh starts. It is opened without
+    """Refuse a deploy key that is missing, unreadable, not a plain file, or open to group or others (ssh would ignore
+    it), before ssh starts. It is opened without
     following a symlink and closed at once: never read. The path must be absolute, because ssh runs in another
     directory. Raises KeyFileRefused."""
-    if not os.path.isabs(key):
-        raise KeyFileRefused()
     try:
+        if not os.path.isabs(key):
+            raise KeyFileRefused()
         fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
+    except (OSError, ValueError, TypeError):  # ValueError: a NUL byte; TypeError: not a path
         raise KeyFileRefused() from None  # an OSError text names a path
     try:
         mode = os.fstat(fd).st_mode
     finally:
         os.close(fd)
-    if not stat.S_ISREG(mode) or not mode & stat.S_IRUSR:
+    if not stat.S_ISREG(mode) or not mode & stat.S_IRUSR or mode & 0o077:
         raise KeyFileRefused()
 
 

@@ -164,5 +164,6 @@ def test_every_raise_is_a_fixed_category(module):
     for node in found:
         exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
         assert isinstance(exc, ast.Name) and exc.id in FIXED_ERRORS, f"line {node.lineno}"
-        if isinstance(node.exc, ast.Call) and node.exc.args and isinstance(node.exc.args[0], ast.Constant):
+        if isinstance(node.exc, ast.Call) and node.exc.args and isinstance(node.exc.args[0], ast.Constant) \
+                and isinstance(node.exc.args[0].value, str):  # RemoteFailed starts with an exit code
             assert node.exc.args[0].value in mirror.MESSAGES, f"line {node.lineno}"

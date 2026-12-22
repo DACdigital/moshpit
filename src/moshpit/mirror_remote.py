@@ -29,16 +29,6 @@ log = logging.getLogger(__name__)
 
 TIMEOUT_S = 300  # one network call; the runner kills git when it is over
 
-REMOTE_MESSAGES = {
-    "host_key": "the forge host key is not trusted or the host key line is not allowed",
-    "bad_remote": "the remote URL is not allowed",
-    "bad_ref": "only a task branch may be pushed",
-    "missing_ref": "the mirror has no such task branch",
-    "remote_failed": "the remote call failed",
-    "bad_path": gitsafe.SshPathRefused.TEXT,
-    "bad_key": gitsafe.KeyFileRefused.TEXT,
-}
-
 _HOST = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[A-Za-z0-9][A-Za-z0-9.-]{0,252}\]:[0-9]{1,5})\Z")
 _KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 _SSH_URL = re.compile(r"ssh://(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?/[A-Za-z0-9_./~-]+\Z")
@@ -49,12 +39,7 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
 class RemoteUnavailable(mirror.MirrorUnavailable):
-    """A remote-side refusal: same shape as `MirrorUnavailable` (`category`, `state`), fixed text."""
-
-    def __init__(self, category: str):
-        Exception.__init__(self, REMOTE_MESSAGES[category])
-        self.category = category
-        self.state = "refused"
+    """A remote-side refusal: same shape as `MirrorUnavailable` (`category`, `state`, text from its MESSAGES)."""
 
 
 class RemoteFailed(RemoteUnavailable):
@@ -67,10 +52,12 @@ class RemoteFailed(RemoteUnavailable):
         self.output_hash = output_hash
 
 
+@mirror.refusals(RemoteUnavailable)
 def known_hosts_path(data_dir: Path | str, pid: str) -> Path:
     return _data(data_dir) / "known_hosts" / _project_id(pid)
 
 
+@mirror.refusals(RemoteUnavailable)
 def host_key_fingerprint(line: str) -> str:
     """`SHA256:...` of the key in one known_hosts line, as ssh shows it. Allowed: exactly `host keytype base64`, one
     plain host (a name or `[name]:port`: no wildcard, list, negation, hash or marker), a known key type, and a blob
@@ -109,6 +96,7 @@ def _known_hosts_dir(data: Path, *, make: bool) -> Path:
     return d
 
 
+@mirror.refusals(RemoteUnavailable)
 def trust_host(data_dir: Path | str, pid: str, host_key_line: str, *, confirmed_fingerprint: str) -> str:
     """Write the project's pinned known_hosts file (0600, replaced atomically; a symlink at its path is replaced, never
     followed). `confirmed_fingerprint` is what the human saw and said yes to; it must equal the key line's own
@@ -148,6 +136,12 @@ def _remote_ok(remote: str) -> str:
     return remote
 
 
+def _timeout_ok(timeout: float) -> None:
+    """The runner refuses a bad limit as it refuses a bad argument, so it is named here, before the URL is."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
+        raise RemoteUnavailable("bad_timeout")
+
+
 def _ref_ok(ref: str) -> str:
     if not isinstance(ref, str) or not _TASK_REF.match(ref):
         raise RemoteUnavailable("bad_ref")
@@ -164,14 +158,6 @@ def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, kno
          timeout: float) -> str:
     try:
         r = gitsafe.run_remote(m, *args, refs=refs, key=key, known_hosts=known_hosts, timeout=timeout)
-    except gitsafe.SshPathRefused:
-        raise RemoteUnavailable("bad_path") from None
-    except gitsafe.KeyFileRefused:
-        raise RemoteUnavailable("bad_key") from None
-    except gitsafe.HostKeyNotTrusted:
-        raise RemoteUnavailable("host_key") from None
-    except gitsafe.MirrorRefused as e:
-        raise mirror.MirrorUnavailable(e.category if e.category in mirror.MESSAGES else "unreadable") from None
     except gitsafe.ArgRefused:  # the ref is checked above and the pattern is fixed: it is the URL that was refused
         raise RemoteUnavailable("bad_remote") from None
     except (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge):  # a limit of the runner: fixed text, no argv in it
@@ -189,9 +175,11 @@ def _verified_mirror(data_dir: Path | str, pid: str, main_branch: str) -> Path:
         return m
 
 
+@mirror.refusals(RemoteUnavailable)
 def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str,
               timeout: float = TIMEOUT_S) -> dict[str, str]:
     """The remote's task branches: `{refs/heads/task/<id>: sha}`. Nothing else the remote advertises is returned."""
+    _timeout_ok(timeout)
     _remote_ok(remote)
     kh = _known_hosts_file(data_dir, pid)
     m = _verified_mirror(data_dir, pid, main_branch)
@@ -204,11 +192,13 @@ def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, 
     return found
 
 
+@mirror.refusals(RemoteUnavailable)
 def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str,
              timeout: float = TIMEOUT_S) -> str:
     """Push the mirror's `ref` (only `refs/heads/task/<id>`) to `remote` and return the sha pushed. The sha is read
     once, under the mirror locks, and that sha is what is pushed: the ref cannot move between the check and the use.
     The push itself runs after the locks are released. No `+`, no force, no delete: git refuses a non-fast-forward."""
+    _timeout_ok(timeout)
     _remote_ok(remote)
     _ref_ok(ref)
     kh = _known_hosts_file(data_dir, pid)
