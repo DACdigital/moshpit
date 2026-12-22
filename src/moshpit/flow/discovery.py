@@ -45,19 +45,29 @@ MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_SECTION_CHARS = 20_000
 GATE_TITLE = "Sign the brief and architecture"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-# An @owner is a handle: at the start of the line, after a space or after "(" — not an email (the @ sits
-# inside a word, or the name is followed by "/" or "." + a letter) and not a package name ("@types/node").
+# An @owner is a handle: at the start of the line, after a space, "(" or "[" — dots may sit inside the
+# name ("@jan.nowak"); not an email (the @ sits inside a word) and not a package name ("@types/node").
 # The word forms carry their value so a placeholder ("owner: TBD") does not count as an owner.
-OWNER_RE = re.compile(r"(?:^|[\s(])@[\w-]+(?!(?:[\w-]|/|\.[A-Za-z]))"
+OWNER_RE = re.compile(r"(?:^|[\s(\[])@([\w-]+(?:\.[\w-]+)*)(?![\w/-])"
                       r"|\b(?:owners?|owned by|owns)\b\s*[:=-]?\s*([^,\n]+)", re.I)
-PLACEHOLDER_OWNERS = {"tbd", "tbc", "?", "none", "n/a", "to be decided"}
-# A line is settled only by a status marker: CLOSED/DECIDED at the start (after the bullet and an
-# optional id), a "Decided:"/"Closed:" label, or the word at the end — with or without brackets.
-# The word anywhere else never settles a line, and "not", "be" or "yet" before the end word (or
-# "not" before a label) keep it open.
-SETTLED_START_RE = re.compile(r"^(?:[-*+]|\d+[.)])?\s*(?:[A-Z]{1,3}-\d+[:.-]?\s*)?(?:closed|decided)\b(?:[:.,;!?]|\s*$)", re.I)
-SETTLED_LABEL_RE = re.compile(r"(?<![\w-])(?:closed|decided):", re.I)
-SETTLED_END_RE = re.compile(r"(?<![\w-])\(?(?:closed|decided)\)?\s*\.?\s*$", re.I)
+# A value is no owner when it is empty, "-" or starts with a placeholder word — brackets and leading
+# punctuation are stripped first, and the word must end there or be followed by a non-letter.
+PLACEHOLDER_OWNERS = ("tbd", "tbc", "?", "none", "n/a", "to be decided")
+# A line is settled only by a status marker — no list of excluded words:
+#   start: after the bullet/number and an optional id, "[CLOSED]"/"[decided]", or CLOSED/DECIDED
+#          followed by end of line or one of ": . - – — ("; "Decided on YYYY-MM-DD" likewise (":" "." or end).
+#          "," "!" "?" do not settle.
+#   label: "Closed:"/"Decided:" right after ". ", "; " or " - ".
+#   end:   the word CLOSED/DECIDED (optional date, optional final ".") after ". ; - – —" and a space,
+#          or a trailing bracket holding only that word and an optional date.
+SETTLED_START_RE = re.compile(
+    r"^(?:[-*+]|\d+[.)])?\s*(?:[A-Z]{1,3}-\d+[:.-]?\s*)?"
+    r"(?:\[(?:closed|decided)\]"
+    r"|(?:closed|decided)\b(?=$|[.(:]|\s+[.:\-–—(])"
+    r"|\bdecided\s+on\s+\d{4}-\d{2}-\d{2}(?=$|[.:]))", re.I)
+SETTLED_LABEL_RE = re.compile(r"(?:\.\s|;\s|\s-\s)(?:closed|decided):", re.I)
+SETTLED_END_RE = re.compile(r"[.;\-–—]\s+(?:closed|decided)(?:\s+\(?\d{4}-\d{2}-\d{2}\)?)?\s*\.?\s*$", re.I)
+SETTLED_END_BRACKET_RE = re.compile(r"[\[(](?:closed|decided)(?:\s+\d{4}-\d{2}-\d{2})?[\])]\s*\.?\s*$", re.I)
 D_REF_RE = re.compile(r"\bD-\d+\b")  # points at a recorded decision (D-n); its owner and date live there
 EXISTING_RE = re.compile(r"existing[ -]systems?|greenfield|from scratch|nothing (?:exists|to reuse)|no (?:legacy|current) system", re.I)
 TASK_ID_RE = re.compile(r"\b[A-Za-z]+\d*-T\d+\b")
@@ -438,24 +448,43 @@ def _word_before(text: str, idx: int) -> str:
     return head.rsplit(None, 1)[-1].lower() if head.strip() else ""
 
 
+def _strip_markup(ln: str) -> str:
+    """Markdown emphasis and code markup removed before matching: "**", "__" and backticks."""
+    return ln.replace("**", "").replace("__", "").replace("`", "")
+
+
+def _is_placeholder_owner(val: str) -> bool:
+    """True for an empty value, "-" or a value starting with a placeholder word; brackets and leading
+    punctuation are stripped first ("[TBD]", "owner: -")."""
+    v = val.strip()
+    while len(v) >= 2 and ((v[0], v[-1]) in (("[", "]"), ("(", ")"))):
+        v = v[1:-1].strip()
+    v = v.lstrip(".,;:!?-\t ")
+    if not v:
+        return True
+    low = v.lower()
+    return any(low.startswith(p) and (len(low) == len(p) or not low[len(p)].isalpha()) for p in PLACEHOLDER_OWNERS)
+
+
 def _is_settled(ln: str) -> bool:
     """True only for a status marker (see the SETTLED_* regexes); the word anywhere else keeps the line open."""
+    ln = _strip_markup(ln)
     if SETTLED_START_RE.match(ln):
         return True
-    m = SETTLED_LABEL_RE.search(ln)
-    if m and _word_before(ln, m.start()) != "not":
+    if SETTLED_LABEL_RE.search(ln):
         return True
-    m = SETTLED_END_RE.search(ln)
-    return m is not None and _word_before(ln, m.start()) not in ("not", "be", "yet")
+    return SETTLED_END_RE.search(ln) is not None or SETTLED_END_BRACKET_RE.search(ln) is not None
 
 
 def _has_owner(ln: str) -> bool:
-    """True when the line names a real owner: an @handle, or a word form whose value is not a placeholder."""
+    """True when the line names a real owner: an @handle, or a word form whose value is not a placeholder.
+    "no owner yet" is a negation and names nobody."""
+    ln = _strip_markup(ln)
     for m in OWNER_RE.finditer(ln):
-        if m.lastindex is None:
-            return True  # the @handle form carries no value to be a placeholder
-        val = m.group(1).strip().rstrip(".,;:").lower()
-        if val and val not in PLACEHOLDER_OWNERS:
+        if m.lastindex == 2 and _word_before(ln, m.start()) == "no":
+            continue
+        val = m.group(1) if m.lastindex == 1 else m.group(2)
+        if not _is_placeholder_owner(val):
             return True
     return False
 
@@ -507,7 +536,9 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     open_lines = [ln for ln in lines if not (_is_settled(ln) or D_REF_RE.search(ln))]
     bad = [ln[:40] for ln in open_lines if not (_has_owner(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
-        else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}")
+        else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}"
+             " | a line counts as settled when it starts with CLOSED: or Decided: or ends with CLOSED "
+             "or Decided; write the owner as owner: <name> or @name")
 
     cs = sec["current_state"]["text"]
     add("existing_system", bool(EXISTING_RE.search(cs)),
