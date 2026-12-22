@@ -1521,6 +1521,22 @@ def test_plan_stores_owns_normalised_like_the_task_api(plan_db):
     assert json.loads(stored) == ["app/store.py", "src/docs/y.md"]
 
 
+@pytest.mark.parametrize("bad", [["../outside"], ["/abs/src"], ["."]])
+def test_plan_owns_outside_the_repo_are_refused_like_the_task_api(plan_db, bad):
+    """The plan refuses what the task API refuses and names the entry: an entry that leaves the repo,
+    an absolute path or the whole repo is 422 INVALID_OWNS, before anything is written."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": bad}]}]}]}
+    with pytest.raises(GateError) as e:
+        plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    assert e.value.status == 422 and e.value.code == "INVALID_OWNS" and bad[0] in e.value.message
+    assert not conn.execute("SELECT 1 FROM task WHERE project_id = 'demo'").fetchone()
+
+
 def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):
     """A later task of the same item that owns some of the same files waits until the earlier one is done."""
     f = build_flow
