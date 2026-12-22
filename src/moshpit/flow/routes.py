@@ -23,6 +23,7 @@ PERSON = [Depends(stops.person_request)]  # the routes where a person starts, se
 class ChatMessage(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     to: Literal["analyst", "architect", "both"] | None = None
+    replaces: str | None = Field(None, max_length=200)  # the chat item this one is sent again for
 
 
 class NewSource(BaseModel):
@@ -257,7 +258,7 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
 
 @router.post("/discovery/messages", status_code=202, dependencies=PERSON)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
-    return await _flow(request).discovery_message(pid, body.text, body.to)
+    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces)
 
 
 @router.get("/discovery/checks")

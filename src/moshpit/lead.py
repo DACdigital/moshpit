@@ -1,7 +1,7 @@
 """Lead agent driver: starts the lead run, tells it about approvals set to `lead`, hands it over daily.
 
-The lead decides through the moshpit_decide and moshpit_escalate tools of its own session
-(runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
+The lead settles approvals through the moshpit_decide, moshpit_answer and moshpit_escalate tools of its own
+session (runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
 lead never answered to the human once the project's `lead.answer_timeout_min` has passed, or when the lead run ends.
 """
 
@@ -35,6 +35,7 @@ class _Session:
     t0: float
     merged: int = 0
     ctx_mark: int | None = None  # context size of a consumed context trigger: only a larger one is a new event
+STOPPING_WAIT_S = 10.0  # longer than a stop waits for the turn to end
 
 
 class LeadAgent:
@@ -112,6 +113,13 @@ class LeadAgent:
         """Return (run id, started) of the lead run, starting one with a fresh digest if none is live. `manual`: a
         person asked, which also lifts a stop."""
         mgr = self.get_mgr()
+        if manual:  # a lead a stop is ending is not a lead: wait for its end, then start a fresh one
+            loop = asyncio.get_running_loop()
+            end = loop.time() + STOPPING_WAIT_S
+            while mgr.lead_stopping(project_id):
+                if loop.time() > end:
+                    raise RunError(409, "LEAD_STOPPING", "the lead is still stopping, try again")
+                await asyncio.sleep(self.poll_s)
         live = mgr.lead_runs(project_id)
         if live:
             return live[0][1], False
@@ -125,6 +133,7 @@ class LeadAgent:
         except RunError as e:
             if e.code not in stops.CODES:
                 raise
+            self.escalate_run_ended(project_id, dropped=True)  # no lead will come: the person has its questions
             return None
 
     # approvals -------------------------------------------------------------------------------

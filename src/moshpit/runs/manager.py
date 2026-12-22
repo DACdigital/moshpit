@@ -329,6 +329,13 @@ def _env_cap() -> int | None:
         return None
 
 
+ANSWERED = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read what it was given
+
+
+def _refs(messages: list[dict]) -> list[str]:
+    return [r for m in messages for r in m.get("refs", ())]
+
+
 @dataclass
 class _Entry:
     """A run that waits in the queue, or is about to start."""
@@ -349,6 +356,7 @@ class _Entry:
     seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
     manual: bool = False  # a person asked for this start: a stop does not refuse it
     kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
+    refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -479,6 +487,8 @@ class RunManager:
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
         self._kills = 0
+        self._handing: dict[tuple[str, str], _Live] = {}  # ended for a handoff, the fresh run is not there yet
+        self._starting: dict[int, _Entry] = {}  # by id(entry); in _launch: neither queued nor live
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
@@ -541,7 +551,7 @@ class RunManager:
     # start -----------------------------------------------------------------------------------
 
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
-                        actor_id: str = "human") -> dict:
+                        actor_id: str = "human", manual: bool = False) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -562,7 +572,7 @@ class RunManager:
             setup = resolve_setup(role, agent)
             self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
             lead = project["lead_role"] == role["id"]
-            why = self._blocked(project_id, task_id, lead, stops.asked())
+            why = self._blocked(project_id, task_id, agent_id, lead, manual or stops.asked())
             if why:  # before the task moves or a worktree is made
                 raise RunError(409, *why)
             if not task["worktree_path"]:
@@ -582,6 +592,7 @@ class RunManager:
         entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
+            entry.manual = manual or entry.manual
             return await self._enqueue(entry, setup["mode"])
         except Exception as ex:  # RunError or not: nothing started, so the task goes back
             if entry is not None and (project_id, run_id) not in self.live and self._has_run_row(project_id, run_id):
@@ -664,7 +675,7 @@ class RunManager:
         if orphans:  # queued for a lead that died: the new lead gets them, in order
             text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
-        entry.manual = manual
+        entry.manual = manual or entry.manual
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -672,7 +683,8 @@ class RunManager:
                 self.lead_orphans[project_id] = orphans + self.lead_orphans.get(project_id, [])
             raise
 
-    async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit") -> dict:
+    async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit",
+                              refs: list[str] | None = None) -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
         with self._db() as c:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
@@ -683,7 +695,29 @@ class RunManager:
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.commit()
         entry = self._entry(project_id, agent_id, run_id, prompt, None, False, agent)
+        entry.refs = list(refs or ())
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
+
+    def held_refs(self) -> set[str]:
+        """Chat refs of the messages still on their way: queued, or given to a worker that has not answered yet.
+        A ref that is neither here nor in a `chat_delivered` event was not delivered."""
+        out = {r for e in [*list(self.queue), *list(self._starting.values())] for r in e.refs}
+        for lv in [*list(self.live.values()), *list(self._handing.values())]:
+            out.update(lv.entry.refs, _refs(list(lv.outbox)))
+        return out
+
+    def _note_answer(self, live: _Live, ev: WorkerEvent) -> None:
+        """An accepted send is not yet a delivery: a chat message counts once the worker answers it. A turn that
+        fails with no answer loses it; a turn cut by the seat pause goes on after the reset."""
+        refs = live.entry.refs
+        if not refs:
+            return
+        turn_end = ev.kind == "turn_end"
+        if turn_end and ev.data.get("is_error") and not live.paused:
+            live.entry.refs = []
+        elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
+            live.entry.refs = []
+            self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
@@ -890,7 +924,8 @@ class RunManager:
             live.outbox.remove(m)
             self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"]]})
 
-    async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None) -> dict:
+    async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None,
+                         manual: bool = False) -> dict:
         """New run on the session of an ended run (same worktree). Goes first in the queue."""
         with self._db() as c:
             old = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (project_id, run_id)).fetchone()
@@ -908,8 +943,11 @@ class RunManager:
         entry = self._entry(project_id, agent_id, f"{agent_id}.{n}", prompt or "Continue.", task,
                             project["lead_role"] == role["id"], agent)
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
-        entry.manual = True  # only a person resumes a run
-        back = self._reopen_task(project_id, task)
+        entry.manual = manual or stops.asked()  # only the screens' routes say a person asked
+        if not entry.manual:
+            if why := self._resume_refusal(project_id, task, agent_id, entry.lead):
+                raise RunError(409, stops.STOPPED, why)
+        back = self._reopen_task(project_id, task) if entry.manual else None
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -938,6 +976,17 @@ class RunManager:
             c.commit()
         self._publish_task(pid, out)
         return task["id"]
+
+    def _resume_refusal(self, pid: str, task: dict | None, agent_id: str, lead: bool) -> str | None:
+        """Why a resume nobody at the screen asked for is refused: its work is stopped, or a Kill set its task aside."""
+        with self._db() as c:
+            if why := stops.refusal(c, pid, work=task["id"] if task else agent_id, lead=lead):
+                return why
+            row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
+                            (pid, task["id"] if task else None)).fetchone()
+            if task and row and row["status"] == "stuck" and retry.stuck_via(c, pid, task["id"]) == stops.VIA:
+                return stops.user_only(stops.stopped_at(c, pid) or db.now())
+        return None
 
     def _load(self, c, pid: str, agent_id: str, task_id: str | None, phase: bool = False):
         """phase: a start without a task, which clears the agent's task; it works in the main checkout."""
@@ -1057,18 +1106,11 @@ class RunManager:
         with self._db() as c:
             role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
-        return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=self._kills,
+        return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None, manual=stops.asked(),
                       seat_key=f"local:{loc[0]}" if loc else seat_key)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
-        if entry.manual:  # a person starts the lead: nothing is stopped any more. Other work: that task only
-            with self._db() as c:
-                if entry.lead:
-                    stops.lift(c, entry.project_id)
-                elif entry.task_id:
-                    stops.lift_work(c, entry.project_id, entry.task_id)
-                c.commit()
         self._refuse_stopped(entry)
         if self._can_start(entry):
             await self._launch(entry)
@@ -1081,17 +1123,26 @@ class RunManager:
 
     # the stop ----------------------------------------------------------------------------
 
+    @property
+    def kills(self) -> int:
+        """Kill the amps presses seen. A step that decides to start something notes it (`stops.decision`)."""
+        return self._kills
+
+    def lead_stopping(self, pid: str) -> bool:
+        """A person's stop is ending the project's lead: it is still live, and takes no more work."""
+        return any(self.live[k].exit_reason == "stopped" for k in self.lead_runs(pid))
+
     def stopped_line(self, pid: str) -> str | None:
         """What to tell the person about a stopped project, else None."""
         with self._db() as c:
             return stops.line(c, pid)
 
-    def _blocked(self, pid: str, task_id: str | None, lead: bool, person: bool, handoff: bool = False):
+    def _blocked(self, pid: str, task_id: str | None, agent_id: str, lead: bool, person: bool, handoff: bool = False):
         with self._db() as c:
-            return stops.blocked(c, pid, task_id=task_id, lead=lead, person=person, handoff=handoff)
+            return stops.blocked(c, pid, task_id=task_id, agent_id=agent_id, lead=lead, person=person, handoff=handoff)
 
     def _why_blocked(self, e: _Entry) -> tuple[str, str] | None:
-        return self._blocked(e.project_id, e.task_id, e.lead, e.manual, e.handoff_from is not None)
+        return self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, e.manual, e.handoff_from is not None)
 
     def _refuse_stopped(self, e: _Entry) -> None:
         """The one check before a start. A start asked for before a Kill the amps never happens; otherwise `stops`
@@ -1108,20 +1159,18 @@ class RunManager:
         await self._drain()
 
     def _note_stop(self, pid: str, run_id: str) -> None:
-        """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A builder's:
-        nothing starts on its task until a person does; the task stays as it is."""
+        """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A worker's: nothing
+        starts on its work until a person does; its task stays as it is."""
         with self._db() as c:
             db.begin_write(c)
-            row = c.execute("SELECT a.role_id = p.lead_role AS lead FROM run r JOIN agent a ON"
+            row = c.execute("SELECT a.id, a.task_id, a.role_id = p.lead_role AS lead FROM run r JOIN agent a ON"
                             " a.project_id = r.project_id AND a.id = r.agent_id JOIN project p ON p.id = r.project_id"
                             " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
             if row and row["lead"]:
                 stops.stop(c, pid, stops.LEAD)
-            elif row and (lv := self.live.get((pid, run_id))) and lv.entry.task_id:
-                task = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
-                                 (pid, lv.entry.task_id)).fetchone()
-                if task and task["status"] == "building":  # a stopped review is stuck by the review step itself
-                    stops.stop_work(c, pid, lv.entry.task_id)
+            elif row:
+                lv = self.live.get((pid, run_id))
+                stops.stop_work(c, pid, (lv.entry.task_id if lv else row["task_id"]) or row["id"])
             c.commit()
 
     def _set_aside(self, c, pid: str, task_ids: set) -> list[dict]:
@@ -1288,6 +1337,9 @@ class RunManager:
             try:
                 await self._launch(nxt)
             except Exception as e:  # a RunError for one agent must not stop the others
+                if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
+                    self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    continue
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
                     self._fail_start(nxt, "start", _start_failure(e))
@@ -1402,6 +1454,7 @@ class RunManager:
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
+        self._starting[id(e)] = e  # out of the queue, not live yet: its chat refs stay held
         key = (e.project_id, e.task_id) if e.task_id else None
         if key:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
@@ -1409,6 +1462,7 @@ class RunManager:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
+            del self._starting[id(e)]
             if key:
                 if self._launching_tasks[key] <= 1:
                     del self._launching_tasks[key]
@@ -1494,6 +1548,17 @@ class RunManager:
             self._event(live, None, "system", {"event": "warning", "message": warning})
         live.driver = asyncio.create_task(self._drive(live))
         await live.ready.wait()
+        if e.manual and live.handle and live.exit_reason is None and e.kills == self._kills:
+            self._lift(e)  # only now: a start that failed to launch leaves the stop in place
+
+    def _lift(self, e: _Entry) -> None:
+        """A person's run is up: what they stopped of it is not stopped any more. The lead's: the whole project."""
+        with self._db() as c:
+            if e.lead:
+                stops.lift(c, e.project_id)
+            else:
+                stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
+            c.commit()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
@@ -1614,6 +1679,7 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
@@ -1871,12 +1937,15 @@ class RunManager:
             elif lv.cut:
                 lv.cut = False
                 queued, lv.outbox = lv.outbox, []
+                given = _refs(queued)
+                lv.entry.refs = lv.entry.refs + given
                 try:
                     await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
                     if queued:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
                 except Exception as ex:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
+                    lv.entry.refs = [r for r in lv.entry.refs if r not in given]
                     self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
         await self._drain()
 
@@ -1978,6 +2047,7 @@ class RunManager:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
             self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
+            self._handing.pop((live.project_id, live.run_id), None)
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
                 try:  # a reviewer that ended without a report: the task must not sit in review unseen
                     self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
@@ -1999,6 +2069,8 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self._finishing.add((live.project_id, live.run_id))  # until the retry loop below writes the row
+        if reason == "handoff":
+            self._handing[(live.project_id, live.run_id)] = live
         self.live.pop((live.project_id, live.run_id), None)
         live.handed = []
         old = self._predecessor_to_keep(live, status)
@@ -2129,7 +2201,7 @@ class RunManager:
             return
         items, live.outbox = live.outbox, []
         for m in items:
-            self._queue(nl, m["text"])
+            self._queue(nl, m["text"], m.get("refs"))
         self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in items]})
         self._flush_in_background(nl)
 
@@ -2273,6 +2345,8 @@ class RunManager:
                 prompt = lead_prompt(c, live.project_id, note)
         else:  # analyst, designer, planner: the first prompt again plus the note
             prompt = live.entry.prompt + "\n\nYou continue earlier work of another session. Its handoff note:\n\n" + note
+        refs = live.entry.refs + _refs(live.outbox)
+        live.entry.refs = refs  # held on the ended run while the fresh one is being queued
         if live.outbox:  # messages that came during the handoff go to the new session
             prompt += "\n\nMessages sent to the earlier session that it did not see:\n\n" + \
                 "\n\n".join(m["text"] for m in live.outbox)
@@ -2283,6 +2357,7 @@ class RunManager:
                 live.outbox = []
         e = self._entry(live.project_id, live.agent_id, f"{live.agent_id}.{n}", prompt, task, live.lead, agent)
         e.handoff_from, e.handoff_note_ref, e.resuming = live.run_id, live.note_path, True
+        e.refs = refs
         if overlap:
             e.predecessor = live.run_id
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
@@ -2293,10 +2368,13 @@ class RunManager:
         """Send the queued messages as one user message, in the order they came."""
         items, live.outbox = live.outbox, []
         self._set_agent(live.project_id, live.agent_id, status="running", step=None)
+        given = _refs(items)
+        live.entry.refs = live.entry.refs + given
         try:
             await self._send(live, "\n\n".join(m["text"] for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
+            live.entry.refs = [r for r in live.entry.refs if r not in given]
             self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
             return
         except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
@@ -2311,10 +2389,10 @@ class RunManager:
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
             live.outbox = []
 
-    def _queue(self, live: _Live, text: str) -> dict:
+    def _queue(self, live: _Live, text: str, refs: list[str] | None = None) -> dict:
         key = (live.project_id, live.agent_id)
         self._msg_seq[key] = self._msg_seq.get(key, 0) + 1
-        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now()}
+        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now(), **({"refs": refs} if refs else {})}
         live.outbox.append(m)
         self._event(live, None, "system", {"event": "message_queued", "id": m["id"], "text": text,
                                            "position": len(live.outbox)})
@@ -2350,19 +2428,27 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
-    async def send_message(self, pid: str, run_id: str, text: str) -> dict | None:
-        """Send at once, or queue (and return the queue entry) while a turn runs."""
+    async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None) -> dict | None:
+        """Send at once, or queue (and return the queue entry) while a turn runs. A chat message (`ref`) is also
+        queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
+        refs = [ref] if ref else []
         if lv.paused or self.seat_paused(lv.seat_key):
+            if refs:
+                return self._queue(lv, text, refs)
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if lv.outbox and not lv.turn_active and self.switching.get(pid) != run_id:
             await self._flush_outbox(lv)  # an older queue goes out first: order is kept
         if lv.turn_active or lv.outbox or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
-            return self._queue(lv, text)
+            return self._queue(lv, text, refs)
+        lv.entry.refs = lv.entry.refs + refs
         try:
             await self._send(lv, text)
-        except RuntimeError:
-            return self._queue(lv, text)
+        except BaseException as ex:  # not sent: its refs must not count with a later answer
+            lv.entry.refs = [r for r in lv.entry.refs if r not in refs]
+            if isinstance(ex, RuntimeError):
+                return self._queue(lv, text, refs)
+            raise
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
 
@@ -2404,18 +2490,20 @@ class RunManager:
             await self.send_message(pid, run_id, text)
         return {"interrupted": True}
 
-    async def stop(self, pid: str, run_id: str) -> None:
-        """A human stop. During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
+    async def stop(self, pid: str, run_id: str, *, by_moshpit: bool = False) -> None:
+        """A human stop, unless `by_moshpit` (the flow ending a run it no longer wants: nothing is held after it). During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
         shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
         a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
         if (pid, run_id) not in self.live:
             if self._end_untracked_run(pid, run_id) is None:
                 raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
-            self._note_stop(pid, run_id)
+            if not by_moshpit:
+                self._note_stop(pid, run_id)
             return
         lv = self._live(pid, run_id)
         try:
-            self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
+            if not by_moshpit:
+                self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
         finally:  # a stop that cannot be saved still stops the run; the caller then gets the error
             await self._stop_live(pid, run_id, lv)
 
@@ -2441,8 +2529,7 @@ class RunManager:
 
     async def kill_all(self) -> dict:
         """The global stop ("kill the amps"): drop every queued run (its agent is paused), stop every live run
-        in every project, and end every run the DB still shows as running while no process is behind it. The UI
-        button stops the same runs one by one."""
+        in every project, and end every run the DB still shows as running while no process is behind it."""
         try:
             self._store_kill()
         finally:  # a stop that cannot be saved still stops everything; the caller then gets the error

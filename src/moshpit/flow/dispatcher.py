@@ -14,7 +14,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from moshpit import audit, db, models, seat
+from moshpit import audit, db, models, seat, stops
 from moshpit.flow import plan
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
@@ -283,6 +283,7 @@ class Dispatcher:
         """Start every ready task that passes the rules. One pass per project at a time."""
         st = self.state(pid)
         async with st.lock:
+            kills = self.flow.get_mgr().kills  # what this pass starts is decided here
             try:
                 await self.flow.acceptance_step(pid)  # scenarios for items whose spec was just approved
             except Exception:
@@ -313,7 +314,8 @@ class Dispatcher:
                     waiting.append(row)
                     continue
                 try:
-                    run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
+                    with stops.decision(kills):
+                        run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
                 except Exception as e:  # a refused start waits for the next pass
                     row["reason"] = f"start refused: {getattr(e, 'message', e)}"
                     waiting.append(row)

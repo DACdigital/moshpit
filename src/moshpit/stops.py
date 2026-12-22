@@ -1,13 +1,17 @@
 """What holds an automatic start, and what lifts it. Checked and lifted here, and only here.
 
 Two things hold a start. A person's stop: Kill the amps (every start in the project), a stopped lead run (the lead
-only) or a stopped builder run (its task only); it is stored, so it survives a server restart. And a paused
-dispatcher. A person's own start passes both.
+only) or a stopped worker (its work: the task, else the agent); it is stored, so it survives a server restart. And a
+paused dispatcher. A person's own start, from the screens, passes both, and lifts the stop once the run is really up.
+
+`decision` carries the Kill count of the moment a step decided to start something, so a Kill pressed between the
+decision and the start refuses it.
 """
 
+import asyncio
 import sqlite3
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import datetime
 
 from moshpit import db
@@ -18,6 +22,7 @@ CODES = (STOPPED, HELD)
 VIA = "stop"  # the `via` of the transition that sets a task aside
 
 _person: ContextVar[list | None] = ContextVar("moshpit_person", default=None)
+_decision: ContextVar[list | None] = ContextVar("moshpit_decision", default=None)
 
 
 @contextmanager
@@ -38,6 +43,33 @@ def asked() -> bool:
     return bool(mark and mark[0])
 
 
+@contextmanager
+def decision(kills: int):
+    """Starts made inside were decided when `kills` Kill presses had been made. Tasks created inside keep the context,
+    so the mark ends with the block: a run started here must not date its later follow-ups back."""
+    mark = [kills, True]
+    token = _decision.set(mark)
+    try:
+        yield
+    finally:
+        mark[1] = False
+        _decision.reset(token)
+
+
+def dated_task(coro, kills: int) -> asyncio.Task:
+    """A background step as a task that carries its decision, ended with the task. The coroutine stays as it is."""
+    mark = [kills, True]
+    context = copy_context()
+    context.run(_decision.set, mark)
+    task = asyncio.create_task(coro, context=context)
+    task.add_done_callback(lambda _: mark.__setitem__(1, False))
+    return task
+
+
+def decided(now: int) -> int:
+    """The Kill count of the running decision, else `now`."""
+    mark = _decision.get()
+    return mark[0] if mark and mark[1] else now
 def stop(c: sqlite3.Connection, pid: str, scope: str) -> None:
     c.execute("INSERT INTO start_stop (project_id, scope, stopped_at) VALUES (?,?,?)"
               " ON CONFLICT(project_id, scope) DO UPDATE SET stopped_at = excluded.stopped_at", (pid, scope, db.now()))
@@ -61,22 +93,40 @@ def lift(c: sqlite3.Connection, pid: str) -> None:
     c.execute("DELETE FROM stop_lift WHERE project_id = ?", (pid,))
 
 
-def stop_work(c: sqlite3.Connection, pid: str, task_id: str) -> None:
-    """A person stopped the run working on a task: nothing starts on that task until a person does."""
-    c.execute("INSERT OR REPLACE INTO stop_task (project_id, task_id, stopped_at) VALUES (?,?,?)",
-              (pid, task_id, db.now()))
+def stop_work(c: sqlite3.Connection, pid: str, work: str) -> None:
+    """A person stopped a worker: nothing starts on its work (task, else agent) until a person does."""
+    c.execute("INSERT OR REPLACE INTO stop_work (project_id, work, stopped_at) VALUES (?,?,?)", (pid, work, db.now()))
 
 
-def work_stopped_at(c: sqlite3.Connection, pid: str, task_id: str | None) -> str | None:
-    row = c.execute("SELECT stopped_at FROM stop_task WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
+def work_stopped_at(c: sqlite3.Connection, pid: str, work: str | None) -> str | None:
+    row = c.execute("SELECT stopped_at FROM stop_work WHERE project_id = ? AND work = ?", (pid, work)).fetchone()
     return row[0] if row else None
 
 
-def lift_work(c: sqlite3.Connection, pid: str, task_id: str) -> None:
-    """A person started work on one task: no stop holds that task now, and only that one."""
-    c.execute("DELETE FROM stop_task WHERE project_id = ? AND task_id = ?", (pid, task_id))
+def lift_work(c: sqlite3.Connection, pid: str, work: str) -> None:
+    """A person's run of one piece of work is up: no stop holds that work now, and only that one."""
+    c.execute("DELETE FROM stop_work WHERE project_id = ? AND work = ?", (pid, work))
     if killed(c, pid):
-        c.execute("INSERT OR IGNORE INTO stop_lift (project_id, task_id) VALUES (?,?)", (pid, task_id))
+        c.execute("INSERT OR IGNORE INTO stop_lift (project_id, task_id) VALUES (?,?)", (pid, work))
+
+
+def _project_stop(c: sqlite3.Connection, pid: str, work: str | None, lead: bool) -> str | None:
+    """When the project's stop that holds this start was made: a Kill holds all work a person has not lifted, a
+    stopped lead run holds the lead."""
+    if not lead and (not killed(c, pid) or c.execute("SELECT 1 FROM stop_lift WHERE project_id = ? AND task_id = ?",
+                                                      (pid, work)).fetchone()):
+        return None
+    return stopped_at(c, pid)
+
+
+def refusal(c: sqlite3.Connection, pid: str, *, work: str, lead: bool) -> str | None:
+    """What a caller who is not the person at the screen is told when it asks for a stopped run again, else None."""
+    at = work_stopped_at(c, pid, work) or _project_stop(c, pid, work, lead)
+    return user_only(at) if at else None
+
+
+def user_only(at: str) -> str:
+    return f"Stopped by the user at {_clock(at)}. Only the user can start it again, in the moshpit UI."
 
 
 def message(at: str, everything: bool = True) -> str:
@@ -100,19 +150,17 @@ def line(c: sqlite3.Connection, pid: str) -> str | None:
     return message(at, killed(c, pid)) if at else None
 
 
-def blocked(c: sqlite3.Connection, pid: str, *, task_id: str | None, lead: bool, person: bool,
+def blocked(c: sqlite3.Connection, pid: str, *, task_id: str | None, agent_id: str, lead: bool, person: bool,
             handoff: bool) -> tuple[str, str] | None:
     """Why this start must not happen, as (code, message), else None. A hand-off replaces a live run and adds none,
     so a pause lets it through; a stop does not."""
     if person:
         return None
-    at, everything = stopped_at(c, pid), killed(c, pid)
-    lifted = everything and c.execute("SELECT 1 FROM stop_lift WHERE project_id = ? AND task_id = ?",
-                                      (pid, task_id)).fetchone()
-    if at and ((everything and not lifted) or lead):
-        return STOPPED, message(at, everything)
-    if own := work_stopped_at(c, pid, task_id):
-        return STOPPED, f"{note(own)}: {task_id} waits until a person starts it"
+    work = task_id or agent_id
+    if at := _project_stop(c, pid, work, lead):
+        return STOPPED, message(at, killed(c, pid))
+    if own := work_stopped_at(c, pid, work):
+        return STOPPED, f"{note(own)}: {work} waits until a person starts it"
     if not handoff and c.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
                                  (pid,)).fetchone():
         return HELD, "dispatch is paused: nothing starts on its own until a person resumes it"
