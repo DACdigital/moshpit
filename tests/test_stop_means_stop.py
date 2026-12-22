@@ -19,6 +19,7 @@ from moshpit.workers.base import AuthStatus
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
+from tests.test_lead_run_ended import WITH_HUMAN, ask, autonomous, state
 
 LEAD_RUN = "A-01.1"
 
@@ -329,3 +330,50 @@ def test_an_unasked_lead_start_passes_other_refusals_up(env):  # noqa: F811
         return e.value.code
 
     assert asyncio.run(go()) == "NO_LEAD_AGENT"
+
+
+@pytest.mark.parametrize("lead_is", ["live", "queued", "waiting to restart", "still starting"])
+def test_kill_gives_the_leads_question_to_the_human_once_and_starts_nothing(env, lead_is):  # noqa: F811
+    autonomous(env.conn)
+    asked = ask(env.conn, env.bus)
+    if lead_is == "waiting to restart":
+        crash_then_hang(env)
+    else:
+        hang(env)
+    if lead_is == "queued":
+        env.conn.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot
+        env.conn.commit()
+
+    async def go():
+        lead = wire(env, backoff=0.3)
+        env.mgr.lead_gone_hook = lead.escalate_run_ended
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def check(seat):
+            entered.set()
+            await release.wait()
+            return AuthStatus(True, "ok")
+
+        if lead_is == "still starting":
+            env.mgr.auth_check, env.mgr.adapter.check = True, check
+        start = asyncio.create_task(lead.ensure("demo"))
+        if lead_is == "still starting":
+            await entered.wait()
+        else:
+            await start
+        if lead_is == "waiting to restart":
+            await env.until(lambda: env.run(LEAD_RUN)["status"] == "failed")
+        await env.mgr.kill_all()
+        release.set()
+        if lead_is == "still starting":
+            with pytest.raises(RunError):
+                await start
+        if lead_is == "waiting to restart":
+            await env.until(lambda: audited(env, "did not restart lead"))
+        await env.until(lambda: state(env.conn, asked) == WITH_HUMAN)
+        await env.settle()
+
+    asyncio.run(go())
+    assert len(env.q("SELECT 1 FROM audit_event WHERE object_id = ? AND action LIKE '%escalat%'", asked)) == 1
+    assert lead_runs_in_db(env) == ([LEAD_RUN] if lead_is in ("live", "waiting to restart") else [])
+    assert env.mgr.queued("demo") == []

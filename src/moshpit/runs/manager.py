@@ -1057,7 +1057,10 @@ class RunManager:
         """The one check before a start. A start asked for before a Kill the amps never happens; while a stop holds,
         no lead starts unless a person asks."""
         line = self.stopped_line(e.project_id) if e.lead and not e.manual else None
-        if line or e.kills != self._kills:
+        killed = e.kills != self._kills
+        if line or killed:
+            if killed and e.lead:  # it was neither live nor queued at the Kill, so only this says it will not run
+                self._lead_gone(e.project_id, stopped=True, dropped=True)
             raise RunError(409, "START_STOPPED", line or "stopped by you while it was starting")
 
     def _note_lead_stop(self, pid: str, run_id: str) -> None:
