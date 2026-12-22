@@ -398,9 +398,9 @@ class LeadAgent:
         """Give the human every question the lead held when its last run ended. Returns the ids.
 
         Call only when the project has no lead run. A question that became the lead's after that run ended, or in a
-        project that never had one, stays: the timeout covers it. `dropped`: a human dropped the queued lead, so
-        every question it would have answered goes, whenever it came. `stopped`: a human ended the lead, so the
-        messages still waiting for it are dropped and start no other one."""
+        project that never had one, stays: the timeout covers it. `dropped`: the queued lead is gone (Kill the amps or
+        a server restart), so every question it would have answered goes, whenever it came. `stopped`: a human ended
+        the lead, so the messages still waiting for it are dropped and start no other one."""
         if stopped and project_id:
             self._pending.pop(project_id, None)
         done: list[str] = []

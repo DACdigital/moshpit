@@ -2386,7 +2386,7 @@ class RunManager:
             # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.
             lost_leads = [r["project_id"] for r in c.execute(
                 "SELECT DISTINCT a.project_id FROM agent a JOIN project p ON p.id = a.project_id"
-                " WHERE a.status = 'starting' AND a.step = 'queued' AND a.role_id = p.lead_role").fetchall()]
+                " WHERE a.step = 'queued' AND a.role_id = p.lead_role").fetchall()]  # only the queue sets that step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 self._end_run_row(c, r["project_id"], r["id"], r["agent_id"], "interrupted", "interrupted by restart")
             # A start that was queued when the process died is lost with the queue: its task would stay building with
