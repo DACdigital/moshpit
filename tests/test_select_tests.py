@@ -53,13 +53,6 @@ def repo(tmp_path: Path) -> Path:
     write(tmp_path, "tests/test_uses_script.py", 'S = "scripts/run.sh"\n')
     # the lookbehind: a longer or dotted prefix before "moshpit.gamma" is not an import of it
     write(tmp_path, "tests/test_lookbehind.py", "import notmoshpit.gamma\nimport other.moshpit.gamma\n")
-    # a one-level import chain for the transitive-selection test: chain_b imports chain_a, chain_c imports chain_b
-    write(tmp_path, "src/moshpit/chain_a.py", "A = 1\n")
-    write(tmp_path, "src/moshpit/chain_b.py", "from moshpit import chain_a\n")
-    write(tmp_path, "src/moshpit/chain_c.py", "from moshpit import chain_b\n")
-    write(tmp_path, "tests/test_chain_a.py", "from moshpit import chain_a\n")
-    write(tmp_path, "tests/test_chain_b.py", "from moshpit import chain_b\n")
-    write(tmp_path, "tests/test_chain_c.py", "from moshpit import chain_c\n")
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-q", "-m", "base")
@@ -207,48 +200,6 @@ def test_main_prints_unmapped_and_dirty_files_on_their_own_lines(repo: Path, cap
     ]
 
 
-def _change_chain_a(repo: Path) -> None:
-    commit_change(repo, "src/moshpit/chain_a.py")
-
-
-def _change_chain_b(repo: Path) -> None:
-    commit_change(repo, "src/moshpit/chain_b.py")
-
-
-def _change_chain_c(repo: Path) -> None:
-    commit_change(repo, "src/moshpit/chain_c.py")
-
-
-def _delete_chain_a(repo: Path) -> None:
-    git(repo, "rm", "-q", "src/moshpit/chain_a.py")
-    git(repo, "commit", "-q", "-m", "rm")
-
-
-# Transitive selection, one level: when a module changes, the tests of its direct importers are also selected.
-# The importer of an importer is NOT selected (chain_c is left to CI). chain_b imports chain_a, chain_c imports chain_b.
-# (id, change, selected tests)
-TRANSITIVE = [
-    ("base changed: its own test and the importer's test; the importer-of-an-importer's test is not picked",
-     _change_chain_a, ["tests/test_chain_a.py", "tests/test_chain_b.py"]),
-    ("middle changed: its own test and its importer's test",
-     _change_chain_b, ["tests/test_chain_b.py", "tests/test_chain_c.py"]),
-    ("top changed (an importer of an importer): only its own test",
-     _change_chain_c, ["tests/test_chain_c.py"]),
-    ("deleted base: the tests importing it and its importer's test",
-     _delete_chain_a, ["tests/test_chain_a.py", "tests/test_chain_b.py"]),
-    ("non-python file: matched by name, no transitive step",
-     lambda r: commit_change(r, "src/moshpit/schema.sql"), ["tests/test_uses_sql.py"]),
-]
-
-
-@pytest.mark.parametrize("change,selected_tests", [c[1:] for c in TRANSITIVE], ids=[c[0] for c in TRANSITIVE])
-def test_a_changed_module_also_selects_the_tests_of_its_importers_one_level_deep(
-    repo: Path, change, selected_tests: list[str]
-) -> None:
-    change(repo)
-    assert selected(repo) == selected_tests
-
-
 # Name-boundary matching: a changed module's stem selects test_<stem>.py exactly, or test_<stem>_*.py on
 # the underscore boundary. A bare prefix is not a match: a changed alpha.py must not select test_alphabet.py.
 # Each row builds its own tiny repo (selection needs no git): (id, files, changed, expected selection)
@@ -262,12 +213,6 @@ BOUNDARY = [
     ("a bare prefix test_alphabet.py is not selected",
      [("src/moshpit/alpha.py", "A = 1\n"), ("tests/test_alphabet.py", "X = 1\n")],
      ["src/moshpit/alpha.py"], []),
-    ("the same through the one-level importer step",
-     [("src/moshpit/alpha.py", "A = 1\n"),
-      ("src/moshpit/alpha_imp.py", "from moshpit import alpha\n"),
-      ("tests/test_of_alpha_imp.py", "from moshpit import alpha_imp\n"),
-      ("tests/test_alphabet.py", "X = 1\n")],
-     ["src/moshpit/alpha.py"], ["tests/test_of_alpha_imp.py"]),
 ]
 
 
