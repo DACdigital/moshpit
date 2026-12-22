@@ -547,10 +547,12 @@ def test_the_step_label_stays_on_one_line_and_off_the_text_on_a_phone(run_server
             rows = page.locator(f"{RUNLOG} .ev")
             for i in range(rows.count()):
                 row = rows.nth(i)
+                # each <wbr/> break opportunity paints a zero-width box of its own: count the line boxes of the
+                # glyph rects only, so one visual line stays one line whatever the break points inside it
                 lines, ink = row.locator(".k").evaluate(
                     "el => { const r = document.createRange(); r.selectNodeContents(el);"
-                    " const rects = Array.from(r.getClientRects());"
-                    " return [rects.length, rects.length ? Math.max(...rects.map(c => c.right)) : 0]; }")
+                    " const rects = Array.from(r.getClientRects()).filter(c => c.width > 0 && c.height > 0);"
+                    " return [new Set(rects.map(c => Math.round(c.top))).size, rects.length ? Math.max(...rects.map(c => c.right)) : 0]; }")
                 assert lines == 1, f"{rid} row {i}: the label breaks onto {lines} lines"
                 pre = row.locator("pre").bounding_box()
                 assert ink <= pre["x"] + 1, (f"{rid} row {i}: the label lies over the step text"
