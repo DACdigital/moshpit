@@ -13,7 +13,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import init_repo
 from tests.run_env import Env
-from tests.test_runs import hang_behavior, run
+from tests.test_runs import finish_behavior, hang_behavior, run
 
 
 @pytest.fixture
@@ -280,3 +280,42 @@ def test_a_dead_run_leaves_an_agent_with_a_queued_run(env):
     assert agent["status"] == before["status"] and agent["step"] == before["step"]  # the agent is left as it is
     assert agent["status"] == "starting" and agent["step"] == "queued"  # its queued start survives the dead row
     assert queued == 1
+
+
+# a finishing run is not a dead run: a stop in the finish-retry window keeps its error -------------
+
+def test_a_stop_during_the_finish_retry_does_not_end_the_finishing_run(env, monkeypatch):
+    """A finishing run leaves live before its row is written: a stop that lands in the DB-busy retry window must
+    keep the not-active error, not end the run as dead — the finish retry writes the row itself."""
+    import sqlite3
+    e = env
+    e.sdk.behavior = finish_behavior()
+    tid = e.task()
+    e.mgr.db_retry_s = 0.5  # the retry sleep: the window a stop can land in
+    real, fails = e.mgr._set_run, {"n": 0}
+
+    def flaky(pid, rid, **fields):  # the database boundary: the finish's row write fails once as if the db was busy
+        if rid == "A-05.1" and "status" in fields and fails["n"] < 1:
+            fails["n"] += 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(pid, rid, **fields)
+
+    monkeypatch.setattr(e.mgr, "_set_run", flaky)
+
+    async def go():
+        await e.mgr.start_run("demo", "A-05", tid)
+        await e.until(lambda: ("demo", "A-05.1") not in e.mgr.live and e.run("A-05.1")["status"] == "running",
+                      what="the finishing run is out of live with its row still running")
+        with pytest.raises(RunError) as err:
+            await e.mgr.stop("demo", "A-05.1")  # the run is finishing, not dead: keep today's error
+        res = await e.mgr.kill_all()  # the dead scan of kill the amps skips it too
+        await e.until(lambda: e.run("A-05.1")["status"] != "running", what="the finish retry writes the row")
+        return err.value, res
+
+    err, res = run(go())
+    assert (err.status, err.code) == (409, "RUN_NOT_ACTIVE")
+    assert res["stopped"] == []
+    row = e.run("A-05.1")
+    assert row["status"] == "finished" and row["exit_reason"] == "completed"
+    assert e.agent("A-05")["status"] == "done"  # the finish settled the agent; no dead-run pause
+    assert fails["n"] == 1  # the retry window this test exercised is the one the finding describes
