@@ -101,10 +101,17 @@ def _screen_names_ok(s: Any) -> bool:
 
 
 def read_screens_strict(repo: Path | str, version: int) -> list[dict]:
-    """The well-formed screens. An entry that is not (agent-written screens.yaml) is left out, so no caller
-    meets a missing key or a name that points out of the folder. A screens.yaml that cannot be read (a link, a
+    """The well-formed screens, in file order, the first entry of each id. An entry that is not (agent-written
+    screens.yaml) or repeats an id already kept is left out, so no caller meets a missing key, a name that points
+    out of the folder, or two screens with one id whose pins merge. A screens.yaml that cannot be read (a link, a
     FIFO, not UTF-8, not YAML) raises ReadError: the writers refuse on it."""
-    return [_clean(s) for s in _read_screens_raw(repo, version) if _screen_names_ok(s)]
+    out, seen = [], set()
+    for s in _read_screens_raw(repo, version):
+        if not _screen_names_ok(s) or s["id"] in seen:
+            continue
+        seen.add(s["id"])
+        out.append(_clean(s))
+    return out
 
 
 MAX_TITLE = 200

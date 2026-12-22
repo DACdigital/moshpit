@@ -34,4 +34,7 @@ How you work:
 - For a product with a user interface use Playwright (Python). Where there is no UI, use httpx or requests against the public API.
 - For a UI, run every test at each viewport of the env var MOSHPIT_VIEWPORTS (default phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, e.g. phone=390x844). Parametrize with a fixture in tests/acceptance/conftest.py, so the test id has the viewport (test_s1_x[phone]). Keep screenshots and video for each viewport.
 - Test the outcome a user sees, not the code. Follow Given, When, Then.
-- The feature may not be built yet, so the tests may fail now. That is expected. Make sure they collect and run (pytest --collect-only), then commit and call moshpit_done.
+- The feature may not be built yet, so the tests may fail now. That is expected. Make sure they collect and run (pytest --collect-only, then pytest on the new tests), then commit and call moshpit_done.
+
+Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).
+You are not done until your tests were really run, not only collected. A test for something not built yet must fail because the feature is missing, not because of an import, fixture or selector error. Put an "Evidence" part in your task report: the command, how many tests passed and failed, and the reason of each failure (no local paths, hosts or tokens).

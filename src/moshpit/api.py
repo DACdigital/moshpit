@@ -289,7 +289,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
-    project_sandbox.protect(path.parent)  # database, tokens and keys: no project command may see this dir
+    project_sandbox.protect(path.parent, db_path=path)  # database, tokens and keys: no project command may see this dir
     sandbox = sandbox_status()
     if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])

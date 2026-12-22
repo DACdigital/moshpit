@@ -9,6 +9,9 @@ Most review rounds come from five gaps the builder could have found alone: a gua
 test, an error path nobody tried, a missed site of the same pattern, a PR body that is not
 true, and a fix that adds a new problem. This self-check closes them before the reviewer looks.
 
+Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).
+**Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
+
 **When:** after `scripts/prepush.sh` ends with `prepush: PASS`, before `gh pr ready` (or, if
 the lead opens your PR, before your `[done]`), and before every push of a fix round. Early
 draft pushes may skip it. If the self-check makes you change code or tests, run prepush again.
