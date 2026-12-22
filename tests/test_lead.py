@@ -259,7 +259,8 @@ def test_a_list_of_long_questions_keeps_every_question_and_its_options(env, key)
 
 def test_the_message_names_the_tool_that_accepts_the_answer_and_answering_it_works(env):
     """A crew-question approval names moshpit_answer whichever shape it has: a stuck gate with a questions list
-    (AskUserQuestion) or one with a single question (moshpit_ask). Calling the named tool answers the approval."""
+    (AskUserQuestion) or one with a single question (moshpit_ask). Calling the named tool answers the approval.
+    A stuck gate with neither is not a question: it keeps naming moshpit_decide."""
     set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="t")
     questions_list = approvals.raise_gate(env.conn, env.bus, "demo", "stuck", "PO: which database?", role="backend-dev",
                                           agent_id="A-05",
@@ -296,6 +297,11 @@ def test_the_message_names_the_tool_that_accepts_the_answer_and_answering_it_wor
     assert [res["status"] for res in results] == ["answered", "answered"]
     for r, text in ((questions_list, "sqlite"), (single, "redis")):
         assert approvals.get(env.conn, "demo", r.approval["id"])["answer"] == text
+    gave_up = approvals.raise_gate(env.conn, env.bus, "demo", "stuck", "PO: gave up", role="backend-dev",
+                                   agent_id="A-05", payload={"reason": "task too big"})
+    msg = approval_message(env.conn, "demo", gave_up.approval["id"])
+    assert msg.startswith("Approval waiting for you")  # not a crew question
+    assert "moshpit_decide" in msg and "moshpit_answer" not in msg
 
 
 # exit check: autonomous -> lead decides with a reason, supervised -> human decides ------------------
