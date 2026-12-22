@@ -2708,6 +2708,10 @@ class _Tools:
         self._architect_only()
         return await self._flow().estimate_write(self.lv.project_id, self.lv.agent_id, estimate)
 
+    async def roadmap_draft_write(self, draft: Any) -> str:
+        self._architect_only()
+        return await self._flow().roadmap_draft_write(self.lv.project_id, self.lv.agent_id, draft)
+
     async def discovery_ready(self, note: str) -> str:
         return await self._flow().discovery_ready(self.lv.project_id, self.lv.agent_id, self.lv.role_id, note)
 
