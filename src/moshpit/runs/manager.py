@@ -2247,7 +2247,7 @@ class RunManager:
         shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
         a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
         if (pid, run_id) not in self.live:
-            if self._end_untracked_run(pid, run_id, {e.run_id for e in self.queue}) is None:
+            if self._end_untracked_run(pid, run_id) is None:
                 raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
             return
         lv = self._live(pid, run_id)
@@ -2284,11 +2284,10 @@ class RunManager:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
                     stopped.append({"project_id": pid, "run_id": rid})
-        queued_ids = {e.run_id for e in queued}
         with self._db() as c:
             dead = c.execute("SELECT project_id, id FROM run WHERE status = 'running'").fetchall()
         for r in dead:
-            if self._end_untracked_run(r["project_id"], r["id"], queued_ids) is not None:
+            if self._end_untracked_run(r["project_id"], r["id"]) is not None:
                 stopped.append({"project_id": r["project_id"], "run_id": r["id"]})
         return {"stopped": stopped, "dropped_from_queue": [{"project_id": e.project_id, "run_id": e.run_id}
                                                            for e in queued]}
@@ -2308,11 +2307,13 @@ class RunManager:
                   (step, pid, agent_id))
         return step
 
-    def _end_untracked_run(self, pid: str, run_id: str, queued_ids: AbstractSet[str]) -> str | None:
+    def _end_untracked_run(self, pid: str, run_id: str) -> str | None:
         """End a DB-running run the manager holds no entry for, that is not queued and that is not starting: its
-        process died without settling the row. Returns the new agent step, or None when there is nothing to end
-        (live, queued, unknown or already ended) — then the caller keeps today's error."""
-        if (pid, run_id) in self.live or run_id in queued_ids:
+        process died without settling the row. A queued run has no row, so it needs no id list of its own: the row
+        lookup below is scoped to (project, id), so a queued id in one project never blocks a dead run in another.
+        Returns the new agent step, or None when there is nothing to end (live, queued, unknown or already ended) —
+        then the caller keeps today's error."""
+        if (pid, run_id) in self.live:
             return None
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the check below and the writes are one step
