@@ -139,7 +139,11 @@ def for_project(conn: sqlite3.Connection, project: dict, mgr, assume_live: tuple
                         " AND json_extract(payload, '$.phase_id') = 'discovery' ORDER BY rowid LIMIT 1", (pid,)).fetchone()
     roles, lead_live = live_now(mgr, pid)
     live = [r for r in ROLES if r in assume_live or r in roles]
-    return next_actor(discovery.state(conn, project), live, lead_live or "lead" in assume_live, gate is not None,
+    st = discovery.state(conn, project)
+    decider = gate["mode"] if gate is not None else "human"
+    if st["stage"] == "ready" and (st["verdict"] or {}).get("best") is False:
+        decider = "human"  # after "not yet" no agent can sign, whatever an older gate says
+    return next_actor(st, live, lead_live or "lead" in assume_live, gate is not None,
                       project["current_phase"], signed=signed_gate(conn, pid) is not None,
-                      gate_decider=gate["mode"] if gate is not None else "human",
+                      gate_decider=decider,
                       fix_round=discovery.fix_rounds(conn, pid))

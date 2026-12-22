@@ -779,8 +779,6 @@ class FlowService:
         """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
         p = self.project(c, pid)
         self.require_phase(p, "discovery")
-        discovery.state(c, p)  # makes the row, so the lock below covers reads only
-        c.commit()
         db.begin_write(c)  # a verdict and this gate cannot pass each other
         missing = {d: m for d in discovery.DOCS if (m := discovery.missing_required(c, p, d))}
         if missing:

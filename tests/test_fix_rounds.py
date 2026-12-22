@@ -10,6 +10,7 @@ import pytest
 
 from moshpit import privacy
 from moshpit.flow.gitio import REPO_LOCK
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.flow_env import ARCH, BRIEF, _analyst_script, _architect_script, make_api
 
@@ -222,6 +223,19 @@ def test_a_sign_that_races_a_verdict_sees_it(flow):
     judge.join(timeout=30)
     signer.join(timeout=30)
     assert f.approvals("phase")[0]["payload"]["override_reason"] == "the last verdict is not yet"
+
+
+def test_a_stuck_project_with_a_gate_still_set_to_the_lead_waits_for_the_person(flow):
+    f = flow
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    fill_docs(f)
+    f.get("/discovery")
+    with f.c.app.state.flow.conn() as c:  # as the old code left it: "not yet", and a gate raised for the lead
+        c.execute("UPDATE discovery SET stage = 'ready', verdict = '{\"best\": false, \"summary\": \"No.\"}'"
+                  " WHERE project_id = 'demo'")
+        approvals.raise_gate(c, f.c.app.state.bus, "demo", "phase", "Sign", payload={"phase_id": "discovery"})
+    assert f.approvals("phase")[0]["mode"] == "lead"
+    assert disc(f)["next"]["text"] == "Waiting for you: approve or reject the Discovery gate"
 
 
 def test_a_project_stuck_on_not_yet_waits_and_nothing_starts(flow):
