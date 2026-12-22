@@ -557,3 +557,51 @@ def test_a_stopped_run_leaves_no_copy_and_no_test_process(repo, tmp_path, signum
             tool.kill()
         if pid.exists() and pid.read_text() and alive(int(pid.read_text())):
             os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "only on disk"])
+def test_a_deleted_source_file_is_not_a_guard_problem(tmp_path, capsys, committed):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    if committed:
+        run_git(r, "commit", "-q", "-a", "-m", "delete")
+
+    code, out = check(r, capsys)
+
+    assert code == 0 and "no guard added" in out, out
+
+
+def test_a_symlink_the_branch_did_not_change_is_not_reported(tmp_path, capsys):
+    r = make_repo(tmp_path)
+    (r / "src" / "link.py").symlink_to("calc.py")
+    run_git(r, "add", ".")
+    run_git(r, "commit", "-q", "-m", "link")
+    run_git(r, "branch", "-f", "main")
+
+    code, out = check(r, capsys)
+
+    assert code == 0 and "no guard added" in out, out
+
+
+def test_the_copy_writes_nothing_through_a_folder_that_became_a_symlink(repo, tmp_path, capsys, monkeypatch):
+    base = tmp_path / "a" / "b"
+    base.mkdir(parents=True)
+    monkeypatch.setenv("PREPUSH_TMP_BASE", str(base))
+    commit(repo, {"data/pkg/mod.txt": "x\n", **UNTESTED})
+    shutil.rmtree(repo / "data" / "pkg")
+    (repo / "data" / "pkg").symlink_to("../../../outside")  # from the repo: tmp_path's parent; from the copy: elsewhere
+    (tmp_path.parent / "outside").mkdir(exist_ok=True)
+    (tmp_path.parent / "outside" / "mod.txt").write_text("y\n")
+    (tmp_path / "a" / "outside").mkdir()
+
+    check(repo, capsys)
+
+    assert list((tmp_path / "a" / "outside").iterdir()) == []
+
+
+def test_the_signal_handlers_of_the_caller_are_put_back(repo, capsys):
+    before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)]
+
+    check(repo, capsys)
+
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)] == before
