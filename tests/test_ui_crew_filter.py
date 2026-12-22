@@ -1,0 +1,192 @@
+"""The Crew page filters the crew by state: a count on every state, and only the cards of that state.
+
+The states are the ones a crew card already shows: an agent that runs is Running, one that waits for an approval is
+Waiting, one that never ran is Idle. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and
+installs chromium)."""
+
+import re
+import shutil
+import socket
+import threading
+from pathlib import Path
+
+import pytest
+
+from moshpit import db
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.waiting import until
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+PHONE = {"width": 390, "height": 844}
+DESKTOP = {"width": 1440, "height": 900}
+CREW = f"/p/{DEMO_ID}/crew"
+CARDS = ".crewgrid .card"
+STATES = ("All", "Running", "Waiting", "Paused", "Done", "Failed", "Idle")
+
+# Agent -> (status, step) in the database. Every other agent of the template stays idle: status 'done', never started.
+LIVE = {
+    "A-01": ("running", "writing the tests"),
+    "A-02": ("starting", "queued"),
+    "A-03": ("waiting", "waiting for the lead"),
+    "A-04": ("paused", None),
+    "A-05": ("stopped", None),
+    "A-06": ("done", None),
+    "A-07": ("failed", "the run crashed"),
+    "A-08": ("stuck", "needs help"),
+}
+# The filter state each database status belongs to: an agent that is starting is on its way, one that is stopped is
+# paused, and a stuck or a failed run needs help, so both are Failed.
+BUCKET = {"running": "Running", "starting": "Running", "waiting": "Waiting", "paused": "Paused", "stopped": "Paused",
+          "done": "Done", "failed": "Failed", "stuck": "Failed"}
+
+
+def _serve(tmp_path, live):
+    """Seed the demo project, put the agents of LIVE in their states when live, and serve the built UI. Yields
+    (base_url, expected): expected maps a filter state to the stage names the cards of that state show."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    path = tmp_path / "m.db"
+    seed_demo(path, tmp_path / "repo")
+    conn = db.connect(path)
+    try:
+        stage = {r["id"]: r["stage_name"] for r in
+                 conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
+                              (DEMO_ID,))}
+        if live:
+            for aid, (status, step) in LIVE.items():
+                conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
+                             (status, step, db.now(), DEMO_ID, aid))
+            conn.commit()
+    finally:
+        conn.close()
+    expected = {state: [] for state in STATES}
+    expected["All"] = sorted(stage.values())
+    expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in LIVE)
+    for aid, (status, _step) in LIVE.items() if live else ():
+        expected[BUCKET[status]].append(stage[aid])
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    yield f"http://127.0.0.1:{port}", expected
+    server.should_exit = True
+    t.join(timeout=5)
+
+
+@pytest.fixture
+def crew_url(tmp_path):
+    """The demo crew in the states of LIVE."""
+    yield from _serve(tmp_path, True)
+
+
+@pytest.fixture
+def idle_url(tmp_path):
+    """The demo crew as it is seeded: every agent idle, no run yet."""
+    yield from _serve(tmp_path, False)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            if not chrome:
+                pytest.skip("no browser for playwright")
+            try:
+                b = p.chromium.launch(executable_path=chrome)
+            except Exception as e:
+                pytest.skip(f"cannot start a browser: {e}")
+        yield b
+        b.close()
+
+
+def open_crew(browser, base_url, viewport=DESKTOP):
+    page = browser.new_page(viewport=viewport)
+    page.goto(f"{base_url}/#{CREW}")
+    page.locator(CARDS).first.wait_for()
+    return page
+
+
+def pick(page, state, count):
+    """Click the filter button of `state` and wait for the page to show that it is the selected one."""
+    page.get_by_role("tab", name=re.compile(rf"^{state}\s+{count}$")).click()
+    page.locator("[role=tab][aria-selected='true']", has_text=state).wait_for()
+
+
+def names(page):
+    return sorted(page.locator(f"{CARDS} .nm").all_inner_texts())
+
+
+def test_every_state_has_a_button_with_the_number_of_agents_in_it(browser, crew_url):
+    base_url, expected = crew_url
+    page = open_crew(browser, base_url)
+    try:
+        for state in STATES:
+            assert page.get_by_role("tab", name=re.compile(rf"^{state}\s+{len(expected[state])}$")).count() == 1, state
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("state", STATES[1:])
+def test_a_state_shows_only_the_agents_of_that_state(browser, crew_url, state):
+    base_url, expected = crew_url
+    page = open_crew(browser, base_url)
+    try:
+        pick(page, state, len(expected[state]))
+        assert names(page) == sorted(expected[state]), state
+    finally:
+        page.close()
+
+
+def test_all_brings_the_whole_crew_back(browser, crew_url):
+    base_url, expected = crew_url
+    page = open_crew(browser, base_url)
+    try:
+        pick(page, "Running", len(expected["Running"]))
+        assert len(names(page)) == len(expected["Running"])
+        pick(page, "All", len(expected["All"]))
+        assert names(page) == sorted(expected["All"])
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_the_filter_works_at_phone_and_desktop_width(browser, crew_url, viewport):
+    base_url, expected = crew_url
+    page = open_crew(browser, base_url, viewport)
+    try:
+        w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
+        assert w[0] <= w[1], f"the crew page scrolls sideways: {w[0]} > {w[1]}"
+        assert page.get_by_role("tab").count() == len(STATES)
+        last = page.get_by_role("tab", name=re.compile(r"^Idle\s+\d+$"))
+        last.scroll_into_view_if_needed()  # on a phone the row of states scrolls sideways inside itself
+        last.click()
+        page.locator("[role=tab][aria-selected='true']", has_text="Idle").wait_for()
+        assert names(page) == sorted(expected["Idle"])
+        if viewport["width"] < 500:  # a thumb has to reach it
+            box = last.bounding_box()
+            assert box["height"] >= 44 and box["width"] >= 44, box
+    finally:
+        page.close()
+
+
+def test_a_state_with_no_agents_says_so(browser, idle_url):
+    base_url, expected = idle_url
+    page = open_crew(browser, base_url)
+    try:
+        pick(page, "Running", len(expected["Running"]))
+        page.get_by_text("No agents in this state").wait_for()
+        assert page.locator(CARDS).count() == 0
+    finally:
+        page.close()
