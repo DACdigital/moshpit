@@ -122,6 +122,8 @@ class LeadAgent:
                 await asyncio.sleep(self.poll_s)
         live = mgr.lead_runs(project_id)
         if live:
+            if manual:
+                mgr.lift_for_live_lead(project_id)
             return live[0][1], False
         run = await mgr.start_lead(project_id, manual=manual)
         return run["id"], True

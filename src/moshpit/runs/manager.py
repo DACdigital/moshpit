@@ -943,7 +943,7 @@ class RunManager:
         entry.manual = manual  # only the screens' route says a person asked
         if not manual:
             with self._db() as c:
-                why = stops.refusal(c, project_id, work=entry.task_id or agent_id, lead=entry.lead)
+                why = stops.refusal(c, project_id, lead=entry.lead)
             if why:
                 raise RunError(409, stops.STOPPED, why)
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
@@ -1108,19 +1108,15 @@ class RunManager:
                 self._lead_gone(e.project_id, stopped=True, dropped=True)
             raise RunError(409, "START_STOPPED", line or "stopped by you while it was starting")
 
-    def _note_stop(self, pid: str, run_id: str) -> None:
-        """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A worker's: only
-        the person can start it again."""
+    def _note_lead_stop(self, pid: str, run_id: str) -> None:
+        """A person stopped a lead run: no lead starts on its own until a person starts it."""
         with self._db() as c:
-            row = c.execute("SELECT a.id, a.task_id, a.role_id = p.lead_role AS lead FROM run r JOIN agent a ON"
-                            " a.project_id = r.project_id AND a.id = r.agent_id JOIN project p ON p.id = r.project_id"
-                            " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
-            if row and row["lead"]:
+            row = c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                            " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND r.id = ?"
+                            " AND a.role_id = p.lead_role", (pid, run_id)).fetchone()
+            if row:
                 stops.stop(c, pid, stops.LEAD)
-            elif row:
-                lv = self.live.get((pid, run_id))
-                stops.stop_work(c, pid, (lv.entry.task_id if lv else row["task_id"]) or row["id"])
-            c.commit()
+                c.commit()
 
     def _store_kill(self) -> None:
         """Kill the amps, the part that must be on record before anything is awaited: every project is stopped, and
@@ -1472,17 +1468,19 @@ class RunManager:
             self._event(live, None, "system", {"event": "warning", "message": warning})
         live.driver = asyncio.create_task(self._drive(live))
         await live.ready.wait()
-        if e.manual and live.handle and live.exit_reason is None and e.kills == self._kills:
-            self._lift(e)  # only now: a start that failed to launch leaves the stop in place
+        if e.manual and e.lead and live.handle and live.exit_reason is None and e.kills == self._kills:
+            self._lift(e.project_id)  # only now: a start that failed to launch leaves the stop in place
 
-    def _lift(self, e: _Entry) -> None:
-        """A person's run is up: what they stopped of it is not stopped any more. The lead's: the whole project."""
+    def _lift(self, pid: str) -> None:
+        """A person's lead is up: the project is not stopped any more."""
         with self._db() as c:
-            if e.lead:
-                stops.lift(c, e.project_id)
-            else:
-                stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
+            stops.lift(c, pid)
             c.commit()
+
+    def lift_for_live_lead(self, pid: str) -> None:
+        """A person asked for the lead and it is up already: the stop left over from before goes."""
+        if any((lv := self.live[k]).handle and lv.exit_reason is None for k in self.lead_runs(pid) if k in self.live):
+            self._lift(pid)
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
@@ -2414,20 +2412,18 @@ class RunManager:
             await self.send_message(pid, run_id, text)
         return {"interrupted": True}
 
-    async def stop(self, pid: str, run_id: str, *, by_moshpit: bool = False) -> None:
-        """A human stop, unless `by_moshpit` (the flow ending a run it no longer wants: nothing is held after it). During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
+    async def stop(self, pid: str, run_id: str) -> None:
+        """A human stop. During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
         shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
         a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
         if (pid, run_id) not in self.live:
             if self._end_untracked_run(pid, run_id) is None:
                 raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
-            if not by_moshpit:
-                self._note_stop(pid, run_id)
+            self._note_lead_stop(pid, run_id)
             return
         lv = self._live(pid, run_id)
         try:
-            if not by_moshpit:
-                self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
+            self._note_lead_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
         finally:  # a stop that cannot be saved still stops the run; the caller then gets the error
             await self._stop_live(pid, run_id, lv)
 

@@ -157,7 +157,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types).
     v25 adds discovery.lead_silent. v26 adds start_queue (a new table only).
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
-    v28 adds start_stop and stop_work (new tables only)."""
+    v28 adds start_stop (a new table only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),

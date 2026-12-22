@@ -1180,7 +1180,13 @@ class FlowService:
         if out["passed"]:
             try:
                 await self.start_review(pid, tid)
-            except GateError as e:
+            except (GateError, RunError) as e:
+                if e.code == stops.STOPPED:  # a Kill came during the checks: not a failed review, the task waits
+                    with self.conn() as c:
+                        audit.record(c, pid, "review not started", "task", tid, {"why": "stopped by you"},
+                                     actor_type="moshpit", actor_id="moshpit")
+                        c.commit()
+                    return
                 if e.code not in start_queue.BUSY_CODES:
                     raise  # not a busy refusal: the one place a failed review step goes
                 self.park_start(pid, tid, "review", "reviewer", {}, e)
@@ -2735,4 +2741,4 @@ class FlowService:
     async def _stop_runs(self, pid: str, runs: list[str]) -> None:
         for run in runs:
             with contextlib.suppress(Exception):
-                await self.get_mgr().stop(pid, run, by_moshpit=True)
+                await self.get_mgr().stop(pid, run)

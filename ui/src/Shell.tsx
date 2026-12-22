@@ -125,8 +125,9 @@ export default function Shell() {
   const startLead = async () => { // the one way out of a stop: the line that names it carries it
     setStarting(true)
     try {
-      await api.startLead(pid!)
-      setToast({ kind: 'ok', text: 'Lead started.' })
+      const lead = await api.startLead(pid!) // say what happened: the start can also be queued or fail
+      if (lead.state === 'failed') setToast({ kind: 'err', text: `The lead did not start: ${lead.reason ?? 'see Runs'}` })
+      else setToast({ kind: 'ok', text: lead.state === 'queued' ? 'Lead queued: it starts when a slot is free.' : 'Lead started.' })
     } catch (e) {
       setToast({ kind: 'err', text: errText(e) })
     }
