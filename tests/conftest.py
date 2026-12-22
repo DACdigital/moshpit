@@ -57,6 +57,40 @@ def _no_user_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
 
 
+def bind_rw(monkeypatch, path):
+    """Let a sandboxed project command write into `path`: the sandbox's /tmp is private, so a file a fake tool writes
+    there would be invisible to the test."""
+    from moshpit import sandbox
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda *a, **k: real(*a, **{**k, "rw": [*k.get("rw", []), path]}))
+
+
+@pytest.fixture
+def real_home(monkeypatch):
+    """The git isolation points HOME at a scratch dir. A test that runs the real sandbox needs the real one: the runner
+    binds the uv python builds under it (a venv's python links into them). Such a test runs no git. The HOME the
+    session started with, not the passwd entry: in a CI container root's passwd home is /root, while HOME (and uv's
+    pythons) are elsewhere."""
+    import pwd
+
+    from tests import git_isolation
+    monkeypatch.setenv("HOME", git_isolation._state.get("saved", {}).get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+
+
+@pytest.fixture
+def real_toolchain(monkeypatch):
+    """A test that runs a python driver in the real sandbox (the render) and also runs git: HOME stays the scratch
+    one (git isolation), and the runner binds the uv python builds and browsers from the real HOME (a venv's python
+    links into them)."""
+    import pwd
+
+    from moshpit import sandbox
+    from tests import git_isolation
+    home = Path(git_isolation._state.get("saved", {}).get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+    monkeypatch.setattr(sandbox, "toolchain_ro", lambda: [home / ".local/share/uv/python", home / ".cache/ms-playwright"])
+
+
 @pytest.fixture(autouse=True)
 def _own_data_dir(tmp_path, monkeypatch):
     """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
@@ -65,6 +99,12 @@ def _own_data_dir(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
     monkeypatch.setattr(claude, "_staged", None, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disk_guard_off(monkeypatch):
+    """The disk guard reads the real host disk: a test that does not check the guard must not depend on how full it is."""
+    monkeypatch.setenv("MOSHPIT_MIN_FREE_GB", "0")
 
 
 @pytest.fixture(autouse=True)
@@ -185,12 +225,29 @@ class _NoLiveSDK:
         raise RuntimeError("real Claude SDK session in a test; use a fake adapter or set MOSHPIT_LIVE=1")
 
 
+class _AgentSandboxView:
+    """The sandbox module as agent runs see it on a host without bwrap: the probe passes, unless a test replaced
+    sandbox.available itself (test_sandbox_refusals checks the failing probe). The runner keeps the real probe."""
+
+    def __init__(self, module):
+        self._module, self._real = module, module.available
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+    def available(self):
+        return (True, "") if self._module.available is self._real else self._module.available()
+
+
 @pytest.fixture(autouse=True)
 def _sandbox_tools(monkeypatch):
     """Tests do not depend on bubblewrap and socat being installed; test_claude_adapter checks the missing case."""
     if os.environ.get("MOSHPIT_LIVE") != "1":
+        from moshpit import sandbox
         from moshpit.workers import claude
         monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
+        if not shutil.which("bwrap"):
+            monkeypatch.setattr(claude, "project_sandbox", _AgentSandboxView(sandbox))
 
 
 @pytest.fixture(autouse=True)

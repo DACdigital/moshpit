@@ -11,6 +11,7 @@ from moshpit import audit, db
 from moshpit.flow import acceptance, design, discovery, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import commit_paths
+from moshpit.flow.mockup_server import MOCKUP_CSP
 from moshpit.flow.service import FlowService
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
@@ -304,8 +305,7 @@ def design_file(pid: str, version: int, name: str, request: Request, c: sqlite3.
     path = design.asset_path(p, version, name)
     headers = {"Cache-Control": "no-cache"}
     if name.endswith(".html"):  # mockups are untrusted: no network, no access to this origin
-        headers["Content-Security-Policy"] = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; "
-                                              "script-src 'unsafe-inline'; img-src data:; font-src data:")
+        headers["Content-Security-Policy"] = MOCKUP_CSP
     return FileResponse(path, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
 
 
@@ -394,6 +394,14 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
 async def dispatch(pid: str, request: Request):
     """Assign every ready task to a free agent of its role."""
     return await _flow(request).dispatch(pid)
+
+
+@router.post("/tasks/{tid}/retry-review")
+async def retry_review(pid: str, tid: str, request: Request):
+    """Send a task whose review step failed through the step again. The task id is the only input: any body is
+    ignored, and the command that runs is the project's test_command."""
+    f = _flow(request)
+    return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
 
 
 class Reason(BaseModel):
@@ -542,6 +550,8 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
     app.router.on_startup.append(flow.start_watch)
+    app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
+    app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
     app.router.on_shutdown.append(flow.stop_watch)
     if dispatch_auto:  # moshpit starts ready tasks by itself
         app.router.on_startup.append(flow.dispatcher.start)

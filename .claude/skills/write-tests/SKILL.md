@@ -7,6 +7,9 @@ description: Use when you write or change tests in this repo, or review them. It
 
 Short rules. They exist because of real flakes, weak tests and one out-of-memory crash.
 
+Builders and fixers: read this first. Answer the checklist questions for your tags before
+ready ([rule](../../../docs/worker-brief-template.md)).
+
 ## Run tests
 
 - Run only the tests for the code you changed. The full suite runs in CI and is the final gate.
@@ -46,8 +49,11 @@ Short rules. They exist because of real flakes, weak tests and one out-of-memory
 
 - For each line of a guard (a check that refuses, limits or sanitises input), there must
   be a test that **fails when that line is removed**.
-- Check it: remove the line in a scratch copy, run the test, see red. In the copy run
-  `uv sync` and confirm `moshpit.__file__` points into the copy.
+- Check it: copy the worktree to a scratch folder outside the repo, run `uv sync` inside the
+  copy, and confirm `python -c "import moshpit; print(moshpit.__file__)"` points into the copy
+  (a copied `.venv` imports the original source, so every removal looks like it survived).
+  Remove the line with an editor tool, not `sed -i`, run the test, see red. Delete the copy
+  when done.
 - A test that still passes with the line removed does not test the line.
 
 ## Table and property tests for guards

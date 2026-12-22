@@ -8,12 +8,20 @@ from typing import Any, Protocol
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from moshpit.gates.routing import AGENT_KINDS, OWNER_RESERVED
+
+ASKABLE_KINDS = (*sorted(AGENT_KINDS), *sorted(OWNER_RESERVED))
+KIND_HELP = ("Set kind: how (a technical choice), what or why (scope and purpose) if the lead can answer; or outward, "
+             "budget_limits, goal_change, security_exception, legal, irreversible if only the owner may decide. "
+             "Without a kind the question goes to the owner.")
+
 
 class RunTools(Protocol):
     async def status(self, text: str) -> str: ...
-    async def ask(self, question: str, options: list[str], recommendation: str | None) -> str: ...
+    async def ask(self, question: str, options: list[str], recommendation: str | None,
+                  kind: str | None = None) -> str: ...
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool) -> str: ...
+                     blocking: bool, kind: str | None = None) -> str: ...
     async def answer(self, approval_id: str, answer: str, reason: str) -> str: ...
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str) -> str: ...
@@ -21,6 +29,7 @@ class RunTools(Protocol):
     async def brief_amend(self, proposal_id: str, section: str, text: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
+    async def retry_review(self, task_id: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
     async def handoff(self, note: str) -> str: ...
     async def done(self, summary: str, commits: list[str]) -> str: ...
@@ -30,6 +39,7 @@ class RunTools(Protocol):
     async def brief_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def architecture_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def estimate_write(self, estimate: dict) -> str: ...
+    async def roadmap_draft_write(self, draft: Any) -> str: ...
     async def discovery_ready(self, note: str) -> str: ...
     async def challenge_write(self, text: str, verdict: str) -> str: ...
     async def verdict_write(self, best: bool, summary: str, tradeoffs: list[str]) -> str: ...
@@ -42,6 +52,7 @@ class RunTools(Protocol):
     async def source_failed(self, source_id: str, reason: str) -> str: ...
     async def html_text(self, path: str) -> str: ...
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str: ...
+    async def ask_batch(self, questions: Any) -> str: ...
 
 
 def _text(text: str, is_error: bool = False) -> dict[str, Any]:
@@ -57,20 +68,20 @@ BUILDERS = ("backend-dev", "frontend-dev", "agentic-engineer", "qa", "devops", "
 # Flow tools, only for the role that needs them (the project flow: Discovery, Design, Build).
 ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               "architect": ["architecture_update", "estimate_write", "discovery_ready", "challenge_write",
-                            "feasibility_write"],
+                            "feasibility_write", "roadmap_draft_write"],
               "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"], "po-agent": ["scenarios_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
-LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied"]
+LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
-             "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
-             "source_save", "source_failed", "propose", "advisor_report", "task_cancel"]
+             "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
+             "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "ask_batch"]
 
 
 def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
     names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
-    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])]
+    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", []) + ([] if role_id in NO_PO else ["ask_batch"])]
 
 
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None):
@@ -93,14 +104,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
     @tool("moshpit_ask",
           "Ask the human or the lead a question and wait for the answer. If it returns 'still "
-          "waiting', continue with other work or call again with the same question.",
+          "waiting', continue with other work or call again with the same question. " + KIND_HELP,
           {"type": "object", "properties": {
               "question": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
-              "recommendation": {"type": "string"}}, "required": ["question"]})
+              "recommendation": {"type": "string"},
+              "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}}, "required": ["question"]})
     async def ask(args):
         return await guarded(tools.ask, args["question"], args.get("options") or [],
-                             args.get("recommendation"))
+                             args.get("recommendation"), args.get("kind"))
 
     @tool("moshpit_handoff",
           "Save a handoff note for your next fresh session: goal, what is done, state of code and "
@@ -121,15 +133,16 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
           "Ask the product owner (PO) a business question: what to build, which behaviour, what to cut, what a "
           "word means. Not for technical choices you can make yourself. Give context, the options and your "
           "recommendation. blocking true only if the task cannot go on without the answer: then end your turn and "
-          "wait, the answer comes as a message. Non-blocking: go on with your recommendation.",
+          "wait, the answer comes as a message. Non-blocking: go on with your recommendation. " + KIND_HELP,
           {"type": "object", "properties": {
               "question": {"type": "string"}, "context": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
-              "recommendation": {"type": "string"}, "blocking": {"type": "boolean"}},
+              "recommendation": {"type": "string"}, "blocking": {"type": "boolean"},
+              "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}},
            "required": ["question"]})
     async def ask_po(args):
         return await guarded(tools.ask_po, args["question"], args.get("context") or "", args.get("options") or [],
-                             args.get("recommendation"), bool(args.get("blocking")))
+                             args.get("recommendation"), bool(args.get("blocking")), args.get("kind"))
 
     @tool("moshpit_html_text",
           "Read an .html file inside your workdir as plain text (tags, scripts and styles removed). Read only. "
@@ -192,7 +205,16 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def proposal_applied(args):
             return await guarded(tools.proposal_applied, args["proposal_id"], args["note"])
 
-        all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied]
+        @tool("moshpit_retry_review",
+              "Lead only: send a task whose review step failed through the step again (the tests, then the reviewer). "
+              "Give the task id and nothing else. It is refused unless the task is stuck on its review step, and you "
+              "may use it twice per task; after that a person decides.",
+              {"task_id": str})
+        async def retry_review(args):
+            return await guarded(tools.retry_review, args["task_id"])
+
+        all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+                      retry_review]
 
     wanted = ROLE_TOOLS.get(role_id or "", [])
 
@@ -233,6 +255,18 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.estimate_write, args["estimate"])
 
         all_tools.append(estimate_write)
+
+    if "roadmap_draft_write" in wanted:
+        @tool("moshpit_roadmap_draft_write",
+              "Write the structured roadmap draft shown on the Roadmap page until the planner makes the real one: "
+              "{phases: [{id, name, goal, exit_check, after: [ids], items: [{id, title, size (S, M or L), exit_check, "
+              "after: [ids], epics: [ids]}]}]}. At most 6 entries in each after or epics list, 24 KB stored. It replaces the earlier draft. Returns {saved, problems}; each problem "
+              "has a path and a message. Nothing is saved while there is a problem: fix them and call again.",
+              {"type": "object", "properties": {"draft": {"type": "object"}}, "required": ["draft"]})
+        async def roadmap_draft_write(args):
+            return await guarded(tools.roadmap_draft_write, args.get("draft"))
+
+        all_tools.append(roadmap_draft_write)
 
     if "discovery_ready" in wanted:
         @tool("moshpit_discovery_ready",
@@ -286,8 +320,10 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
     if "design_write" in wanted:
         @tool("moshpit_design_write",
-              "Save one screen of the mockup as a single self-contained HTML page (inline CSS, no external "
-              "resources). moshpit renders a desktop and a phone screenshot. Call again with the same screen to replace it.",
+              "Save one screen of the mockup as a single self-contained HTML page. Allowed: relative paths "
+              "only (no leading / and no ..), data: URLs for images and fonts, inline CSS. Not allowed: scripts, "
+              "on* handlers, external or mailto links, <noscript>, <style> inside <svg> or <math>, a \"<\" in style "
+              "text, <meta http-equiv> other than Content-Type and X-UA-Compatible. moshpit renders a desktop and a phone screenshot. Call again with the same screen to replace it.",
               {"type": "object", "properties": {
                   "screen": {"type": "string"}, "html": {"type": "string"}, "title": {"type": "string"}},
                "required": ["screen", "html"]})
@@ -402,5 +438,22 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def task_cancel(args):
             return await guarded(tools.task_cancel, args["task_id"], args["reason"])
         all_tools.append(task_cancel)
+
+    if role_id not in NO_PO:
+        @tool("moshpit_ask_batch",
+              "Ask the human 1 to 10 short questions at once. They show as one numbered list (Q-1, Q-2, ...) with "
+              "one answer box each. Do not write the questions in the chat: say only how many you asked. Each item: "
+              "question (up to 500 characters), why (up to 300), suggested_answer (up to 300), options (optional, "
+              "short strings), kind. Returns at once; go on with your suggested answers, each answer comes as a "
+              "message. " + KIND_HELP,
+              {"type": "object", "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 10, "items": {
+                  "type": "object", "properties": {
+                      "question": {"type": "string"}, "why": {"type": "string"}, "suggested_answer": {"type": "string"},
+                      "options": {"type": "array", "items": {"type": "string"}},
+                      "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}},
+                  "required": ["question", "why", "suggested_answer"]}}}, "required": ["questions"]})
+        async def ask_batch(args):
+            return await guarded(tools.ask_batch, args.get("questions"))
+        all_tools.append(ask_batch)
 
     return all_tools

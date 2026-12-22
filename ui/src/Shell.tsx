@@ -4,7 +4,7 @@ import { api, errText, isMissing, type MeterSeat, type MeterWindow, type Project
 import { useAsync, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
-import { Confirm, Toast } from './ui'
+import { Confirm, Time, Toast } from './ui'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0 })
@@ -30,8 +30,6 @@ const holderText = (h: SeatHolder): string => {
   return h.source === 'default' ? `${who} (default)` : who
 }
 
-const ago = (sec: number): string => (sec < 90 ? `${Math.round(sec)}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${Math.round(sec / 3600)}h`)
-
 function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const pick = (k: 'five_hour' | 'seven_day') => {
     const all = (seats || []).filter((s) => !(s.restored && s.stale !== true)).map((s) => win(s[k])).filter((w) => w.u !== null)
@@ -52,7 +50,9 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
   const ages = on.map(ageOf).filter((a): a is number => a !== null)
   const oldest = ages.length ? Math.max(...ages) : null
   const err = stale.map((s) => s.poll_error).find(Boolean)
-  const staleText = stale.length ? (oldest === null || stale.some((s) => s.age_s == null) ? 'stale' : `stale ${ago(oldest)}`) : null
+  const readAt = oldest === null ? null : new Date(now - oldest * 1000).toISOString()  // when the oldest reading was taken
+  const staleKnown = stale.length > 0 && oldest !== null && !stale.some((s) => s.age_s == null)
+  const staleText = stale.length ? 'stale' : null
   const fromBefore = stale.some((s) => s.restored)
   const staleNote = staleText ? `${fromBefore ? 'Last reading is from before the restart' : 'Reading is stale'}${err ? ` (${err})` : ''}. Nothing new starts until it is fresh.` : null
   const base = seats === null ? 'Plan usage not available' : `Plan usage: ${f ?? 'no data'} percent of the 5-hour window, ${w ?? 'no data'} percent of the week`
@@ -69,8 +69,8 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
         <div><small><span>5 h</span><span>{f === null ? 'n/a' : `${f}%`}</span></small><div className="bar"><i className={(f ?? 0) > 85 ? 'hot' : ''} style={{ width: `${f ?? 0}%` }} /></div></div>
         <div><small><span>Week</span><span>{w === null ? 'n/a' : `${w}%`}</span></small><div className="bar"><i className={(w ?? 0) > 85 ? 'hot' : ''} style={{ width: `${w ?? 0}%` }} /></div></div>
       </div>
-      {staleText ? <span className="age stale" title={staleNote ?? undefined}>{staleText}</span>
-        : oldest !== null ? <span className="age">{ago(oldest)} ago</span> : null}
+      {staleText ? <span className="age stale" title={staleNote ?? undefined}>{staleText}{staleKnown && <> <Time ts={readAt} /></>}</span>
+        : readAt !== null ? <span className="age"><Time ts={readAt} /></span> : null}
       <span className="hc" role="tooltip"><b>Amp volume</b> (plan usage)
         {staleNote ? <div className="stale-note">{staleNote}</div> : null}
         <dl><dt>5-hour</dt><dd>{f === null ? 'no data yet' : `${f}%`}</dd><dt>Resets</dt><dd>{resetText(five.reset)}</dd><dt>This week</dt><dd>{w === null ? 'no data yet' : `${w}%`}</dd><dt>Resets</dt><dd>{resetText(week.reset)}</dd></dl>
@@ -138,6 +138,7 @@ export default function Shell() {
   const links: [string, string, string, string, string?][] = [
     ['', 'home', 'Home', 'Project home'],
     ['approvals', 'ticket', 'Approvals', 'Backstage passes'],
+    ['questions', 'mic', 'Open questions', 'Your answers'],
     ['inbox', 'mic', 'PO inbox', 'Setlist questions'],
     ['discovery', 'msg', 'Discovery', 'Soundcheck'],
     ['design', 'image', 'Design', 'Album art'],
@@ -183,7 +184,7 @@ export default function Shell() {
             ))}
           </nav>
           <div className="grow" />
-          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.</div>
+          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
         </aside>
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
@@ -197,7 +198,7 @@ export default function Shell() {
             {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
               <span className="hc seats" role="tooltip"><b>Project seats</b>
                 {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
-            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip warn" title="Nobody owns this project as the label yet. Set seats.label in integrations.yaml."><Icon name="alert" />Label not set</span>}
+            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
             {d && (
               <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}

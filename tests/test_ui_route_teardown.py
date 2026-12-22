@@ -1,0 +1,136 @@
+"""A page closed while one of its route handlers still waits on `route.fetch` must not fail the next browser call.
+
+Playwright hands an error raised in a route handler to the next call on the same playwright connection, so the
+failure showed up in the next test's `browser.new_page`. Skipped when playwright or a browser is missing."""
+
+import ast
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
+from tests.ui_routes import close_page
+from tests.waiting import WAIT_S, until
+
+TESTS = Path(__file__).resolve().parent
+
+
+@pytest.fixture
+def held_server():
+    """A server whose /slow answer waits until the test releases it."""
+    arrived, release = threading.Event(), threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802  (the stdlib name)
+            if self.path == "/slow":
+                arrived.set()
+                release.wait(WAIT_S)
+                body, kind = b"{}", "application/json"
+            else:
+                body, kind = b"<!doctype html><title>t</title>", "text/html"
+            try:
+                self.send_response(200)
+                self.send_header("content-type", kind)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass  # the browser side is gone
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", arrived, release
+    release.set()
+    server.shutdown()
+    server.server_close()
+    t.join(timeout=5)
+
+
+def test_a_route_fetch_in_flight_when_the_page_closes_does_not_fail_the_next_call(browser, held_server):  # noqa: F811
+    base, arrived, release = held_server
+
+    def handler(route):
+        route.fulfill(response=route.fetch())
+
+    page = browser.new_page()
+    page.goto(base + "/")
+    page.route("**/slow", handler)
+    page.evaluate("() => { fetch('/slow') }")
+    # each playwright call lets the handler run; wait until its fetch is held at the server
+    until(lambda: page.evaluate("1") == 1 and arrived.is_set(), "the routed fetch reached the server")
+    close_page(page)
+    release.set()
+    other = browser.new_page()  # the call that got the handler's error before
+    other.goto(base + "/")
+    other.close()
+
+
+def routing_functions(tree: ast.Module) -> set[str]:
+    """Names of the module's functions that add a route, directly or through another of its functions or a
+    module-level table of them (a parametrize list counts: the decorator is part of the test)."""
+    funcs: dict[str, ast.AST] = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    for n in tree.body:
+        if isinstance(n, ast.Assign):
+            for target in n.targets:
+                if isinstance(target, ast.Name):
+                    funcs[target.id] = n.value
+
+    def calls_route(fn):
+        return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "route"
+                   for c in ast.walk(fn))
+
+    found = {name for name, fn in funcs.items() if calls_route(fn)}
+    while True:
+        more = {name for name, fn in funcs.items() if name not in found
+                and any(isinstance(x, ast.Name) and x.id in found for x in ast.walk(fn))}
+        if not more:
+            return found
+        found |= more
+
+
+def bare_closes(source: str) -> list[str]:
+    """Functions that add a route (or use one that does) and close a page with `page.close()`."""
+    tree = ast.parse(source)
+    routing = routing_functions(tree)
+    bad = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name in routing:
+            for c in ast.walk(fn):
+                if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "close"
+                        and isinstance(c.func.value, ast.Name) and c.func.value.id == "page"):
+                    bad.append(f"{fn.name}:{c.lineno}")
+    return bad
+
+
+@pytest.mark.parametrize("source,flagged", [
+    ("def t(page):\n    page.route('x', h)\n    page.close()\n", True),
+    ("def s(page):\n    page.route('x', h)\n\ndef t(page):\n    s(page)\n    page.close()\n", True),
+    ("def s(page):\n    page.route('x', h)\nRUN = [('a', s)]\n@p(RUN)\ndef t(page, run):\n    run(page)\n"
+     "    page.close()\n", True),
+    ("def s(page):\n    page.route('x', h)\nRUN = [('a', s)]\n@p([r[1:] for r in RUN])\ndef t(page, run):\n"
+     "    run(page)\n    page.close()\n", True),
+    ("def t(page):\n    page.route('x', h)\n    close_page(page)\n", False),
+    ("def t(page):\n    page.goto('x')\n    page.close()\n", False),
+], ids=["direct", "through a helper", "through a parametrize table", "through a derived table", "close_page",
+     "no route"])
+def test_the_guard_flags(source, flagged):
+    assert bool(bare_closes(source)) is flagged
+
+
+def test_every_page_with_a_route_is_closed_through_close_page():
+    """A routed page closed with `page.close()` can leave a handler's fetch in flight; `close_page` drops the
+    routes first."""
+    bad = {}
+    for f in sorted(TESTS.glob("test_*.py")):
+        if f.name == Path(__file__).name:
+            continue
+        found = bare_closes(f.read_text())
+        if found:
+            bad[f.name] = found
+    assert bad == {}

@@ -232,6 +232,7 @@ def test_git_init_and_gates_commit_ignore_identity_env(me, tmp_path, monkeypatch
 
 def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
     from moshpit import template
+    from moshpit import gitsafe
     from moshpit.flow import checks
     repo = tmp_path / "mrepo"
     template.git_init(repo, "demo")
@@ -252,9 +253,27 @@ def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
         if isinstance(cmd, list) and "merge" in cmd:
             seen["env"] = kw.get("env")
         return real_run(cmd, *a, **kw)
-    monkeypatch.setattr(checks.subprocess, "run", spy)
+    monkeypatch.setattr(gitsafe.subprocess, "run", spy)
     out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": ""},
                                   {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
     assert out["ok"], out
     env = seen["env"]
     assert env is not None and not any(k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "GIT_CONFIG_")) for k in env)
+
+
+def test_exception_name_table():
+    import builtins
+    # every built-in exception class is recognised: by its suffix, or by the explicit table
+    for name in dir(builtins):
+        cls = getattr(builtins, name)
+        if isinstance(cls, type) and issubclass(cls, BaseException):
+            assert privacy._exception_name(name), name
+            assert privacy._exception_name("pkg." + name), name
+            if not name.endswith(privacy._NAME_SUFFIX):
+                assert privacy.BUILTIN_EXCEPTIONS[name] is cls
+    for name, cls in privacy.BUILTIN_EXCEPTIONS.items():
+        assert getattr(builtins, name) is cls
+    # a name that is not an exception is refused, whatever it is in builtins
+    for name in ("exec", "open", "__import__", "eval", "compile", "print", "len", "int", "object", "type",
+                 "__builtins__", "Unknown", "", "x" * 41):
+        assert not privacy._exception_name(name), name
