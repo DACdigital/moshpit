@@ -85,8 +85,9 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     const abs = getComputedStyle(el).position === 'absolute';
     let op = abs ? el.offsetParent : null;  // the browser names the containing block; null or body: nothing below clips it
     if (op === undefined) {  // SVG and MathML have no offsetParent: ask an HTML probe next to the element
-      const p = document.createElement('i');
-      p.style.position = 'absolute';
+      const p = document.createElement('mobilecheck-probe');  // a tag like i:empty misses; important inline styles beat page rules
+      p.style.setProperty('position', 'absolute', 'important');
+      p.style.setProperty('display', 'block', 'important');
       el.before(p);
       op = p.offsetParent;
       p.remove();
