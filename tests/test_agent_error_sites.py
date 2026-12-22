@@ -1,0 +1,188 @@
+"""Every tool result and audit row that carries process output or exception text: no absolute path and no raw output.
+All names are invented."""
+
+import asyncio
+import json
+
+import pytest
+
+from moshpit import sandbox
+from moshpit.flow import deps, design, mobilecheck, render
+from moshpit.gates.errors import GateError
+from moshpit.integrations import forge, review_post
+from moshpit.privacy import agent_text, short_reason
+from moshpit.runs.manager import RunError, _short_reason
+from moshpit.sandbox import RunResult
+from tests.flow_env import GOOD_ADD, builder, make_api
+from tests.test_control_mcp import Mcp
+from tests.test_flow import manual  # noqa: F401  (fixture)
+from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
+from tests.test_review_post import CHANGES, FakeForge, proj  # noqa: F401
+
+LEAK = "/srv/My Data/alex/objects"
+
+
+def clean(text: str) -> bool:
+    return "My Data" not in text and "secret line" not in text
+
+
+@pytest.fixture
+def flow(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        yield f
+
+
+def details(f, action):
+    return "\n".join(r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE action = ?", action))
+
+
+def test_control_decide_gives_no_git_output_of_a_failed_merge(manual):  # noqa: F811
+    f = manual
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    tid = f.plan_and_approve_specs()[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+    f.wait_task(tid, "review")
+    f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approval = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
+    f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
+    (f.repo / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (f.repo / ".git" / "objects" / "info" / "alternates").write_text(LEAK + "\n")
+    (f.repo / ".git" / "index").write_bytes(b"garbage")
+    out = Mcp(f).ok("decide", project_id="demo", approval_id=approval, outcome="approve", reason="x")
+    merge = out["effects"]["merge"]
+    assert merge["outcome"] == "failed" and merge["code"] == "GIT_FAILED", merge
+    assert merge["message"] == "git status failed", merge
+
+
+def test_control_discovery_post_gives_a_clean_reason_for_the_agent_that_did_not_start(flow, monkeypatch):
+    mgr = flow.c.app.state.runs
+    start, calls = mgr.start_phase_run, []
+
+    async def second_fails(*a, **kw):
+        calls.append(a)
+        if len(calls) > 1:
+            raise RunError(409, "WORKTREE_FAILED", f"git worktree add {LEAK} -b t failed: fatal: secret line")
+        return await start(*a, **kw)
+
+    monkeypatch.setattr(mgr, "start_phase_run", second_fails)
+    out = Mcp(flow).ok("discovery_post", project_id="demo", text="hello", to="both")
+    assert out["failed"] == {"architect": "git worktree add failed"}, out
+
+
+def test_control_create_project_gives_clean_source_and_first_message_errors(flow, monkeypatch, tmp_path):
+    def bad_source(*a, **kw):
+        raise GateError(422, "SOURCE_UNREADABLE", f"cannot read {LEAK}/notes.txt")
+
+    async def bad_start(*a, **kw):
+        raise RunError(409, "WORKTREE_FAILED", f"setup command failed (2): {LEAK} secret line")
+
+    monkeypatch.setattr(flow.c.app.state.flow, "add_source", bad_source)
+    monkeypatch.setattr(flow.c.app.state.runs, "start_phase_run", bad_start)
+    out = Mcp(flow).ok("create_project", name="Two", repo_path=str(tmp_path / "two"), create_repo=True,
+                       first_message="build it", sources=[{"kind": "text", "ref": "n", "text": "x"}])
+    assert out["sources"]["failed"][0]["message"] == "cannot read <path>", out
+    assert out["first_message_error"]["message"] == "setup command failed (2)", out
+
+
+def test_a_failed_dependency_install_tells_the_agent_and_the_audit_one_clean_line(flow, monkeypatch):
+    service = flow.c.app.state.flow
+    told = []
+
+    async def install(*a):
+        return False, f"secret line\nerror: Permission denied: '{LEAK}/x'\n"
+
+    async def deliver(pid, run_id, text):
+        told.append(text)
+
+    monkeypatch.setattr(deps, "install", install)
+    monkeypatch.setattr(service.get_mgr(), "deliver", deliver)
+    asyncio.run(service.install_dependency("demo", {"id": "AP-1", "run_id": "r1",
+                                                    "payload": {"package": "httpx", "version": "0.27.2"}}))
+    row = details(flow, "dependency install failed")
+    assert clean(told[0]) and "Permission denied: '<path>'" in told[0], told
+    assert clean(row) and json.loads(row)["output"] == "error: Permission denied: '<path>'", row
+
+
+@pytest.mark.parametrize("result, expected", [
+    (RunResult(1, "", f"Traceback\nsecret line\nOSError: cannot open {LEAK}/app.log\n"),
+     "the mobile check script failed: OSError: cannot open <path>"),
+])
+def test_a_crashed_mobile_check_gives_one_clean_line(monkeypatch, tmp_path, result, expected):
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", lambda cmd, **kw: result)
+    out = mobilecheck.run_project({"config": {"start_command": "true", "url": "http://127.0.0.1:{port}/"},
+                                   "viewports": ["phone"]}, tmp_path)
+    assert out["message"] == expected, out
+
+
+def test_a_failed_render_gives_no_path_in_the_tool_result_or_the_audit(flow, monkeypatch):
+    def fail(*a, **kw):
+        raise render.RenderError(f"Chrome said: cannot write {LEAK}/a.png")
+
+    monkeypatch.setattr(render, "render_png", fail)
+    service = flow.c.app.state.flow
+    with service.conn() as c:
+        p = service.project(c, "demo")
+        written = design.write_mockup(c, service.bus, p, "home", "<p>hi</p>", actor_type="agent", actor_id="a")
+        again = design.rerender(c, service.bus, p, written["version"], actor_id="a")
+    assert written["warning"] == "Chrome said: cannot write <path>", written
+    assert again["errors"] == ["home: Chrome said: cannot write <path>"], again
+    assert clean(details(flow, "rendered design"))
+
+
+def test_the_review_post_audit_has_no_path(proj, tmp_path):  # noqa: F811
+    class Boom(FakeForge):
+        def post_review(self, pr, review, uid=None, done=None, on_comment=None):
+            raise forge.ForgeError(f"gh api failed: cannot read {LEAK}/x")
+
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", Boom())
+    detail = proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'").fetchone()["detail"]
+    assert clean(detail) and "gh api failed" in detail, detail
+
+
+def test_an_unparsable_handoff_setting_is_audited_without_a_line_of_the_file(env):  # noqa: F811
+    env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
+    (env.mgr.data_dir / "integrations.yaml").write_text("demo:\n  lead_handoff: {secret line: [\n")
+    Crew(env)
+
+    async def go():
+        lead = lead_agent(env)
+        await lead.ensure("demo")
+        await lead.tick()
+        await env.settle()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    rows = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff skipped'")
+    assert len(rows) == 1 and clean(rows[0]["detail"]) and "cannot be read" in rows[0]["detail"], rows
+
+
+def test_a_sandbox_that_cannot_start_gives_one_clean_line(tmp_path, monkeypatch):
+    fake = tmp_path / "bin" / "bwrap"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho \"bwrap: cannot open '{LEAK}/x'\" >&2\necho 'secret line' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake.parent))
+    ok, why = sandbox.available()
+    assert not ok and clean(why) and "bwrap: cannot open '<path>'" in why, why
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("WorktreeError: git worktree add /srv/a b -b t failed: fatal: secret line", "WorktreeError: git worktree add failed"),
+    ("setup command failed (2): secret line", "setup command failed (2)"),
+])
+def test_the_audit_reason_of_a_failed_start_has_no_git_or_setup_output(text, expected):
+    assert _short_reason(text) == expected and short_reason(text) == expected
+
+
+def test_a_git_command_with_a_very_long_path_keeps_no_output():
+    text = f"git worktree add {'/' + 'd' * 3000} -b t failed: fatal: secret line"
+    assert agent_text(text) == "git worktree add failed"
+
+
+def test_a_long_run_of_spaces_after_a_path_is_read_in_linear_time():
+    # Quadratic matching takes many minutes on this size, so the per-test timeout fails it without reading a clock.
+    assert agent_text("/a" + " " * 400_000 + "x") == "<path>"

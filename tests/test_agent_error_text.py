@@ -74,6 +74,7 @@ def raising(error):
     (FileNotFoundError(2, "No such file or directory", "/srv/a b/c"), "FileNotFoundError: No such file or directory"),
     (ValueError("cannot read /srv/My Data/x.txt: bad\nand '/opt/o p/q' too"),
      "ValueError: cannot read <path>: bad\nand '<path>' too"),
+    (ValueError("cannot read /srv/My Data/a.txt\nnext line"), "ValueError: cannot read <path>\nnext line"),
     (ValueError("owns src/a.py and docs/b.md, see http://127.0.0.1:8000/x"),
      "ValueError: owns src/a.py and docs/b.md, see http://127.0.0.1:8000/x"),
 ])
