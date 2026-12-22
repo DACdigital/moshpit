@@ -390,8 +390,7 @@ def _odd_name(r):
 @pytest.mark.parametrize("make,named", [
     (_symlinked_file, "src/link.py: not a regular file"),
     (_symlinked_folder, "src/pkg/mod.py: not a regular file"),
-    (_odd_name, "src/bad?.py:2 "),
-], ids=["symlinked file", "symlinked folder", "name that is not UTF-8"])
+], ids=["symlinked file", "symlinked folder"])
 def test_a_source_file_the_tool_will_not_touch_is_named_and_the_run_is_not_a_pass(repo, capsys, make, named):
     make(repo)
 
@@ -419,6 +418,27 @@ def test_an_unreadable_source_file_is_named_next_to_the_checked_ones(repo, capsy
 
     assert code == 1, out
     assert "cannot mutate src/locked.py: cannot be read" in out and "SURVIVED src/calc.py:8 " in out, out
+
+
+# Under C.UTF-8 (CI) a child Python writes such a name as its raw bytes; under other locales it cannot print it.
+@pytest.mark.parametrize("locale", ["C.UTF-8", "C", "en_US.UTF-8"])
+def test_a_source_name_that_is_not_utf8_is_checked_the_same_in_every_locale(repo, capsys, monkeypatch, locale):
+    monkeypatch.setenv("LC_ALL", locale)
+    _odd_name(repo)
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "NO TEST src/bad?.py:2 " in out, out
+
+
+def test_a_pull_request_body_that_is_not_utf8_still_gives_its_exemptions(repo, tmp_path, capsys, monkeypatch):
+    line = "guard-mutation exempt: src/calc.py: assert a >= 0, \\042negative\\042: checked"
+    fake_gh(tmp_path, monkeypatch, f"printf '\\377\\n{line}\\n'")
+    commit(repo, UNTESTED)
+
+    code, out = check(repo, capsys, "--pr", "7")
+
+    assert code == 0 and "exempt src/calc.py:8 " in out, out
 
 
 @pytest.mark.parametrize("name", ["PREPUSH_MUTANT_MAX", "PREPUSH_MUTANT_SECONDS"])
