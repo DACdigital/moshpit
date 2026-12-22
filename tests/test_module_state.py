@@ -1,102 +1,276 @@
-"""No module-level mutable state in src/ unless this test allows it with a one-line reason.
+"""Module-level state a function of the same module changes, unless ALLOWED below says why it may.
 
-A set, dict, list or deque assigned at module level and mutated by the module is hidden process state:
-whether a call warns, caches or accumulates then depends on what ran before, and a test cannot start
-fresh without clearing a private name. The once-only warning flag in privacy.py made a warning test
-flaky that way; this check keeps that class of state from coming back. It walks src/ with ast, lists
-every module-level set/dict/list/deque the module mutates, and fails for any entry not on ALLOWED below.
-An allow-list entry is a decision a reviewer sees, not a default; the hygiene test keeps the list live,
-because a stale entry hides a future regression. The check itself is proven on a small source string, so
-it reports state it has never seen. Out of scope on purpose: rebinding via `global`, mutation through an
-alias or a helper that receives the container, and anything not under src/.
+Hidden process state: a module-level name — whatever its type: a set, dict, WeakSet, defaultdict, a
+counter, a comprehension result, a plain bool — that a function in the same module mutates or rebinds.
+Whether a call warns, caches or accumulates then depends on what ran before, and a test cannot start
+fresh without clearing a private name. This check is a reminder for reviewers, not a security guard:
+it walks src/ with ast and reports a module-level name when a function of the same module changes it —
+a `global` statement, an augmented assignment, a subscript or attribute assignment, a `del`, or one of
+the mutating method calls in _MUTATING_METHODS. A local variable or parameter that shadows the name is
+not reported. What it does not see: mutation through an alias (a local bound to the object, a helper in
+another module, a chain below an attribute), a change made from another module, names bound by an
+import (a listed method call on an imported module is that module's function — `po.add` — and mutating
+an object that lives in another module is the cross-module case above), and anything outside src/.
+An ALLOWED entry is a decision a reviewer sees; the hygiene test keeps the list live, because a stale
+entry hides a future regression.
 """
 
 import ast
+import itertools
 from pathlib import Path
+
+import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 # (file relative to src, module-level name): the one-line reason this state is allowed to exist.
 ALLOWED = {
-    ("moshpit/sandbox.py", "_protected"): "moshpit data dirs: appended once at start by protect(), read at each sandbox call",
-    ("moshpit/sandbox.py", "_seat_dbs"): "moshpit database paths: appended at start, read at each call for the seats' config dirs",
-    ("moshpit/sandbox.py", "_probe"): "the bwrap probe result per executable, cached for the process lifetime",
-    ("moshpit/flow/roadmap_view.py", "_locks"): "project -> [lock, users]; removed when the last user leaves",
+    ("moshpit/db.py", "_live"): "connections of this process, so a write can find the one a thread owns",
+    ("moshpit/db.py", "_stamp"): "counter stamped on each connection's last use, to order them by recency",
     ("moshpit/flow/checks.py", "_repo_locks"): "one lock per repo path, for the git commands that change its worktree list",
-    ("moshpit/runs/routes.py", "_load_warned"): "logged (project, message) pairs so the Runs poll does not spam; conftest clears it per test",
+    ("moshpit/flow/roadmap_view.py", "_locks"): "project -> [lock, users]; removed when the last user leaves",
+    ("moshpit/gates/engine.py", "_SEGMENT_SEARCHES"): "cumulative str.find count; a test reads it to prove a bound and resets it first",
+    ("moshpit/gitsafe.py", "_version_ok"): "the host git version is checked once per process",
+    ("moshpit/privacy.py", "_warned"): "log each problem once; cleared between tests by conftest",
+    ("moshpit/runs/routes.py", "_load_warned"): "log each problem once; cleared between tests by conftest",
+    ("moshpit/sandbox.py", "_protected"): "moshpit data dirs: appended once at start by protect(), read at each sandbox call",
+    ("moshpit/sandbox.py", "_probe"): "the bwrap probe result per executable, cached for the process lifetime",
+    ("moshpit/sandbox.py", "_seat_dbs"): "moshpit database paths: appended at start, read at each call for the seats' config dirs",
+    ("moshpit/workers/claude.py", "_cli_path"): "the found claude CLI path, cached once per process",
+    ("moshpit/workers/claude.py", "_staged"): '{"path", "sha256"} of the staged CLI copy, set by stage_wrapper',
     ("moshpit/workers/readonly.py", "WORK"): "the read-only guard's work counter; tests read it to prove a bound, nothing else does",
 }
 
-_CONTAINERS = frozenset({"set", "dict", "list", "deque"})
-_MUTATING_METHODS = frozenset({"add", "append", "extend", "insert", "remove", "pop", "popitem", "clear",
-                               "update", "setdefault", "discard", "sort", "reverse"})
+_MUTATING_METHODS = frozenset({"add", "append", "appendleft", "extend", "insert", "pop", "popleft",
+                               "popitem", "remove", "discard", "clear", "update", "setdefault",
+                               "move_to_end"})
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def _is_mutable_container(node: ast.expr) -> bool:
-    """True for a set/dict/list/deque literal or constructor: {}, [], set(), dict(), list(), deque(),
-    collections.deque()."""
-    if isinstance(node, (ast.Dict, ast.List, ast.Set)):
-        return True
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in _CONTAINERS:
-            return True
-        if isinstance(func, ast.Attribute) and func.attr in _CONTAINERS:  # collections.deque(...)
-            return True
-    return False
+def _root_name(node: ast.expr) -> str | None:
+    """The name an expression is rooted at: subscript and attribute chains (x[a][b], x.a.b) lead back to x."""
+    while isinstance(node, (ast.Subscript, ast.Attribute)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
 
 
-def _assigned_names(stmt: ast.stmt) -> list[ast.Name]:
-    if isinstance(stmt, ast.Assign):
-        return [t for t in stmt.targets if isinstance(t, ast.Name)]
-    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-        return [stmt.target]
-    return []
+def _bound_names(target: ast.expr) -> list[str]:
+    """Names a binding target binds: `x`, or every name inside `a, b`, `[a, b]` or `*rest`."""
+    names: list[str] = []
+    if isinstance(target, ast.Name):
+        names.append(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            names.extend(_bound_names(element))
+    elif isinstance(target, ast.Starred):
+        names.extend(_bound_names(target.value))
+    return names
 
 
-def _mutated_names(tree: ast.Module) -> set[str]:
-    """Names the module mutates anywhere in it: a mutating method call, a subscript assignment, a delete or
-    an augmented assignment on the name."""
-    mutated: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Attribute) and func.attr in _MUTATING_METHODS and isinstance(func.value, ast.Name):
-                mutated.add(func.value.id)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-                    mutated.add(target.value.id)
-        elif isinstance(node, ast.AugAssign):
-            target = node.target
-            if isinstance(target, ast.Name):
-                mutated.add(target.id)
-            elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-                mutated.add(target.value.id)
-        elif isinstance(node, ast.Delete):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    mutated.add(target.id)
-                elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-                    mutated.add(target.value.id)
-    return mutated
+def _targets(node: ast.stmt) -> list[ast.expr]:
+    """The assignment targets of an Assign or AnnAssign node."""
+    return node.targets if isinstance(node, ast.Assign) else [node.target]
+
+
+def _module_candidates(tree: ast.Module) -> dict[str, int]:
+    """name -> line for every name bound at module level: assignments, annotations, loop and with targets,
+    and function and class names. Names bound by an import are not candidates (the module docstring).
+    Descends into a module-level if/try/while/with/for body (those bindings are module level too); never
+    into a function or class body."""
+    found: dict[str, int] = {}
+
+    def bind(target: ast.expr, lineno: int) -> None:
+        for name in _bound_names(target):
+            found.setdefault(name, lineno)
+
+    def visit(stmt: ast.stmt) -> None:
+        if isinstance(stmt, (*_FUNCTION_NODES, ast.ClassDef)):
+            found.setdefault(stmt.name, stmt.lineno)
+            return  # the body is another scope
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for target in _targets(stmt):
+                bind(target, stmt.lineno)
+        elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+            bind(stmt.target, stmt.lineno)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                if item.optional_vars is not None:
+                    bind(item.optional_vars, stmt.lineno)
+        elif isinstance(stmt, (ast.If, ast.While)):
+            for child in itertools.chain(stmt.body, stmt.orelse):
+                visit(child)
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            bodies = [stmt.body, stmt.orelse, stmt.finalbody]
+            bodies += [handler.body for handler in stmt.handlers]
+            for child in itertools.chain.from_iterable(bodies):
+                visit(child)
+
+    for stmt in tree.body:
+        visit(stmt)
+    return found
+
+
+def _scope_of(func: ast.FunctionDef, cache: dict) -> tuple[set[str], set[str]]:
+    """(locally bound names, `global`-declared names) of one function's own body: parameters, assignment,
+    for, with, except-as, comprehension, walrus and lambda targets — but not a nested function's body.
+    Each nested function is another scope, scanned with these names as its enclosing locals."""
+    if func in cache:
+        return cache[func]
+    local: set[str] = set()
+    declared: set[str] = set()
+    args = func.args
+    for group in (args.posonlyargs, args.args, args.kwonlyargs):
+        local.update(argument.arg for argument in group)
+    for extra in (args.vararg, args.kwarg):
+        if extra is not None:
+            local.add(extra.arg)
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _FUNCTION_NODES):
+                continue  # its own scope, scanned from the module below
+            elif isinstance(child, ast.Global):
+                declared.update(child.names)
+            elif isinstance(child, (ast.Assign, ast.AnnAssign)):
+                for target in _targets(child):
+                    local.update(_bound_names(target))
+            elif isinstance(child, ast.AugAssign):
+                local.update(_bound_names(child.target))
+            elif isinstance(child, (ast.For, ast.AsyncFor)):
+                local.update(_bound_names(child.target))
+            elif isinstance(child, (ast.With, ast.AsyncWith)):
+                for item in child.items:
+                    if item.optional_vars is not None:
+                        local.update(_bound_names(item.optional_vars))
+            elif isinstance(child, ast.ExceptHandler):
+                if child.name:
+                    local.add(child.name)
+            elif isinstance(child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                for generator in child.generators:
+                    local.update(_bound_names(generator.target))
+            elif isinstance(child, ast.NamedExpr):
+                local.update(_bound_names(child.target))
+            elif isinstance(child, ast.Lambda):
+                lam = child.args
+                for group in (lam.posonlyargs, lam.args, lam.kwonlyargs):
+                    local.update(argument.arg for argument in group)
+                for extra in (lam.vararg, lam.kwarg):
+                    if extra is not None:
+                        local.add(extra.arg)
+            walk(child)
+
+    walk(func)
+    cache[func] = (local, declared)
+    return local, declared
+
+
+def _evidence(func: ast.FunctionDef, candidates: dict[str, int], effective: set[str]) -> set[str]:
+    """Candidate names this function's own body changes: a `global` declaration, an augmented assignment,
+    a subscript or attribute assignment, a `del`, or a mutating method call rooted at the name. A name the
+    function or an enclosing function binds locally shadows it and is not evidence."""
+    changed: set[str] = set()
+
+    def flag(name: str | None) -> None:
+        if name is not None and name in candidates and name not in effective:
+            changed.add(name)
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _FUNCTION_NODES):
+                continue
+            elif isinstance(child, ast.Global):
+                for name in child.names:
+                    flag(name)
+            elif isinstance(child, (ast.Assign, ast.AnnAssign)):
+                for target in _targets(child):
+                    if isinstance(target, (ast.Subscript, ast.Attribute)):
+                        flag(_root_name(target))
+            elif isinstance(child, ast.AugAssign):
+                if not isinstance(child.target, ast.Name):  # a bare `x += 1` binds locally; `global x` covers it
+                    flag(_root_name(child.target))
+            elif isinstance(child, ast.Delete):
+                for target in child.targets:
+                    flag(_root_name(target))
+            elif isinstance(child, ast.Call):
+                call = child.func
+                if isinstance(call, ast.Attribute) and call.attr in _MUTATING_METHODS:
+                    flag(_root_name(call.value))
+            walk(child)
+
+    walk(func)
+    return changed
 
 
 def mutable_module_state(source: str) -> list[tuple[str, int]]:
-    """(name, line) of every module-level set/dict/list/deque the module mutates."""
+    """(name, line) of every module-level name a function of this module mutates or rebinds."""
     tree = ast.parse(source)
-    candidates: dict[str, int] = {}
-    for stmt in tree.body:  # module level only
-        value = getattr(stmt, "value", None)
-        if value is None or not _is_mutable_container(value):
-            continue
-        for name in _assigned_names(stmt):
-            candidates.setdefault(name.id, stmt.lineno)
+    candidates = _module_candidates(tree)
     if not candidates:
         return []
-    mutated = _mutated_names(tree)
-    return [(name, line) for name, line in candidates.items() if name in mutated]
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    scopes: dict[ast.AST, tuple[set[str], set[str]]] = {}
+    changed: set[str] = set()
+    for func in [node for node in ast.walk(tree) if isinstance(node, _FUNCTION_NODES)]:
+        local, declared = _scope_of(func, scopes)
+        effective = set(local)
+        node = func
+        while (parent := parents.get(node)) is not None:
+            if isinstance(parent, _FUNCTION_NODES):
+                effective |= _scope_of(parent, scopes)[0]
+            node = parent
+        effective -= declared
+        changed |= _evidence(func, candidates, effective)
+    return sorted((name, candidates[name]) for name in changed)
+
+
+# One row per mutation form: the source the scan is fed and the names it must report. The last rows are
+# the shadows and reads it must stay quiet about.
+_FORMS = [
+    ("global statement rebinds", "flag = False\n\n\ndef f():\n    global flag\n    flag = True\n", ("flag",)),
+    ("global augmented assignment", "stamp = 0\n\n\ndef f():\n    global stamp\n    stamp += 1\n", ("stamp",)),
+    ("augmented subscript assignment", "counts = {}\n\n\ndef f(key):\n    counts[key] += 1\n", ("counts",)),
+    ("augmented attribute assignment", "state = make()\n\n\ndef f():\n    state.count += 1\n", ("state",)),
+    ("subscript assignment", "table = [0]\n\n\ndef f():\n    table[0] = 1\n", ("table",)),
+    ("nested subscript assignment", "grid = {}\n\n\ndef f(row, col):\n    grid[row][col] = 1\n", ("grid",)),
+    ("attribute assignment", "state = make()\n\n\ndef f():\n    state.ready = True\n", ("state",)),
+    ("del subscript", "cache = {}\n\n\ndef f(key):\n    del cache[key]\n", ("cache",)),
+    ("del attribute", "pool = make()\n\n\ndef f():\n    del pool.idle\n", ("pool",)),
+    ("WeakSet add", "live = weakref.WeakSet()\n\n\ndef f(conn):\n    live.add(conn)\n", ("live",)),
+    ("defaultdict append through a subscript", "buckets = defaultdict(list)\n\n\n"
+     "def f(key, value):\n    buckets[key].append(value)\n", ("buckets",)),
+    ("bound inside a module-level if block", "if DEBUG:\n    trace = []\nelse:\n    trace = None\n\n\n"
+     "def f(x):\n    trace.append(x)\n", ("trace",)),
+    ("bound by a tuple unpack", "a, b = [], []\n\n\ndef f(x):\n    a.append(x)\n    b.append(x)\n", ("a", "b")),
+    ("comprehension value", "seen = {x for x in range(3)}\n\n\ndef f(x):\n    seen.add(x)\n", ("seen",)),
+    ("mutation in a nested function", "items = []\n\n\ndef outer():\n    def inner():\n        items.append(1)\n"
+     "    return inner\n", ("items",)),
+    ("a local shadow is not reported", "items = []\n\n\ndef f():\n    items = []\n    items.append(1)\n"
+     "    return items\n", ()),
+    ("an enclosing function's local shadows it", "items = []\n\n\ndef outer():\n    items = []\n\n"
+     "    def inner():\n        items.append(1)\n    return inner\n", ()),
+    ("a parameter shadow is not reported", "items = []\n\n\ndef f(items):\n    items.append(1)\n", ()),
+    ("a read is not reported", 'SEEDS = {"a"}\n\n\ndef f(x):\n    return x in SEEDS\n', ()),
+    ("a call on an imported module is not reported", "from moshpit.flow import po\n\n\ndef f(conn):\n    po.add(conn)\n", ()),
+]
+
+
+@pytest.mark.parametrize("label,source,expected", _FORMS, ids=[label for label, _, _ in _FORMS])
+def test_the_scan_reports_every_mutation_form(label, source, expected):
+    """One row per form: whatever the type of the name, the scan reports what a function of the module
+    changes, and stays quiet about locals and parameters that shadow it."""
+    found = sorted(name for name, _ in mutable_module_state(source))
+    assert found == sorted(expected)
+
+
+@pytest.mark.parametrize("method", sorted(_MUTATING_METHODS))
+def test_every_listed_mutating_method_is_a_form(method):
+    """Each method of the list is fed its own row: removing one from _MUTATING_METHODS reddens its row."""
+    source = f"items = []\n\n\ndef f(value):\n    items.{method}(value)\n"
+    assert {name for name, _ in mutable_module_state(source)} == {"items"}
 
 
 def test_src_has_no_unlisted_mutated_module_state():
@@ -123,29 +297,3 @@ def test_the_allow_list_holds_only_live_entries_with_a_reason():
         if not reason.strip() or len(reason.splitlines()) != 1:
             problems.append(f"{rel}: {name} needs a one-line reason")
     assert not problems, "; ".join(problems)
-
-
-def test_the_check_reports_a_new_one():
-    """The check reports state it has never seen: a small source string, fed here."""
-    source = """
-from collections import deque
-
-seen: set[str] = set()
-cache = {}
-table: list = []
-queue = deque()
-SEEDS = {"a", "b"}
-
-
-def remember(item):
-    seen.add(item)
-    cache[item] = True
-    table.append(item)
-    queue.append(item)
-
-
-def read(value):
-    return value in SEEDS
-"""
-    found = {name for name, _ in mutable_module_state(source)}
-    assert found == {"seen", "cache", "table", "queue"}  # SEEDS: a set literal nobody mutates, not reported

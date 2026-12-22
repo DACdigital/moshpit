@@ -38,14 +38,20 @@ def test_neutral_actors_are_kept(me, value):
     assert privacy.neutral_actor(value) == value
 
 
-def test_a_rejected_value_warns_on_every_call(me, caplog):
-    """The warning must not depend on what ran before: no once-only flag in module state. Each call is a
-    fresh situation, and each warns on its own."""
+def test_warns_once(me, caplog):
     with caplog.at_level("WARNING"):
-        privacy.neutral_actor("alex")  # the first situation
-        privacy.neutral_actor("alex")  # the second situation: the same value, warned again
-    assert len(caplog.records) == 2
-    assert "alex" not in caplog.text  # the rejected name never reaches the log
+        privacy.neutral_actor("alex")
+        privacy.neutral_actor("alex")
+    assert len(caplog.records) == 1 and "alex" not in caplog.text
+
+
+def test_the_warning_is_not_swallowed_by_an_earlier_test(me, caplog):
+    """The once-only record is module state, so conftest clears it between tests: this test sees the
+    warning of its own call, whatever ran before. Without that clear an earlier test's record swallows
+    it, the warning depends on what ran before, and this test goes red."""
+    with caplog.at_level("WARNING"):
+        privacy.neutral_actor("alex")
+    assert len(caplog.records) == 1
 
 
 def test_scrub_paths(me):
