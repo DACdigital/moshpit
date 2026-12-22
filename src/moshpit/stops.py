@@ -33,4 +33,4 @@ def lift(c: sqlite3.Connection, pid: str) -> None:
 
 
 def message(at: str) -> str:
-    return f"Stopped by you at {datetime.fromisoformat(at).astimezone():%H:%M}. Nothing starts until you start the lead."
+    return f"Stopped by you at {datetime.fromisoformat(at).astimezone():%H:%M}. The lead stays stopped until you start it. Other agents can still start; check Runs."
