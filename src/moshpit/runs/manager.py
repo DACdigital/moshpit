@@ -1207,9 +1207,6 @@ class RunManager:
             try:
                 await self._launch(nxt)
             except Exception as e:  # a RunError for one agent must not stop the others
-                if getattr(e, "code", None) == "START_STOPPED":  # dropped, not failed
-                    self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
-                    continue
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
                     self._fail_start(nxt, "start", _start_failure(e))

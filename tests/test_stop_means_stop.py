@@ -6,8 +6,13 @@ import asyncio
 
 from fastapi.testclient import TestClient
 
+from moshpit import db
 from moshpit.api import create_app
+from moshpit.flow.service import FlowService
+from moshpit.gates import approvals
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError, RunManager
+from moshpit.sync import sync_project
+from moshpit.template import write_template
 from moshpit.workers.base import AuthStatus
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
@@ -217,3 +222,65 @@ def test_a_kill_during_a_lead_hand_off_starts_no_fresh_lead(env):  # noqa: F811
 
     asyncio.run(go())
     assert lead_runs_in_db(env) == [LEAD_RUN]
+
+
+def test_the_stalled_pass_restarts_nothing_in_a_killed_project(env):  # noqa: F811
+    hang(env)
+    env.task("left without a run", "building")
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        await env.mgr.kill_all()
+        await flow.stalled_pass()
+        await env.settle()
+
+    asyncio.run(go())
+    assert env.q("SELECT * FROM run") == [] and env.q("SELECT * FROM start_queue") == []
+
+
+def test_stopping_a_lead_run_with_no_process_holds_too(env):  # noqa: F811
+    env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
+                     " VALUES ('demo', ?, 'u1', 'A-01', 'build', 'running', '2026-01-01T00:00:00+00:00',"
+                     " '2026-01-01T00:00:00+00:00')", (LEAD_RUN,))
+    env.conn.commit()
+    asyncio.run(env.mgr.stop("demo", LEAD_RUN))
+    assert env.mgr.stopped_line("demo")
+
+
+def test_a_person_can_resume_the_stopped_lead(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        await wire(env).ensure("demo")
+        await env.settle()
+        await env.mgr.stop("demo", LEAD_RUN)
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "interrupted")
+        await env.mgr.resume_run("demo", LEAD_RUN)
+        await env.settle()
+        assert env.mgr.stopped_line("demo") is None
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert len(lead_runs_in_db(env)) == 2
+
+
+def test_an_approval_saved_during_a_stop_says_so(tmp_path, repo):
+    app = create_app(tmp_path / "db" / "app.db")
+    conn = db.connect(app.state.db_path)
+    try:
+        write_template(repo, "Demo", "demo")
+        sync_project(conn, repo)
+
+        def raised(title) -> str:
+            return approvals.raise_gate(conn, app.state.bus, "demo", "risky", title, agent_id="A-05",
+                                        role="backend-dev", action="Bash(npm publish)").approval["id"]
+
+        with TestClient(app) as http:
+            def approve(aid) -> dict:
+                return http.post(f"/v1/projects/demo/approvals/{aid}/decide", json={"outcome": "approve"}).json()
+
+            assert "stopped" not in approve(raised("one"))
+            http.post("/v1/stop-all")
+            assert "Nothing starts until you start the lead" in approve(raised("two"))["stopped"]
+    finally:
+        conn.close()

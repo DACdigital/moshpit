@@ -22,6 +22,11 @@ def stopped_at(c: sqlite3.Connection, pid: str) -> str | None:
     return c.execute("SELECT MAX(stopped_at) FROM start_stop WHERE project_id = ?", (pid,)).fetchone()[0]
 
 
+def killed(c: sqlite3.Connection, pid: str) -> bool:
+    """Kill the amps holds for the project: nothing picks its stopped work up again by itself."""
+    return bool(c.execute("SELECT 1 FROM start_stop WHERE project_id = ? AND scope = ?", (pid, PROJECT)).fetchone())
+
+
 def lift(c: sqlite3.Connection, pid: str) -> None:
     """A person started the lead: the project is not stopped any more."""
     c.execute("DELETE FROM start_stop WHERE project_id = ?", (pid,))
