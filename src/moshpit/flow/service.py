@@ -126,6 +126,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self.background: set[asyncio.Task] = set()
+        self._sending: set[str] = set()  # chat refs whose background delivery still runs
         self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
         self.watch_debounce_s = 0.5
@@ -200,7 +201,7 @@ class FlowService:
                 return rid
         return None
 
-    async def _start(self, pid: str, role: str, prompt: str) -> dict:
+    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None) -> dict:
         with self.conn() as c:
             agent = self.pick_agent(c, pid, role)
             repo = self.project(c, pid)["repo_path"]
@@ -208,7 +209,8 @@ class FlowService:
         if block:
             prompt += "\n\n" + block
         try:
-            return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor)
+            return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
+                                                        refs=[ref] if ref else None)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
 
@@ -408,7 +410,22 @@ class FlowService:
             p = self.project(c, pid)
             return self.discovery_prompt(c, p, role) + (f"\n\n{extra}" if extra else "")
 
-    async def _deliver(self, pid: str, role: str, text: str, *, fresh: bool = True) -> str | None:
+    def _chat_send(self, pid: str, role: str, text: str, ref: str) -> None:
+        """Deliver a chat message in the background. Its ref is held until the manager has it or the send gave up."""
+        self._sending.add(ref)
+
+        async def send():
+            try:
+                await self._deliver(pid, role, text, ref=ref)
+            finally:
+                self._sending.discard(ref)
+                if ref not in self.get_mgr().held_refs():  # given up or gone out: the page reads the chat again
+                    self.bus.publish({"project_id": pid, "run_id": None, "kind": "discovery"})
+
+        self._bg(send(), "send message", pid)
+
+    async def _deliver(self, pid: str, role: str, text: str, *, fresh: bool = True,
+                       ref: str | None = None) -> str | None:
         """Send text to the live run of a role. The run may be mid-turn: try again shortly. With no live run,
         start one (its first prompt carries the documents) when `fresh` is set. Returns the run id."""
         for _ in range(self.max_tries):
@@ -416,9 +433,9 @@ class FlowService:
             if not run:
                 if not fresh:
                     return None
-                return (await self._start(pid, role, self._fresh_prompt(pid, role, text)))["id"]
+                return (await self._start(pid, role, self._fresh_prompt(pid, role, text), ref))["id"]
             try:
-                await self.get_mgr().send_message(pid, run, text)
+                await self.get_mgr().send_message(pid, run, text, ref=ref)
                 return run
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
@@ -426,8 +443,10 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return None
 
-    async def discovery_message(self, pid: str, text: str, to: str | None = None) -> dict:
-        """A human chat message for the analyst, the architect or both. The first message starts their runs."""
+    async def discovery_message(self, pid: str, text: str, to: str | None = None,
+                                replaces: str | None = None) -> dict:
+        """A human chat message for the analyst, the architect or both. The first message starts their runs.
+        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
             raise GateError(422, "BAD_RECIPIENT", "to must be analyst, architect or both")
         roles = list(discovery.DOC_OF_ROLE) if to in (None, "both") else [to]
@@ -438,22 +457,32 @@ class FlowService:
             prompts = {r: self.discovery_prompt(c, p, r, text) for r in roles if not live[r]}
             if discovery.state(c, p)["stage"] == "not_started":
                 discovery.set_state(c, p, self.bus, stage="working")
+        mid = db.new_uid()
         run_ids: dict[str, str] = {}
+        failed: dict[str, GateError] = {}
         started = []
         for r in roles:
             running = live[r]
             if running:
                 run_ids[r] = running
-                self._bg(self._deliver(pid, r, text), "send message", pid)
-            else:
-                run_ids[r] = (await self._start(pid, r, prompts[r]))["id"]
+                self._chat_send(pid, r, text, f"{mid}/{r}")
+                continue
+            try:
+                run_ids[r] = (await self._start(pid, r, prompts[r], f"{mid}/{r}"))["id"]
                 started.append(r)
+            except GateError as e:
+                failed[r] = e
+        if not run_ids:  # nobody got it: the send fails as a whole and the text stays with the sender
+            raise next(iter(failed.values()))
+        first = next(iter(run_ids.values()))
         with self.conn() as c:
-            self._human_event(c, pid, run_ids[roles[0]], text=text, to=to or "both")
-            audit.record(c, pid, "sent discovery message", "run", run_ids[roles[0]],
+            self._human_event(c, pid, first, id=mid, roles=roles, text=text, to=to or "both",
+                              **({"replaces": replaces} if replaces else {}))
+            audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             c.commit()
-        return {"started": started, "run_ids": run_ids}
+        return {"started": started, "run_ids": run_ids,
+                **({"failed": {r: e.message for r, e in failed.items()}} if failed else {})}
 
     async def attached(self, pid: str, info: dict) -> None:
         """Tell the live Discovery agents about a new attachment (best effort) and log it in the chat."""
@@ -461,23 +490,38 @@ class FlowService:
         runs = {r: v for r, v in found.items() if v}
         if not runs:
             return
-        with self.conn() as c:
-            self._human_event(c, pid, next(iter(runs.values())), attachment=info["name"], text=f"attached {info['name']}")
-        for r, run in runs.items():
+        mid = db.new_uid()
+        for r, run in runs.items():  # sent before the event: the chat never shows it as lost while it goes out
             with contextlib.suppress(RunError):
-                await self.get_mgr().send_message(pid, run, f"The human attached a file: {info['path']}")
+                await self.get_mgr().send_message(pid, run, f"The human attached a file: {info['path']}",
+                                                  ref=f"{mid}/{r}")
+        with self.conn() as c:
+            self._human_event(c, pid, next(iter(runs.values())), id=mid, roles=list(runs), attachment=info["name"],
+                              text=f"attached {info['name']}")
+
+    def _held_refs(self) -> set[str]:
+        return set(self._sending) | self.get_mgr().held_refs()
 
     def chat(self, c, pid: str, limit: int = 200) -> dict:
         """The Discovery chat: human messages and what both agents said or asked, tagged with role and agent."""
+        held = self._held_refs()  # read before and after the events: a message may move while we read
         rows = c.execute(
             "SELECT e.run_id, e.seq, e.ts, e.kind, e.payload, a.role_id, a.id AS agent_id FROM run_event e"
-            " JOIN run r ON r.project_id = e.project_id AND r.id = e.run_id"
-            " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
-            " WHERE e.project_id = ? AND a.role_id IN ('analyst', 'architect') AND e.kind IN ('assistant', 'question', 'system')"
+            # a queued run has no row yet, and the message that started it must still show
+            " LEFT JOIN run r ON r.project_id = e.project_id AND r.id = e.run_id"
+            " LEFT JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+            " WHERE e.project_id = ? AND e.kind IN ('assistant', 'question', 'system')"
+            " AND (a.role_id IN ('analyst', 'architect') OR (r.id IS NULL AND e.kind = 'system'))"
             " ORDER BY e.rowid", (pid,)).fetchall()
+        held |= self._held_refs()
+        events = [(r, json.loads(r["payload"])) for r in rows]
+        taken = {ref for _, d in events if d.get("event") == "chat_delivered" for ref in d["chat"]}
+        resent: dict[str, set[str]] = {}  # chat item id -> the roles a later "send again" carried it to
+        for _, d in events:
+            if "replaces" in d:
+                resent.setdefault(d["replaces"], set()).update(d["roles"])
         items = []
-        for r in rows:
-            d = json.loads(r["payload"])
+        for r, d in events:
             base = {"id": f"{r['run_id']}:{r['seq']}", "run_id": r["run_id"], "seq": r["seq"], "ts": r["ts"]}
             tag = {"role": r["role_id"], "agent_id": r["agent_id"]}
             if r["kind"] == "assistant":
@@ -489,6 +533,11 @@ class FlowService:
             elif d.get("event") == "human_message":
                 items.append({**base, "from": "human", "role": None, "agent_id": None, "to": d.get("to"),
                               "text": d.get("text", ""), **({"attachment": d["attachment"]} if "attachment" in d else {})})
+                if "id" in d:  # per role that has not taken it; {} when all have. Older messages carry no id
+                    refs = {role: f"{d['id']}/{role}" for role in d["roles"]}
+                    items[-1]["delivery"] = {role: "queued" if ref in held else "not_delivered"
+                                             for role, ref in refs.items() if ref not in taken
+                                             and (ref in held or role not in resent.get(base["id"], ()))}
         pending = [dict(a) | {"payload": json.loads(a["payload"])} for a in c.execute(
             "SELECT ap.* FROM approval ap JOIN agent a ON a.project_id = ap.project_id AND a.id = ap.agent_id"
             " WHERE ap.project_id = ? AND ap.gate = 'stuck' AND ap.status = 'open'"

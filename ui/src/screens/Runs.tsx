@@ -136,6 +136,7 @@ function line(e: RunEvent): string {
     case 'error': return String(p.message ?? p.error ?? JSON.stringify(p))
     case 'system': {
       const ev = String(p.event ?? '')
+      if (ev === 'chat_delivered') return 'chat message taken by the agent'
       if (ev === 'message_queued') return `message queued (${p.id}): ${p.text}`
       if (ev === 'message_delivered') return `queued message delivered (${((p.ids as string[]) ?? []).join(', ')})`
       if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: the agent already has it`
