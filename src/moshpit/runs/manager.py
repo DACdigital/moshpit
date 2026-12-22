@@ -88,6 +88,7 @@ IDLE_PROMPT = ("You ended your turn without calling moshpit_done. If the task is
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
+STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision, and call moshpit_done with a summary when the task is finished."
@@ -474,6 +475,8 @@ class RunManager:
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
+        self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
+        # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
@@ -1837,6 +1840,7 @@ class RunManager:
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
                 try:  # a reviewer that ended without a report: the task must not sit in review unseen
                     self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
@@ -1857,6 +1861,7 @@ class RunManager:
         for t in list(live.gate_tasks):
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
+        self._finishing.add((live.project_id, live.run_id))  # until the retry loop below writes the row
         self.live.pop((live.project_id, live.run_id), None)
         live.handed = []
         old = self._predecessor_to_keep(live, status)
@@ -2245,7 +2250,13 @@ class RunManager:
         return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str) -> None:
-        """A human stop. During a lead switch it ends both runs, the old one and the fresh one."""
+        """A human stop. During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
+        shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
+        a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
+        if (pid, run_id) not in self.live:
+            if self._end_untracked_run(pid, run_id) is None:
+                raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
+            return
         lv = self._live(pid, run_id)
         lv.exit_reason = "stopped"
         if self.switching.get(pid) == run_id:
@@ -2266,8 +2277,9 @@ class RunManager:
             t.cancel()
 
     async def kill_all(self) -> dict:
-        """The global stop ("kill the amps"): drop every queued run (its agent is paused) and stop every live run
-        in every project. The UI button stops the same runs one by one."""
+        """The global stop ("kill the amps"): drop every queued run (its agent is paused), stop every live run
+        in every project, and end every run the DB still shows as running while no process is behind it. The UI
+        button stops the same runs one by one."""
         queued = list(self.queue)
         self.queue.clear()
         for e in queued:
@@ -2279,21 +2291,74 @@ class RunManager:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
                     stopped.append({"project_id": pid, "run_id": rid})
+        with self._db() as c:
+            dead = c.execute("SELECT project_id, id FROM run WHERE status = 'running'").fetchall()
+        for r in dead:
+            if self._end_untracked_run(r["project_id"], r["id"]) is not None:
+                stopped.append({"project_id": r["project_id"], "run_id": r["id"]})
         return {"stopped": stopped, "dropped_from_queue": [{"project_id": e.project_id, "run_id": e.run_id}
                                                            for e in queued]}
+
+    def _end_row(self, c: sqlite3.Connection, pid: str, run_id: str, exit_reason: str) -> None:
+        """The run row goes interrupted with this exit reason, inside an open write transaction: the two end paths
+        of a dead run write it the same way."""
+        c.execute("UPDATE run SET status = 'interrupted', exit_reason = ?, ended_at = ?"
+                  " WHERE project_id = ? AND id = ?", (exit_reason, db.now(), pid, run_id))
+
+    def _end_run_row(self, c: sqlite3.Connection, pid: str, run_id: str, agent_id: str,
+                     exit_reason: str, why: str) -> str:
+        """End one running row inside an open write transaction — recover's step, shared with a stop of a run that
+        has no process behind it: the row goes interrupted with `exit_reason`, the agent pauses saying `why`. A task
+        still building on that agent is named in the step but left as it is: the lead decides what happens to it.
+        Returns the new step."""
+        self._end_row(c, pid, run_id, exit_reason)
+        building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
+                             " ORDER BY id LIMIT 1", (pid, agent_id)).fetchone()
+        step = why + (f" (task {building['id']} is still building)" if building else "")
+        c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
+                  (step, pid, agent_id))
+        return step
+
+    def _end_untracked_run(self, pid: str, run_id: str) -> str | None:
+        """End a DB-running run the manager holds no entry for, that is not queued, not starting and not finishing:
+        its process died without settling the row. A queued run has no row, so it needs no id list of its own: the
+        row lookup below is scoped to (project, id), so a queued id in one project never blocks a dead run in
+        another. A finishing run counts as live: it leaves self.live before its row is written and the finish
+        writes that row itself. An agent that has another live or queued run keeps its state: only the dead row
+        ends. Returns the new agent step — or STOPPED_NO_PROCESS when the row ended but the agent was left as it
+        is — or None when there is nothing to end (live, finishing, queued, unknown or already ended): then the
+        caller keeps today's error."""
+        if (pid, run_id) in self.live or (pid, run_id) in self._finishing:
+            return None
+        with self._db() as c:
+            db.begin_write(c)  # the write lock first: the check below and the writes are one step
+            row = c.execute("SELECT status, agent_id FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
+            if not row or row["status"] != "running":
+                return None
+            agent_id = row["agent_id"]
+            if any(lv.project_id == pid and lv.agent_id == agent_id for lv in self.live.values()) or \
+                    any(e.project_id == pid and e.agent_id == agent_id for e in self.queue):
+                # the agent has another run of its own: end the dead row, leave the agent as it is
+                self._end_row(c, pid, run_id, "stopped")
+                c.commit()
+                return STOPPED_NO_PROCESS
+            step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
+            c.commit()
+        self._announce_paused(pid, agent_id, step)
+        return step
+
+    def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
+        """Say the agent pause on the bus, as the end of a normal stop says it."""
+        if self.bus:
+            self.bus.publish({"project_id": pid, "run_id": None, "kind": "agent", "agent_id": agent_id,
+                              "fields": {"status": "paused", "step": step}})
 
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
-                c.execute("UPDATE run SET status = 'interrupted', exit_reason = 'interrupted', ended_at = ?"
-                          " WHERE project_id = ? AND id = ?", (db.now(), r["project_id"], r["id"]))
-                building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
-                                     " ORDER BY id LIMIT 1", (r["project_id"], r["agent_id"])).fetchone()
-                step = "interrupted by restart" + (f" (task {building['id']} is still building)" if building else "")
-                c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
-                          (step, r["project_id"], r["agent_id"]))
+                self._end_run_row(c, r["project_id"], r["id"], r["agent_id"], "interrupted", "interrupted by restart")
             # A start that was queued when the process died is lost with the queue: its task would stay building with
             # no run behind it. Only the queue sets step 'queued', and the loop above has already moved every agent
             # that had a running row.
