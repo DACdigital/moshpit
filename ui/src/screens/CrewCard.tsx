@@ -5,19 +5,21 @@ import { useAction } from '../ui'
 
 const localModel = (m?: string | null) => (m ?? '').replace(/^local:[^/]*\//, '')
 
-/** The step the run manager writes when a restart interrupted a run. Only this step, on a paused agent, has a run a
- *  restart left behind, so only this pause offers Resume. */
+/** The step the run manager writes when a restart interrupted a run. Only this pause offers Resume — but the step
+ *  alone does not say what the newest run was: a restart that lost a queued start leaves it behind a stopped run, so
+ *  the run's own exit_reason is checked before resuming. */
 const RESTART_STEP = 'interrupted by restart'
 
 /** The Resume button of a restart pause: it resumes this agent's newest interrupted run on the run manager, the run
- *  the restart cut short — never a finished run and never another agent's run. One with nothing to resume, or one the
- *  run manager refuses, shows its error on the card; the button stays, so it can be tried again. */
+ *  the restart cut short (exit_reason "interrupted", what recovery writes) — never a finished run, never another
+ *  agent's run, and never one the user stopped (exit_reason "stopped"). One with nothing to resume, or one the run
+ *  manager refuses, shows its error on the card; the button stays, so it can be tried again. */
 function ResumeButton({ a, pid }: { a: Agent; pid: string }) {
   const act = useAction()
   const resume = () => act.run(async () => {
     const runs = await api.runs(pid, 'interrupted')
     const run = runs.items.find((r) => r.agent_id === a.id)
-    if (!run) throw new Error('This agent has no run to resume')
+    if (!run || run.exit_reason !== 'interrupted') throw new Error('This agent has no run to resume')
     return api.runResume(pid, run.id)
   })
   return (
