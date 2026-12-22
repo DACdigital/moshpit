@@ -1154,15 +1154,17 @@ class FlowService:
             closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
                                                       note="the review was retried", **actor)
             audit.record(c, pid, "review retried", "task", tid, {"by": by}, **actor)
+            if not lead:
+                stops.lift_work(c, pid, tid)
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         for a in closed:
             approvals.publish(self.bus, "decided", a)
-        self._spawn(self._retry_step(pid, tid))
+        self._spawn(self._retry_step(pid, tid, person=not lead))
         return {"task": tid, "status": "review"}
 
-    async def _retry_step(self, pid: str, tid: str) -> None:
-        with self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
+    async def _retry_step(self, pid: str, tid: str, *, person: bool) -> None:
+        with stops.by_person() if person else contextlib.nullcontext(), self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
             try:
                 await self._check_and_review(pid, tid)
             except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
@@ -1353,6 +1355,14 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+
+    def dispatch_resumed(self) -> None:
+        """A person resumed dispatch: try what the pause held."""
+        self._later(self._after_resume)
+
+    async def _after_resume(self) -> None:
+        await self.drain_start_queue()
+        await self.get_mgr().wake_queue()
 
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
@@ -1824,7 +1834,7 @@ class FlowService:
             await self._start(pid, "po-agent", text)
             return True
         except GateError as e:
-            if e.code in ("AGENT_BUSY", "TASK_BUSY"):  # the claim stays; it starts when a run ends
+            if e.code in ("AGENT_BUSY", "TASK_BUSY", *stops.CODES):  # the claim stays; it starts when a run ends
                 self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note}, e)
                 return True
             with self.conn() as c:

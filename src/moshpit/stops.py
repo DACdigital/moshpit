@@ -1,20 +1,47 @@
-"""A person's stop: Kill the amps, or stopping the lead run. It holds until a person starts the lead again.
+"""What holds an automatic start, and what lifts it. Checked and lifted here, and only here.
 
-Stored in the database, so it survives a server restart. One row per stopped project and scope: 'project' (Kill the
-amps) or 'lead' (the lead run was stopped). What is checked and what lifts it live here, and only here.
+Two things hold a start. A person's stop: Kill the amps (every start in the project) or a stopped lead run (the lead
+only); it is stored, so it survives a server restart. And a paused dispatcher. A person's own start passes both.
 """
 
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 
 from moshpit import db
 
 PROJECT, LEAD = "project", "lead"
+STOPPED, HELD = "START_STOPPED", "START_HELD"
+CODES = (STOPPED, HELD)
+VIA = "stop"  # the `via` of the transition that sets a task aside
+
+_person: ContextVar[list | None] = ContextVar("moshpit_person", default=None)
+
+
+@contextmanager
+def by_person():
+    """Starts made inside are a person's own. Tasks created inside keep the context, so the mark ends with the block:
+    a run started here must not make its later follow-ups a person's."""
+    mark = [True]
+    token = _person.set(mark)
+    try:
+        yield
+    finally:
+        mark[0] = False
+        _person.reset(token)
+
+
+def asked() -> bool:
+    mark = _person.get()
+    return bool(mark and mark[0])
 
 
 def stop(c: sqlite3.Connection, pid: str, scope: str) -> None:
     c.execute("INSERT INTO start_stop (project_id, scope, stopped_at) VALUES (?,?,?)"
               " ON CONFLICT(project_id, scope) DO UPDATE SET stopped_at = excluded.stopped_at", (pid, scope, db.now()))
+    if scope == PROJECT:  # a new Kill ends what a person had lifted
+        c.execute("DELETE FROM stop_lift WHERE project_id = ?", (pid,))
 
 
 def stopped_at(c: sqlite3.Connection, pid: str) -> str | None:
@@ -23,14 +50,61 @@ def stopped_at(c: sqlite3.Connection, pid: str) -> str | None:
 
 
 def killed(c: sqlite3.Connection, pid: str) -> bool:
-    """Kill the amps holds for the project: nothing picks its stopped work up again by itself."""
+    """Kill the amps holds for the project."""
     return bool(c.execute("SELECT 1 FROM start_stop WHERE project_id = ? AND scope = ?", (pid, PROJECT)).fetchone())
 
 
 def lift(c: sqlite3.Connection, pid: str) -> None:
     """A person started the lead: the project is not stopped any more."""
     c.execute("DELETE FROM start_stop WHERE project_id = ?", (pid,))
+    c.execute("DELETE FROM stop_lift WHERE project_id = ?", (pid,))
 
 
-def message(at: str) -> str:
-    return f"Stopped by you at {datetime.fromisoformat(at).astimezone():%H:%M}. The lead stays stopped until you start it. Other agents can still start; check Runs."
+def lift_work(c: sqlite3.Connection, pid: str, task_id: str) -> None:
+    """A person started work on one task during a Kill: the Kill no longer holds that task, and only that."""
+    if killed(c, pid):
+        c.execute("INSERT OR IGNORE INTO stop_lift (project_id, task_id) VALUES (?,?)", (pid, task_id))
+
+
+def message(at: str, everything: bool = True) -> str:
+    rest = "Nothing starts until you start the lead." if everything else \
+        "The lead stays stopped until you start it. Other agents can still start; check Runs."
+    return f"Stopped by you at {_clock(at)}. {rest}"
+
+
+def note(at: str) -> str:
+    """Why a task is set aside: what its card and the lead's digest show."""
+    return f"Stopped by you at {_clock(at)}"
+
+
+def _clock(at: str) -> str:
+    return f"{datetime.fromisoformat(at).astimezone():%H:%M}"
+
+
+def line(c: sqlite3.Connection, pid: str) -> str | None:
+    """What to tell the person about a stopped project, else None."""
+    at = stopped_at(c, pid)
+    return message(at, killed(c, pid)) if at else None
+
+
+def blocked(c: sqlite3.Connection, pid: str, *, task_id: str | None, lead: bool, person: bool,
+            handoff: bool) -> tuple[str, str] | None:
+    """Why this start must not happen, as (code, message), else None. A hand-off replaces a live run and adds none,
+    so a pause lets it through; a stop does not."""
+    if person:
+        return None
+    if killed(c, pid) and not c.execute("SELECT 1 FROM stop_lift WHERE project_id = ? AND task_id = ?",
+                                        (pid, task_id)).fetchone():
+        return STOPPED, line(c, pid)
+    if lead and stopped_at(c, pid):
+        return STOPPED, line(c, pid)
+    if not handoff and c.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
+                                 (pid,)).fetchone():
+        return HELD, "dispatch is paused: nothing starts on its own until a person resumes it"
+    return None
+
+
+async def person_request():
+    """FastAPI dependency of the routes where a person starts, resumes, sends or assigns work."""
+    with by_person():
+        yield

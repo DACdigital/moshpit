@@ -17,7 +17,7 @@ from tests.ui_routes import close_page
 from tests.waiting import until
 
 BACKOFF_S = 3.0  # longer than it takes to press the button
-STOPPED = "The lead stays stopped until you start it. Other agents can still start; check Runs."
+STOPPED = "Nothing starts until you start the lead."
 
 
 @pytest.fixture

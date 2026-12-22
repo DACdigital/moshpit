@@ -125,7 +125,7 @@ def test_a_stop_survives_a_server_restart(env):  # noqa: F811
         return None
 
     err = asyncio.run(go())
-    assert err is not None and err.code == "START_STOPPED" and "The lead stays stopped until you start it" in err.message
+    assert err is not None and err.code == "START_STOPPED" and "Nothing starts until you start the lead" in err.message
     assert lead_runs_in_db(env) == []
 
 
@@ -284,7 +284,7 @@ def test_an_approval_saved_during_a_stop_says_so(tmp_path, repo):
 
             assert "stopped" not in approve(raised("one"))
             http.post("/v1/stop-all")
-            assert "The lead stays stopped until you start it" in approve(raised("two"))["stopped"]
+            assert "Nothing starts until you start the lead" in approve(raised("two"))["stopped"]
     finally:
         conn.close()
 

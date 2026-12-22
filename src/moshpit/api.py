@@ -169,8 +169,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
     p["blocking_warnings"] = blocking_warnings()
-    at = stops.stopped_at(conn, pid)
-    p["stopped"] = stops.message(at) if at else None
+    p["stopped"] = stops.line(conn, pid)
     return p
 
 
@@ -348,7 +347,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
-        return await create_project_from(app, conn, body)
+        with stops.by_person():  # a first message starts the analyst
+            return await create_project_from(app, conn, body)
 
     @app.get("/v1/source-kinds")
     def source_kinds():

@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 
-from moshpit import audit, db
+from moshpit import audit, db, stops
 
 LEAD_INTRO = (
     "You are the lead agent of this project. Below is the current project digest. "
@@ -155,6 +155,18 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
         " ORDER BY rowid LIMIT ?", (project_id, TASK_LIMIT)).fetchall()
     out += [f"- {t['id']} [{t['status']}] {t['title']}" + (f" (agent {t['agent_id']})" if t["agent_id"] else "")
             for t in open_tasks]
+
+    from moshpit.flow import retry  # lazy: the flow imports this module
+    aside = []
+    for t in conn.execute("SELECT id, title, status_before_stuck FROM task WHERE project_id = ? AND status = 'stuck'"
+                          " ORDER BY rowid", (project_id,)).fetchall():
+        if retry.stuck_via(conn, project_id, t["id"]) == stops.VIA:
+            why = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                               " object_id = ? AND action = 'changed task status' ORDER BY rowid DESC LIMIT 1",
+                               (project_id, t["id"])).fetchone()[0]
+            aside.append(f"- {t['id']} {t['title']}: {json.loads(why)['note']} (was {t['status_before_stuck']})")
+    if aside:
+        out += ["", "## Stopped by the human", "Nothing restarts these on its own. Decide which to start.", *aside]
 
     stuck_tasks = [t for t in open_tasks if t["status"] == "stuck"]
     stuck_agents = conn.execute(

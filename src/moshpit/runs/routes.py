@@ -8,11 +8,11 @@ import time
 from datetime import datetime, UTC
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from moshpit import seat
+from moshpit import seat, stops
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
@@ -20,6 +20,7 @@ from moshpit.workers.base import UnwiredGate
 from moshpit.workers.claude import ClaudeAdapter
 
 router = APIRouter(prefix="/v1")
+PERSON = [Depends(stops.person_request)]  # the routes where a person starts work
 
 
 class StartRun(BaseModel):
@@ -40,7 +41,7 @@ def _mgr(request: Request) -> RunManager:
     return request.app.state.runs
 
 
-@router.post("/projects/{pid}/runs", status_code=201)
+@router.post("/projects/{pid}/runs", status_code=201, dependencies=PERSON)
 async def start_run(pid: str, body: StartRun, request: Request):
     with closing(sqlite3.connect(request.app.state.db_path)) as conn:
         wrong = seat.mismatch(conn, pid, body.agent_id)

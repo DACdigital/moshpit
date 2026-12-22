@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from moshpit import audit, db, handoff
+from moshpit import audit, db, handoff, stops
 from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
 from moshpit.gates import approvals
@@ -123,7 +123,7 @@ class LeadAgent:
         try:
             return await self.ensure(project_id)
         except RunError as e:
-            if e.code != "START_STOPPED":
+            if e.code not in stops.CODES:
                 raise
             return None
 

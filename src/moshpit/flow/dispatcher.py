@@ -365,8 +365,10 @@ class Dispatcher:
 
     def resume(self, pid: str, by: str, reason: str) -> dict:
         r = self._reason(reason, "resume")
-        return self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid,
-                            {"reason": r}, by)
+        out = self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid,
+                           {"reason": r}, by)
+        self.flow.dispatch_resumed()
+        return out
 
     def hold(self, pid: str, tid: str, by: str, reason: str) -> dict:
         r = self._reason(reason, "hold")
