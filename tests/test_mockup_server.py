@@ -14,6 +14,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from moshpit import db
 from moshpit.flow import design, render
@@ -911,6 +912,40 @@ def test_a_screen_written_after_a_bad_entry_drops_the_entry_and_the_other_reader
     assert [s["id"] for s in design.read_screens(repo, 1)] == ["a"]
     design.write_mockup(conn_of, None, project, "b", "<p>b</p>", actor_type="agent", actor_id="t")
     assert [s["id"] for s in design.read_screens(repo, 1)] == ["a", "b"]
+
+
+# a hand-edited screens.yaml repeats an id: only the first entry of it is kept ------------------------------------------------------------
+
+def entry_of(sid: str, title: str) -> str:
+    return (f"- {{id: {sid}, title: {title}, file: {sid}.html, png: {sid}.png, phone_png: {sid}.phone.png}}\n")
+
+
+def test_two_entries_of_one_id_give_one_screen_and_its_pin_once(raced, conn_of):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second"))
+    screens = design.read_screens(repo, 1)
+    assert [s["id"] for s in screens] == ["a"] and screens[0]["title"] == "first"  # the first entry wins
+    design.add_comment(conn_of, None, project, screen="a", x=50.0, y=50.0, text="pin", author="h", version=1)
+    shown = design.get_design(conn_of, project)["versions"][0]
+    assert [s["id"] for s in shown["screens"]] == ["a"]  # one screen, so its pin shows once and not merged twice
+    assert shown["comments_total"] == 1
+
+
+def test_three_entries_two_ids_keep_the_first_of_each_in_file_order(raced):
+    repo, _, _ = raced
+    yaml_with(repo, "screens:\n" + entry_of("b", "b1") + entry_of("a", "a1") + entry_of("b", "b2"))
+    screens = design.read_screens(repo, 1)
+    assert [s["id"] for s in screens] == ["b", "a"]
+    assert [s["title"] for s in screens] == ["b1", "a1"]
+
+
+def test_write_mockup_after_a_repeated_id_writes_unique_ids(raced, conn_of):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second") + entry_of("b", "b1"))
+    design.write_mockup(conn_of, None, project, "c", "<p>c</p>", actor_type="agent", actor_id="t")
+    written = yaml.safe_load((repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_text())
+    ids = [s["id"] for s in written["screens"]]
+    assert ids == ["a", "b", "c"]  # no id twice: the writer replaces by id and the reader kept the first of each
 
 
 @pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])
