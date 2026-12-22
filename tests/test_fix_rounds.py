@@ -1,0 +1,206 @@
+"""A "not yet" verdict opens a fix round; who may sign without a ready verdict.
+
+Real app, fake SDK client, scripted agents. No network.
+"""
+
+import asyncio
+import threading
+
+import pytest
+
+from moshpit import privacy
+from moshpit.gates.errors import GateError
+from tests.flow_env import ARCH, BRIEF, _analyst_script, _architect_script, make_api
+
+
+@pytest.fixture
+def flow(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        yield f
+
+
+def fixing(script):
+    """The role also answers the fix round: it marks its document ready again."""
+    async def fn(client, text, tools):
+        if "Fix round" in text and "lead says not yet" in text:
+            await tools.discovery_ready("fixed")
+        else:
+            await script(client, text, tools)
+    return fn
+
+
+def lead_says(*answers, summary="Scope is too wide."):
+    left = list(answers)
+
+    async def fn(client, text, tools):
+        if "Discovery verdict" in text:
+            await tools.verdict_write(left.pop(0), summary, ["No metric yet"])
+    return fn
+
+
+def start(f, lead, autonomous=False):
+    if autonomous:
+        f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    f.script.on.update({"analyst": fixing(_analyst_script), "architect": fixing(_architect_script),
+                        "lead": lead})
+    f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
+
+
+def disc(f):
+    return f.get("/discovery").json()
+
+
+def lead_calls(f):
+    return [t for role, t in f.script.calls if role == "lead" and "Discovery verdict" in t]
+
+
+def rounds(f):
+    return f.sql("SELECT detail FROM audit_event WHERE action = 'opened fix round' ORDER BY rowid")
+
+
+def fill_docs(f):
+    for k, v in {**BRIEF, **ARCH}.items():
+        f.ok(f.c.put(f.p + f"/discovery/sections/{k}", json={"text": v, "complete": True}))
+
+
+def set_verdict_stage(f):
+    f.get("/discovery")  # makes the row
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE discovery SET stage = 'verdict', ba_ready = 1, architect_ready = 1, ba_challenged = 1,"
+                  " architect_challenged = 1 WHERE project_id = 'demo'")
+        c.commit()
+
+
+def verdict(f, best=False, summary="Scope is too wide."):
+    return asyncio.run(f.c.app.state.flow.verdict_write("demo", "A-lead", best, summary, []))
+
+
+def test_not_yet_opens_a_fix_round_and_the_lead_judges_again(flow):
+    f = flow
+    start(f, lead_says(False, True), autonomous=True)
+    f.until(lambda: f.approvals("phase"), "gate after the second verdict")
+    assert len(lead_calls(f)) == 2 and len(rounds(f)) == 1
+    notes = [(role, t) for role, t in f.script.calls if "Fix round 1" in t and "lead says not yet" in t]
+    assert sorted(role for role, _ in notes) == ["analyst", "architect"]
+    assert all("Scope is too wide." in t and "No metric yet" in t for _, t in notes)
+    d = disc(f)
+    assert d["stage"] == "ready" and d["verdict"]["best"] is True
+    gate = f.approvals("phase")[0]
+    assert gate["mode"] == "lead" and not gate["payload"].get("override")
+
+
+def test_the_stage_line_names_the_fix_round_and_who_works(flow):
+    f = flow
+    start(f, lead_says(False))
+    f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})  # nobody re-marks ready
+    f.until(lambda: rounds(f), "a fix round")
+    assert disc(f)["stage"] == "working"
+    assert disc(f)["next"]["text"] == "Fix round 1: Analyst and architect working"
+
+
+def test_the_third_not_yet_stops_and_waits_for_the_person(flow):
+    f = flow
+    start(f, lead_says(False, False, False), autonomous=True)
+    f.until(lambda: len(lead_calls(f)) == 3 and disc(f)["stage"] == "ready", "three verdicts")
+    assert len(rounds(f)) == 2 and not f.approvals("phase")
+    assert disc(f)["next"]["text"] == "Waiting for you: Send back or Sign"
+    action = f.get("/next").json()["action"]
+    assert action["kind"] == "send_back" and "Scope is too wide." in action["detail"]
+    f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
+    assert disc(f)["next"]["text"] == "Analyst and architect working"  # the count starts again
+
+
+def test_the_note_is_scrubbed_and_capped(flow):
+    f = flow
+    home = f"/home/{privacy.os_user()}/x "
+    start(f, lead_says(False, True, summary=home + "y" * 4000))
+    f.until(lambda: rounds(f) and disc(f)["stage"] == "ready", "second verdict")
+    note = rounds(f)[0]["detail"]
+    assert home not in note and "~/x" in note and len(note) < 2200
+    assert not any(home in t for role, t in f.script.calls if role != "lead")
+
+
+def test_a_verdict_that_arrives_twice_opens_one_round(flow):
+    f = flow
+    fill_docs(f)
+    set_verdict_stage(f)
+    results: list = []
+
+    def send():
+        try:
+            results.append(verdict(f))
+        except GateError as e:
+            results.append(e.code)
+
+    threads = [threading.Thread(target=send) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert results.count("NO_VERDICT_WANTED") == 1 and len(rounds(f)) == 1
+
+
+def test_a_failed_write_opens_no_round(flow):
+    f = flow
+    fill_docs(f)
+    set_verdict_stage(f)
+    (f.repo / ".git" / "index.lock").write_text("")
+    with pytest.raises(Exception):
+        verdict(f)
+    assert not rounds(f) and disc(f)["stage"] == "verdict" and disc(f)["verdict"] is None
+    (f.repo / ".git" / "index.lock").unlink()
+    verdict(f)
+    assert len(rounds(f)) == 1 and disc(f)["stage"] == "working"
+
+
+def test_not_yet_with_an_open_sign_gate_shows_on_it_and_opens_no_round(flow):
+    f = flow
+    fill_docs(f)
+    gate = f.ok(f.post("/discovery/sign"), 201)["approval"]
+    set_verdict_stage(f)
+    verdict(f)
+    a = f.approvals("phase")[0]
+    assert a["id"] == gate["id"] and a["payload"]["verdict"]["summary"] == "Scope is too wide."
+    assert a["payload"]["override_reason"] == "the last verdict is not yet"
+    assert not rounds(f) and disc(f)["stage"] == "ready"
+
+
+def test_a_sign_without_a_ready_verdict_is_an_override_for_the_person_only(flow):
+    f = flow
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    fill_docs(f)
+    a = f.ok(f.post("/discovery/sign"), 201)["approval"]
+    assert a["mode"] == "human" and a["payload"]["override"] is True
+    assert a["payload"]["override_reason"] == "no verdict yet"
+    row = f.sql("SELECT detail FROM audit_event WHERE action = 'raised override sign gate'")
+    assert len(row) == 1 and "no verdict yet" in row[0]["detail"]
+
+
+def test_the_lead_cannot_approve_a_gate_left_from_before_a_send_back(flow):
+    f = flow
+    start(f, lead_says(True), autonomous=True)
+    gate = f.until(lambda: f.approvals("phase"), "gate")[0]
+    assert gate["mode"] == "lead"
+    f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})
+    f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
+    engine = f.c.app.state.runs.gate
+    with pytest.raises(GateError) as e:
+        asyncio.run(engine.decide(gate["id"], "approve", "fine", "A-lead", project_id="demo"))
+    assert e.value.code == "NOT_READY"
+    assert f.phase()["discovery"] == "active"
+
+
+def test_a_project_stuck_on_not_yet_waits_and_nothing_starts(flow):
+    f = flow
+    fill_docs(f)
+    f.get("/discovery")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE discovery SET stage = 'ready', verdict = '{\"best\": false, \"summary\": \"No.\"}'"
+                  " WHERE project_id = 'demo'")
+        c.commit()
+    assert disc(f)["next"]["text"] == "Waiting for you: Send back or Sign"
+    action = f.get("/next").json()["action"]
+    assert action["kind"] == "send_back" and "No." in action["detail"]
+    assert not f.script.calls and not rounds(f)
