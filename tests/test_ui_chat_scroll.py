@@ -366,10 +366,10 @@ def test_the_jump_after_your_own_send_happens_once(browser, chat):
 
 @pytest.mark.parametrize("viewport, mobile", [(PHONE, True), (DESKTOP, False)], ids=["390px", "1280px"])
 def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_the_document(browser, chat, viewport, mobile):
-    """20 loads, like the report: whichever request answers first, the chat must open at the newest message."""
+    """The document request is held until the messages answer — a forced order, so a few fresh loads are enough."""
     base_url, _, _ = chat
     above = []
-    for load in range(20):
+    for load in range(3):
         ctx, page = open_chat_with_the_messages_first(browser, base_url, viewport, mobile)
         try:
             gap = gap_to_bottom(page)
@@ -377,4 +377,25 @@ def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_th
                 above.append((load, gap))
         finally:
             ctx.close()
-    assert not above, f"{len(above)}/20 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
+    assert not above, f"{len(above)}/3 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
+
+
+def test_a_redraw_without_new_content_does_not_move_the_reader(browser, chat):
+    """A redraw that adds no message must leave the reader where they are. Switching the document tab is such a
+    redraw: the chat's watched values do not change, but the screen commits. The appearing-log effect runs after
+    every commit and must not scroll when the element is the one it already followed."""
+    base_url, _, _ = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        page.evaluate("""(sel) => {
+            const el = document.querySelector(sel)
+            el.scrollTop = el.scrollHeight - el.clientHeight - 30
+        }""", LOG)
+        next_frames(page)
+        assert gap_to_bottom(page) == 30, "the test needs a chat held 30 px above the bottom"
+        before = top(page)
+        page.get_by_role("tab", name="Architecture").click()
+        next_frames(page)
+        assert top(page) == before
+    finally:
+        ctx.close()
