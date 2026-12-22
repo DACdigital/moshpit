@@ -47,7 +47,6 @@ def short_reason(text: str) -> str:
 
 
 NEUTRAL = "po"
-_warned: set[str] = set()
 
 
 def os_user() -> str:
@@ -132,11 +131,11 @@ def git_env(base: dict | None = None) -> dict:
 
 
 def neutral_actor(value: str | None) -> str:
-    """The actor id to record: `value` if it is neutral, else "po". Warns once per rejected value."""
+    """The actor id to record: `value` if it is neutral, else "po". Warns on every rejected value: a once-only
+    flag in module state would make the warning depend on what ran before."""
     if not is_personal(value):
         return (value or "").strip()
-    if value and value.strip() and value not in _warned:
-        _warned.add(value)
+    if value and value.strip():
         log.warning("actor %r looks personal; using %r instead", "<hidden>", NEUTRAL)
     return NEUTRAL
 
