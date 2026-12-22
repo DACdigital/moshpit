@@ -77,7 +77,7 @@ export interface MeterWindow { utilization?: number; resets_at?: number | string
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
 export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
-  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus
+  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -237,7 +237,7 @@ export const api = {
   queue: () => get<{ cap: number | null; running: number; default_max_agents?: number }>('/v1/queue'),
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
-    get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
+    get<{ items: Approval[]; crew_answered?: number }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
   decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>
@@ -268,6 +268,8 @@ export const api = {
   runRedirect: (pid: string, rid: string, text: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/redirect`, { text }),
   runInterrupt: (pid: string, rid: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/interrupt`),
   runStop: (pid: string, rid: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/stop`),
+  /** A new run on the session of an ended run (same worktree); it goes first in the queue. 201 with the new run. */
+  runResume: (pid: string, rid: string) => post<RunDetail>(`${P(pid)}/runs/${encodeURIComponent(rid)}/resume`),
 
   discovery: (pid: string) => get<Discovery>(`${P(pid)}/discovery`),
   discoveryMessages: (pid: string) => get<{ items: DiscoveryMessage[]; pending_questions: Approval[] }>(`${P(pid)}/discovery/messages`),

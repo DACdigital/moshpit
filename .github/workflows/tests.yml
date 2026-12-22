@@ -93,6 +93,31 @@ jobs:
       - name: Only the sandbox runner imports what starts a process (import-linter)
         run: uv run lint-imports
 
+  release-tag:
+    # After a green push to main, tag the tested commit with the next patch version (README, "Versions"). It needs every
+    # job that runs on a push, so a red job means no tag. It never runs for a pull request or a fork: the write token
+    # exists only here, and the job runs no pull request code. It pushes no branch.
+    needs: [pytest, git-matrix]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: python3 tools/release_tag.py
+
   git-matrix:
     # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
     # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
@@ -122,7 +147,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap  # libatomic1: Playwright's node
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq  # libatomic1: Playwright's node; jq: the agent-review workflow tests
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
             apt-get update

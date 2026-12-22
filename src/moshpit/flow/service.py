@@ -19,11 +19,11 @@ import anyio
 from moshpit import audit, db
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths
-from moshpit.digest import lead_prompt
+from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post
@@ -39,11 +39,23 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
-                "NO_AGENT": "Add an active reviewer agent to the crew"}
+                "NO_AGENT": "Add an active reviewer agent to the crew",
+                "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
+MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
+# The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
+# start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
+KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
 EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
+
+
+def _stuck_cause_text(message: str) -> str:
+    """The text of a stuck cause for the card, the lead and the audit log: home paths scrubbed, every URL and every
+    other absolute path replaced. A repo path is already `<repo>/...` (see `clean_error`), which is kept."""
+    message = re.sub(r"\b[a-zA-Z][\w+.-]*://\S+", "<url>", scrub_paths(message))
+    return re.sub(r"(?<![\w>.~-])/[\w.-]+(?:/[\w.-]+)+", "<path>", message)
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -121,6 +133,9 @@ class FlowService:
         self._watch_q = None
         self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
         self._just_failed: set[tuple[str, str, str]] = set()  # rows the last drain counted a failure for
+        self._stall_lock = asyncio.Lock()  # one stalled pass at a time
+        self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
+        self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
@@ -215,7 +230,8 @@ class FlowService:
                 raise
             except Exception as e:
                 with self.conn() as c:
-                    audit.record(c, pid, f"{what} failed", "discovery", what, {"error": f"{type(e).__name__}: {e}"},
+                    audit.record(c, pid, f"{what} failed", "discovery", what,
+                                 {"error": short_reason(f"{type(e).__name__}: {e}")},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
         self._spawn(run())
@@ -522,6 +538,12 @@ class FlowService:
         with self.conn() as c:
             view = discovery.write_estimate(c, self.bus, self.project(c, pid), raw, actor_type="agent", actor_id=agent_id)
         return json.dumps({"saved": True, "totals": view["totals"], "problems": view["problems"]})
+
+    async def roadmap_draft_write(self, pid: str, agent_id: str, raw) -> str:
+        with self.conn() as c:
+            problems = discovery.write_roadmap_draft(c, self.bus, self.project(c, pid), raw,
+                                                     actor_type="agent", actor_id=agent_id)
+        return json.dumps({"saved": not problems, "problems": problems})
 
     async def discovery_ready(self, pid: str, agent_id: str, role: str, note: str) -> str:
         doc = discovery.DOC_OF_ROLE.get(role)
@@ -1071,7 +1093,23 @@ class FlowService:
             if entry[1] == 0 and not entry[0].locked():
                 self._post_locks.pop(key, None)
 
+    @contextlib.contextmanager
+    def _working(self, pid: str, tid: str):
+        """A flow step is moving the task on (checks, review start, send back): it is not stalled meanwhile."""
+        key = (pid, tid)
+        self.inflight[key] = self.inflight.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            self.inflight[key] -= 1
+            if not self.inflight[key]:
+                del self.inflight[key]
+
     async def _after_build(self, pid: str, tid: str, run_id: str) -> None:
+        with self._working(pid, tid):
+            await self._after_build_step(pid, tid, run_id)
+
+    async def _after_build_step(self, pid: str, tid: str, run_id: str) -> None:
         try:
             await self._wait_run_end(pid, run_id)
             await self._check_and_review(pid, tid)
@@ -1125,10 +1163,11 @@ class FlowService:
         return {"task": tid, "status": "review"}
 
     async def _retry_step(self, pid: str, tid: str) -> None:
-        try:
-            await self._check_and_review(pid, tid)
-        except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
-            await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
+        with self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
+            try:
+                await self._check_and_review(pid, tid)
+            except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
+                await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
 
     def _cause_of(self, pid: str, e: Exception) -> str:
         """The short, path-free reason of a failure: what the card and the lead may show. When the project row is gone
@@ -1140,20 +1179,29 @@ class FlowService:
             return str(getattr(e, "code", type(e).__name__))
         return clean_error(e, repo)
 
+    @staticmethod
+    def _known_fix(c, pid: str, code: str) -> str | None:
+        """The fix text of a code in KNOWN_FIX_CODES, else None."""
+        if code not in KNOWN_FIX_CODES:
+            return None
+        return buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES[code]
+
     async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
-        log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
-        there is no second notice. A message is scrubbed of home paths here, whoever calls."""
-        message = scrub_paths(message)
+        log has the row, and the lead is told only when the task really moved to stuck — a task that moved on is not
+        interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
+        message is scrubbed of home paths here, whoever calls."""
+        message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
-        action, what = ("builder restart failed", "its builder could not be restarted") if restart else (
-            "review step failed", "its review step failed")
+        action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
+                        "merge_request": ("merge request failed", "its merge request failed")}.get(
+            kind, ("review step failed", "its review step failed"))
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
-            fix = buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES.get(code)
+            fix = self._known_fix(c, pid, code)
             if fix:
                 cause += f" {fix}."
             audit.record(c, pid, action, "task", tid, {"code": code, "message": message},
@@ -1167,6 +1215,11 @@ class FlowService:
         if out:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
+        if out:  # the lead is told only when the state really changed: a task that moved on earns no notice
+            await self._tell_lead_stuck(pid, tid, what, cause, code)
+
+    async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
+        """The one notice to the lead that a task is stuck. The caller has already marked the task."""
         try:
             await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
         except Exception:  # noqa: BLE001 - the lead being away must not hide the stuck task, which is already marked
@@ -1174,6 +1227,21 @@ class FlowService:
                 audit.record(c, pid, "could not tell the lead", "task", tid, {"code": code}, actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+
+    async def build_start_failed(self, pid: str, tid: str, reason: str) -> None:
+        """The run manager marked a task stuck because its build could not start: the audit row and one notice to the
+        lead. `reason` is the manager's own short text; it is scrubbed here too, whoever calls."""
+        reason = _stuck_cause_text(reason)
+        with self.conn() as c:
+            audit.record(c, pid, "build start failed", "task", tid, {"message": reason}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        await self._tell_lead_stuck(pid, tid, "its build could not start", reason.rstrip(".") + ".", "BUILD_START_FAILED")
+
+    async def tell_lead_of_boot_stuck(self) -> None:
+        """Tasks the run manager marked stuck at server start (a queued start was lost in the restart): tell the lead."""
+        for pid, tid, reason in self.get_mgr().take_boot_stuck():
+            self._spawn(self.build_start_failed(pid, tid, reason))  # not awaited: the server must not wait for the lead
 
     async def run_checks(self, pid: str, tid: str, auto: bool = False) -> dict:
         """Run tests (and the eval) in the task worktree. On failure the task goes back to building (or stuck)."""
@@ -1205,19 +1273,23 @@ class FlowService:
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
+        with self._working(pid, tid):
+            return await self._send_back_step(pid, tid, text, stuck_note)
+
+    async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again."""
+        gave_up = None
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
             if t["status"] != "review":
                 return "unchanged"
             fails = checks.failed_runs(c, pid, tid)
             if fails >= self.max_test_failures:
-                out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else ""),
-                                             via="checks")
-                c.commit()
-                tasks.publish_task(self.bus, pid, out)
-                return "stuck"
+                gave_up = f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else "")
+        if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
+            await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
+            return "stuck"
+        with self.conn() as c:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
                                          note="sent back to the builder", via="checks")
             c.commit()
@@ -1281,11 +1353,60 @@ class FlowService:
         self._later(self.drain_start_queue)
 
     def on_run_end(self) -> None:
-        """The run manager calls this after every run end (and the agent or role changes call kick_start_queue)."""
-        self.kick_start_queue()
+        """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
+        stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
+        self._later(self._after_run_end)
 
     async def start_queue_at_boot(self) -> None:
-        self.kick_start_queue()
+        self._later(self._after_boot)
+
+    async def _after_run_end(self) -> None:
+        await self.drain_start_queue()
+        if not self._anything_live():
+            await self.stalled_pass()
+
+    async def _after_boot(self) -> None:
+        await self.drain_start_queue()
+        await self.stalled_pass()
+
+    async def stalled_pass(self) -> None:
+        """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
+        queue, the second time it is marked stuck. Runs at server start and when the last live run ends; never on a timer."""
+        async with self._stall_lock:
+            self.stall_passes += 1
+            mgr = self.get_mgr()
+            with self.conn() as c:
+                found = []
+                for p in c.execute("SELECT DISTINCT project_id FROM task WHERE status IN ('building', 'review')").fetchall():
+                    pid = p["project_id"]
+                    found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)]
+            for pid, s in found:
+                try:
+                    await self._restart_stalled(pid, s)
+                except Exception:  # noqa: BLE001 - one task must not stop the others
+                    log.exception("stalled pass: %s failed", s["id"])
+
+    async def _restart_stalled(self, pid: str, s: dict) -> None:
+        """The first stall of a task in its current phase: queue a start for it. A stall again: the one failed-step helper
+        (stuck with the cause, the lead told, published). A stalled review keeps the review-step marking, so retry
+        review applies to it; a stalled builder is marked as a builder that could not be restarted, which it does not."""
+        tid = s["id"]
+        with self.conn() as c:
+            again = stall.restarts_in_phase(c, pid, tid, s["status"])
+        if again:
+            await self.review_step_failed(pid, tid, stall.STALLED_AGAIN, f"stalled again after one restart: {s['hint']}",
+                                          kind=s["kind"])
+            return
+        payload: dict = {}
+        if s["kind"] == "builder_restart":
+            payload = {"agent_id": s["agent_id"] or "", "role": s["role"],
+                       "prompt": f"Task {tid} was interrupted: no run was working on it. Look at the branch, finish "
+                                 "the task, commit, and call moshpit_done."}
+        self.queue_start(pid, tid, s["kind"], s["role"], payload)
+        with self.conn() as c:  # recorded once the start is queued: a failed queue write is not counted as a restart
+            audit.record(c, pid, stall.RESTARTED, "task", tid, {"kind": s["kind"], "why": s["hint"]},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
 
     def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str, str] | None:
         """A start failed for a reason that is not busy. The third failure gives it up, and a failure that cannot
@@ -1293,8 +1414,7 @@ class FlowService:
         with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
         the commit (the helper is async and has its own connection). No commit here."""
         n = start_queue.fail(c, row, why)
-        # A code with a known fix cannot change by trying again. NO_TEST_COMMAND has its fix text in `buildstart`.
-        fixed = (code in REVIEW_FIXES or code == "NO_TEST_COMMAND") and row["kind"] != "scenarios"
+        fixed = code in KNOWN_FIX_CODES and row["kind"] != "scenarios"  # trying again cannot change it
         if n < start_queue.MAX_FAILURES and not fixed:
             return None
         start_queue.remove(c, row)
@@ -1346,7 +1466,11 @@ class FlowService:
             elif kind == "builder_restart":
                 if not self._still(pid, key, "building"):
                     return self._drop_queued(row, "task is not building")
-                await self.get_mgr().start_run(pid, p.get("agent_id", ""), key, p.get("prompt"), actor_id="moshpit")
+                agent = p.get("agent_id")
+                if not agent:  # a stalled task that has no agent: the first free one of its role
+                    with self.conn() as c:
+                        agent = self.pick_agent(c, pid, p.get("role") or plan.DEFAULT_ROLE)
+                await self.get_mgr().start_run(pid, agent, key, p.get("prompt"), actor_id="moshpit")
             else:
                 item = key.removeprefix("item:")
                 if not self._still_writing(pid, item):
@@ -1497,9 +1621,7 @@ class FlowService:
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
         self._spawn(self._post_review(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean}))
         if verdict == "changes":
-            text = f"Review of {tid}: {summary}\n" + "\n".join(
-                f"- [{f['severity']}] {f['file'] or ''}{':' + str(f['line']) if f['line'] else ''} {f['text']}" for f in clean)
-            self._spawn(self._send_back(pid, tid, text))
+            self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
             return "ok. The task goes back to the builder."
         if self.auto_merge_request:
             self._spawn(self._auto_merge_request(pid, tid))
@@ -1533,10 +1655,15 @@ class FlowService:
                                       f"({e.code}):\n\n{e.message}\n\nRebase on main or fix it, rerun the tests, and "
                                       "call moshpit_done again.")
                 return
-            with self.conn() as c:
-                audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
-                             actor_type="moshpit", actor_id="moshpit")
-                c.commit()
+            if e.code in MERGE_WAITS:  # nothing failed: a person or another request is on it, or scenarios are pending
+                with self.conn() as c:
+                    audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                return
+            await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
+        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
+            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
 
     def review_of(self, c, pid: str, tid: str) -> list[dict]:
         return [dict(r) | {"findings": json.loads(r["findings"])} for r in c.execute(
@@ -1602,6 +1729,9 @@ class FlowService:
                                  {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
                                  actor_id="moshpit")
                     c.commit()
+                    if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
+                        raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
+                                        f"{merge_check_message(merged, p['main_branch'])}")
                     raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
                                     + merged.get("log_tail", "")[-800:])
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
@@ -1910,7 +2040,8 @@ class FlowService:
     # PO questions (M5) -----------------------------------------------------------------------
 
     def ask_po(self, pid: str, agent_id: str, run_id: str, task_id: str | None, role: str, question: str,
-               context: str, options: list[str], recommendation: str | None, blocking: bool) -> dict:
+               context: str, options: list[str], recommendation: str | None, blocking: bool,
+               kind: str | None = None) -> dict:
         """A business question for the PO. Returns {known: decision} when it was answered before, else
         {approval} (open), {auto: True} (a gate rule approved it) or {denied: reason}."""
         q, ctx, opts = po.check_question(question, context, options)
@@ -1935,7 +2066,7 @@ class FlowService:
                 c.commit()
                 return {"approval": {**open_, "payload": pl}, "folded": True}
             payload = {"question": q, "context": ctx, "options": opts, "recommendation": (recommendation or "").strip()[:2000],
-                       "blocking": bool(blocking)}
+                       "blocking": bool(blocking), "kind": kind}  # raise_gate classifies it
             res = approvals.raise_gate(c, self.bus, pid, "question", f"PO: {q}"[:200], role=role, task_id=task_id,
                                        agent_id=agent_id, run_id=run_id, payload=payload)
         if res.outcome == "denied":
@@ -1993,7 +2124,8 @@ class FlowService:
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
-                        f"Answer to Q-{pl['number']} ({pl['question'][:300]}): {po.answer_text(a['answer'])}")
+                        f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, ids[-1])}): "
+                        f"{po.answer_text(a['answer'])}")
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
@@ -2128,7 +2260,7 @@ class FlowService:
         if kw.get("approval_id"):
             row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
                             (p["id"], kw["approval_id"])).fetchone()
-        title = " ".join((d["question"] or "").split())[:120]
+        title = cut_words(" ".join((d["question"] or "").split()), 120, d["id"])
         skip = {row["agent_id"]} if row and row["agent_id"] else set()
         skip_runs = {row["run_id"]} if row and row["run_id"] else set()
         self._later(self._announce_decision, p["id"], d["id"], title, skip, skip_runs)  # waits for the commit
@@ -2478,7 +2610,7 @@ class FlowService:
             c.commit()
             publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
             self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],
-                        f"Q-{pl['number']} ({pl['question'][:300]}) is not answered"
+                        f"Q-{pl['number']} ({cut_words(pl['question'], 300, d['id'])}) is not answered"
                         + (f": {note}" if note else "") + ". Go with your suggested answer.")
             return {"question": "rejected", "decision": d["id"]}
         if a["status"] == "rejected" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":

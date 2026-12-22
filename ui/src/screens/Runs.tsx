@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
-import { useAsync, useProjectEvents } from '../hooks'
+import { useAsync, useInterval, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, Time, useAction } from '../ui'
@@ -86,6 +86,46 @@ const ctxPct = (u: number) => Math.round(u <= 1 ? u * 100 : u)
 // a reading of a run that is not live is a past value: say how old it is
 const lastSeen = (s: number) => (s < 90 ? 'last seen just now' : s < 5400 ? `last seen ${Math.round(s / 60)} min ago` : `last seen ${Math.round(s / 3600)} h ago`)
 
+// a step that takes longer than this is warned about: it may be stuck
+const OVER_S = 300
+// plumbing records: what the runtime reports about itself, not a step the agent works on. They stay in the log,
+// but they are not "doing now" and they do not end a step's duration.
+const BOOKKEEPING = new Set(['system', 'usage', 'rate_limit', 'turn_end'])
+
+/** The time of a step ("14:32:05", local). Text that is not a date gives ''. */
+function clockOf(ts?: string | null): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/** A duration in seconds as a short label: "45s", "5m", "5m 5s", "1h 2m". */
+function durLabel(total: number): string {
+  const s = Math.max(0, Math.round(total))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (s < 3600) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
+  return `${Math.floor(m / 60)}h ${m % 60}m`
+}
+
+/** How long step i took: until the next real step began; records after it do not end it; the last real step of a
+ * live run counts up; the last real step of a finished run ends with the run. null for a record, or when the
+ * timestamps do not say. */
+function stepSeconds(events: RunEvent[], i: number, live: boolean, nowMs: number, endedAt?: string | null): number | null {
+  if (BOOKKEEPING.has(events[i].kind)) return null
+  const start = Date.parse(events[i].ts)
+  if (Number.isNaN(start)) return null
+  let end: number | null = null
+  let j = i + 1
+  while (j < events.length && BOOKKEEPING.has(events[j].kind)) j++
+  if (j < events.length) end = Date.parse(events[j].ts)
+  else if (live) end = nowMs
+  else if (endedAt) end = Date.parse(endedAt)
+  return end == null || Number.isNaN(end) ? null : (end - start) / 1000
+}
+
 function line(e: RunEvent): string {
   const p = e.payload || {}
   switch (e.kind) {
@@ -118,7 +158,10 @@ export function RunView() {
   const [stopAsk, setStopAsk] = useState(false)
   const act = useAction()
   const log = useRef<HTMLDivElement>(null)
-  const q = useAsync(() => api.run(pid!, rid!), [pid, rid])
+  // a poll must not start while a run request is in flight: a new request discards the previous one, so against a
+  // slow answer every poll would discard it and the page would never load
+  const busy = useRef(false)
+  const q = useAsync(() => { busy.current = true; return api.run(pid!, rid!).finally(() => { busy.current = false }) }, [pid, rid])
   useEffect(() => { setEvents(q.data?.events ?? []) }, [q.data])
   useProjectEvents(pid, (e) => {
     // run events carry seq and their real kind (assistant, tool_call, ...); project events do not
@@ -144,25 +187,70 @@ export function RunView() {
     return open.size
   }, [events])
   const live = run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting'
+  const state = run?.state ?? run?.status
+  // a paused, waiting or queued run is not working; nor is a live run whose agent waits (idle, at a gate) or is
+  // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
+  const held = state === 'waiting' || state === 'paused' || state === 'queued'
+    || (live && (ag?.status === 'waiting' || ag?.status === 'paused'))
+  const label = held ? ((state === 'running' ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
+  // useAsync keeps the last error until the next success: with data on screen, a failed refresh means the page is
+  // stale — the timer stops and the pinned line says so instead of counting an elapsed time it cannot trust
+  const stale = run != null && q.error != null
+  // while the run is live the pinned "doing now" line and the current step count up every second
+  const [now, setNow] = useState(() => Date.now())
+  useInterval(() => { if (live && !stale) setNow(Date.now()) }, 1000)
   const ctx = useMemo(() => {
     const u = run?.context_used ?? [...events].reverse().find((e) => e.kind === 'usage' && e.payload?.context_used != null)?.payload.context_used
     return u == null ? null : ctxPct(Number(u))
   }, [run, events])
+  // the run can end while the page is open without emitting an event (a crash emits none): refresh it, so the
+  // pinned line stops counting when the run is done
+  const done = run != null && (run.status === 'finished' || run.status === 'failed' || run.status === 'interrupted')
+  useInterval(() => { if (!done && !busy.current) q.reload() }, 3000)
   if (!pid || !rid) return <Navigate to="/" replace />
   const send = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runMessage(pid, rid, t)) !== undefined) setMsg('') }
   const redirect = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runRedirect(pid, rid, t)) !== undefined) setMsg('') }
+  // what the agent does now: the last real step it sent; records are not work and do not restart its timer.
+  // The elapsed time counts from when that step arrived.
+  const work = events.filter((e) => !BOOKKEEPING.has(e.kind))
+  const last = work[work.length - 1]
+  const since = last?.ts ?? run?.started_at
+  const nowSecs = live && since && !Number.isNaN(Date.parse(since)) ? (now - Date.parse(since)) / 1000 : null
   return (
     <>
       <PageHead title={`Run ${rid}`} sub={run ? `${run.state ?? run.status}` : ''}>
         <Link to={`/p/${pid}/runs`} className="btn btn-line btn-sm">All runs</Link>
       </PageHead>
-      <Guard loading={q.loading && !run} error={q.error} what="the run">
+      {/* "Could not load the run" is for a first load that failed: with data on screen, a failed refresh changes nothing */}
+      <Guard loading={q.loading && !run} error={run ? undefined : q.error} what="the run">
         {run && (
           <div className="disc" style={{ gridTemplateColumns: 'minmax(0,8fr) minmax(260px,3fr)' }}>
             <div className="stack">
+              {live && (
+                <div className={`nowline${!held && nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label={label}>
+                  <span className="lbl">{label}</span>
+                  <span className="act">{last ? `${last.kind} · ${line(last)}` : 'No output yet. The log fills as the agent works.'}</span>
+                  {stale ? <b className="el">not updating</b> : !held && nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
+                </div>
+              )}
               <div className="runlog" ref={log} tabIndex={0} aria-label="Run log" aria-live="polite" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollTop + t.clientHeight >= t.scrollHeight - 30) }}>
                 {events.length === 0 && <div className="muted">No output yet. The log fills as the agent works.</div>}
-                {events.map((e) => <div key={e.seq} className={`ev ${e.kind}`}><span className="k">{e.kind}</span><pre>{line(e)}</pre></div>)}
+                {events.map((e, i) => {
+                  const secs = stepSeconds(events, i, live, now, run?.ended_at)
+                  return (
+                    <div key={e.seq} className={`ev ${e.kind}`}>
+                      {/* the label breaks at its underscores, never mid-word: one column width at every width */}
+                      <span className="k">{e.kind.split(/(?<=_)/).map((p, i, a) => <Fragment key={i}>{p}{i < a.length - 1 && <wbr />}</Fragment>)}</span>
+                      <pre>{line(e)}</pre>
+                      <span className="t">
+                        <span className="clock">{clockOf(e.ts)}</span>
+                        {/* the duration of the current step ticks every second: keep it out of the announced log, and
+                            off a held run's last row, whose timer must not count up */}
+                        {secs != null && !(held && live && e.seq === last?.seq) && <span className={`d${!held && secs > OVER_S ? ' over' : ''}`} aria-hidden={live && e.seq === last?.seq ? 'true' : undefined}>{durLabel(secs)}</span>}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
               {!follow && <button className="btn btn-line btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setFollow(true)}>Jump to latest</button>}
               <div className="card">

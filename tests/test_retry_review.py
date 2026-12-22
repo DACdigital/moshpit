@@ -2,6 +2,7 @@
 or by the lead (one tool, a task id only). Anything else is refused, and the lead is capped."""
 
 import re
+import threading
 
 import pytest
 
@@ -10,6 +11,7 @@ from moshpit.db import new_uid
 from moshpit.gates import approvals, tasks
 from moshpit.workers.mcp import LEAD_TOOLS, build_tools, tool_names
 from tests.flow_env import GOOD_ADD, PLAN, builder
+from tests.waiting import hold_open
 
 PID = "demo"
 
@@ -115,6 +117,54 @@ def test_a_step_that_is_refused_on_retry_goes_back_through_the_failed_step_helpe
     f.until(lambda: _count(f, "review step failed", tid) == before + 1 and f.task(tid)["status"] == "stuck",
             "stuck again with the cause")
     assert "AGENT_BUSY" in f.get("/next").json()["action"]["detail"] or "no reviewer" in f.get("/next").json()["action"]["detail"]
+
+
+def test_the_card_does_not_call_the_task_stalled_while_its_retry_step_runs(f, monkeypatch):
+    """The retry moves the task on, and its step has not registered a run yet: no run, no queued start, no open gate,
+    no check running. That is what the Stalled panel reads as "no review is running", so the card offered the task
+    back as stalled while moshpit was working on it. The step is held exactly in that window, which tests the
+    ordering and not a timing."""
+    tid = _first_task(f)
+    _stick(f, tid)
+    release, entered = threading.Event(), []
+
+    async def held(pid, t, auto=False):
+        entered.append(t)
+        await hold_open(release)
+        return {"passed": False, "results": []}  # the step ends without a review: the task waits in review
+
+    monkeypatch.setattr(_svc(f), "run_checks", held)
+    f.ok(_retry(f, tid))
+    f.until(lambda: entered == [tid], "the review step started")
+    assert f.task(tid)["status"] == "review"
+    assert f.get("/next").json()["action"]["kind"] != "stuck"
+    release.set()
+    f.until(lambda: f.get("/next").json()["action"]["kind"] == "stuck",  # the step let go: now it is listed again
+            "the task is offered once more when nothing moves it on")
+
+
+def test_a_retry_step_that_raises_lets_go_of_the_task(f, monkeypatch):
+    """The in flight mark is a count the step must release, also when it raises: a task left marked is never listed by
+    the Stalled panel again, which hides the next real stall. The step is held first, so the raise lands while the task
+    is moving on and the mark is all that covers it. A stuck task is listed whatever covers it, so the card cannot show
+    a leak; the only place to see the mark is the record the panel reads."""
+    tid = _first_task(f)
+    _stick(f, tid)
+    release, entered = threading.Event(), []
+
+    async def held_then_raise(pid, t, auto=False):
+        entered.append(t)
+        await hold_open(release)
+        raise RuntimeError("the reviewer could not start")
+
+    monkeypatch.setattr(_svc(f), "run_checks", held_then_raise)
+    f.ok(_retry(f, tid))
+    f.until(lambda: entered == [tid], "the review step started")
+    assert f.get("/next").json()["action"]["kind"] != "stuck"
+    release.set()
+    f.wait_task(tid, "stuck")
+    assert f.get("/next").json()["action"]["kind"] == "stuck"
+    f.until(lambda: not _svc(f).inflight, "the step let go of the task")
 
 
 # what a retry accepts -------------------------------------------------------------------------------------------
@@ -259,6 +309,7 @@ def test_checks_running_on_a_task_that_is_not_in_review_also_refuse_a_retry(f, s
     ("the reviewer's own stuck gate", "reviewer", {"reason": "ended without done"}, True),
     ("a builder's question", "backend-dev", {"question": "which table?"}, False),
     ("a reviewer's question", "reviewer", {"question": "which table?"}, False),
+    ("a reviewer's AskUserQuestion", "reviewer", {"questions": [{"question": "which table?"}]}, False),
     ("a builder's stuck gate", "backend-dev", {"reason": "ended without done"}, False),
 ])
 def test_a_retry_closes_only_the_stuck_gates_the_review_step_raised(f, stepless, who, case, role, payload, closed):

@@ -9,10 +9,11 @@ import sqlite3
 
 from moshpit import db
 from moshpit.gates import approvals
+from moshpit.gates.routing import known_kind
 
 MAX_ITEMS = 10
 MAX_QUESTION, MAX_WHY, MAX_SUGGESTED, MAX_OPTION, MAX_OPTIONS = 500, 300, 300, 100, 10
-FIELDS = ("question", "why", "suggested_answer", "options")
+FIELDS = ("question", "why", "suggested_answer", "options", "kind")
 TEXT_LIMITS = (("question", MAX_QUESTION), ("why", MAX_WHY), ("suggested_answer", MAX_SUGGESTED))
 
 
@@ -75,7 +76,8 @@ def check_batch(raw: object) -> list[dict]:
             raise QuestionError(f"question {n}: unknown field")
         texts = {name: _text(n, r, name, limit) for name, limit in TEXT_LIMITS}
         key = _norm(texts["question"])
-        item = {**texts, "options": _options(n, r.get("options"))}
+        # kind is the asker's claim: a known value is kept, anything else is stored as None (not classified)
+        item = {**texts, "options": _options(n, r.get("options")), "kind": known_kind(r.get("kind"))}
         if key in seen:
             raise QuestionError(f"question {n}: repeats question {seen[key]}")
         seen[key] = n
@@ -103,7 +105,8 @@ def raise_batch(conn: sqlite3.Connection, bus, project_id: str, items: list[dict
         out = []
         for i, it in enumerate(items):
             payload = {"question": it["question"], "number": n + i, "why": it["why"],
-                       "suggested_answer": it["suggested_answer"], "options": it["options"], "asked_by": role}
+                       "suggested_answer": it["suggested_answer"], "options": it["options"], "asked_by": role,
+                       "kind": it["kind"]}
             res = approvals.raise_gate(conn, None, project_id, "stuck", f"Q-{n + i}: {it['question']}"[:200], role=role,
                                        task_id=task_id, agent_id=agent_id, run_id=run_id, payload=payload,
                                        defer=published)

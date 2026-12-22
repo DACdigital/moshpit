@@ -461,6 +461,28 @@ def test_status_ask_handoff_validation_and_decide(env):
     assert env.gate.calls[0][2]["question"] == "how big?"
 
 
+def test_moshpit_ask_sends_its_kind_to_the_gate(env):
+    results = []
+
+    async def behavior(client, text):
+        yield init_msg()
+        t = tools_of(client)
+        results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    env.gate.decisions = {"stuck": Decision(True, updated_input={"answer": "small"})}
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: len(results) == 2)
+
+    run(go())
+    assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
+
+
 def test_ask_times_out_then_returns_the_answer(env):
     env.mgr.ask_wait_s = 0.05
     results = []
@@ -518,6 +540,46 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     run(go())
     assert results[0].startswith("Still waiting")
     assert sent == [("A-05.1", 'Answer to your question "which db?": sqlite')]
+
+
+def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keeps_the_reply(env):
+    """A question over 300 chars is cut on a word boundary and marked; the reply reaches the agent whole."""
+    env.mgr.ask_wait_s = 0.05
+    long_q = " ".join(f"word{i}" for i in range(60))  # 409 chars: over the 300 the relay allows
+    reply = "the slot frees at once"
+    results, sent = [], []
+
+    async def deliver(pid, run_id, text, **kw):
+        sent.append((run_id, text))
+        return True
+
+    env.mgr.deliver = deliver
+
+    async def behavior(client, text):
+        yield init_msg()
+        results.append(await tools_of(client).ask(long_q, [], None))
+        env.gate.hold.set()
+        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    env.gate.hold = asyncio.Event()
+    env.gate.decisions = {"stuck": Decision(True, updated_input={"answer": reply})}
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: sent)
+
+    run(go())
+    assert results[0].startswith("Still waiting")
+    [(_run_id, text)] = sent
+    assert text.endswith(f'": {reply}')  # the reply is whole, whatever its length
+    body = text[len('Answer to your question "'):-len(f'": {reply}')]
+    assert body.endswith(" (cut)") and len(body) <= 300
+    part = body[:-len(" (cut)")]
+    assert long_q.startswith(part) and long_q[len(part)] == " "  # a whole word, never a half one
+    assert part != long_q and long_q not in text
 
 
 def test_lead_decide_and_propose_role(env):
@@ -803,6 +865,26 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     assert r2["context_used"] == pytest.approx(0.25)  # uses maxTokens of that reading (400... fraction of 100/400)
     assert any(e.get("event") == "handoff" for e in env.events("A-05.1", "system"))
     assert env.agent("A-05")["status"] == "done"
+
+
+def test_a_handoff_of_a_builder_carries_the_review_findings_and_the_note(env):
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    tid = env.task(status="building")
+    env.conn.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
+                     " VALUES ('demo', 'r1', ?, NULL, 'changes', 'sum', ?, '2026-01-01T00:00:00Z')",
+                     (tid, json.dumps([{"severity": "blocking", "file": "add.py", "line": 1, "text": "handle zero"}])))
+    env.conn.commit()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id='A-05.2' AND status='finished'"))
+
+    run(go())
+    fresh = env.client(1).prompts[0]
+    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge origin/main" in fresh
 
 
 def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):

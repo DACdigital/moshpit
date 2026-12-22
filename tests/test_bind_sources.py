@@ -25,7 +25,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     data = tmp_path / "data"
     data.mkdir()
-    (data / "session.token").write_text(SECRET)
+    (data / "mcp.token").write_text(SECRET)
     monkeypatch.setattr(sandbox, "_protected", [data])
     monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
     wt = tmp_path / "wt"

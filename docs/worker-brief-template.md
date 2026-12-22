@@ -15,6 +15,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `scripts/check-tracker-ids.sh`
   - `scripts/fail-to-pass.sh --base origin/main --pr N` (review, build and fix workers)
   - `git fetch`
+  - Starting the app or server on a local test port with a throwaway data folder, running its commands, and running Playwright against it (the Evidence runs of section 7). The worker stops what it started. Never the trial instance or its data. Also applies to a reviewer rerunning a scenario.
   - Build and fix workers only:
     - `git merge origin/main` (a normal merge commit, no rebase)
     - `git push origin <your branch>` (your own branch only; never `main`; never `--force`)
@@ -64,7 +65,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 Review workers do only step 5: no commit, no push. Build and fix workers do steps 1 to 5.
 
 1. Commit.
-2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`. A `PASS (skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it.
+2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`. A `PASS (skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it. Then run [the finish-task skill](../.claude/skills/finish-task/SKILL.md) and put its answers in the PR body under "Self-check" (a fix round: under its "Round N"). Do this before `gh pr ready` and before every push of a fix round; early draft pushes may skip it.
 3. Push.
 4. Non-Qwen build workers: if the PR is still a draft, do the checklist step of section 7 first, then run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
 5. Send the `[done]` message to the lead. A fix worker first does the checklist step of section 7. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
@@ -93,20 +94,21 @@ Split analysis
 Then list every open decision (anything this brief leaves open). Send the list to the lead as one `[question]`. The split analysis goes into that same `[question]`. Then wait.
 
 - **Skills:** the split analysis above is the first step for every build and fix worker; [plan-and-split](../.claude/skills/plan-and-split/SKILL.md) is the skill that gives it. A build worker reads [write-tests](../.claude/skills/write-tests/SKILL.md) first, and plan-and-split in full for small or security-tagged work. A fix worker reads [fix-findings](../.claude/skills/fix-findings/SKILL.md) and write-tests first.
-- **Checklist before ready:** the brief names your surface tags (`tools/surface_tags.py` computes them). Before `gh pr ready` (or before the `[done]` of a fix round), answer every question of [the review checklist](../.claude/skills/review-pr/checklist.md) for those tags and for "Always", in the PR body: yes, no, or n/a with a reason.
+- **Checklist before ready:** the brief names your surface tags (`tools/surface_tags.py` computes them). Before `gh pr ready` (or before the `[done]` of a fix round), answer every question of [the review checklist](../.claude/skills/review-pr/checklist.md) for those tags and for "Always", in the PR body: yes, no, or n/a with a reason. A "yes" names the test, the file:line or the Self-check row that proves it. An "n/a" gives a reason for each surface letter. A bare "n/a", a pointer to a section with no row, or a surface left out is a finding.
 - **Policy code** (code that decides what is allowed): send the design note and trust table in the first `[question]`; the lead (or one Opus pass) approves it before any code. The rules are in [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#design-note-before-security-sensitive-code).
-- **Review rounds:** no spec change (see [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#during-review)); update the PR body last (see [fix-findings](../.claude/skills/fix-findings/SKILL.md)).
+- **Review rounds:** no spec change (see [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#during-review)); update the PR body last and check it with item d of [finish-task](../.claude/skills/finish-task/SKILL.md).
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
+- **Minimal and complete:** Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).
+- **Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
 - **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Fail-to-pass in [the review-pr skill](../.claude/skills/review-pr/SKILL.md).
-- List the callers of every function you change. For each caller, say how you checked it (paste the grep result).
-- Every new file or config read must handle missing, unreadable and non-UTF-8 input. The error text must not contain an absolute path or file content.
-- Fix the class of the bug, not only the instance. Grep for the same pattern elsewhere. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
+- Check every caller of a function you change, every failing call you add, and every guard line you add: items a to c of [finish-task](../.claude/skills/finish-task/SKILL.md).
+- Fix the class of the bug, not only the instance. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.
 - Review rules: [reviewer-rubric.md](reviewer-rubric.md). Expect your PR to be judged by them.
 - **No extras:** a fix round does only the items named in the review. Any extra change, even a small one called trivial, needs its own failing test first. If an extra change has no failing test, do not make it: list it in your report as left for later.
 - **State, lock and flow code (first build and fix rounds):** the lead writes the list of states and transitions in the brief. Check your work against that list:
   - write a failure-injection test for each (a crash, an error or a concurrent writer at that point);
-  - mutation check: for each guard, remove it in a scratch copy and confirm a test fails;
   - re-read your diff against the list before pushing.
+  The guard lines go in the finish-task guard table like any other guard.
 
 ## For the lead
 

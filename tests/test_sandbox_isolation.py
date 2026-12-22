@@ -31,7 +31,7 @@ class World:
         run_git(self.repo, "worktree", "add", "-q", "-b", "task/T-1", str(self.wt), "main")
         self.data = (self.wt / ".data") if data_inside_worktree else (self.home / ".moshpit")
         (self.data / "forge").mkdir(parents=True)
-        for rel in ("moshpit.db", "mcp.token", "session.token", "forge/x.token", "read-programs.json"):
+        for rel in ("moshpit.db", "mcp.token", "forge/x.token", "read-programs.json"):
             (self.data / rel).write_text(SECRET)
         self.ssh = self.home / ".ssh" / "id_x"
         self.gh = self.home / ".config" / "gh" / "hosts.yml"
@@ -42,7 +42,7 @@ class World:
             f.write_text(SECRET)
         (self.data / "integrations.yaml").write_text(f"proj:\n  push:\n    remote: git@example.invalid:o/r.git\n"
                                                      f"    key: {self.push_key}\n")
-        self.secrets = [self.data / "moshpit.db", self.data / "mcp.token", self.data / "session.token",
+        self.secrets = [self.data / "moshpit.db", self.data / "mcp.token",
                         self.data / "forge" / "x.token", self.data / "read-programs.json", self.ssh, self.gh,
                         self.glab, self.push_key]
 

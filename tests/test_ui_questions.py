@@ -14,9 +14,8 @@ import pytest
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
-from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -62,15 +61,12 @@ def serve(tmp_path, monkeypatch):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        app = create_app(path, ui_dist=DIST)
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
         servers.append((server, t))
-        base = BaseUrl(f"http://127.0.0.1:{port}")
-        base.app = app
-        return base, path, made
+        return f"http://127.0.0.1:{port}", path, made
 
     yield make
     for server, t in servers:
@@ -217,7 +213,7 @@ def s_double_submit(page, path, made):
     card.get_by_role("textbox").fill("SQLite")
     button = card.get_by_role("button", name="Answer")
     button.click()
-    until(lambda: held, "the answer request is on its way")
+    until(lambda: held, "the answer request is on its way", pump=pump(page))
     assert button.is_disabled() and card.get_by_role("button", name="Reject").is_disabled()
     button.click(force=True)  # a second click on a disabled button sends nothing
     held[0].continue_()
@@ -264,8 +260,47 @@ def s_empty(page, path, made):
     assert page.locator("article.pass").count() == 0
 
 
+def s_reason(page, path, made):
+    cards = page.locator("article.pass")
+    legal, plain = cards.nth(0).inner_text(), cards.nth(1).inner_text()
+    assert "Needs you because: it is a legal matter: only the owner may decide it" in legal
+    assert "Needs you because: not classified" in plain
+
+
+def crew_decides(path, agent_id):
+    """The lead answers one how question of an autonomous project. Returns the question the crew decided."""
+    conn = db.connect(path)
+    try:
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = ?", (DEMO_ID,))
+        conn.commit()  # raise_batch takes the write lock itself (BEGIN IMMEDIATE): no transaction may be open before it
+        lead = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = "
+                            "(SELECT lead_role FROM project WHERE id = ?) LIMIT 1", (DEMO_ID, DEMO_ID)).fetchone()["id"]
+        crew = questions.raise_batch(
+            conn, EventBus(), DEMO_ID,
+            questions.check_batch([{"question": "Which test runner?", "why": "CI needs it.",
+                                    "suggested_answer": "pytest", "kind": "how"}]),
+            role="backend-dev", agent_id=agent_id, run_id=None, task_id=None)[0]
+        assert crew["mode"] == "lead"
+        approvals.decide(conn, EventBus(), DEMO_ID, crew["id"], "answer", decider_kind="lead", decider_id=lead,
+                         note="the plan says pytest", answer="pytest")
+        return crew
+    finally:
+        conn.close()
+
+
+def s_crew_count(page, path, made):
+    page.get_by_text("0 answered by the crew").wait_for()
+    crew_decides(path, made[0]["agent_id"])
+    page.reload()
+    page.get_by_text("1 answered by the crew").wait_for()
+    assert page.locator("article.pass").count() == 3  # the crew's answer is not on the list
+
+
 ONE = [{**BATCH[0], "question": HOSTILE}]
+REASONS = [{**BATCH[0], "kind": "legal"}, BATCH[1]]
 STATES = [  # id, batch, older questions without a number, what to do
+    ("crew_answered_count", BATCH, (), s_crew_count),
+    ("reason_for_the_human", REASONS, (), s_reason),
     ("answer_one", BATCH, (), s_answer_one),
     ("reject", BATCH, (), s_reject),
     ("second_answer_refused", BATCH, (), s_second_answer_refused),
@@ -283,7 +318,6 @@ def test_the_open_questions_screen_in_every_state(browser, serve, batch, plain, 
     base_url, path, made = serve(batch, plain)
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
-        base_url.login(page)  # the API wants the session cookie, as a person's browser has it
         page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
         if made:
@@ -297,7 +331,6 @@ def test_your_move_points_to_the_list(browser, serve):
     base_url, _, _ = serve(BATCH)
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("Answer 3 backend-dev questions").wait_for()
         page.get_by_role("button", name="Answer").first.click()
@@ -310,7 +343,6 @@ def test_project_home_links_to_the_list_and_has_no_answer_box_or_count_for_quest
     base_url, _, _ = serve(BATCH, ("Old style question?",))
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
         page.get_by_text("No passes waiting for you").wait_for()
@@ -324,7 +356,6 @@ def test_approvals_and_discovery_link_to_the_list_and_have_no_second_answer_box(
     base_url, _, _ = serve(BATCH, ("Old style question?",), role="analyst")  # Discovery shows analyst questions
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
         assert page.get_by_role("textbox").count() == 0 and page.get_by_text("No passes waiting").count() == 0
@@ -335,3 +366,19 @@ def test_approvals_and_discovery_link_to_the_list_and_have_no_second_answer_box(
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
     finally:
         page.close()
+
+
+def test_the_crew_answer_setup_of_the_count_screen_test_runs_without_a_browser(tmp_path):
+    """The setup of the crew_answered_count state, run on its own: it skips locally with the browser, so the
+    setup is checked here (a write before raise_batch once left a transaction open and raise_batch failed)."""
+    path = tmp_path / "m.db"
+    seed_demo(path, tmp_path / "repo")
+    conn = db.connect(path)
+    try:
+        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'backend-dev' LIMIT 1",
+                             (DEMO_ID,)).fetchone()["id"]
+        assert approvals.crew_answered(conn, DEMO_ID) == 0
+        crew_decides(path, agent)
+        assert approvals.crew_answered(conn, DEMO_ID) == 1
+    finally:
+        conn.close()
