@@ -368,6 +368,15 @@ def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
     ("- Pick (not decided)", False),
     ("- CLOSED, went with Y", False),  # "," "!" "?" do not settle
     ("- Closed! check", False),
+    # the warning names these shapes: a line written each way the warning says is settled
+    ("- CLOSED: use Z", True),
+    ("- Pick Z (CLOSED)", True),
+    # a dash follower needs no space; the bracketed start form takes the same followers, so "?" and
+    # "," right after "]" keep the line open
+    ("- CLOSED—went with Y", True),
+    ("- CLOSED–went with Y", True),
+    ("- [CLOSED]? check", False),
+    ("- [CLOSED], check", False),
 ])
 def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
     """A line is settled only by a status marker — never by the word "closed" or "decided" anywhere in it."""
@@ -439,6 +448,19 @@ def test_owners_dates_at_owner_is_a_handle_not_an_email_or_a_package(flow, line,
     "- OD-14 Pick a name. @tbd, 2026-02-09",
     "- OD-15 Pick a name. no owner yet, 2026-02-10",
     "- OD-16 Pick a name. no owner yet",
+    # a date without a comma after the placeholder, brackets or markup that wrap only part of the
+    # value, and dashes before it: none of these names an owner
+    "- OD-17 Pick a name. owner: [TBD] 2026-02-01",
+    "- OD-18 Pick a name. owner: (TBD) by 2026-02-01",
+    "- OD-19 Pick a name. owner: [to be decided] 2026-02-01",
+    "- OD-20 Pick a name. owner: - 2026-02-01",
+    "- OD-21 Pick a name. owner: — TBD, 2026-02-01",
+    "- OD-22 Pick a name. owner: – , 2026-02-01",
+    "- OD-23 Pick a name. owner: — , 2026-02-01",
+    "- OD-24 Pick a name. owner: \"TBD\", 2026-02-01",
+    "- OD-25 Pick a name. owner: *TBD*, 2026-02-01",
+    "- OD-26 Pick a name. owner: _TBD_ 2026-02-01",
+    "- OD-27 Pick a name. owner: <TBD>, 2026-02-01",
 ])
 def test_owners_dates_placeholder_owners_do_not_count(flow, line):
     """A placeholder — empty, "-", TBD, TBC, ?, none, n/a, "to be decided" — is no owner, even when a
@@ -454,6 +476,31 @@ def test_owners_dates_placeholder_owners_do_not_count(flow, line):
     put("open_decisions", line)
     c = checks(f)["owners_dates"]
     assert c["ok"] is False and line[:40] in c["detail"]
+
+
+@pytest.mark.parametrize("line", [
+    # the positive owner rule must not reject a real name: markup around it, a bracket or a trailing
+    # date, a non-ASCII letter, and a name that merely starts with a placeholder word are all owners
+    "- OD-30 Pick a name. owner: Jan Nowak, 2026-02-01",
+    "- OD-31 Pick a name. owner: **Jan**, 2026-02-02",
+    "- OD-32 Pick a name. owner: (Jan) 2026-02-03",
+    "- OD-33 Pick a name. owner: Łukasz, 2026-02-04",
+    "- OD-34 Pick a name. owner: Tbdowski, 2026-02-05",
+    "- OD-35 Pick a name. owner: Nonet team, 2026-02-06",
+])
+def test_owners_dates_real_owner_values_survive_the_positive_rule(flow, line):
+    """A value that names a person stays an owner under the positive rule: it must start with a letter
+    or "@" after the wrapping characters are dropped, and a placeholder word only rejects a value when
+    no letter follows it ("Tbdowski" and "Nonet team" are owners, "TBD" is not)."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": True}).status_code == 200
+
+    put("prework", "- Done line. CLOSED")
+    put("open_decisions", line)
+    assert checks(f)["owners_dates"]["ok"] is True
 
 
 def test_owners_dates_reads_the_usual_owner_forms_and_flags_open_lines_without_one(flow):
@@ -489,7 +536,10 @@ def test_owners_dates_warning_names_the_markers_and_the_owner_form(flow):
     put("prework", "- Done line. CLOSED")
     put("open_decisions", "- OD-01 Pick a name")
     detail = checks(f)["owners_dates"]["detail"]
-    assert "CLOSED:" in detail and "Decided:" in detail
+    # the warning names the markers exactly as the rules settle them: the start forms and the two end
+    # forms; a line written each way is settled (see the settled table above)
+    assert "starts with CLOSED: or Decided:" in detail
+    assert "ends with . CLOSED or (CLOSED)" in detail
     assert "owner: <name>" in detail and "@name" in detail
     assert "_" not in detail  # the detail stays plain words, like every other one
 
