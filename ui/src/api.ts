@@ -259,6 +259,7 @@ export const api = {
         return a
       }),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
+  startLead: (pid: string) => post<{ run_id: string; started: boolean }>(`${P(pid)}/lead`),
   stopAll: () => post<{ stopped: unknown[]; dropped_from_queue: unknown[] }>('/v1/stop-all'),
   acceptance: (pid: string) => get<{ enabled: boolean; items: AcceptanceItem[] }>(`${P(pid)}/acceptance`),
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),

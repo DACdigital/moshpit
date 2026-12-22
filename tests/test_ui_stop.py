@@ -110,7 +110,25 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         page.goto(f"{base}/#/p/demo/approvals")
         page.get_by_role("button", name="Approve").click()
         page.get_by_text("Saved. Stopped by you").wait_for()
-        assert page.request.post(f"{base}/v1/projects/demo/lead").status == 201
-        banner.wait_for(state="detached")
+        page.goto(f"{base}/#/")  # All projects says it too
+        page.locator(".pcard .note", has_text=STOPPED).wait_for()
+        page.screenshot(path=str(tmp_path / "all-projects.png"))
+        crash.clear()  # the lead started now stays up
+        start = page.get_by_role("button", name="Start the lead")
+        page.goto(f"{base}/#/p/demo")
+        for name, size in (("desktop", {"width": 1440, "height": 900}), ("phone", {"width": 390, "height": 844})):
+            if name == "phone":  # stop again, then the same at phone width
+                page.get_by_role("button", name="Kill the amps").click()
+                page.get_by_role("button", name="Stop all runs").click()
+                banner.wait_for()
+                until(lambda: "running" not in statuses(), "the lead ended", observe=statuses)
+                page.set_viewport_size(size)
+                page.reload()
+            banner.wait_for()
+            page.screenshot(path=str(tmp_path / f"{name}-before-button.png"))
+            start.click()
+            banner.wait_for(state="detached")
+            until(lambda: statuses().count("running") == 1, "the lead runs", observe=statuses)
+            page.screenshot(path=str(tmp_path / f"{name}-after-button.png"))
     finally:
         close_page(page)

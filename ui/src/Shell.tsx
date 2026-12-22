@@ -121,6 +121,18 @@ export default function Shell() {
     }
     refresh(); setTick((t) => t + 1)
   }
+  const [starting, setStarting] = useState(false)
+  const startLead = async () => { // the one way out of a stop: the line that names it carries it
+    setStarting(true)
+    try {
+      await api.startLead(pid!)
+      setToast({ kind: 'ok', text: 'Lead started.' })
+    } catch (e) {
+      setToast({ kind: 'err', text: errText(e) })
+    }
+    setStarting(false)
+    refresh(); detail.reload(); setTick((t) => t + 1)
+  }
   useEffect(() => { // an approval saved during a stop says so
     const say = (e: Event) => setToast({ kind: 'ok', text: `Saved. ${(e as CustomEvent<string>).detail}` })
     window.addEventListener(STOPPED_EVENT, say)
@@ -219,7 +231,12 @@ export default function Shell() {
               <div className={`sandbox-warn ${overview.sandbox.enabled ? 'missing' : 'off'}`} role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}
           </header>
-          {d?.stopped && <div className="note" role="status" style={{ margin: '12px 16px 0' }}><Icon name="power" /> {d.stopped}</div>}
+          {d?.stopped && (
+            <div className="note" role="status" style={{ margin: '12px 16px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+              <span style={{ flex: '1 1 220px' }}><Icon name="power" /> {d.stopped}</span>
+              <button className="btn btn-go" onClick={startLead} disabled={starting}>Start the lead</button>
+            </div>
+          )}
           {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
           {d?.gates_uncommitted && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.gates_uncommitted}</div></div>}
           {d?.push_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.push_note}</div>}

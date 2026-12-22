@@ -225,6 +225,7 @@ Other agents can drive moshpit through the control MCP server at `/mcp` on the m
 - Send `X-Moshpit-Caller: <name>`. Changes are audited under that name.
 - The read tools cover projects, status, runs, approvals, decisions, the roadmap and the audit log. The change tools create projects, add sources, draft answers, stop runs, and so on.
 - `decide` is off until a human turns on `mcp_can_decide` for the project. Until then, use `draft_answer`.
+- The control MCP never lifts a stop: after Kill the amps, or a stopped run, `resume_run` answers `START_STOPPED` until a person starts it in the UI.
 
 ```
 claude mcp add --transport http moshpit http://127.0.0.1:8765/mcp \

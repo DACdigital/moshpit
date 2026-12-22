@@ -1,5 +1,6 @@
 """API routes for gates: approvals, gate preview, autonomy switch and task transitions."""
 
+import contextlib
 import sqlite3
 from typing import Iterator, Literal
 
@@ -121,7 +122,10 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
         except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
             fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
     mgr = getattr(request.app.state, "runs", None)
-    if stopped := (mgr.stopped_line(pid) if mgr else None):  # the answer is saved, and nothing starts on it
+    stopped = None
+    with contextlib.suppress(sqlite3.Error):  # the decision is made: a read that fails here must not say otherwise
+        stopped = mgr.stopped_line(pid) if mgr else None
+    if stopped:  # the answer is saved, and no lead starts on it
         a = {**a, "stopped": stopped}
     return {**a, "effects": fx} if fx else a
 
