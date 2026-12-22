@@ -342,6 +342,7 @@ def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
     ("- OD-09 not yet decided", False),
     ("- OD-10 Undecided: pick later", False),
     ("- OD-11 status undecided", False),
+    ("- OD-12 Pick a vendor (not decided)", False),
 ])
 def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
     """A line is settled only by a status marker — never by the word "closed" or "decided" anywhere in it."""
