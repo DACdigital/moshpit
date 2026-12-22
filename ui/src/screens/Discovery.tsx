@@ -37,7 +37,7 @@ function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: st
   const resend = async () => {
     if (sending.current) return  // two presses in one tick can beat act.busy
     sending.current = true
-    if (await act.run(() => api.discoverySend(pid, msg.text, lost.length === 1 ? lost[0] : 'both'))) onSent()
+    if (await act.run(() => api.discoverySend(pid, msg.text, lost.length === 1 ? lost[0] : 'both', msg.id))) onSent()
     sending.current = false
   }
   return (
@@ -46,6 +46,7 @@ function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: st
       {lost.length > 0 && <>
         <div className="lost"><Icon name="alert" />Not delivered to the {lost.join(' or the ')}.</div>
         {!msg.attachment && <div className="row wrap">
+          <span className="muted">The agent may already have it.</span>
           <button className="btn btn-line btn-sm" onClick={() => act.run(() => copy(msg.text)).then((done) => setCopied(!!done))}>{copied ? 'Copied' : 'Copy text'}</button>
           {!closed && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={resend}>Send again</button>}
         </div>}

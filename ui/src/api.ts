@@ -275,8 +275,8 @@ export const api = {
 
   discovery: (pid: string) => get<Discovery>(`${P(pid)}/discovery`),
   discoveryMessages: (pid: string) => get<{ items: DiscoveryMessage[]; pending_questions: Approval[] }>(`${P(pid)}/discovery/messages`),
-  discoverySend: (pid: string, text: string, to: 'analyst' | 'architect' | 'both') =>
-    post<{ started: string[]; run_ids: Record<string, string> }>(`${P(pid)}/discovery/messages`, { text, to }),
+  discoverySend: (pid: string, text: string, to: 'analyst' | 'architect' | 'both', replaces?: string) =>
+    post<{ started: string[]; run_ids: Record<string, string> }>(`${P(pid)}/discovery/messages`, { text, to, replaces }),
   // raw body: the backend streams it with a size limit and takes the name from ?filename=
   discoveryMaterial: (pid: string, file: File) =>
     req<{ name: string; size: number; path: string }>('POST', `${P(pid)}/discovery/material?filename=${encodeURIComponent(file.name)}`,

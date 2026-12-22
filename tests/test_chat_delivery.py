@@ -163,8 +163,24 @@ def test_a_resend_only_takes_the_marks_it_carries(flow):
     old = mine(f, "second")["id"]
     refused = f.post("/discovery/messages", {"text": "second", "to": "architect", "replaces": old})
     assert refused.status_code == 409 and mine(f, "second")["delivery"] == marks
-    f.ok(f.post("/discovery/messages", {"text": "other", "to": "analyst", "replaces": old}), 202)
-    assert mine(f, "second")["delivery"] == marks  # the architect got no new copy, the analyst's one still waits
+    assert mine(f, "second")["delivery"] == marks
+
+
+def test_a_resend_to_one_agent_keeps_the_other_marks(flow):
+    f = flow
+    send(f, "first", "both")
+    shows(f, "first", {})
+    fail_once(f.c.app.state.runs.adapter, OSError("broken pipe"))
+    send(f, "lost analyst")
+    shows(f, "lost analyst", {"analyst": "not_delivered"})
+    old = mine(f, "lost analyst")["id"]
+    f.ok(f.post("/discovery/messages", {"text": "to the other", "to": "architect", "replaces": old}), 202)
+    assert mine(f, "lost analyst")["delivery"] == {"analyst": "not_delivered"}  # the analyst got no new copy
+    pause_seat(f)
+    send(f, "held")
+    shows(f, "held", {"analyst": "queued"})
+    f.ok(f.post("/discovery/messages", {"text": "again", "to": "analyst", "replaces": mine(f, "held")["id"]}), 202)
+    assert mine(f, "held")["delivery"] == {"analyst": "queued"}  # still on its way: a resend hides only a lost one
 
 
 def test_a_background_send_that_gives_up_tells_the_page(flow):

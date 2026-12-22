@@ -484,6 +484,7 @@ class RunManager:
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
         self._handing: dict[tuple[str, str], _Live] = {}  # ended for a handoff, the fresh run is not there yet
+        self._starting: dict[tuple[str, str], _Entry] = {}  # in _launch: neither queued nor live
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
@@ -687,7 +688,7 @@ class RunManager:
     def held_refs(self) -> set[str]:
         """Chat refs of the messages still on their way: queued, or given to a worker that has not answered yet.
         A ref that is neither here nor in a `chat_delivered` event was not delivered."""
-        out = {r for e in list(self.queue) for r in e.refs}
+        out = {r for e in [*list(self.queue), *list(self._starting.values())] for r in e.refs}
         for lv in [*list(self.live.values()), *list(self._handing.values())]:
             out.update(lv.entry.refs, _refs(list(lv.outbox)))
         return out
@@ -1300,6 +1301,7 @@ class RunManager:
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
+        self._starting[(e.project_id, e.run_id)] = e  # out of the queue, not live yet: its chat refs stay held
         key = (e.project_id, e.task_id) if e.task_id else None
         if key:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
@@ -1307,6 +1309,7 @@ class RunManager:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
+            del self._starting[(e.project_id, e.run_id)]
             if key:
                 if self._launching_tasks[key] <= 1:
                     del self._launching_tasks[key]
@@ -2191,7 +2194,6 @@ class RunManager:
             return
         except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
             live.outbox = items + live.outbox
-            live.entry.refs = [r for r in live.entry.refs if r not in given]
             raise
         self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
 

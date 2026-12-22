@@ -418,6 +418,8 @@ class FlowService:
                 await self._deliver(pid, role, text, ref=ref)
             finally:
                 self._sending.discard(ref)
+                if ref not in self.get_mgr().held_refs():  # given up or gone out: the page reads the chat again
+                    self.bus.publish({"project_id": pid, "run_id": None, "kind": "discovery"})
 
         self._bg(send(), "send message", pid)
 
@@ -440,8 +442,10 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return None
 
-    async def discovery_message(self, pid: str, text: str, to: str | None = None) -> dict:
-        """A human chat message for the analyst, the architect or both. The first message starts their runs."""
+    async def discovery_message(self, pid: str, text: str, to: str | None = None,
+                                replaces: str | None = None) -> dict:
+        """A human chat message for the analyst, the architect or both. The first message starts their runs.
+        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
             raise GateError(422, "BAD_RECIPIENT", "to must be analyst, architect or both")
         roles = list(discovery.DOC_OF_ROLE) if to in (None, "both") else [to]
@@ -471,7 +475,8 @@ class FlowService:
             raise next(iter(failed.values()))
         first = next(iter(run_ids.values()))
         with self.conn() as c:
-            self._human_event(c, pid, first, id=mid, roles=roles, text=text, to=to or "both")
+            self._human_event(c, pid, first, id=mid, roles=roles, text=text, to=to or "both",
+                              **({"replaces": replaces} if replaces else {}))
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             c.commit()
@@ -510,6 +515,10 @@ class FlowService:
         held |= self._held_refs()
         events = [(r, json.loads(r["payload"])) for r in rows]
         taken = {ref for _, d in events if d.get("event") == "chat_delivered" for ref in d["chat"]}
+        resent: dict[str, set[str]] = {}  # chat item id -> the roles a later "send again" carried it to
+        for _, d in events:
+            if "replaces" in d:
+                resent.setdefault(d["replaces"], set()).update(d["roles"])
         items = []
         for r, d in events:
             base = {"id": f"{r['run_id']}:{r['seq']}", "run_id": r["run_id"], "seq": r["seq"], "ts": r["ts"]}
@@ -526,7 +535,8 @@ class FlowService:
                 if "id" in d:  # per role that has not taken it; {} when all have. Older messages carry no id
                     refs = {role: f"{d['id']}/{role}" for role in d["roles"]}
                     items[-1]["delivery"] = {role: "queued" if ref in held else "not_delivered"
-                                             for role, ref in refs.items() if ref not in taken}
+                                             for role, ref in refs.items() if ref not in taken
+                                             and (ref in held or role not in resent.get(base["id"], ()))}
         pending = [dict(a) | {"payload": json.loads(a["payload"])} for a in c.execute(
             "SELECT ap.* FROM approval ap JOIN agent a ON a.project_id = ap.project_id AND a.id = ap.agent_id"
             " WHERE ap.project_id = ? AND ap.gate = 'stuck' AND ap.status = 'open'"
