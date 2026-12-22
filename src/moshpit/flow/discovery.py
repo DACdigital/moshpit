@@ -458,6 +458,8 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
     repo = Path(project["repo_path"])
     body = (f"# Verdict\n\n## best_we_can_ship\n\n{'yes' if v['best'] else 'no'}: {v['summary']}\n\n"
             "## tradeoffs\n\n" + ("\n".join(f"- {t}" for t in tradeoffs) or "none") + "\n")
+    # The database write lock, then the repo lock. Held until set_state commits, so the file and the row are one writer's.
+    db.begin_write(conn)
     with _saving(repo, "verdict.md"):
         _write(repo, "verdict.md", scrub_paths(body))
         commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
