@@ -193,6 +193,7 @@ BAD_LINES = {
     "unicode-host": f"é.example ssh-ed25519 {_blob()}",
     "unknown-type": f"h ssh-dss {_blob('ssh-dss')}",
     "bad-base64": "h ssh-ed25519 !!!notbase64!!!",
+    "junk-in-base64": KEY_LINE + "!!!!",
     "type-mismatch": f"h ssh-ed25519 {_blob('ssh-rsa')}",
     "truncated-blob": "h ssh-ed25519 " + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519").decode(),
     "host-with-slash": f"a/b ssh-ed25519 {_blob()}",
@@ -242,6 +243,24 @@ def test_a_known_hosts_dir_that_is_not_private_and_real_is_refused(how, data, tm
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     assert e.value.category == "host_key"
+
+
+def test_a_symlinked_data_dir_is_refused_and_nothing_is_written(data, tmp_path):
+    link = tmp_path / "datalink"
+    link.symlink_to(data)
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.trust_host(link, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    assert e.value.category == "symlink"
+    assert not (data / "known_hosts").exists()
+
+
+def test_the_pinned_file_is_0600_even_under_a_umask_that_takes_the_owners_write_bit(data):
+    before = os.umask(0o200)
+    try:
+        mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(os.lstat(mirror_remote.known_hosts_path(data, PID)).st_mode) == 0o600
 
 
 def test_a_project_id_outside_the_allow_list_is_refused_here_too(data):
@@ -393,6 +412,27 @@ def test_ls_remote_lists_only_task_branches(made, data, key, remote, file_seam):
     assert mirror_remote.ls_remote(data, PID, MAIN, remote=url, key=key) == {}
     mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a")
     assert mirror_remote.ls_remote(data, PID, MAIN, remote=url, key=key) == {"refs/heads/task/a": sha}
+
+
+def test_ls_remote_leaves_out_a_nested_branch_that_the_pattern_also_matches(made, data, key, remote, file_seam):
+    main = remote_refs(remote)["refs/heads/main"]
+    git(remote, "update-ref", "refs/heads/task/a/b", main)  # `task/*` matches across slashes
+    git(remote, "update-ref", "refs/heads/task/c", main)
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    assert mirror_remote.ls_remote(data, PID, MAIN, remote=f"file://{remote}", key=key) == {"refs/heads/task/c": main}
+
+
+def test_push_ref_over_the_pinned_ssh_reaches_the_remote(made, data, key, remote, tmp_path, monkeypatch):
+    """No file seam: git starts the stub ssh, which serves the local bare repo."""
+    sha = put_task_branch(made, remote)
+    prog = tmp_path / "bin" / "ssh"
+    prog.parent.mkdir()
+    prog.write_text(f"#!/bin/sh\nexec env -i PATH=/usr/bin:/bin git receive-pack '{remote}'\n")
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    assert mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key, ref="refs/heads/task/a") == sha
+    assert remote_refs(remote)["refs/heads/task/a"] == sha
 
 
 # ---------------------------------------------------------------- the pinned ssh (a stub that records its argv)
