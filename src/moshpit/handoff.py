@@ -3,6 +3,7 @@
 Everything here is a plain function of its inputs. The file is built from the database, not written by the
 model; only an optional notes section comes from the lead, cut to NOTES_WORDS. See docs/m5/lead-handoff.md."""
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import db, models
+from moshpit.gates import routing
 from moshpit.integrations.config import FILE, ConfigError
 from moshpit.privacy import scrub_paths
 from moshpit.safe_read import ReadError, read_text_safe
@@ -135,8 +137,9 @@ def build_handoff(conn: sqlite3.Connection, project_id: str, *, reason: str, not
                   + (f", agent {t['agent_id']}" if t["agent_id"] else "")
                   + (f", last: {last_action[t['id']]}" if last_action[t["id"]] else "") + ")", "open tasks") or ["- none"]
 
-    steps = [f"Decide approval {a['id']}." for a in conn.execute(
-        "SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead' ORDER BY rowid",
+    steps = [f"Settle approval {a['id']} with {routing.lead_tool(a['gate'], json.loads(a['payload'] or '{}'))}."
+             for a in conn.execute(
+        "SELECT id, gate, payload FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead' ORDER BY rowid",
         (project_id,))]
     n_approvals = len(steps)
     steps = steps[:APPROVAL_LIMIT]
