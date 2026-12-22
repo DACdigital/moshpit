@@ -101,6 +101,7 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         banner.wait_for()
         page.screenshot(path=str(tmp_path / "reloaded.png"))
         page.set_viewport_size({"width": 390, "height": 844})  # the line shows on a phone too
+        page.reload()
         banner.wait_for()
         page.screenshot(path=str(tmp_path / "phone.png"))
         page.set_viewport_size({"width": 1440, "height": 900})
