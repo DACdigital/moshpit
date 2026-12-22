@@ -46,11 +46,13 @@ def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: 
 
 
 def _seed_runs(conn, agent) -> None:
-    """Five runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
+    """Six runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
 
     R-times is live: 24 short steps 5 s apart, then a step that took 5 m 5 s (over five minutes, warned about),
     then a tool call, its result and the current step, which started 65 s ago.
     R-slow is live and stuck: its only step started more than five minutes ago.
+    R-records is live and stuck behind plumbing records: a usage record, a rate-limit record, a queued message
+    and a turn end all landed after its last real step.
     R-done finished a while ago: its steps and the run end are all in the past.
     R-broken is live with bad data: a timestamp that is not a date and one in the future, and a very long step.
     R-empty is live and has no events yet."""
@@ -62,6 +64,12 @@ def _seed_runs(conn, agent) -> None:
     _add_event(conn, "R-times", 27, "assistant", {"text": "Writing the report"}, 65)
     _add_run(conn, agent, "R-slow", 700, "running")
     _add_event(conn, "R-slow", 1, "assistant", {"text": "Stuck on something long"}, 400)
+    _add_run(conn, agent, "R-records", 700, "running")
+    _add_event(conn, "R-records", 1, "assistant", {"text": "Stuck on something long"}, 400)
+    _add_event(conn, "R-records", 2, "usage", {"context_used": 0.42}, 100)
+    _add_event(conn, "R-records", 3, "rate_limit", {"status": "allowed"}, 60)
+    _add_event(conn, "R-records", 4, "system", {"event": "message_queued", "id": "M-1", "text": "please hurry"}, 30)
+    _add_event(conn, "R-records", 5, "turn_end", {"reason": "tool_use"}, 20)
     _add_run(conn, agent, "R-done", 900, "finished", ended_s=650)
     _add_event(conn, "R-done", 1, "assistant", {"text": "Working on it"}, 800)
     _add_event(conn, "R-done", 2, "assistant", {"text": "Done for today"}, 700)
@@ -239,8 +247,8 @@ def test_the_run_page_fits_a_phone_with_times_and_durations(run_server, browser)
 
 
 def test_broken_timestamps_and_long_text_stay_readable(run_server, browser):
-    """Bad data puts no NaN and no negative number on the page, a long step is cut in the pinned line and a live
-    run without events still shows the line."""
+    """Bad data puts no NaN and no negative number on the page, a long step stays readable in the pinned line and a
+    live run without events still shows the line."""
     ctx, page = open_run(browser, run_server, "R-broken", DESKTOP, mobile=False)
     try:
         rows = page.locator(f"{RUNLOG} .ev")
@@ -254,11 +262,11 @@ def test_broken_timestamps_and_long_text_stay_readable(run_server, browser):
             t = rows.nth(i).locator(".t").text_content() or ""
             assert "NaN" not in t and "-" not in t, f"row {i} shows a broken number: {t!r}"
         assert rows.nth(2).locator(".d").text_content() == "0s", "a step that started in the future is clamped to zero"
-        # a very long step is cut in the pinned line, so a phone sees the whole strip
-        act = page.locator(NOWLINE).locator(".act").text_content() or ""
-        assert act.endswith("…"), f"the pinned line truncates a long step: {act!r}"
-        assert len(act) <= 110, f"the pinned line stays one short strip: {act!r}"
-        assert "TAIL" not in act, "the cut end of a long step is not shown"
+        # a very long step keeps its whole text in the DOM; the CSS ellipsis cuts it to one visible strip
+        act = page.locator(NOWLINE).locator(".act")
+        assert "TAIL" in (act.text_content() or ""), "the pinned line keeps the whole step in the DOM"
+        styles = act.evaluate("el => { const s = getComputedStyle(el); return [s.textOverflow, s.overflow, s.whiteSpace] }")
+        assert styles == ["ellipsis", "hidden", "nowrap"], f"the CSS cuts the long step to one strip: {styles!r}"
     finally:
         ctx.close()
     # a live run without any event yet: the line is there and says the log fills as the agent works
@@ -269,5 +277,108 @@ def test_broken_timestamps_and_long_text_stay_readable(run_server, browser):
         now = page.locator(NOWLINE)
         now.wait_for(timeout=15000)
         assert "No output yet" in (now.text_content() or ""), "an empty live run says the log fills as the agent works"
+    finally:
+        ctx.close()
+
+
+def test_the_pinned_line_goes_away_when_the_run_ends_while_the_page_is_open(run_server, browser, tmp_path):
+    """The page refreshes the run while it is open: when the run finishes on the server, the line stops counting."""
+    ctx, page = open_run(browser, run_server, "R-slow", DESKTOP, mobile=False)
+    try:
+        now = page.locator(NOWLINE)
+        now.wait_for()
+        # the run finishes on the server while the page stays open
+        conn = db.connect(tmp_path / "m.db")
+        try:
+            conn.execute("UPDATE run SET status = 'finished', ended_at = ? WHERE id = 'R-slow'", (_ts(0),))
+            conn.commit()
+        finally:
+            conn.close()
+        now.wait_for(state="detached", timeout=15000)
+    finally:
+        ctx.close()
+
+
+def test_plumbing_records_do_not_become_the_current_step_or_restart_its_timer(run_server, browser):
+    """Usage, rate-limit, queued-message and turn-end records are plumbing: they stay in the log, but the pinned
+    line keeps showing the last real step and its timer keeps counting from that step."""
+    ctx, page = open_run(browser, run_server, "R-records", DESKTOP, mobile=False)
+    try:
+        page.locator(f"{RUNLOG} .ev", has_text="please hurry").wait_for()
+        rows = page.locator(f"{RUNLOG} .ev")
+        assert rows.count() == 5, "the records stay in the log"
+        for i in range(5):
+            assert re.match(r"^\d{2}:\d{2}:\d{2}$", rows.nth(i).locator(".clock").text_content() or ""), f"row {i} has no clock"
+        # the pinned line shows the stuck step, not the newest record
+        now = page.locator(NOWLINE)
+        text = now.text_content() or ""
+        assert "Stuck on something long" in text, f"the line shows the last real step: {text!r}"
+        assert "please hurry" not in text and "usage" not in text and "rate_limit" not in text and "turn" not in text
+        # the stuck step is still over five minutes: the record did not restart its timer
+        assert "warn" in (now.get_attribute("class") or ""), "the stuck step keeps its warning"
+        assert re.match(r"^\d+m \d+s$", now.locator(".el").text_content() or ""), "the timer counts from the stuck step"
+        # only the stuck step has a duration; a record has none
+        assert "over" in (rows.nth(0).locator(".d").get_attribute("class") or ""), "the stuck step spans the records"
+        for i in range(1, 5):
+            assert rows.nth(i).locator(".d").count() == 0, f"record row {i} has no duration"
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("state", ["paused", "waiting", "queued"])
+def test_a_held_run_shows_its_state_instead_of_a_working_warning(run_server, browser, state):
+    """A run that is paused, waiting or queued shows that state in the line; no amber warning for a step it is not
+    working on."""
+    ctx = browser.new_context(viewport=DESKTOP)
+    page = ctx.new_page()
+
+    def hold(route):
+        resp = route.fetch()
+        body = json.loads(resp.body())
+        body["state"] = state
+        route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(body))
+
+    page.route(re.compile(r".*/v1/projects/[^/]+/runs/R-slow$"), hold)
+    page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+    page.locator(f"{RUNLOG} .ev").first.wait_for()
+    try:
+        now = page.locator(NOWLINE)
+        now.wait_for()
+        assert now.locator(".lbl").text_content() == state, f"the line names the held state: {state!r}"
+        assert "warn" not in (now.get_attribute("class") or ""), f"a {state} run gets no amber warning"
+        assert "Stuck on something long" in (now.text_content() or ""), "the last step is still shown"
+    finally:
+        ctx.close()
+
+
+def test_the_ticking_duration_is_out_of_the_live_region(run_server, browser):
+    """The log is announced politely; the duration that ticks every second is not part of it, or every reader hears
+    it every second."""
+    ctx, page = open_run(browser, run_server, "R-times", DESKTOP, mobile=False)
+    try:
+        page.locator(f"{RUNLOG} .ev", has_text="Writing the report").wait_for()
+        assert page.locator(RUNLOG).get_attribute("aria-live") == "polite", "the log stays announced"
+        rows = page.locator(f"{RUNLOG} .ev")
+        last = rows.nth(rows.count() - 1).locator(".d")
+        assert last.get_attribute("aria-hidden") == "true", "the ticking duration is hidden from the live region"
+        assert rows.nth(0).locator(".d").get_attribute("aria-hidden") is None, "a finished step stays announced"
+    finally:
+        ctx.close()
+
+
+def test_the_step_label_does_not_overlap_the_text_on_a_phone(run_server, browser):
+    """At phone width the label column is narrow: a long label wraps inside it instead of lying over the step text.
+    Measured on the ink the glyphs paint: the label box itself stays in its column either way."""
+    ctx, page = open_run(browser, run_server, "R-times", PHONE, mobile=True)
+    try:
+        page.locator(f"{RUNLOG} .ev", has_text="Writing the report").wait_for()
+        rows = page.locator(f"{RUNLOG} .ev")
+        for i in range(rows.count()):
+            row = rows.nth(i)
+            ink = row.locator(".k").evaluate(
+                "el => { const r = document.createRange(); r.selectNodeContents(el);"
+                " return Math.max(...Array.from(r.getClientRects(), c => c.right)); }")
+            pre = row.locator("pre").bounding_box()
+            assert ink <= pre["x"] + 1, f"row {i}: the label lies over the step text (ink ends at {ink}, text starts at {pre['x']})"
     finally:
         ctx.close()
