@@ -61,10 +61,18 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     out.push({kind: 'no-meta-viewport', where: 'head', detail: 'add <meta name="viewport" content="width=device-width, initial-scale=1">'});
   if (document.documentElement.scrollWidth > vw + 1)
     out.push({kind: 'horizontal-scroll', where: 'html', detail: `page is ${document.documentElement.scrollWidth}px wide, viewport ${vw}px`});
-  const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX);
-  const offCanvas = (el) => {  // a fixed or sticky box parked outside the screen (a drawer)
+  const paints = (cs) => /paint|strict|content/.test(cs.contain) || cs.contentVisibility === 'auto';  // clips content
+  const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX) || paints(cs);
+  const offCanvas = (el) => {
     const r = el.getBoundingClientRect();
-    return ['fixed', 'sticky'].includes(getComputedStyle(el).position) && (r.left >= vw || r.right <= 0);
+    return r.left >= vw || r.right <= 0;
+  };
+  const parked = (cs) => cs.transform !== 'none' || cs.translate !== 'none'
+    || /fixed|absolute|sticky/.test(cs.position);  // a plain relative box pushed off by left or margin stays flagged
+  const inDrawer = (el) => {  // in a closed drawer: a fixed, absolute or sticky box, or one transformed or translated, parked off screen
+    for (let a = el; a && a !== document.body; a = a.parentElement)
+      if (offCanvas(a) && parked(getComputedStyle(a))) return true;
+    return false;
   };
   const hiddenTree = (el) => {
     if (el.closest('[aria-hidden=true],[inert]')) return true;
@@ -72,10 +80,21 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
       if (getComputedStyle(a).opacity === '0') return true;
     return false;
   };
-  const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside an off-canvas box
+  const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside a closed drawer
+    if (inDrawer(el)) return true;
+    const abs = getComputedStyle(el).position === 'absolute';
+    let op = abs ? el.offsetParent : null;  // the browser names the containing block; null or body: nothing below clips it
+    if (op === undefined) {  // SVG and MathML have no offsetParent: ask an HTML probe next to the element
+      const p = document.createElement('mobilecheck-probe');  // a tag like i:empty misses; important inline styles beat page rules
+      p.style.setProperty('position', 'absolute', 'important');
+      p.style.setProperty('display', 'block', 'important');
+      el.before(p);
+      op = p.offsetParent;
+      p.remove();
+    }
     for (let a = el; a && a !== document.body; a = a.parentElement) {
-      if (offCanvas(a)) return true;
-      if (a !== el && clipX(getComputedStyle(a))) return true;
+      const cs = getComputedStyle(a);
+      if (a !== el && clipX(cs) && (!abs || a === op || a.contains(op))) return true;
     }
     return false;
   };
@@ -95,7 +114,10 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     if (el.tagName !== 'A' || getComputedStyle(el).display !== 'inline') return false;
     let b = el.parentElement;
     while (b && getComputedStyle(b).display === 'inline') b = b.parentElement;
-    return !!b && b.textContent.trim().length > el.textContent.trim().length;
+    if (!b) return false;
+    let rest = b.textContent;  // prose has words outside its links and buttons; a row of links has only separators
+    for (const t of b.querySelectorAll(touch)) rest = rest.replace(t.textContent, '');
+    return /[\\p{L}\\p{N}]/u.test(rest);
   };
   for (const el of all) {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
@@ -105,7 +127,7 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     if (ownText && parseFloat(cs.fontSize) < minFont) add('small-text', el, `font-size ${cs.fontSize}`);
     if (ownText && /hidden|clip/.test(cs.overflowX) && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1)
       add('clipped-text', el, `content ${el.scrollWidth}px in a ${el.clientWidth}px box`);
-    if (!targets.includes(el) || offCanvas(el) || inText(el)) continue;
+    if (!targets.includes(el) || inDrawer(el) || inText(el)) continue;
     const t = rectOf(el);
     if (t.width >= minTarget && t.height >= minTarget) continue;
     const c = {x: t.left + t.width / 2, y: t.top + t.height / 2};
@@ -311,7 +333,7 @@ def _tail(path: Path) -> str:
 def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = None, timeout: int = 300) -> dict:
     """Start the app in `worktree`, check every path at every viewport. Returns {status, message, findings} with
     status pass, fail or skipped (and start_failed: True when the app did not start). A 4xx at `url` counts as "did
-    not answer". Blocking."""
+    not answer". `timeout` is one overall budget for the check phase, all viewports together. Blocking."""
     cfg = spec["config"]
     chrome = find_chrome()
     if not chrome:
@@ -325,7 +347,7 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
            "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
     # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a
     # private loopback; the driver below starts the app, checks the pages and stops the app.
-    total = START_WAIT_S + timeout * len(spec["viewports"]) + STOP_GRACE_S + 10
+    total = START_WAIT_S + timeout + STOP_GRACE_S + 10  # one overall timeout for the check phase, all viewports
     # The command runs with the worktree as its cwd, and an agent writes the worktree: `-I` keeps the cwd, PYTHONPATH and
     # user site off sys.path, and the moshpit package comes from moshpit's own install (given by path, not found by
     # `-m`), so a moshpit/flow/mobilecheck.py committed in the worktree is never imported.
