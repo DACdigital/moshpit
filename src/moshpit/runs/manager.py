@@ -2311,8 +2311,9 @@ class RunManager:
         """End a DB-running run the manager holds no entry for, that is not queued and that is not starting: its
         process died without settling the row. A queued run has no row, so it needs no id list of its own: the row
         lookup below is scoped to (project, id), so a queued id in one project never blocks a dead run in another.
-        Returns the new agent step, or None when there is nothing to end (live, queued, unknown or already ended) —
-        then the caller keeps today's error."""
+        An agent that has another live or queued run keeps its state: only the dead row ends. Returns the new agent
+        step — or STOPPED_NO_PROCESS when the row ended but the agent was left as it is — or None when there is
+        nothing to end (live, queued, unknown or already ended): then the caller keeps today's error."""
         if (pid, run_id) in self.live:
             return None
         with self._db() as c:
@@ -2320,9 +2321,17 @@ class RunManager:
             row = c.execute("SELECT status, agent_id FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
             if not row or row["status"] != "running":
                 return None
-            step = self._end_run_row(c, pid, run_id, row["agent_id"], "stopped", STOPPED_NO_PROCESS)
+            agent_id = row["agent_id"]
+            if any(lv.project_id == pid and lv.agent_id == agent_id for lv in self.live.values()) or \
+                    any(e.project_id == pid and e.agent_id == agent_id for e in self.queue):
+                # the agent has another run of its own: end the dead row, leave the agent as it is
+                c.execute("UPDATE run SET status = 'interrupted', exit_reason = ?, ended_at = ?"
+                          " WHERE project_id = ? AND id = ?", ("stopped", db.now(), pid, run_id))
+                c.commit()
+                return STOPPED_NO_PROCESS
+            step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
             c.commit()
-        self._announce_paused(pid, row["agent_id"], step)
+        self._announce_paused(pid, agent_id, step)
         return step
 
     def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
