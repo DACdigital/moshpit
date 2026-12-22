@@ -307,7 +307,8 @@ class Scratch:
     def _copy(self, source: Path, target: Path) -> None:
         """One file or symlink. Nothing is followed, and nothing is written outside the copy."""
         try:
-            if not target.parent.resolve().is_relative_to(self.root.resolve()):
+            # realpath, not resolve: a symlink loop must not raise
+            if not Path(os.path.realpath(target.parent)).is_relative_to(os.path.realpath(self.root)):
                 return  # a folder that became a symlink: nothing is made or written through it
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_symlink():
@@ -361,7 +362,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
     print(f"guard-mutation: base {base}")
     for path, lines in added_lines(repo, base).items():
         file = repo / path
-        if file.resolve() != file or not file.is_file():  # itself or a folder above it is a symlink
+        if os.path.realpath(file) != str(file) or not file.is_file():  # itself or a folder above it is a symlink
             say("cannot mutate", path, why="not a regular file")
             incomplete += 1
             continue
