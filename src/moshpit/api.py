@@ -26,7 +26,7 @@ from moshpit.flow import next_action
 from moshpit.fs_routes import install as install_fs_routes
 from moshpit.pathguard import FsError, check_dir
 from moshpit.flow import sources as sources_mod
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import clean_error, commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
@@ -232,7 +232,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             added.append(app.state.flow.add_source(pid, src.kind, src.ref, src.note,
                                                    src.text if src.kind == "text" else None)["id"])
         except GateError as e:
-            failed.append({"ref": src.ref[:200], "code": e.code, "message": e.message})
+            failed.append({"ref": src.ref[:200], "code": e.code, "message": clean_error(e, repo)})
     detail = project_detail(conn, pid, app.state.runs.data_dir)
     if body.sources:
         detail["sources"] = {"added": added, "failed": failed}
@@ -241,7 +241,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         try:
             detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip())
         except (GateError, RunError) as e:
-            detail["first_message_error"] = {"code": e.code, "message": e.message}
+            detail["first_message_error"] = {"code": e.code, "message": clean_error(e, repo)}
     return detail
 
 

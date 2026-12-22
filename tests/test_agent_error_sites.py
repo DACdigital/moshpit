@@ -145,12 +145,13 @@ def test_the_review_post_audit_has_no_path(proj, tmp_path):  # noqa: F811
 
 def test_an_unparsable_handoff_setting_is_audited_without_a_line_of_the_file(env):  # noqa: F811
     env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
-    (env.mgr.data_dir / "integrations.yaml").write_text("demo:\n  lead_handoff: {secret line: [\n")
     Crew(env)
 
     async def go():
         lead = lead_agent(env)
         await lead.ensure("demo")
+        # broken only now: the run itself refuses to start on a file it cannot read
+        (env.mgr.data_dir / "integrations.yaml").write_text("demo:\n  lead_handoff: {secret line: [\n")
         await lead.tick()
         await env.settle()
         await env.mgr.stop_all()

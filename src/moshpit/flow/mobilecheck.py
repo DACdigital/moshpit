@@ -34,6 +34,7 @@ import yaml
 from moshpit import audit, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
+from moshpit.privacy import agent_error, agent_text, short_reason
 from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
@@ -148,7 +149,8 @@ def _collect_into(errors: list[str]) -> Callable[[Any], None]:
 
 
 def _load_failure(url: str, why: str) -> dict:
-    return {"url": url, "kind": "page-load-failed", "where": "page", "detail": f"page did not load: {why}"[:300]}
+    detail = f"page did not load: {agent_text(why)}"[:300]
+    return {"url": url, "kind": "page-load-failed", "where": "page", "detail": detail}
 
 
 # the page script ---------------------------------------------------------------------------------
@@ -342,7 +344,7 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
     try:
         base, urls = _urls(cfg, port)
     except ValueError as e:
-        return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
+        return {"status": "fail", "message": agent_error(e), "findings": [], "start_failed": True}
     job = {"start_command": str(cfg["start_command"]).replace("{port}", str(port)), "base": base, "urls": urls,
            "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
     # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a
@@ -365,7 +367,8 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
     try:
         return json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        return {"status": "fail", "message": f"the mobile check script failed: {r.stderr[-300:]}", "findings": []}
+        last = short_reason((r.stderr.strip().splitlines() or [""])[-1])  # the error line, never the whole output
+        return {"status": "fail", "message": f"the mobile check script failed: {last}", "findings": []}
 
 
 def drive(job: dict) -> dict:

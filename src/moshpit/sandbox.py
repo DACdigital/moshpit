@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe
+from moshpit.privacy import short_reason
 from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
@@ -291,7 +292,7 @@ def available() -> tuple[bool, str]:
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
             "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): "
-            f"{(r.stderr or '').strip()[:200]}")
+            f"{short_reason(r.stderr)}")
         if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
             fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:

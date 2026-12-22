@@ -10,7 +10,6 @@ src/moshpit/api.py :: problem = str(e) :: stored field
 src/moshpit/api.py :: raise ApiError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/handoff.py :: raise ConfigError(str(e)) from None :: response
 src/moshpit/handoff.py :: raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e :: response
-src/moshpit/lead.py :: msg = f"{type(e).__name__}: {e}"[:300] :: stored field
 src/moshpit/lead.py :: if self._once(project_id, f"model:{err}"): :: comparison
 src/moshpit/loader.py :: raise LoadError([f"{name}: invalid YAML: {e}"]) from e :: response
 src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
@@ -18,8 +17,6 @@ src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None 
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
 src/moshpit/seat.py :: return str(e) # the run is refused and the dispatcher waits, with this reason shown :: response
-src/moshpit/flow/design.py :: warning = str(e) :: response
-src/moshpit/flow/design.py :: errors.append(f"{label}: {e}") :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
@@ -29,7 +26,6 @@ src/moshpit/flow/merge.py :: branches["error"] = short_reason(f"{type(e).__name_
 src/moshpit/flow/mobilecheck.py :: return lambda e: errors.append(str(e)[:200]) :: stored field
 src/moshpit/flow/mobilecheck.py :: findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")) :: stored field
 src/moshpit/flow/mobilecheck.py :: res = {"viewport": a.viewport, "findings": [_load_failure(a.urls[0], f"{type(e).__name__}: {e}")]} :: stored field
-src/moshpit/flow/mobilecheck.py :: return {"status": "fail", "message": str(e), "findings": [], "start_failed": True} :: response
 src/moshpit/flow/service.py :: {"error": short_reason(f"{type(e).__name__}: {e}")}, :: event; scrubbed by short_reason
 src/moshpit/flow/service.py :: raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None :: response
@@ -55,7 +51,7 @@ src/moshpit/integrations/push.py :: return f"{type(e).__name__}: {e}" if isinsta
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
 src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]): :: comparison; a branch name, not an exception
 src/moshpit/integrations/push.py :: return "refused", f"push.branches is invalid: {e}" :: response
-src/moshpit/integrations/review_post.py :: return forge.clean(f"{type(e).__name__}: {e}")[:300] :: response
+src/moshpit/integrations/review_post.py :: return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}")) :: stored field; scrubbed by agent_text and safe_reason
 src/moshpit/runs/manager.py :: problem = str(e) :: stored field
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again." :: response
@@ -64,7 +60,7 @@ src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) ::
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
-src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or (message if isinstance(message, str) else str(e))) :: response; this is the scrubber itself
+src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or str(e)) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason
 src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason

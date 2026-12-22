@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.privacy import git_env, git_identity_args, scrub_paths
+from moshpit.privacy import agent_text, git_env, git_identity_args, hide_paths, scrub_paths
 from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
@@ -66,14 +66,18 @@ def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None
 
 def clean_error(e: Exception, repo: Path | str) -> str:
     """A short reason for a reply or a log line: the exception type and strerror for an OS error, the first part of a
-    git error (git's stderr holds paths), the message of a GateError. Never the repo path or the home directory."""
-    if isinstance(e, GateError):
-        msg = e.message.split(": ", 1)[0] if e.code == "GIT_FAILED" else e.message
+    git error (git's stderr holds paths), the message of a GateError or a RunError. Never an absolute path."""
+    message, code = getattr(e, "message", None), getattr(e, "code", None)
+    if isinstance(message, str) and isinstance(code, str):
+        if code == "GIT_FAILED":
+            msg = message.split(": ", 1)[0]
+        else:  # a failed worktree carries what git or the setup command printed
+            msg = agent_text(message) if code == "WORKTREE_FAILED" else message
     elif isinstance(e, OSError):
         msg = f"{type(e).__name__}: {e.strerror or 'failed'}"
     else:
         msg = type(e).__name__
-    return scrub_paths(msg.replace(str(repo), "<repo>"))
+    return hide_paths(scrub_paths(msg.replace(str(repo), "<repo>")))
 
 
 class FileKept(Exception):

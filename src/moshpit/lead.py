@@ -19,6 +19,7 @@ from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
 from moshpit.gates import approvals
 from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN, load_definition
+from moshpit.privacy import agent_error
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.safe_read import read_text_safe
 
@@ -219,7 +220,7 @@ class LeadAgent:
             self._config_error.pop(project_id, None)
             return cfg
         except Exception as e:
-            msg = f"{type(e).__name__}: {e}"[:300]
+            msg = f"{type(e).__name__}: {agent_error(e)}"[:300]
             if self._config_error.get(project_id) != msg:
                 self._config_error[project_id] = msg
                 audit.record(conn, project_id, "lead handoff skipped", "project", project_id,
