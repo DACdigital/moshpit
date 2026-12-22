@@ -140,6 +140,27 @@ def test_a_rejected_decision_note_reaches_the_digest_whole(env):
     assert "(cut)" not in field
 
 
+@pytest.mark.parametrize("note", [
+    "Reject (policy): " + " ".join(f"reason{i}" for i in range(30)) + " -> ship nothing",  # a human's words that
+    # happen to contain the covered shape: still the human's, whole
+    "covered by D-1 (risky Bash(npm install*)): " + " ".join(f"word{i}" for i in range(30)),  # covered-looking,
+    # but no " -> " answer part: malformed, so nothing of it may be lost
+    "automatic by gate policy",  # the short automatic note, unchanged
+    None,  # no note at all: the digest says "no reason"
+])
+def test_a_human_decision_note_reaches_the_digest_whole_in_every_shape(env, note):
+    """Every shape of a decision note reaches the lead whole: only the question part of a note the system
+    wrote as covered is cut; a human's reason never is."""
+    r = approvals.raise_gate(env.conn, env.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id="A-05",
+                             role="backend-dev", action="Bash(npm publish)")
+    approvals.decide(env.conn, env.bus, "demo", r.approval["id"], "reject", decider_kind="human",
+                     decider_id="human", note=note)
+    d = build_digest(env.conn, "demo")
+    line = next(ln for ln in d.splitlines() if "rejected by human human:" in ln)
+    field = line.split("human: ", 1)[1]
+    assert field == " ".join((note or "no reason").split())
+
+
 def test_a_covered_decision_note_keeps_the_answer_whole_in_the_digest(env):
     """The digest decision line: in a covered note 'question -> answer' only the question part is cut;
     the human's answer reaches the lead whole (review repro: the note ended '-> Use SQLite (cut)')."""
