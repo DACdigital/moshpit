@@ -3,6 +3,7 @@ path. One table over every public entry, one over every error the runner has, an
 
 import ast
 import inspect
+import logging
 import os
 from pathlib import Path
 
@@ -146,6 +147,20 @@ def test_every_error_the_runner_or_python_can_raise_becomes_a_known_category(cls
     assert e.value.category in mirror.MESSAGES
     _fixed(e.value, tmp_path, e.value.category)
     assert "/" not in str(e.value).replace("refs/", "").replace("task/", "")
+
+
+def test_the_log_names_the_type_of_a_hidden_error_and_nothing_of_its_text(caplog):
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(mirror.MirrorUnavailable), mirror.refusals():
+        raise KeyError("/host/secret/path")
+    assert "KeyError" in caplog.text and "secret" not in caplog.text
+
+
+def test_a_refusal_with_a_category_of_its_own_is_not_logged_as_hidden(data, caplog):
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(mirror.MirrorUnavailable):
+        mirror.create(data, PID, MAIN, repo_path=None)  # it exists
+    assert caplog.text == ""
 
 
 FIXED_ERRORS = {"MirrorUnavailable", "RemoteUnavailable", "RemoteFailed", "kind", "bad"}

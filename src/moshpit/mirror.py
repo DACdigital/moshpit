@@ -21,6 +21,7 @@ exception raised by the body of `locks` or `opened` is the caller's own and pass
 import errno
 import fcntl
 import hashlib
+import logging
 import json
 import os
 import re
@@ -43,7 +44,7 @@ CONFIG_SHA256 = hashlib.sha256(CONFIG).hexdigest()
 
 MESSAGES = {
     "bad_project_id": "the project id is not allowed in a mirror path",
-    "bad_main_branch": "the main branch name is not allowed",
+    "bad_main_branch": "the main branch name is not allowed: each part must start with a letter or digit",
     "missing": "the project has no mirror",
     "symlink": "the mirror or a file of it is a symlink",
     "owner_or_mode": "the mirror has the wrong owner or mode",
@@ -77,6 +78,8 @@ _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_k
            (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.RunnerError, "git_failed"))
 CATEGORIES = tuple(MESSAGES)
 
+log = logging.getLogger(__name__)
+
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SMALL = 4096  # the config and the check file are tiny; a bigger one is not ours
 _open = threading.local()  # the lock files this thread holds, as (device, inode)
@@ -102,6 +105,7 @@ def refusals(kind: type[MirrorUnavailable] = MirrorUnavailable) -> Iterator[None
     except gitsafe.MirrorRefused as e:
         raise kind(e.category if e.category in MESSAGES else "unreadable") from None
     except Exception as e:
+        log.warning("mirror failure: %s", type(e).__name__)  # the type only: the text may name a host path
         raise kind(next((c for cls, c in _RUNNER if isinstance(e, cls)), "unreadable")) from None
 
 

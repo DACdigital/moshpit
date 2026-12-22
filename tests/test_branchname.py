@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import mirror
+from moshpit import gitsafe, mirror
 from moshpit.template import NoBranch, check_branch_name, init_branch
 
 ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
@@ -25,7 +25,7 @@ def _data(tmp_path: Path) -> Path:
     return d
 
 
-GOOD = ["main", "release/2.0", "feature/a-b_c.d", "_x", "tasks", "a/task", "Task", "x" * 200]
+GOOD = ["main", "release/2.0", "feature/a-b_c.d", "feature_x", "a-b.c", "tasks", "a/task", "Task", "x" * 200]
 
 
 @pytest.mark.parametrize("name", GOOD)
@@ -52,12 +52,44 @@ def test_a_main_branch_that_is_not_text_is_a_bad_name(name, tmp_path):
     assert e.value.category == "bad_main_branch"
 
 
+PARTS = ["main", "release/2.0", "feature_x", "a-b.c", "v1.x_", "a/b-/c", "_x", "release/_y", "release/-x", "v1._x",
+         "v1.-x", "-x", ".a", "a.", "a..b", "a//b", "/a", "a b", "é"]
+
+
+@pytest.mark.parametrize("name", PARTS)
+def test_the_name_rule_and_the_runners_ref_rule_give_the_same_answer(name, tmp_path):
+    """A main branch init accepts must be one that moshpit's git can name."""
+    data = _data(tmp_path)
+    m = mirror.create(data, "toy", "main", repo_path=None)
+    try:
+        gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"refs/heads/{name}"])
+        runner = True
+    except gitsafe.ArgRefused:
+        runner = False
+    shared = True
+    try:
+        check_branch_name(tmp_path, name)
+    except NoBranch:
+        shared = False
+    # the runner also takes a ref prefix with a slash at its end, which is no branch name
+    assert shared == (runner and not name.endswith("/"))
+
+
+@pytest.mark.parametrize("name", ["_x", "release/-x", "a b"])
+def test_the_refusal_says_how_a_part_must_start(name, tmp_path):
+    with pytest.raises(NoBranch, match="start with a letter or digit"):
+        check_branch_name(tmp_path, name)
+    with pytest.raises(mirror.MirrorUnavailable, match="start with a letter or digit"):
+        mirror.create(_data(tmp_path), "toy", name, repo_path=None)
+
+
 def test_init_records_a_slash_branch(tmp_path):
     assert init_branch(_repo(tmp_path / "r", "release/2.0")) == "release/2.0"
 
 
 BAD = ["", "-x", "a b", "é", "a\n", "a\0", "a~b", "a..b", "a//b", "/a", "a/", ".a", "a/.b", "a.lock",
-       "a.lock/b", "a."]
+       "a.lock/b", "a.", "HEAD",
+       "_x", "release/_y", "release/-x", "v1._x", "v1.-x"]
 TASK = ["task", "task/a", "task/a/b"]
 
 

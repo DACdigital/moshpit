@@ -31,6 +31,7 @@ import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
@@ -260,7 +261,7 @@ def fixed_options(protocols: Sequence[str] = ()) -> list[str]:
 # Every pattern below is a grammar of what may appear (a name is dotted segments, a dot never first, last or doubled,
 # and a name never starts with `-`): there is no "except" clause anywhere, so a spelling nobody thought of is refused.
 _SHA = r"[0-9a-f]{40}"
-_SEG = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*"   # one name segment: a ref part, a task id
+_SEG = branchname.SEG                                                   # one name segment: a ref part, a task id
 _PSEG = r"\.?[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*"                    # one path segment (`.git` fine, `..` no)
 _WORD = rf"{_SEG}(?:/{_SEG})*/?"
 _TASK_ID = _SEG
