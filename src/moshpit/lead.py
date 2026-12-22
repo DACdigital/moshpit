@@ -134,6 +134,7 @@ class LeadAgent:
         Call from the app's event loop. The start-up scan is what a restart needs: no timer survives it."""
         with contextlib.suppress(Exception):  # a database that cannot be read must not keep the app from starting
             self.escalate_run_ended()  # first: it names the cause better than the timeout does
+        with contextlib.suppress(Exception):  # apart: a failure above must not cost the overdue questions their scan
             self.escalate_unanswered()
         q = self.bus.subscribe()
         self._tasks = [asyncio.create_task(self._listen(q)), asyncio.create_task(self._ticker())]
