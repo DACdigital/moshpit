@@ -11,6 +11,12 @@ from tests.flow_env import make_api
 
 USER = "alex"
 
+# A personal email is rejected whatever the OS user is, so this module fills the once-only record at
+# import time — the pollution an earlier test in the process leaves. conftest's per-test clear wipes it,
+# so every test starts from an empty record; without that clear the leak test below is red even when it
+# runs alone, because this call's record swallows the warning of its own call.
+privacy.neutral_actor("alex@example.com")
+
 
 @pytest.fixture
 def me(tmp_path, monkeypatch):
@@ -45,12 +51,14 @@ def test_warns_once(me, caplog):
     assert len(caplog.records) == 1 and "alex" not in caplog.text
 
 
-def test_the_warning_is_not_swallowed_by_an_earlier_test(me, caplog):
+def test_the_warning_is_not_swallowed_by_an_earlier_test(caplog):
     """The once-only record is module state, so conftest clears it between tests: this test sees the
-    warning of its own call, whatever ran before. Without that clear an earlier test's record swallows
-    it, the warning depends on what ran before, and this test goes red."""
+    warning of its own call, whatever ran before. This module logged the same address itself at import —
+    the pollution an earlier test leaves — so without that clear this call warns nothing and the test is
+    red even when it runs alone. A personal email is rejected whatever the OS user is, so the pollution
+    needs no fixture to make it personal."""
     with caplog.at_level("WARNING"):
-        privacy.neutral_actor("alex")
+        privacy.neutral_actor("alex@example.com")
     assert len(caplog.records) == 1
 
 
