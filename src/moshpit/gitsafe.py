@@ -170,6 +170,14 @@ class SshPathRefused(RunnerError):
         super().__init__(self.TEXT)
 
 
+class KeyFileRefused(RunnerError):
+    """The deploy key is not a file ssh can be given: no network call runs."""
+    TEXT = "the deploy key must be a readable plain file, named by its absolute path"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
 class HostKeyNotTrusted(RunnerError):
     """No pinned known_hosts file for this remote: no network call runs."""
 
@@ -646,12 +654,31 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
         return _spawn(argv, fixed_env("mirror", m, sc), sc, input, timeout, max_output)
 
 
+def _check_key_file(key: Path | str) -> None:
+    """Refuse a deploy key that is missing, unreadable or not a plain file, before ssh starts. It is opened without
+    following a symlink and closed at once: never read. The path must be absolute, because ssh runs in another
+    directory. Raises KeyFileRefused."""
+    if not os.path.isabs(key):
+        raise KeyFileRefused()
+    try:
+        fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        raise KeyFileRefused() from None  # an OSError text names a path
+    try:
+        mode = os.fstat(fd).st_mode
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(mode) or not mode & stat.S_IRUSR:
+        raise KeyFileRefused()
+
+
 def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Path | str,
                refs: Sequence[str] = (), paths: Sequence[str] = (), scratch: Path | str | None = None,
                input: str | bytes | None = None, timeout: float = 300,
                max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
     """Like `run_mirror`, plus the network over the one pinned ssh (and the test seam's protocols). `known_hosts` must
-    be a regular 0600 file that a human wrote; without it no call runs. Raises HostKeyNotTrusted."""
+    be a regular 0600 file that a human wrote; without it no call runs. Raises HostKeyNotTrusted, and KeyFileRefused
+    for a key that is no readable plain file."""
     _limits(timeout, max_output)
     argv = _build("git", "remote", args, refs, paths, ("ssh", *EXTRA_PROTOCOLS))
     require_git()
@@ -663,6 +690,7 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
         raise HostKeyNotTrusted("the forge host key is not trusted") from None
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
         raise HostKeyNotTrusted("the known_hosts file is not a private regular file")
+    _check_key_file(key)
     with _scratch_dir(scratch) as sc:
         return _spawn(argv, fixed_env("remote", m, sc, ssh_command=ssh_command(key, kh)), sc, input, timeout,
                       max_output)

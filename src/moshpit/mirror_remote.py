@@ -36,6 +36,7 @@ REMOTE_MESSAGES = {
     "missing_ref": "the mirror has no such task branch",
     "remote_failed": "the remote call failed",
     "bad_path": gitsafe.SshPathRefused.TEXT,
+    "bad_key": gitsafe.KeyFileRefused.TEXT,
 }
 
 _HOST = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[A-Za-z0-9][A-Za-z0-9.-]{0,252}\]:[0-9]{1,5})\Z")
@@ -165,6 +166,8 @@ def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, kno
         r = gitsafe.run_remote(m, *args, refs=refs, key=key, known_hosts=known_hosts, timeout=timeout)
     except gitsafe.SshPathRefused:
         raise RemoteUnavailable("bad_path") from None
+    except gitsafe.KeyFileRefused:
+        raise RemoteUnavailable("bad_key") from None
     except gitsafe.HostKeyNotTrusted:
         raise RemoteUnavailable("host_key") from None
     except gitsafe.MirrorRefused as e:
