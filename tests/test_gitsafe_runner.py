@@ -140,7 +140,7 @@ def test_a_real_child_gets_no_parent_variable(mirror, scratch, tmp_path, monkeyp
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     for k, v in FAKE_PARENT_ENV.items():
         monkeypatch.setenv(k, v)
-    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                        known_hosts=_known_hosts(tmp_path), scratch=scratch)
     text = log.read_text()
     seen = dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("ARG:"))
@@ -359,6 +359,13 @@ def _fake_ssh(tmp_path) -> tuple[Path, Path]:
     return prog, log
 
 
+def _key(tmp_path) -> Path:
+    key = tmp_path / "k"
+    key.write_text("FAKE KEY, not a key\n")
+    key.chmod(0o600)
+    return key
+
+
 def _known_hosts(tmp_path, mode=0o600) -> Path:
     kh = tmp_path / "known_hosts_file"
     kh.write_text("fake.invalid ssh-ed25519 AAAAFAKE\n")
@@ -371,7 +378,7 @@ def test_remote_mode_runs_the_pinned_ssh_through_the_seam(mirror, scratch, tmp_p
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     for k, v in FAKE_PARENT_ENV.items():
         monkeypatch.setenv(k, v)
-    kh, key = _known_hosts(tmp_path), tmp_path / "push.key"
+    kh, key = _known_hosts(tmp_path), _key(tmp_path)
     r = gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=key, known_hosts=kh,
                            scratch=scratch)
     assert r.returncode != 0
@@ -398,14 +405,63 @@ def test_remote_mode_needs_a_trusted_host_key_and_makes_no_network_call(mirror, 
     assert not log.exists()
 
 
+def _key_missing(d):
+    return d / "none"
+
+
+def _key_is_a_symlink(d):
+    (d / "link").symlink_to(_key(d))
+    return d / "link"
+
+
+def _key_is_a_dir(d):
+    (d / "dir").mkdir()
+    return d / "dir"
+
+
+def _key_is_a_pipe(d):
+    os.mkfifo(d / "pipe", 0o600)
+    return d / "pipe"
+
+
+def _key_has_no_read_bit(d):
+    key = _key(d)
+    key.chmod(0o000)  # root could open it, so the mode itself is checked too
+    return key
+
+
+def _key_is_relative(d):
+    _key(d)
+    return Path("k")  # exists from here, but ssh runs in another directory
+
+
+BAD_KEYS = {"missing": _key_missing, "symlink": _key_is_a_symlink, "directory": _key_is_a_dir,
+            "pipe": _key_is_a_pipe, "no-read-bit": _key_has_no_read_bit, "relative": _key_is_relative}
+
+
+@pytest.mark.parametrize("arrange", BAD_KEYS.values(), ids=BAD_KEYS.keys())
+def test_remote_mode_refuses_a_key_that_is_no_readable_plain_file_before_ssh(arrange, mirror, scratch, tmp_path,
+                                                                            monkeypatch):
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    monkeypatch.chdir(tmp_path)
+    key = arrange(tmp_path)
+    with pytest.raises(gitsafe.KeyFileRefused) as e:
+        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=key,
+                           known_hosts=_known_hosts(tmp_path), scratch=scratch)
+    assert str(e.value) == gitsafe.KeyFileRefused.TEXT
+    assert str(tmp_path) not in str(e.value)
+    assert not log.exists()
+
+
 def test_remote_mode_allows_ssh_and_the_test_seam_protocols_only(mirror, scratch, tmp_path, monkeypatch):
     seen = _capture_argv(monkeypatch)
     kh = _known_hosts(tmp_path)
-    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                        known_hosts=kh, scratch=scratch)
     assert "protocol.ssh.allow=always" in _pairs(seen[-1]) and "protocol.file.allow=always" not in _pairs(seen[-1])
     monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
-    gitsafe.run_remote(mirror, "ls-remote", refs=["file:///fake/x.git"], key=tmp_path / "k", known_hosts=kh,
+    gitsafe.run_remote(mirror, "ls-remote", refs=["file:///fake/x.git"], key=_key(tmp_path), known_hosts=kh,
                        scratch=scratch)
     assert "protocol.file.allow=always" in _pairs(seen[-1])
 
@@ -439,7 +495,7 @@ def test_a_fake_old_git_stops_every_mode(mirror, scratch, tmp_path, monkeypatch)
     with pytest.raises(gitsafe.GitTooOld):
         gitsafe.run_mirror(mirror, "rev-parse", scratch=scratch)
     with pytest.raises(gitsafe.GitTooOld):
-        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                            known_hosts=_known_hosts(tmp_path), scratch=scratch)
     with pytest.raises(gitsafe.GitTooOld):
         gitsafe.run_agent(scratch, "rev-parse", operation="read_head")
@@ -522,7 +578,7 @@ def test_a_dangling_symlink_for_a_forbidden_file_still_counts(mirror, scratch):
 def test_remote_mode_checks_the_mirror_too(mirror, scratch, tmp_path):
     (mirror / "commondir").write_text("/fake\n")
     with pytest.raises(gitsafe.MirrorRefused):
-        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                            known_hosts=_known_hosts(tmp_path), scratch=scratch)
 
 
@@ -584,7 +640,7 @@ def test_the_runner_runs_no_planted_program(planted, scratch, tmp_path, monkeypa
     gitsafe.run_mirror(mirror, "hash-object", "--no-filters", "-w", "--stdin", scratch=scratch)
     # remote mode: core.sshCommand, insteadOf, credential helpers must not be reached
     monkeypatch.setattr(gitsafe, "SSH", "/bin/false")
-    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                        known_hosts=_known_hosts(tmp_path), scratch=scratch)
     assert not _ran(marker), _ran(marker)
     assert prog.exists()

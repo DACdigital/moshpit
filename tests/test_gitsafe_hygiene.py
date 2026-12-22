@@ -15,7 +15,7 @@ import pytest
 
 from moshpit import gitsafe, sandbox
 from moshpit.workers import claude
-from tests.test_gitsafe_runner import FAKE_PARENT_ENV, _known_hosts, make_mirror
+from tests.test_gitsafe_runner import FAKE_PARENT_ENV, _key, _known_hosts, make_mirror
 from tests.waiting import until
 
 URL = "ssh://git@fake.invalid/org/toy.git"
@@ -44,7 +44,7 @@ def _ssh(tmp_path, body: str) -> Path:
 
 def _remote(mirror, tmp_path, monkeypatch, body: str, **kw):
     monkeypatch.setattr(gitsafe, "SSH", str(_ssh(tmp_path, body)))
-    return gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=tmp_path / "k", known_hosts=_known_hosts(tmp_path),
+    return gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                               **kw)
 
 
@@ -135,7 +135,7 @@ def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_mirror(mirror, "rev-parse", timeout=bad)
     with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=tmp_path / "k", known_hosts=_known_hosts(tmp_path),
+        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            timeout=bad)
 
 
@@ -144,7 +144,7 @@ def test_a_host_call_needs_a_real_output_cap(bad, mirror, tmp_path):
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_mirror(mirror, "rev-parse", max_output=bad)
     with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=tmp_path / "k", known_hosts=_known_hosts(tmp_path),
+        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            max_output=bad)
 
 
@@ -397,7 +397,7 @@ def test_an_unknown_operation_runs_nothing(tmp_path, monkeypatch):
 
 def _refused(mirror, tmp_path, kh):
     with pytest.raises(gitsafe.HostKeyNotTrusted):
-        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=tmp_path / "k", known_hosts=kh)
+        gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=kh)
 
 
 def test_a_known_hosts_that_is_a_directory_is_refused(mirror, tmp_path):

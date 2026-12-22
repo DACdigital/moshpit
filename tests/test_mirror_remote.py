@@ -314,9 +314,26 @@ def test_a_key_path_ssh_cannot_take_is_a_bad_path_and_no_ssh_runs(made, data, ke
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     bad = key.parent / "${HOME}"
+    bad.write_text("FAKE KEY, not a key\n")
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=bad)
     assert e.value.category == "bad_path" and str(tmp_path) not in str(e.value)
+    assert not log.exists()
+
+
+def test_a_missing_key_file_is_a_bad_key_for_every_call_and_no_ssh_runs(made, data, key, remote, tmp_path,
+                                                                       monkeypatch):
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    put_task_branch(made, remote)
+    key.unlink()
+    for call in (lambda: mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key),
+                 lambda: mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key,
+                                                ref="refs/heads/task/a")):
+        with pytest.raises(mirror.MirrorUnavailable) as e:
+            call()
+        assert e.value.category == "bad_key" and str(tmp_path) not in str(e.value)
     assert not log.exists()
 
 
