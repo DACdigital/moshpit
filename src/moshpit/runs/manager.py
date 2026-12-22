@@ -328,7 +328,7 @@ def _env_cap() -> int | None:
         return None
 
 
-TOOK_PROMPT = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read its first prompt
+ANSWERED = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read what it was given
 
 
 def _refs(messages: list[dict]) -> list[str]:
@@ -353,7 +353,7 @@ class _Entry:
     seq: int = 0
     task_id: str | None = None  # the task the run was started for; a failed start moves it out of building
     seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
-    refs: list[str] = field(default_factory=list)  # chat messages in the first prompt, until the worker takes it
+    refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -396,7 +396,6 @@ class _Live:
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
-    sending: list[str] = field(default_factory=list)  # chat refs taken from the queue while their send runs
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     began: bool = False  # the worker sent its first event: a crash after that is a run's crash, not a failed start
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
@@ -686,15 +685,24 @@ class RunManager:
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
     def held_refs(self) -> set[str]:
-        """Chat refs of the messages still on their way: queued, being sent, or in a first prompt no worker took
-        yet. A ref that is neither here nor in a `chat_delivered` event was not delivered."""
+        """Chat refs of the messages still on their way: queued, or given to a worker that has not answered yet.
+        A ref that is neither here nor in a `chat_delivered` event was not delivered."""
         out = {r for e in list(self.queue) for r in e.refs}
         for lv in [*list(self.live.values()), *list(self._handing.values())]:
-            out.update(lv.entry.refs, lv.sending, _refs(list(lv.outbox)))
+            out.update(lv.entry.refs, _refs(list(lv.outbox)))
         return out
 
-    def _taken(self, live: _Live, refs: list[str]) -> None:
-        if refs:
+    def _note_answer(self, live: _Live, ev: WorkerEvent) -> None:
+        """An accepted send is not yet a delivery: a chat message counts once the worker answers it. A turn that
+        fails with no answer loses it; a turn cut by the seat pause goes on after the reset."""
+        refs = live.entry.refs
+        if not refs:
+            return
+        turn_end = ev.kind == "turn_end"
+        if turn_end and ev.data.get("is_error") and not live.paused:
+            live.entry.refs = []
+        elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
+            live.entry.refs = []
             self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
@@ -1501,11 +1509,9 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
-        if live.entry.refs and (ev.kind in TOOK_PROMPT or (ev.kind == "turn_end" and not d.get("is_error"))):
-            refs, live.entry.refs = live.entry.refs, []
-            self._taken(live, refs)
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
@@ -1761,17 +1767,16 @@ class RunManager:
             elif lv.cut:
                 lv.cut = False
                 queued, lv.outbox = lv.outbox, []
-                lv.sending = _refs(queued)
+                given = _refs(queued)
+                lv.entry.refs = lv.entry.refs + given
                 try:
                     await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
                     if queued:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
-                        self._taken(lv, _refs(queued))
                 except Exception as ex:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
+                    lv.entry.refs = [r for r in lv.entry.refs if r not in given]
                     self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
-                finally:
-                    lv.sending = []
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
@@ -2174,21 +2179,20 @@ class RunManager:
         """Send the queued messages as one user message, in the order they came."""
         items, live.outbox = live.outbox, []
         self._set_agent(live.project_id, live.agent_id, status="running", step=None)
-        live.sending = _refs(items)
+        given = _refs(items)
+        live.entry.refs = live.entry.refs + given
         try:
             await self._send(live, "\n\n".join(m["text"] for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
-            live.sending = []
+            live.entry.refs = [r for r in live.entry.refs if r not in given]
             self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
             return
         except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
             live.outbox = items + live.outbox
-            live.sending = []
+            live.entry.refs = [r for r in live.entry.refs if r not in given]
             raise
         self._event(live, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in items]})
-        self._taken(live, _refs(items))
-        live.sending = []
 
     def _report_undelivered(self, live: _Live) -> None:
         """The run ended with messages still queued: say so, do not lose them silently."""
@@ -2249,11 +2253,12 @@ class RunManager:
             await self._flush_outbox(lv)  # an older queue goes out first: order is kept
         if lv.turn_active or lv.outbox or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
             return self._queue(lv, text, refs)
+        lv.entry.refs = lv.entry.refs + refs
         try:
             await self._send(lv, text)
         except RuntimeError:
+            lv.entry.refs = [r for r in lv.entry.refs if r not in refs]
             return self._queue(lv, text, refs)
-        self._taken(lv, refs)
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
 

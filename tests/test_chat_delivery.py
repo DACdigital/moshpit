@@ -6,6 +6,7 @@ Real app, fake SDK client, scripted agents. No network."""
 import threading
 
 import pytest
+from claude_agent_sdk import AssistantMessage, TextBlock
 
 from moshpit.runs.manager import RunError
 from tests.fakes import init_msg, result_msg, text_msg
@@ -176,3 +177,21 @@ def test_a_held_message_goes_with_the_handoff(env):
         assert env.mgr.held_refs() == set()
 
     run(go())
+
+
+# a send the adapter accepted is not yet a delivery: the worker has to answer it ---------------------
+
+@pytest.mark.parametrize("reply", ["failed turn", "error text"])
+def test_a_message_the_worker_never_answered_is_not_delivered(flow, reply):
+    f = flow
+    send(f, "first")
+    shows(f, "first", {})
+
+    async def broken(client, text):
+        if reply == "error text":  # the API's error arrives as the reply text
+            yield AssistantMessage(content=[TextBlock(text="API Error")], model="m", error="server_error")
+        yield result_msg(subtype="error_during_execution", is_error=True)
+
+    f.sdk.clients[-1].behavior = broken
+    send(f, "lost in the worker")
+    shows(f, "lost in the worker", {"analyst": "not_delivered"})
