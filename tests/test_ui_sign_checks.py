@@ -26,9 +26,11 @@ FILL["current_state"] = "Greenfield: there is no existing system to replace."  #
 
 
 @pytest.fixture
-def base_url(tmp_path):
-    """The demo project served like in the other UI tests, with every required section complete and one open
-    decision line that has no owner or date: the sign card has a failing check to show."""
+def base_url(request, tmp_path):
+    """The demo project served like in the other UI tests, with every required section complete and open
+    decision lines that have no owner or date: the sign card has a failing check to show. An indirect
+    parameter sets how many open lines to seed (default: the one OPEN_LINE names)."""
+    n_lines = getattr(request, "param", 1)
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     import uvicorn
@@ -42,7 +44,9 @@ def base_url(tmp_path):
         project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
         for key in REQUIRED:
             discovery.update_section(conn, None, project, key, FILL[key], True, actor_type="human", actor_id="t")
-        discovery.update_section(conn, None, project, "open_decisions", f"- {OPEN_LINE}", None,
+        open_lines = (f"- {OPEN_LINE}" if n_lines == 1
+                      else "\n".join(f"- OD-{i:03d} Pick a payment provider {i}" for i in range(1, n_lines + 1)))
+        discovery.update_section(conn, None, project, "open_decisions", open_lines, None,
                                  actor_type="human", actor_id="t")
     finally:
         conn.close()
@@ -102,5 +106,23 @@ def test_the_sign_dialog_shows_each_failing_check_in_plain_words_with_the_lines_
         assert "owners dates" in text, f"the failing check is not named in plain words in the dialog: {text!r}"
         assert OPEN_LINE in text, f"the flagged line is not in the dialog: {text!r}"
         assert "owners_dates" not in text, f"the sign dialog shows an internal id: {text!r}"
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("base_url", [150], indirect=True)
+def test_the_sign_dialog_keeps_the_ok_button_reachable_with_150_flagged_lines(browser, base_url):
+    """150 flagged lines must not push the OK button past the screen: the dialog keeps its own scroll inside
+    the viewport (desktop 1280x800) and the button stays clickable."""
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_role("button", name="Sign it").click()  # opens the dialog
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_text("OD-150 Pick a payment provider 150").wait_for()  # every flagged line is rendered
+        box = dialog.bounding_box()
+        assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= 800, \
+            f"the dialog grows past the viewport: {box}"
+        dialog.get_by_role("button", name="Raise the pass").click(timeout=2000)  # reachable through the scroll
     finally:
         close_page(page)
