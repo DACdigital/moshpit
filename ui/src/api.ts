@@ -195,6 +195,8 @@ export interface Discovery {
 export interface DiscoveryMessage {
   id: string; run_id?: string; from: 'human' | 'agent'; role?: string; agent_id?: string; text: string; type?: string
   questions?: { text: string; options?: unknown[] }[]; ts?: string; attachment?: { name: string }
+  /** Human messages: the agents that have not taken it. Empty when all have. */
+  delivery?: Partial<Record<'analyst' | 'architect', 'queued' | 'not_delivered'>>
 }
 export interface Check { id: string; ok: boolean; detail?: string; warning?: boolean }
 export interface DesignScreen { id: string; title: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
@@ -273,8 +275,8 @@ export const api = {
 
   discovery: (pid: string) => get<Discovery>(`${P(pid)}/discovery`),
   discoveryMessages: (pid: string) => get<{ items: DiscoveryMessage[]; pending_questions: Approval[] }>(`${P(pid)}/discovery/messages`),
-  discoverySend: (pid: string, text: string, to: 'analyst' | 'architect' | 'both') =>
-    post<{ started: string[]; run_ids: Record<string, string> }>(`${P(pid)}/discovery/messages`, { text, to }),
+  discoverySend: (pid: string, text: string, to: 'analyst' | 'architect' | 'both', replaces?: string) =>
+    post<{ started: string[]; run_ids: Record<string, string> }>(`${P(pid)}/discovery/messages`, { text, to, replaces }),
   // raw body: the backend streams it with a size limit and takes the name from ?filename=
   discoveryMaterial: (pid: string, file: File) =>
     req<{ name: string; size: number; path: string }>('POST', `${P(pid)}/discovery/material?filename=${encodeURIComponent(file.name)}`,

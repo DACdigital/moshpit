@@ -12,13 +12,14 @@ import stat
 import subprocess
 import sys
 import termios
+import threading
 from pathlib import Path
 
 import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under  # noqa: E501
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under, write_new_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -645,7 +646,380 @@ def test_script_rejects_an_allowlist_line_without_a_reason(tmp_path):
 
 
 def test_script_passes_on_this_repo():
-    assert _check(ROOT).returncode == 0
+    r = _check(ROOT)
+    assert r.returncode == 0 and "warning" not in r.stdout  # a stale allow-list line is a warning: none here
+
+
+# the write rule and the serve rule of the same script
+
+def _wtree(tmp_path, files: dict[str, str], allow: str = "") -> Path:
+    t = _tree(tmp_path, files)
+    (t / "scripts" / "safe-writes-allowlist.txt").write_text(allow)
+    return t
+
+
+WRITE_CALLS = [
+    "p.write_text('x')", "p.write_bytes(b'x')", "open(p, 'w')", "open(p, mode='a')", "open(p, 'rb+')",
+    "open(p, 'xb')", "p.open('wb')", "shutil.copy(a, b)", "shutil.copy2(a, b)", "shutil.copyfile(a, b)",
+    "shutil.copytree(a, b)", "shutil.move(a, b)", "shutil.rmtree(a)", "os.replace(a, b)", "os.rename(a, b)",
+    "os.unlink(a)", "os.remove(a)", "os.mkdir(a)", "os.makedirs(a)", "p.rename(b)", "p.replace(b)", "p.unlink()",
+    "p.unlink(missing_ok=True)", "p.mkdir(parents=True)", "p.touch()", "p.symlink_to(b)",
+    "os.open(p, os.O_WRONLY | os.O_CREAT)", "os.open(p, os.O_RDWR)",
+]
+
+
+@pytest.mark.parametrize("call", WRITE_CALLS)
+def test_write_rule_flags_each_forbidden_call(tmp_path, call):
+    r = _check(_wtree(tmp_path, {"sub/a.py": f"import os, shutil\n\n\ndef save(p, a, b):\n    {call}\n"}))
+    assert r.returncode == 1
+    assert "src/moshpit/sub/a.py:5: save:" in r.stdout
+    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under or unlink_under from "
+            "moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
+
+
+@pytest.mark.parametrize("call", [
+    "open(p)", "open(p, 'r')", "open(p, 'rb')", "p.open('rb')", "p.open()", "os.open(p, os.O_RDONLY | os.O_NOFOLLOW)",
+    "s.replace('a', 'b')", "s.replace(a, b, 1)", "shutil.which('git')", "os.path.join(a, b)", "p.read_bytes()",
+    "p.exists()", "write_bytes_under(r, (), 'n', b'')", "unlink_under(r, (), 'n')", "d.update(x=1)",
+])
+def test_write_rule_leaves_reads_and_string_calls_alone(tmp_path, call):
+    r = _check(_wtree(tmp_path, {"a.py": f"import os, shutil\n\n\ndef f(p, a, b, s, r, d):\n    {call}\n"}))
+    assert r.returncode == 0 and r.stdout == ""
+
+
+# Every way to reach a writing call that is not the plain spelling: an import alias, a call whose mode or flags the
+# guard cannot read (fails closed), and the calls that make, change or unpack a file without "write" in the name.
+BYPASS_WRITES = [
+    "from shutil import copy\ndef f(a, b):\n    copy(a, b)\n",
+    "from shutil import move as mv\ndef f(a, b):\n    mv(a, b)\n",
+    "import shutil as sh\ndef f(a, b):\n    sh.copy(a, b)\n",
+    "import os as o\ndef f(a, b):\n    o.replace(a, b)\n",
+    "from os import replace\ndef f(a, b):\n    replace(a, b)\n",
+    "import os.path, os\ndef f(a, b):\n    os.rename(a, b)\n",
+    "def f(p, m):\n    open(p, m)\n",
+    "def f(p, m):\n    p.open(mode=m)\n",
+    "def f(p):\n    m = 'w'\n    p.open(m)\n",
+    "def f(p, m):\n    open(p, mode=m)\n",
+    "import io\ndef f(p):\n    io.open(p, 'w')\n",
+    "import codecs\ndef f(p):\n    codecs.open(p, 'w')\n",
+    "import gzip\ndef f(p):\n    gzip.open(p, 'wb')\n",
+    "import bz2\ndef f(p):\n    bz2.open(p, 'wb')\n",
+    "import lzma\ndef f(p):\n    lzma.open(p, 'ab')\n",
+    "import builtins\ndef f(p):\n    builtins.open(p, 'w')\n",
+    "import gzip as g\ndef f(p, m):\n    g.open(p, m)\n",
+    "import os\ndef f(p):\n    os.open(p, flags=os.O_WRONLY)\n",
+    "import os\ndef f(p):\n    W = os.O_WRONLY\n    os.open(p, W)\n",
+    "import os\ndef f(p, fl):\n    os.open(p, fl)\n",
+    "import os\ndef f(p):\n    os.open(p, 65)\n",
+    "from os import open as oo, O_WRONLY\ndef f(p):\n    oo(p, O_WRONLY)\n",
+    "from os import open as oo\ndef f(p, fl):\n    oo(p, flags=fl)\n",
+    "import os as o\ndef f(p):\n    o.open(p, o.O_CREAT | o.O_RDONLY)\n",
+    "def f(p):\n    p.rmdir()\n",
+    "import os\ndef f(p):\n    os.rmdir(p)\n",
+    "def f(p):\n    p.chmod(0o777)\n",
+    "import os\ndef f(p):\n    os.chmod(p, 0o777)\n",
+    "import os\ndef f(p):\n    os.mkfifo(p)\n",
+    "import os\ndef f(p):\n    os.mknod(p)\n",
+    "import os\ndef f(p):\n    os.utime(p)\n",
+    "import os\ndef f(a, b):\n    os.symlink(a, b)\n",
+    "import tempfile\ndef f(d):\n    tempfile.mkstemp(dir=d)\n",
+    "import tempfile as t\ndef f(d):\n    t.mkdtemp(dir=d)\n",
+    "from tempfile import NamedTemporaryFile\ndef f(d):\n    NamedTemporaryFile(dir=d)\n",
+    "import tempfile\ndef f(d):\n    tempfile.TemporaryDirectory(dir=d)\n",
+    "import zipfile\ndef f(p):\n    zipfile.ZipFile(p, 'w')\n",
+    "from zipfile import ZipFile as Z\ndef f(p, m):\n    Z(p, m)\n",
+    "import tarfile\ndef f(p):\n    tarfile.open(p, 'w:gz')\n",
+    "def f(t, d):\n    t.extractall(d)\n",
+    "def f(t, d):\n    t.extract('x', d)\n",
+    "import shutil\ndef f(a, d):\n    shutil.unpack_archive(a, d)\n",
+    # the branches the first table left out
+    "import os\ndef f(p):\n    os.open(p, os.O_RDONLY | os.O_TRUNC)\n",
+    "import os\ndef f(p):\n    os.open(p, os.O_TRUNC | os.O_RDONLY)\n",
+    "import os\ndef f(p):\n    os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_APPEND)\n",
+    "import tempfile\ndef f(r):\n    tempfile.mkstemp('', '', r)\n",
+    "import tempfile\ndef f(r):\n    tempfile.NamedTemporaryFile('w+b', -1, None, None, '', '', r)\n",
+    "import tarfile\ndef f(p):\n    tarfile.TarFile(p, 'w')\n",
+    "import os\ndef f(fd):\n    os.fdopen(fd, 'w')\n",
+    "import io\ndef f(p):\n    io.FileIO(p, 'w')\n",
+    # a mode or flags the guard cannot read: starred and **kwargs arguments, for every opener
+    *[f"{imp}def f(p, *a, **k):\n    {call}\n" for imp, call in [
+        ("", "open(p, *a)"), ("", "open(*a)"), ("", "open(p, **k)"), ("", "p.open(*a)"), ("", "p.open(**k)"),
+        ("import os\n", "os.open(p, *a)"), ("import os\n", "os.open(p, **k)"),
+        ("import io\n", "io.open(p, *a)"), ("import io\n", "io.open(p, **k)"),
+        ("import gzip\n", "gzip.open(p, *a)"), ("import gzip\n", "gzip.open(p, **k)"),
+        ("import bz2\n", "bz2.open(p, *a)"), ("import lzma\n", "lzma.open(p, **k)"),
+        ("import codecs\n", "codecs.open(p, *a)"), ("import tarfile\n", "tarfile.open(p, *a)"),
+        ("import tarfile\n", "tarfile.TarFile(p, **k)"), ("import zipfile\n", "zipfile.ZipFile(p, *a)"),
+        ("import zipfile\n", "zipfile.ZipFile(p, **k)"), ("import os\n", "os.fdopen(p, *a)"),
+        ("import io\n", "io.FileIO(p, **k)"), ("import builtins\n", "builtins.open(p, *a)"),
+    ]],
+    # more openers and more calls that change a file
+    "import gzip\ndef f(p):\n    gzip.GzipFile(p, 'wb')\n",
+    "import bz2\ndef f(p):\n    bz2.BZ2File(p, 'w')\n",
+    "import lzma\ndef f(p):\n    lzma.LZMAFile(p, 'w')\n",
+    "import gzip\ndef f(p, m):\n    gzip.GzipFile(p, m)\n",
+    "def f(p, b):\n    p.replace(target=b)\n",
+    "import shelve\ndef f(p):\n    shelve.open(p)\n",
+    "import shelve\ndef f(p):\n    shelve.open(p, 'c')\n",
+    "import dbm\ndef f(p):\n    dbm.open(p, 'n')\n",
+    "import logging\ndef f(p):\n    logging.FileHandler(p)\n",
+    "from logging import FileHandler as FH\ndef f(p):\n    FH(p, 'w')\n",
+    "import sqlite3\ndef f(p):\n    sqlite3.connect(p)\n",
+    "import os\ndef f(p):\n    os.setxattr(p, 'user.x', b'1')\n",
+    "import os\ndef f(p):\n    os.removexattr(p, 'user.x')\n",
+    "import os\ndef f(p):\n    os.chflags(p, 0)\n",
+    "import os\ndef f(p):\n    os.lchflags(p, 0)\n",
+    # tempfile called with arguments the guard cannot read, and every other function the guard names
+    "import tempfile\ndef f(*a):\n    tempfile.mkstemp(*a)\n",
+    "import tempfile\ndef f(**k):\n    tempfile.mkdtemp(**k)\n",
+    "import tempfile\ndef f(**k):\n    tempfile.TemporaryDirectory(**k)\n",
+    "from tempfile import NamedTemporaryFile\ndef f(*a):\n    NamedTemporaryFile(*a)\n",
+    "import logging.handlers\ndef f(p):\n    logging.handlers.WatchedFileHandler(p)\n",
+    "import logging.handlers\ndef f(p):\n    logging.handlers.RotatingFileHandler(p)\n",
+    "import logging.handlers\ndef f(p):\n    logging.handlers.TimedRotatingFileHandler(p)\n",
+    "import shutil\ndef f(a, b):\n    shutil.copyfile(a, b)\n",
+    "import shutil\ndef f(a, b):\n    shutil.copymode(a, b)\n",
+    "import shutil\ndef f(a, b):\n    shutil.copystat(a, b)\n",
+    "import shutil\ndef f(p):\n    shutil.chown(p, 'u')\n",
+    "import shutil\ndef f(a):\n    shutil.make_archive('x', 'zip', a)\n",
+    "import os\ndef f(a, b):\n    os.renames(a, b)\n",
+    "import os\ndef f(a):\n    os.removedirs(a)\n",
+    "import os\ndef f(a):\n    os.truncate(a, 0)\n",
+    "import os\ndef f(a, b):\n    os.link(a, b)\n",
+    "import os\ndef f(a):\n    os.lchmod(a, 0)\n",
+    "import os\ndef f(a):\n    os.chown(a, 0, 0)\n",
+    "import os\ndef f(a):\n    os.lchown(a, 0, 0)\n",
+    "def f(p):\n    p.lchmod(0)\n",
+    "def f(p, t):\n    p.symlink_to(t)\n",
+    "def f(p, t):\n    p.hardlink_to(t)\n",
+    "def f(p, d):\n    p.copy(d)\n",
+    "def f(p, d):\n    p.move(d)\n",
+    "def f(p, d):\n    p.copy_into(d)\n",
+    "def f(p, d):\n    p.move_into(d)\n",
+    "def f(p):\n    p.rmtree()\n",
+]
+
+
+@pytest.mark.parametrize("code", BYPASS_WRITES)
+def test_write_rule_sees_through_aliases_and_fails_closed_on_what_it_cannot_read(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 1, code
+    assert " f: " in r.stdout and "unsafe write in src/" in r.stdout
+
+
+@pytest.mark.parametrize("code", [
+    "import io\ndef f(p):\n    io.open(p, 'r')\n",
+    "import gzip\ndef f(p):\n    gzip.open(p)\n",
+    "import gzip\ndef f(p):\n    gzip.open(p, 'rb')\n",
+    "import tarfile\ndef f(p):\n    tarfile.open(p)\n",
+    "import zipfile\ndef f(p):\n    zipfile.ZipFile(p)\n",
+    "import tempfile\ndef f():\n    tempfile.mkstemp()\n",
+    "import tempfile\ndef f():\n    tempfile.TemporaryDirectory()\n",
+    "import os\ndef f(p):\n    os.open(p, os.O_RDONLY | os.O_NOFOLLOW)\n",
+    "from os import open as oo, O_RDONLY\ndef f(p):\n    oo(p, O_RDONLY)\n",
+    "import os\ndef f(p):\n    os.open(p, 0)\n",
+    "import os as o\ndef f(a):\n    o.path.join(a, 'b')\n",
+    "from shutil import which as w\ndef f():\n    w('git')\n",
+    "from PIL import Image\ndef f(m):\n    Image.open(m)\n",
+    "import webbrowser\ndef f(u):\n    webbrowser.open(u)\n",
+    "def f(p):\n    p.open('r')\n",
+    "import shelve\ndef f(p):\n    shelve.open(p, 'r')\n",
+    "import dbm\ndef f(p):\n    dbm.open(p, 'r')\n",
+    "def f(d):\n    d.copy()\n",
+    "import copy\ndef f(d):\n    copy.copy(d)\n",
+    "def f(s):\n    s.replace('a', 'b')\n",
+    "import gzip\ndef f(p):\n    gzip.GzipFile(p, 'rb')\n",
+    "import os\ndef f(p):\n    os.getxattr(p, 'user.x')\n",
+])
+def test_write_rule_leaves_the_aliased_read_forms_alone(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 0 and r.stdout == "", code
+
+
+def test_write_rule_ignores_comments_and_strings_and_the_helper_file(tmp_path):
+    t = _wtree(tmp_path, {"a.py": '"""p.write_text(x) is banned."""\n# p.unlink()\nx = "p.write_bytes(b)"\n',
+                          "safe_read.py": "def w(p):\n    p.write_bytes(b'')\n    os.mkdir(p)\n"})
+    assert _check(t).returncode == 0
+
+
+def test_write_rule_skips_only_the_real_helper_file(tmp_path):
+    t = _wtree(tmp_path, {"sub/safe_read.py": "def w(p):\n    p.write_bytes(b'')\n"})
+    assert _check(t).returncode == 1
+
+
+def test_write_rule_reports_a_write_at_module_level_in_a_class_and_in_a_nested_function(tmp_path):
+    t = _wtree(tmp_path, {"m.py": "P.write_text('x')\n", "c.py": "class K:\n    def go(self):\n        self.p.unlink()\n",
+                          "n.py": "def outer(p):\n    def inner():\n        p.mkdir()\n    return inner\n"})
+    r = _check(t)
+    assert "m.py:1: <module>:" in r.stdout and "c.py:3: go:" in r.stdout and "n.py:3: inner:" in r.stdout
+
+
+def test_an_allow_listed_site_passes_by_function_and_not_by_line(tmp_path):
+    code = "def save(p):\n    p.write_text('x')\n\n\ndef other(p):\n    p.write_text('y')\n"
+    allow = "# comment\n\nsrc/moshpit/a.py:save:write: pending: write part 9\n"
+    r = _check(_wtree(tmp_path, {"a.py": code}, allow))
+    assert r.returncode == 1 and "a.py:6: other:" in r.stdout and "a.py:2" not in r.stdout
+    moved = "# a blank line moves every line number\n\n\n" + code.replace("def other", "def done")
+    allow2 = allow + "src/moshpit/a.py:done:write: not agent-writable: a log of the operator\n"
+    r2 = _check(_wtree(tmp_path / "t2", {"a.py": moved}, allow2))
+    assert r2.returncode == 0 and r2.stdout == ""
+
+
+def test_an_allow_list_entry_is_for_one_file_and_one_function(tmp_path):
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n", "b.py": "def save(p):\n    p.write_text('x')\n"},
+               "src/moshpit/a.py:save:write: pending: write part 9\n")
+    r = _check(t)
+    assert r.returncode == 1 and "b.py:2: save:" in r.stdout and "a.py:2" not in r.stdout
+
+
+def test_a_stale_allow_list_line_warns_and_does_not_fail(tmp_path):
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    return p\n"},
+               "src/moshpit/a.py:save:write: pending: write part 9\n"
+               "src/moshpit/gone.py:x:serve: pending: serve part 9\n")
+    r = _check(t)
+    assert r.returncode == 0
+    assert "warning: scripts/safe-writes-allowlist.txt: 'src/moshpit/a.py:save:write' matches no site" in r.stdout
+    assert "'src/moshpit/gone.py:x:serve' matches no site" in r.stdout
+
+
+def test_an_allow_list_line_for_the_other_kind_does_not_cover_the_site(tmp_path):
+    """A function that writes is not allowed by a serve line, and the other way round: the kind is part of the key."""
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"}, "src/moshpit/a.py:save:serve: pending: serve part 9\n")
+    r = _check(t)
+    assert r.returncode == 1 and "a.py:2: save:" in r.stdout and "'src/moshpit/a.py:save:serve' matches no site" in r.stdout
+
+
+@pytest.mark.parametrize("line", [
+    "src/moshpit/a.py:save", "src/moshpit/a.py:save:write", "src/moshpit/a.py:save:write:", "src/moshpit/a.py::write:why",
+    ":save:write:why", "src/moshpit/a.py:save:bogus:why", "src/moshpit/a.py:save: the old format has no kind",
+])
+def test_a_malformed_write_allow_list_line_stops_the_check(tmp_path, line):
+    r = _check(_wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"}, line + "\n"))
+    assert r.returncode == 2 and "needs 'path:function:kind: reason'" in r.stdout
+
+
+@pytest.mark.parametrize(("reason", "ok"), [
+    ("pending: write part 2", True), ("not agent-writable: a log in a temporary folder", True),
+    ("agent-writable, already safe: a descriptor walk with O_NOFOLLOW", True),
+    ("not agent writable: typo", False), ("fine", False), ("Pending: write part 2", False),
+])
+def test_an_allow_list_reason_starts_with_one_of_the_three_labels(tmp_path, reason, ok):
+    """A reason that claims nothing checkable (a bare word, a typo of a label) is refused, so the label stays the
+    one place that says why a site is let through."""
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"}, f"src/moshpit/a.py:save:write: {reason}\n")
+    r = _check(t)
+    assert r.returncode == (0 if ok else 2)
+    if not ok:
+        assert "reason must start with" in r.stdout
+
+
+def test_two_functions_of_one_name_cannot_share_an_allow_list_line(tmp_path):
+    """The key is file, function name and kind, so a second function of the same name would be let through by the
+    line meant for the first. That is refused, with the line numbers, instead of guessed."""
+    code = "class A:\n    def go(self, p):\n        p.write_text('x')\n\n\nclass B:\n    def go(self, p):\n        p.unlink()\n"
+    r = _check(_wtree(tmp_path, {"a.py": code}, "src/moshpit/a.py:go:write: pending: write part 9\n"))
+    assert r.returncode == 1
+    assert "a.py:3: go:" in r.stdout and "a.py:8: go:" in r.stdout and "two functions named go" in r.stdout
+    one = _check(_wtree(tmp_path / "t2", {"a.py": code.replace("def go(self, p):\n        p.unlink()", "def stop(self, p):\n        p.unlink()")},
+                        "src/moshpit/a.py:go:write: pending: write part 9\nsrc/moshpit/a.py:stop:write: pending: write part 9\n"))
+    assert one.returncode == 0
+
+
+def test_two_calls_in_one_function_share_one_line(tmp_path):
+    t = _wtree(tmp_path, {"a.py": "def save(p):\n    p.mkdir()\n    p.write_text('x')\n"},
+               "src/moshpit/a.py:save:write: pending: write part 9\n")
+    assert _check(t).returncode == 0
+
+
+SERVE_CODE = [
+    "from fastapi.responses import FileResponse\n\n\ndef get(p):\n    return FileResponse(p)\n",
+    "import fastapi.responses as r\n\n\ndef get(p):\n    return r.FileResponse(p)\n",
+    "from fastapi.staticfiles import StaticFiles\n\n\ndef mount(app):\n    app.mount('/', StaticFiles(directory='x'))\n",
+    "class Spa(StaticFiles):\n    pass\n",
+    "def get(p):\n    return send_file(p)\n",
+    "def get(p):\n    with open(p, 'rb') as f:\n        return Response(f.read())\n",
+    "def get(p):\n    f = p.open('rb')\n    return StreamingResponse(f)\n",
+    "from fastapi.responses import FileResponse as FR\n\n\ndef get(p):\n    return FR(p)\n",
+    "from fastapi.staticfiles import StaticFiles as SF\n\n\ndef mount(app):\n    app.mount('/', SF(directory='x'))\n",
+    "from fastapi.staticfiles import StaticFiles as SF\n\n\nclass Spa(SF):\n    pass\n",
+    "import fastapi.responses as fr\n\n\ndef get(p):\n    return fr.FileResponse(p)\n",
+    "from starlette import responses as rs\n\n\ndef get(p):\n    return rs.FileResponse(p)\n",
+    "from flask import send_file as sf\n\n\ndef get(p):\n    return sf(p)\n",
+    "from fastapi import Response\n\n\ndef get(p):\n    return Response(p.read_bytes())\n",
+    "from fastapi import Response\n\n\ndef get(p):\n    return Response(content=p.read_text())\n",
+    "from fastapi.responses import HTMLResponse as H\n\n\ndef get(p):\n    return H(p.read_text())\n",
+    "from fastapi.responses import StreamingResponse\n\n\ndef get(p):\n    return StreamingResponse(open(p, 'rb'))\n",
+    "from fastapi import Response as R\n\n\ndef get(p):\n    return R(p.open('rb').read())\n",
+    # a read saved in a variable and sent later
+    "from fastapi import Response\n\n\ndef get(p):\n    b = p.read_bytes()\n    return Response(b)\n",
+    "from fastapi import Response as R\n\n\ndef get(p):\n    b = p.read_bytes()\n    return R(content=b)\n",
+    "from fastapi.responses import HTMLResponse\n\n\ndef get(p):\n    t = p.read_text()\n    return HTMLResponse(t)\n",
+    "from fastapi.responses import Response\n\n\nasync def get(p):\n    t = p.read_text()\n    return Response(t, media_type='text/plain')\n",
+]
+
+
+@pytest.mark.parametrize("code", SERVE_CODE)
+def test_serve_rule_flags_each_way_to_send_a_file_by_path(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 1
+    assert ("unsafe serve in src/: read the bytes with read_bytes_under and return them in a Response, or add the "
+            "site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
+
+
+def test_serve_rule_leaves_a_response_built_from_bytes_alone(tmp_path):
+    code = ("from fastapi import Response\n\n\ndef get(root):\n"
+            "    return Response(read_bytes_under(root, ('d',), 'f'), media_type='image/png')\n")
+    assert _check(_wtree(tmp_path, {"a.py": code})).returncode == 0
+
+
+def test_a_serve_site_is_allowed_by_function_and_the_class_is_a_scope(tmp_path):
+    code = "class SpaFiles(StaticFiles):\n    pass\n\n\ndef design_file(p):\n    return FileResponse(p)\n"
+    t = _wtree(tmp_path, {"a.py": code}, "src/moshpit/a.py:SpaFiles:serve: not agent-writable: the built UI of the operator\n")
+    r = _check(t)
+    assert r.returncode == 1 and "a.py:6: design_file: FileResponse" in r.stdout and "SpaFiles" not in r.stdout
+    t2 = _wtree(tmp_path / "t2", {"a.py": code}, "src/moshpit/a.py:SpaFiles:serve: not agent-writable: x\n"
+                                                  "src/moshpit/a.py:design_file:serve: pending: serve part 1\n")
+    assert _check(t2).returncode == 0
+
+
+# Forms the guard does not flag, and says so in its docstring. A row here documents the limit: if a later change makes
+# the guard see one of them, the row moves to BYPASS_WRITES and the docstring line goes.
+KNOWN_LIMITS = [
+    "import dbm.dumb\ndef f(p):\n    dbm.dumb.open(p, 'n')\n",
+    "import dbm.gnu\ndef f(p):\n    dbm.gnu.open(p, 'n')\n",
+    "import dbm.ndbm\ndef f(p):\n    dbm.ndbm.open(p, 'n')\n",
+    "import dbm.sqlite3\ndef f(p):\n    dbm.sqlite3.open(p, 'n')\n",
+    "import shelve\ndef f(d):\n    shelve.Shelf(d)\n",
+    "import shelve\ndef f(p):\n    shelve.DbfilenameShelf(p)\n",
+    "def f(p, d):\n    p.copy(d, follow_symlinks=False)\n",
+    "def f(p, d):\n    p.copy(target=d)\n",
+    "def f(p, d):\n    p.move(target=d)\n",
+    "def f(p, d):\n    p.copy(d, preserve_metadata=True)\n",
+    "from fastapi import Response\nBODY = open('x', 'rb').read()\n\n\ndef get():\n    return Response(BODY)\n",
+    "from fastapi import Response\nfrom pathlib import Path\nBODY = Path('x').read_bytes()\n\n\ndef get():\n    return Response(BODY)\n",
+]
+
+
+@pytest.mark.parametrize("code", KNOWN_LIMITS)
+def test_the_guard_does_not_flag_the_forms_its_docstring_names_as_limits(tmp_path, code):
+    r = _check(_wtree(tmp_path, {"a.py": code}))
+    assert r.returncode == 0 and r.stdout == "", code
+
+
+def test_the_guard_says_what_it_does_not_see_and_where_the_real_boundary_is():
+    """The guard is a tripwire. Its text names the boundary (the allow list and the sandbox) and every form it does
+    not flag, so a reader never takes a clean run for proof."""
+    text = (ROOT / "scripts" / "check_safe_writes.py").read_text()
+    doc = text.split('"""')[1].lower()
+    for needed in ("tripwire", "allow list", "sandbox", "known limits", "subprocess", "os.system", "posix_spawn",
+                   "getattr", "bound method", "eval", "importlib", "ctypes", "dbm.dumb", "dbm.gnu", "dbm.ndbm",
+                   "dbm.sqlite3", "shelve.shelf", "dbfilenameshelf", "follow_symlinks", "target=", "module level"):
+        assert needed in doc, needed
+
+
+def test_a_missing_write_allow_list_file_is_an_empty_list(tmp_path):
+    t = _tree(tmp_path, {"a.py": "def save(p):\n    p.write_text('x')\n"})
+    assert _check(t).returncode == 1
 
 
 # call sites that used to crash on an unreadable or non-UTF-8 file ---------------------------------------------
@@ -760,7 +1134,7 @@ def test_the_worktree_exclude_file_that_cannot_be_read_raises_a_clean_error(repo
     from moshpit.worktree import WorktreeManager
     (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_bytes(BAD)
-    mgr = WorktreeManager(repo, repo / ".wt")
+    mgr = WorktreeManager(repo, ".wt")
     with pytest.raises(ReadError) as e:
         mgr._exclude_root()
     _clean([str(e.value)], repo)
@@ -921,3 +1295,278 @@ def test_write_bytes_under_makes_folders_and_replaces_a_file(tmp_path):
     write_bytes_under(root, ("n", "m"), "a.txt", b"ONE")
     write_bytes_under(root, ("n", "m"), "a.txt", b"2")
     assert (root / "n" / "m" / "a.txt").read_bytes() == b"2"  # replaced, not appended
+
+
+# write_new_under and copyfile_under -----------------------------------------------------------------------
+
+def _no_leftovers(folder):
+    return [p.name for p in folder.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_write_new_under_creates_the_file_and_the_folders(tmp_path):
+    root, _ = under_tree(tmp_path)
+    write_new_under(root, ("n", "m"), "a.txt", b"ONE")
+    assert (root / "n" / "m" / "a.txt").read_bytes() == b"ONE"
+    write_new_under(root, ("n", "m"), "empty.txt", b"")
+    assert (root / "n" / "m" / "empty.txt").read_bytes() == b""
+
+
+@pytest.mark.parametrize("name", ["e", "dir.txt", "pipe.txt", "link.txt", "big.txt", "linkdir"])
+def test_write_new_under_refuses_anything_already_at_the_name(tmp_path, name):
+    """A file, a folder, a FIFO and a link (also one to a missing target) all count as taken; nothing is written
+    through them and the one that stood there is untouched."""
+    root, out = under_tree(tmp_path)
+    (root / "d" / "dangling").symlink_to(out / "not-yet")
+    before, taken = outside_state(out), (root / "d" / name).lstat()
+    for n in (name, "dangling"):
+        kind, val = _call_within(10, write_new_under, root, ("d",), n, b"NEW")
+        assert kind == "err" and isinstance(val, FileExistsError)
+    assert outside_state(out) == before and not (out / "not-yet").exists()
+    assert (root / "d" / name).lstat().st_ino == taken.st_ino and _no_leftovers(root / "d")
+    assert (root / "d" / "big.txt").read_bytes() == b"x" * 100
+
+
+@pytest.mark.parametrize(("parts", "name"), [
+    (("d", "linkdir"), "fresh.txt"), (("linkd",), "fresh.txt"), (("d", "link.txt"), "fresh.txt"),
+    (("d", "pipe.txt"), "fresh.txt"),
+])
+def test_write_new_under_refuses_a_link_or_a_file_in_the_folder_chain(tmp_path, parts, name):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    with pytest.raises(ReadError) as err:
+        write_new_under(root, parts, name, b"NEW")
+    assert str(tmp_path) not in str(err.value)
+    assert outside_state(out) == before and not (out / "fresh.txt").exists() and not (root / "d" / "fresh.txt").exists()
+
+
+@pytest.mark.parametrize("write", [write_new_under, write_bytes_under], ids=["new", "bytes"])
+@pytest.mark.parametrize("bad", ["text, not bytes", None, 5])
+def test_data_that_is_not_bytes_leaves_no_file_and_the_name_stays_free(tmp_path, write, bad):
+    """A caller that passes str (or anything else that is no buffer) gets a TypeError and the folder is as it was:
+    no half-made file under the name and no temp file."""
+    root, _ = under_tree(tmp_path)
+    before = sorted(p.name for p in (root / "d").iterdir())
+    with pytest.raises(TypeError):
+        write(root, ("d",), "fresh.txt", bad)
+    assert sorted(p.name for p in (root / "d").iterdir()) == before
+    with pytest.raises(TypeError):  # a folder that is missing is not made for data that is refused
+        write(root, ("missing", "deeper"), "fresh.txt", bad)
+    assert not (root / "missing").exists()
+    write_new_under(root, ("d",), "fresh.txt", b"OK")  # the name was never taken
+    assert (root / "d" / "fresh.txt").read_bytes() == b"OK"
+
+
+@pytest.mark.parametrize("write", [write_new_under, write_bytes_under], ids=["new", "bytes"])
+def test_an_interrupt_during_the_write_leaves_no_file_and_no_temp_file(tmp_path, monkeypatch, write):
+    """KeyboardInterrupt is not an OSError: the cleanup must run for it too."""
+    root, _ = under_tree(tmp_path)
+    before = sorted(p.name for p in (root / "d").iterdir())
+
+    def interrupted(fd, data):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            write(root, ("d",), "fresh.txt", b"data")
+    assert sorted(p.name for p in (root / "d").iterdir()) == before
+    write_new_under(root, ("d",), "fresh.txt", b"OK")  # the name stays free
+    assert (root / "d" / "fresh.txt").read_bytes() == b"OK"
+
+
+def test_copyfile_under_checks_the_destination_names_before_it_looks_at_the_source(tmp_path):
+    """A missing source with a bad destination name is the name error, not FileMissing: the names are checked first,
+    so nothing is read for a copy that could never be written."""
+    root, _ = under_tree(tmp_path)
+    for dst_parts, dst_name in [((), ".."), ((), "a/b"), (("..",), "x"), ((), "")]:
+        with pytest.raises(ReadError) as err:
+            copyfile_under(root, ("d",), "missing.txt", root, dst_parts, dst_name)
+        assert not isinstance(err.value, FileMissing) and "single plain path component" in str(err.value)
+    with pytest.raises(ReadError) as err:  # a bad source name too, before the source is opened
+        copyfile_under(root, ("d",), "..", root, ("d",), "ok")
+    assert "single plain path component" in str(err.value)
+
+
+def test_write_new_under_follows_the_root_only(tmp_path):
+    root, _ = under_tree(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root)
+    write_new_under(alias, ("d",), "fresh.txt", b"NEW")
+    assert (root / "d" / "fresh.txt").read_bytes() == b"NEW"
+
+
+def test_write_new_under_removes_the_half_written_file_when_the_write_fails(tmp_path):
+    """The cap on the file size (RLIMIT_FSIZE) makes the write fail after the file was made."""
+    root, _ = under_tree(tmp_path)
+
+    def hit_the_limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (10, 10))
+        write_new_under(root, ("d",), "toobig.txt", b"x" * 100)
+
+    kind, val = _call_within(10, hit_the_limit)
+    assert kind == "err" and isinstance(val, OSError) and not isinstance(val, ReadError)
+    assert not (root / "d" / "toobig.txt").exists()
+
+
+def test_write_new_under_never_writes_through_a_name_swapped_for_a_link(tmp_path):
+    """A racer swaps the name between nothing and a link to a file outside while the helper runs: every call either
+    makes a new file of its own or refuses, and the outside file never changes."""
+    root, out = under_tree(tmp_path)
+    target, folder = root / "d" / "race.txt", root / "d"
+    stop, done = threading.Event(), threading.Event()
+
+    def racer():
+        while not stop.is_set():
+            for step in (lambda: target.symlink_to(out / "secret.txt"), target.unlink, target.touch, target.unlink):
+                try:
+                    step()
+                except OSError:
+                    pass
+        done.set()
+
+    t = threading.Thread(target=racer)
+    t.start()
+    try:
+        for _ in range(300):
+            try:
+                write_new_under(root, ("d",), "race.txt", b"NEW")
+            except FileExistsError:
+                pass
+    finally:
+        stop.set()
+        done.wait(10)
+        t.join()
+    assert (out / "secret.txt").read_bytes() == b"OUTSIDE" and _no_leftovers(folder)
+
+
+def test_write_new_under_lets_exactly_one_of_two_writers_win(tmp_path):
+    root, _ = under_tree(tmp_path)
+    results = []
+    gate = threading.Barrier(2)
+
+    def writer(data):
+        gate.wait(10)
+        try:
+            write_new_under(root, ("d",), "upload.bin", data)
+            results.append("won")
+        except FileExistsError:
+            results.append("exists")
+
+    threads = [threading.Thread(target=writer, args=(d,)) for d in (b"AAAA", b"BBBB")]
+    [t.start() for t in threads]
+    [t.join(10) for t in threads]
+    assert sorted(results) == ["exists", "won"]
+    assert (root / "d" / "upload.bin").read_bytes() in (b"AAAA", b"BBBB")
+
+
+@pytest.mark.parametrize("bad", BAD_COMPONENTS)
+@pytest.mark.parametrize("helper", ["new name", "new part", "copy src name", "copy src part", "copy dst name",
+                                    "copy dst part"])
+def test_the_new_helpers_refuse_what_is_not_a_single_path_component(tmp_path, helper, bad):
+    root = tmp_path / "root"
+    (root / "d").mkdir(parents=True)
+    (root / "d" / "f").write_bytes(b"IN")
+    (tmp_path / "abs").write_bytes(b"OUT")
+    calls = {
+        "new name": lambda: write_new_under(root, ["d"], bad, b"NEW"),
+        "new part": lambda: write_new_under(root, ["d", bad], "f2", b"NEW"),
+        "copy src name": lambda: copyfile_under(root, ["d"], bad, root, ["d"], "g"),
+        "copy src part": lambda: copyfile_under(root, ["d", bad], "f", root, ["d"], "g"),
+        "copy dst name": lambda: copyfile_under(root, ["d"], "f", root, ["d"], bad),
+        "copy dst part": lambda: copyfile_under(root, ["d"], "f", root, ["d", bad], "g"),
+    }
+    with pytest.raises(ReadError) as err:
+        calls[helper]()
+    assert str(tmp_path) not in str(err.value)
+    assert sorted(p.name for p in root.iterdir()) == ["d"] and sorted(p.name for p in (root / "d").iterdir()) == ["f"]
+    assert (tmp_path / "abs").read_bytes() == b"OUT"
+
+
+def test_copyfile_under_copies_between_two_roots(tmp_path):
+    root, out = under_tree(tmp_path)
+    copyfile_under(root, ("d", "e"), "f.txt", out, ("new", "sub"), "copy.txt")
+    assert (out / "new" / "sub" / "copy.txt").read_bytes() == b"INSIDE"
+    copyfile_under(root, ("d", "e"), "f.txt", out, ("new", "sub"), "copy.txt")  # replaces, as write_bytes_under does
+    alias = tmp_path / "alias"
+    alias.symlink_to(root)  # a root may be a link
+    copyfile_under(alias, ("d", "e"), "f.txt", alias, ("d",), "dup.txt")
+    assert (root / "d" / "dup.txt").read_bytes() == b"INSIDE"
+
+
+@pytest.mark.parametrize(("parts", "name", "error"), [
+    (("d",), "link.txt", NotARegularFile), (("d", "linkdir"), "secret.txt", ReadError), (("linkd", "e"), "f.txt", ReadError),
+    (("d",), "dir.txt", ReadError), (("d",), "pipe.txt", NotARegularFile), (("d",), "big.txt", FileTooLarge),
+    (("d",), "missing.txt", FileMissing),
+])
+def test_copyfile_under_refuses_a_bad_source_and_makes_no_copy(tmp_path, parts, name, error):
+    root, out = under_tree(tmp_path)
+    kind, val = _call_within(10, copyfile_under, root, parts, name, out, ("dest",), "copy.txt", max_bytes=50)
+    assert kind == "err" and isinstance(val, error)
+    assert str(tmp_path) not in str(val) and "OUTSIDE" not in str(val)
+    assert not (out / "dest").exists()
+
+
+def test_copyfile_under_stops_at_the_size_cap(tmp_path):
+    root, out = under_tree(tmp_path)
+    copyfile_under(root, ("d",), "big.txt", out, (), "ok.bin", max_bytes=100)
+    assert (out / "ok.bin").read_bytes() == b"x" * 100
+    with pytest.raises(FileTooLarge):
+        copyfile_under(root, ("d",), "big.txt", out, (), "no.bin", max_bytes=99)
+    assert not (out / "no.bin").exists()
+
+
+@pytest.mark.parametrize("name", ["link.txt", "pipe.txt", "hard.txt"])
+def test_copyfile_under_replaces_a_link_or_a_fifo_at_the_destination_and_writes_nothing_through_it(tmp_path, name):
+    root, out = under_tree(tmp_path)
+    os.link(out / "secret.txt", root / "d" / "hard.txt")
+    before = outside_state(out)
+    copyfile_under(root, ("d", "e"), "f.txt", root, ("d",), name)
+    assert stat.S_ISREG((root / "d" / name).lstat().st_mode) and (root / "d" / name).read_bytes() == b"INSIDE"
+    assert outside_state(out) == before
+
+
+@pytest.mark.parametrize(("parts", "name"), [
+    (("d", "linkdir"), "secret.txt"), (("linkd",), "new.txt"), (("d",), "dir.txt"),
+])
+def test_copyfile_under_refuses_a_link_in_the_destination_chain_and_a_folder_at_the_name(tmp_path, parts, name):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    with pytest.raises((ReadError, IsADirectoryError)):
+        copyfile_under(root, ("d", "e"), "f.txt", root, parts, name)
+    assert outside_state(out) == before and not (root / "d" / "new.txt").exists() and _no_leftovers(root / "d")
+
+
+def test_copyfile_under_never_copies_a_file_from_outside_when_the_source_is_swapped_for_a_link(tmp_path):
+    """A racer swaps the source between a real file and a link to a file outside. A copy holds the real bytes (or
+    none, while the racer rewrites the file) or the call is refused; the outside bytes never reach the copy."""
+    root, out = under_tree(tmp_path)
+    src, dst_root = root / "d" / "e" / "swap.txt", tmp_path / "dst"
+    dst_root.mkdir()
+    stop, done = threading.Event(), threading.Event()
+
+    def racer():
+        while not stop.is_set():
+            for step in (lambda: src.unlink(), lambda: src.symlink_to(out / "secret.txt"), lambda: src.unlink(),
+                         lambda: src.write_bytes(b"INSIDE")):
+                try:
+                    step()
+                except OSError:
+                    pass
+        done.set()
+
+    src.write_bytes(b"INSIDE")
+    t = threading.Thread(target=racer)
+    t.start()
+    try:
+        for _ in range(300):
+            try:
+                copyfile_under(root, ("d", "e"), "swap.txt", dst_root, (), "copy.txt")
+            except ReadError:
+                continue
+            assert (dst_root / "copy.txt").read_bytes() in (b"INSIDE", b"")  # b"": read while the racer rewrote it
+    finally:
+        stop.set()
+        done.wait(10)
+        t.join()
+    assert (out / "secret.txt").read_bytes() == b"OUTSIDE"

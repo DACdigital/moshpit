@@ -181,7 +181,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.verdict_write, bool(args["best"]), args["summary"], args.get("tradeoffs") or [])
 
         @tool("moshpit_answer",
-              "Lead only: answer a PO question that is set to you (non-blocking questions in autonomous mode). "
+              "Lead only: answer a crew question that is set to you (a PO question, or a stuck agent's question). "
               "Give the answer and your reason; it is logged as answered by the lead and the PO can override it.",
               {"approval_id": str, "answer": str, "reason": str})
         async def answer(args):

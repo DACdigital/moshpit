@@ -99,7 +99,7 @@ class EngineGate:
             conn.close()
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *, project_id: str) -> dict:
-        """The lead answers a PO question (moshpit_answer); allowed only when the question is set to the lead."""
+        """The lead answers a crew question (moshpit_answer); allowed only when the question is set to the lead."""
         conn = self._connect()
         try:
             a = approvals.decide(conn, self.bus, project_id, approval_id, "answer", decider_kind="lead",

@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -103,6 +104,73 @@ def test_create_project_is_audited(client, project):
 def test_resync_is_audited(client, project):
     assert client.post("/v1/projects/demo/sync").status_code == 200
     assert audit_actions(client)[0] == "synced project definition"
+
+
+def _set_worktree_dir(repo, value: str) -> None:
+    f = repo / ".moshpit" / "project.yaml"
+    f.write_text(re.sub(r"^worktree_dir: .*$", lambda _: f"worktree_dir: {value}", f.read_text(), flags=re.M))
+
+
+def _stored_worktree_dir(tmp_path) -> str:
+    conn = db.connect(tmp_path / "db" / "api.db")
+    try:
+        return conn.execute("SELECT worktree_dir FROM project WHERE id = 'demo'").fetchone()["worktree_dir"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("value", [
+    "/etc/wts", "'..'", "../out", "a/../..", "''", "'.'", "./wts", "wts/", "a//b", "~/../x",
+])
+def test_resync_refuses_a_worktree_dir_that_is_not_a_plain_relative_path(client, project, repo, tmp_path, value):
+    """A refused value is a 422 INVALID_DEFINITION that names the field; nothing is synced and the stored value
+    stays the default."""
+    _set_worktree_dir(repo, value)
+    r = client.post("/v1/projects/demo/sync")
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "INVALID_DEFINITION"
+    assert any(d.startswith("project.yaml: worktree_dir: ") for d in err["details"]), err["details"]
+    assert str(tmp_path) not in " ".join(err["details"])
+    assert _stored_worktree_dir(tmp_path) == ".worktrees"
+
+
+def test_resync_refuses_a_worktree_dir_in_the_data_folder(client, project, repo, tmp_path):
+    data = tmp_path / "db"  # the folder that holds the database and the notes the server writes
+    for value in (str(data / "wt"), "../" + repo.name + "-x/wt"):
+        _set_worktree_dir(repo, value)
+        r = client.post("/v1/projects/demo/sync")
+        assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION"
+    assert _stored_worktree_dir(tmp_path) == ".worktrees"
+
+
+def test_resync_refuses_a_link_in_the_worktree_dir(client, project, repo, tmp_path):
+    out = tmp_path / "outside"
+    out.mkdir()
+    (repo / "wt").symlink_to(out)
+    for value in ("wt", "wt/sub"):
+        _set_worktree_dir(repo, value)
+        r = client.post("/v1/projects/demo/sync")
+        assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION"
+        assert any("worktree_dir has a link or a file in its path" in d for d in r.json()["error"]["details"])
+    assert _stored_worktree_dir(tmp_path) == ".worktrees" and list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("value", [".worktrees", "wts", ".wt/sub"])
+def test_resync_takes_the_default_and_a_plain_relative_worktree_dir(client, project, repo, tmp_path, value):
+    _set_worktree_dir(repo, value)
+    assert client.post("/v1/projects/demo/sync").status_code == 200
+    assert _stored_worktree_dir(tmp_path) == value
+
+
+def test_a_new_project_with_a_bad_worktree_dir_is_not_created(client, repo):
+    from moshpit.template import write_template
+
+    write_template(repo, "Demo", commit=False)
+    _set_worktree_dir(repo, "/etc/wts")
+    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION"
+    assert client.get("/v1/projects").json()["items"] == []
 
 
 def test_approvals_list(client, project, tmp_path):
