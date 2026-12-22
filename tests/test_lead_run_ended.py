@@ -13,10 +13,14 @@ from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
 from moshpit.lead import LeadAgent
 from moshpit.runs.manager import HANDOFF_PROMPT
+from moshpit.sync import sync_project
+from moshpit.template import write_template
 from moshpit.workers.base import AuthStatus
+from tests.conftest import init_repo
 from tests.fakes import init_msg, result_msg
 from tests.test_approvals import DEV, set_rules
 from tests.test_lead import env, lead_agent  # noqa: F401  (env is a fixture)
+from tests.test_runs import finish_behavior
 
 REASON = "the lead run ended"
 LEAD_AGENT = "A-01"
@@ -258,14 +262,15 @@ def test_a_question_the_lead_got_after_its_last_run_ended_stays_with_the_lead(en
     autonomous(env.conn)
     dead_lead_run(env.conn, ended_at="2024-01-01T12:00:00+00:00")
     asked = ask(env.conn, env.bus)
+    env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                     " VALUES ('demo', ?, 'u-dev', ?, 'build', 'finished', ?, '2999-01-01T00:00:00+00:00', ?)",
+                     (f"{DEV}.9", DEV, db.now(), db.now()))  # another role's later end does not count
+    env.conn.commit()
     start_up(env)
     assert state(env.conn, asked) == WITH_LEAD  # no run held it: the timeout covers it
 
 
 def test_stopping_a_lead_run_with_no_process_reaches_the_human_through_the_app(tmp_path, repo):
-    from moshpit.sync import sync_project
-    from moshpit.template import write_template
-
     app = create_app(tmp_path / "db" / "app.db")
     conn = db.connect(app.state.db_path)
     try:
@@ -350,3 +355,65 @@ def test_a_human_stop_starts_no_new_lead_for_a_message_still_waiting(env, how): 
 
     asyncio.run(go())
     assert len(env.q("SELECT 1 FROM run WHERE agent_id = ?", LEAD_AGENT)) == 1
+
+
+# only a lead run's end, only its project, only when no lead is left ---------------------------
+
+def test_a_project_that_never_had_a_lead_run_keeps_its_question_with_the_lead(env, asked):  # noqa: F811
+    assert LeadAgent(lambda: env.mgr, env.db_path, env.bus).escalate_run_ended("demo") == []
+    assert state(env.conn, asked) == WITH_LEAD
+
+
+def test_the_end_of_a_lead_run_does_not_touch_another_project(env, asked, tmp_path):  # noqa: F811
+    other = init_repo(tmp_path / "repo2")
+    write_template(other, "Demo2", "demo2")
+    sync_project(env.conn, other)
+    dead_lead_run(env.conn, ended_at=db.now())
+    assert LeadAgent(lambda: env.mgr, env.db_path, env.bus).escalate_run_ended("demo2") == []
+    assert state(env.conn, asked) == WITH_LEAD
+
+
+@pytest.mark.parametrize("starts", [True, False], ids=["it finishes", "its start fails"])
+def test_the_end_of_a_run_that_is_not_the_lead_s_escalates_nothing(env, asked, starts):  # noqa: F811
+    async def refuse(seat):
+        return AuthStatus(False, "not logged in")
+
+    dead_lead_run(env.conn, ended_at=db.now())  # the control: a lead end would take the question
+    env.sdk.behavior = finish_behavior()
+    if not starts:
+        env.mgr.adapter.check, env.mgr.auth_check = refuse, True
+    tid = env.task()
+
+    async def go():
+        wire(env)
+        await env.mgr.start_run("demo", DEV, tid)
+        await env.until(lambda: env.run(f"{DEV}.1")["status"] != "running" and not env.mgr.live)
+        await env.settle()
+
+    asyncio.run(go())
+    assert state(env.conn, asked) == WITH_LEAD
+
+
+def test_a_lead_that_waits_in_the_queue_keeps_the_question(env, asked):  # noqa: F811
+    env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}  # the seat holds the start back
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        dead_lead_run(env.conn)
+        await env.mgr.stop("demo", "A-01.9")
+
+    asyncio.run(go())
+    assert env.mgr.queued("demo") and env.run("A-01.9")["status"] == "interrupted"
+    assert state(env.conn, asked) == WITH_LEAD
+
+
+def test_a_hook_that_fails_does_not_fail_the_stop(env):  # noqa: F811
+    def broken(project_id):
+        raise OSError("disk")
+
+    env.mgr.lead_gone_hook = broken
+    dead_lead_run(env.conn)
+
+    asyncio.run(env.mgr.stop("demo", "A-01.9"))
+    assert env.run("A-01.9")["status"] == "interrupted"

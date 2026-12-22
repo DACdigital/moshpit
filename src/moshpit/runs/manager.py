@@ -491,7 +491,7 @@ class RunManager:
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
-        self.lead_gone_hook: Callable | None = None  # (project): a lead run ended and no lead is left or on its way
+        self.lead_gone_hook: Callable = lambda project_id: None  # (project): a lead run ended and no lead is left or on its way
         self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
         self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
@@ -1909,7 +1909,7 @@ class RunManager:
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
-        if live.lead and live.project_id not in self._restarting.values():  # else the exit hook says it, when done
+        if live.lead:
             self._lead_gone(live.project_id)
         await self._drain()
 
@@ -1976,7 +1976,7 @@ class RunManager:
 
     def _lead_gone(self, pid: str) -> None:
         """Tell the hook that the project has no lead, live or queued, after a lead run ended."""
-        if not self.lead_gone_hook or self._closing or self.lead_runs(pid) \
+        if self._closing or self.lead_runs(pid) or pid in self._restarting.values() \
                 or any(e.lead and e.project_id == pid for e in self.queue):
             return
         try:
@@ -2362,7 +2362,6 @@ class RunManager:
                 # the agent has another run of its own: end the dead row, leave the agent as it is
                 self._end_row(c, pid, run_id, "stopped")
                 c.commit()
-                self._lead_gone(pid)
                 return STOPPED_NO_PROCESS
             step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
             c.commit()
