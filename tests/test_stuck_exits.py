@@ -35,7 +35,7 @@ def _run(f, coro_fn):
 
 def _fail_start(f, flow, tid):
     agent = _mark_building(f, flow, tid)
-    e = SimpleNamespace(project_id=PID, run_id="r-1", agent_id=agent, task_id=tid, predecessor=None)
+    e = SimpleNamespace(project_id=PID, run_id="r-1", agent_id=agent, task_id=tid, predecessor=None, lead=False)
 
     async def go():
         f.c.app.state.runs._fail_start(e, "start", LEAK)

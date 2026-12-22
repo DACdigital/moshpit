@@ -501,6 +501,10 @@ class RunManager:
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
+        # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
+        self.lead_gone_hook: Callable = lambda project_id, **how: None
+        self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
+        self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
     def active_task_ids(self, pid: str) -> set[str]:
         """Tasks of the project with a live run, a queued run or a launch in flight."""
@@ -1410,6 +1414,8 @@ class RunManager:
                      db.now()))
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
+        if e.lead:
+            self._lead_gone(e.project_id)
         self._publish_task(e.project_id, stuck)
         self._tell_lead_stuck(e.project_id, stuck, message)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
@@ -1946,6 +1952,8 @@ class RunManager:
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
+        if live.lead:
+            self._lead_gone(live.project_id, stopped=reason == "stopped")
         await self._drain()
 
     async def _stick_failed_start(self, live: _Live) -> None:
@@ -1987,6 +1995,7 @@ class RunManager:
         key = "lead-exit:" + run_id
         if not self.lead_exit_hook or key in self._timers:
             return
+        self._restarting[key] = live.project_id
         self._timers[key] = asyncio.create_task(self._run_exit_hook(live, run_id, reason))
 
     async def _run_exit_hook(self, live: _Live, run_id: str, reason: str) -> None:
@@ -2005,6 +2014,19 @@ class RunManager:
             if left:
                 self._event(live, None, "system", {"event": "messages_undelivered",
                                                    "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
+            self._restarting.pop("lead-exit:" + run_id, None)
+            self._lead_gone(live.project_id)
+
+    def _lead_gone(self, pid: str, *, stopped: bool = False, dropped: bool = False) -> None:
+        """Tell the hook that the project has no lead, live or queued, after a lead run ended or was dropped from
+        the queue. `stopped`: a human ended it. `dropped`: it never ran."""
+        if self._closing or self.lead_runs(pid) or pid in self._restarting.values() \
+                or any(e.lead and e.project_id == pid for e in self.queue):
+            return
+        try:
+            self.lead_gone_hook(pid, stopped=stopped, dropped=dropped)
+        except Exception:  # the run has ended; a failing hook must not undo that
+            log.exception("moshpit: the lead-gone hook for project %s failed", pid)
 
     async def _hand_over(self, live: _Live) -> None:
         """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their
@@ -2324,6 +2346,7 @@ class RunManager:
         await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_all(self) -> None:
+        self._closing = True
         for lv in list(self.live.values()):
             lv.exit_reason = "stopped"
             if lv.handle:
@@ -2340,6 +2363,8 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+        for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
+            self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
         for (pid, rid), lv in list(self.live.items()):
             lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
@@ -2401,6 +2426,7 @@ class RunManager:
             step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
             c.commit()
         self._announce_paused(pid, agent_id, step)
+        self._lead_gone(pid, stopped=True)
         return step
 
     def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
@@ -2413,6 +2439,10 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
+            # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.
+            lost_leads = [r["project_id"] for r in c.execute(
+                "SELECT DISTINCT a.project_id FROM agent a JOIN project p ON p.id = a.project_id"
+                " WHERE a.step = 'queued' AND a.role_id = p.lead_role").fetchall()]  # only the queue sets that step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 self._end_run_row(c, r["project_id"], r["id"], r["agent_id"], "interrupted", "interrupted by restart")
             # A start that was queued when the process died is lost with the queue: its task would stay building with
@@ -2435,6 +2465,8 @@ class RunManager:
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
+            for pid in lost_leads:
+                self._lead_gone(pid, dropped=True)
             for pid, t in stuck:
                 self._publish_task(pid, t)
             try:
