@@ -2251,7 +2251,7 @@ class FlowService:
         if kw.get("approval_id"):
             row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
                             (p["id"], kw["approval_id"])).fetchone()
-        title = " ".join((d["question"] or "").split())[:120]
+        title = cut_words(" ".join((d["question"] or "").split()), 120, d["id"])
         skip = {row["agent_id"]} if row and row["agent_id"] else set()
         skip_runs = {row["run_id"]} if row and row["run_id"] else set()
         self._later(self._announce_decision, p["id"], d["id"], title, skip, skip_runs)  # waits for the commit
