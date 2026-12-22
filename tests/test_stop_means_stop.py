@@ -700,6 +700,7 @@ def test_stopping_one_worker_records_nothing(env, stopped):  # noqa: F811
             await env.mgr.stop("demo", LEAD_RUN)
         await env.mgr.stop("demo", WORKER_RUN)
         await env.until(lambda: env.run(WORKER_RUN)["status"] == "interrupted")
+        assert len(stop_rows(env)) == (stopped == "lead")  # the worker's stop adds nothing
         await env.mgr.resume_run("demo", WORKER_RUN)  # as before this stop existed, a stopped lead or not
         await env.settle()
         await env.mgr.stop_all()
@@ -784,3 +785,16 @@ def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa:
     assert env.q("SELECT status FROM task WHERE id = ?", tid)[0]["status"] == "review"
     assert env.q("SELECT 1 FROM audit_event WHERE action = 'review not started'")
     assert [r["agent_id"] for r in env.q("SELECT agent_id FROM run WHERE agent_id != 'A-01'")] == ["A-05"]
+
+
+def test_a_persons_start_of_a_worker_leaves_the_kill_in_place(env):  # noqa: F811
+    async def go():
+        await lead_and_worker(env)
+        await env.mgr.kill_all()
+        await env.until(lambda: env.run(WORKER_RUN)["status"] == "interrupted")
+        await env.mgr.resume_run("demo", WORKER_RUN, manual=True)
+        await env.settle()
+        assert env.mgr.stopped_line("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
