@@ -13,6 +13,7 @@ import yaml
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
+from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN
@@ -28,6 +29,18 @@ QUESTION = "Which index should the search use?"
 
 def iso(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="seconds")
+
+
+class Runs:
+    """The run manager as far as the lead agent looks at it: the lead's live runs for the project, and the number of
+    times the agent asked. A run that is not in `live` has ended."""
+
+    def __init__(self, live=()):
+        self.live, self.calls = list(live), 0
+
+    def lead_runs(self, pid: str | None = None) -> list[tuple[str, str]]:
+        self.calls += 1
+        return [r for r in self.live if pid is None or r[0] == pid]
 
 
 class World:
@@ -53,7 +66,23 @@ class World:
         """Move the clock on, so time passes without waiting."""
         self.at = RAISED_AT + minutes * 60
 
-    def ask(self, gate: str = "stuck", kind: str = "how", text: str = QUESTION) -> dict:
+    def advance(self, minutes: float) -> None:
+        """Let that many minutes go by from where the clock is now."""
+        self.at += minutes * 60
+
+    def at_lead_time(self, approval_id: str) -> None:
+        """Move the clock to the moment the autonomy flip gave the row to the lead, so a test can age the wait from
+        there. The flip stamps the row it moves: a question that came to the lead has a lead time, in real time, which
+        is why the test clock has to be moved to it rather than the other way round."""
+        stamped = self.row(approval_id)["lead_at"]
+        assert stamped, "the autonomy flip did not record when the question became the lead's"
+        self.at = datetime.fromisoformat(stamped).timestamp()
+
+    def autonomy(self, value: str) -> None:
+        """Flip the project's autonomy through the entry point the UI calls."""
+        set_autonomy(self.conn, self.bus, "demo", value, actor_id="alex")
+
+    def ask(self, gate: str = "stuck", kind: str = "how", text: str = QUESTION, mode: str = "lead") -> dict:
         role = self.conn.execute("SELECT role_id FROM agent WHERE project_id = 'demo' AND id = ?", (DEV,)).fetchone()[0]
         if gate == "question":
             a = approvals.raise_gate(self.conn, self.bus, "demo", "question", "Q", agent_id=DEV, role=role,
@@ -65,7 +94,15 @@ class World:
                                       role=role, agent_id=DEV, run_id=None, task_id=None)[0]
         self.conn.execute("UPDATE approval SET created_at = ? WHERE id = ?", (iso(self.at), a["id"]))
         self.conn.commit()
-        assert a["mode"] == "lead" and a["status"] == "open", f"the question did not go to the lead: {a}"
+        assert a["mode"] == mode and a["status"] == "open", f"the question did not go to the {mode}: {a}"
+        return a
+
+    def gate(self, gate: str) -> dict:
+        """Raise a gate that is not a question, stamped at the clock's current time."""
+        role = self.conn.execute("SELECT role_id FROM agent WHERE project_id = 'demo' AND id = ?", (DEV,)).fetchone()[0]
+        a = approvals.raise_gate(self.conn, self.bus, "demo", gate, gate.title(), role=role).approval
+        self.conn.execute("UPDATE approval SET created_at = ? WHERE id = ?", (iso(self.at), a["id"]))
+        self.conn.commit()
         return a
 
     def lead_section(self, **fields) -> None:
@@ -158,6 +195,48 @@ def test_a_project_definition_that_cannot_be_read_falls_back_to_the_default(worl
     assert [row for row in world.audit() if row[0] == "defaulted lead answer timeout"]
 
 
+# when the wait starts ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("inbox_min", [0, 120], ids=["asked while the project is autonomous",
+                                                     "asked while it is supervised, then moved to the lead"])
+def test_the_wait_starts_when_the_question_becomes_the_lead_s(world, inbox_min):
+    """The lead gets the project's whole timeout, counted from the moment the question is the lead's. A question that
+    waited in the human inbox, or that went back there, gets the full timeout again when the autonomy flips and it comes
+    to the lead: it is not aged from the day it was asked, or the flip hands it straight back to the human saying the
+    lead did not answer."""
+    if inbox_min:
+        world.autonomy("supervised")
+    a = world.ask(mode="human" if inbox_min else "lead")
+    world.advance(inbox_min)  # however long it waited before the lead got it
+    if inbox_min:
+        world.autonomy("autonomous")
+        world.at_lead_time(a["id"])  # from now on the wait is the lead's to lose
+    assert world.lead.escalate_unanswered() == []  # the lead has had it for no time at all
+    world.advance(DEFAULT_ANSWER_TIMEOUT_MIN - 1)
+    assert world.lead.escalate_unanswered() == []  # one minute left: the lead may still answer
+    world.advance(1)
+    assert world.lead.escalate_unanswered() == [a["id"]]
+
+
+def test_a_question_that_was_escalated_and_came_back_to_the_lead_escalates_again(world):
+    """A row that was escalated and then moved back to the lead by the autonomy flip is the lead's again: the flip
+    clears its escalated flag, so the timeout can give it to the human a second time instead of never."""
+    a = world.ask()
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
+    assert world.lead.escalate_unanswered() == [a["id"]]
+    assert (world.row(a["id"])["mode"], world.row(a["id"])["escalated"]) == ("human", 1)
+    world.autonomy("supervised")  # the human is in charge: the row stays with the human
+    assert world.row(a["id"])["mode"] == "human"
+    world.autonomy("autonomous")  # and the lead has it again
+    row = world.row(a["id"])
+    assert row["mode"] == "lead" and row["escalated"] == 0
+    world.at_lead_time(a["id"])  # however old the question is, the lead has just got it
+    assert world.lead.escalate_unanswered() == []
+    world.advance(DEFAULT_ANSWER_TIMEOUT_MIN)
+    assert world.lead.escalate_unanswered() == [a["id"]]
+    assert len([1 for action, _ in world.audit() if action == "escalated approval"]) == 2  # both escalations, no more
+
+
 # the answer -----------------------------------------------------------------------------------
 
 def test_a_lead_answer_before_the_timeout_keeps_the_question_with_the_lead(world):
@@ -247,6 +326,21 @@ def test_a_question_on_the_po_gate_goes_to_the_human_too(world):
     assert row["gate"] == "question" and row["mode"] == "human" and row["payload"]["human_reason"]
 
 
+# gates that are not questions ------------------------------------------------------------------
+
+@pytest.mark.parametrize("gate", ["merge", "spec", "risky", "role", "budget"])
+def test_a_gate_that_is_not_a_question_stays_with_the_lead(world, gate):
+    """The timeout is for questions the lead has to answer. A merge, spec, risky or role gate the lead has not decided
+    is not a question: the scan leaves it with the lead, however long it waits, and does not tell the human the lead
+    did not answer. Dropping the gate filter from the scan hands all of these to the human."""
+    a = world.gate(gate)
+    assert (a["mode"], a["status"]) == ("lead", "open")  # the control: the row really waits for the lead
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN * 3)
+    assert world.lead.escalate_unanswered() == []
+    row = world.row(a["id"])
+    assert row["mode"] == "lead" and not row["escalated"] and not row["payload"].get("human_reason")
+
+
 # the restart ----------------------------------------------------------------------------------
 
 def test_a_restart_gives_the_overdue_questions_to_the_human_and_leaves_the_fresh_ones(world):
@@ -312,6 +406,27 @@ def test_a_bad_setting_is_audited_once_per_project_not_once_per_scan(world):
     assert world.row(fresh["id"])["mode"] == "lead"
 
 
+def test_a_setting_that_is_fixed_and_goes_bad_again_is_audited_again(world):
+    """Once per project and per error type is not once ever: a good read clears the record, so a setting that is fixed
+    and breaks again is audited again and the human hears about it a second time."""
+    audits = lambda: len([1 for action, _ in world.audit() if action == "defaulted lead answer timeout"])  # noqa: E731
+    world.lead_section(answer_timeout_min=0)  # a value that does not validate
+    a = world.ask()
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 5)
+    assert world.lead.escalate_unanswered() == [a["id"]]
+    assert audits() == 1
+    world.lead_section(answer_timeout_min=10)  # fixed: the next scan reads it and forgets the error
+    fresh = world.ask()
+    world.lead.escalate_unanswered()  # a good read, and nothing is overdue yet
+    assert world.row(fresh["id"])["mode"] == "lead"
+    world.lead_section(answer_timeout_min=0)  # bad again
+    assert world.lead.escalate_unanswered() == []  # the question is fresh, but the setting is read again
+    assert audits() == 2
+    world.advance(DEFAULT_ANSWER_TIMEOUT_MIN + 1)
+    assert world.lead.escalate_unanswered() == [fresh["id"]]
+    assert audits() == 2  # and not audited a third time for the same episode
+
+
 # the ticker and the start-up ------------------------------------------------------------------
 
 def test_the_ticker_gives_an_overdue_question_to_the_human(world):
@@ -330,6 +445,49 @@ def test_the_ticker_gives_an_overdue_question_to_the_human(world):
             await lead.stop()
 
     assert asyncio.run(go()) == "human"
+
+
+def test_a_lead_run_that_ends_without_answering_still_gives_the_question_to_the_human(world):
+    """Part 1 of 2: what the lead does when its run ends is not built here. This is the question's side of it: the run
+    is live while the lead holds the question, then it ends without answering, and the human still gets the question
+    after the timeout with its text intact."""
+    runs = Runs([("demo", "A-01.1")])
+    lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, tick_s=0.01)
+    a = world.ask()
+
+    async def go():
+        await lead.start()  # the start-up scan sees a fresh question and leaves it with the lead
+        try:
+            runs.live.clear()  # the lead's run ends without answering it
+            world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 1)
+            await until_async(lambda: world.row(a["id"])["mode"] == "human",
+                              "the human to get the question its lead run never answered")
+            return world.row(a["id"])["mode"]
+        finally:
+            await lead.stop()
+
+    assert asyncio.run(go()) == "human"
+    row = world.row(a["id"])
+    assert row["status"] == "open" and not row["answer"] and row["escalated"] == 1
+    assert row["payload"]["question"] == QUESTION  # the asker still finds its own question
+
+
+def test_a_scan_that_cannot_read_the_database_does_not_end_the_ticker(tmp_path):
+    """The ticker runs the scan every tick and a database that cannot be opened raises. The task must live: the daily
+    handoff check keeps running and the scan runs again on the next tick. Without the guard the whole ticker ends on
+    the first bad scan and nothing ever runs again."""
+    runs = Runs()
+    lead = LeadAgent(lambda: runs, tmp_path / "missing" / "m.db", EventBus(), clock=lambda: 0.0, tick_s=0.01)
+
+    async def go():
+        await lead.start()  # the start-up scan cannot open the database either
+        try:
+            await until_async(lambda: runs.calls >= 3, "the ticker to keep running after a scan that raised")
+            return runs.calls
+        finally:
+            await lead.stop()
+
+    assert asyncio.run(go()) >= 3  # it ticked on after the scan raised, not once and done
 
 
 def test_a_start_up_scan_that_cannot_read_the_database_does_not_stop_the_app(tmp_path):
