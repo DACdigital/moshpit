@@ -498,7 +498,7 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
                f"blocker tasks do not exist: {', '.join(missing_blockers)}"))
     add("unknowns_handled", ok, detail)
 
-    add("out_of_scope", bool(sec["out_of_scope"]["text"]), "out of scope is listed" if sec["out_of_scope"]["text"] else "out_of_scope is empty")
+    add("out_of_scope", bool(sec["out_of_scope"]["text"]), "out of scope is listed" if sec["out_of_scope"]["text"] else "out of scope is empty")
     add("extras_listed", bool(sec["extras"]["text"]), "extras are listed" if sec["extras"]["text"] else "no optional extras listed",
         warning=True)
 
@@ -511,7 +511,7 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
 
     cs = sec["current_state"]["text"]
     add("existing_system", bool(EXISTING_RE.search(cs)),
-        "the existing-system check is written" if EXISTING_RE.search(cs) else "current_state does not mention the existing-system check")
+        "the existing-system check is written" if EXISTING_RE.search(cs) else "current state does not mention the existing-system check")
 
     from moshpit.flow import sources  # sources imports this module
     srcs = sources.list_sources(repo)
