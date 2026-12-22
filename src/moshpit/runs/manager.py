@@ -2332,7 +2332,12 @@ class RunManager:
             self._note_lead_stop(pid, run_id)
             return
         lv = self._live(pid, run_id)
-        self._note_lead_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
+        try:
+            self._note_lead_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
+        finally:  # a stop that cannot be saved still stops the run; the caller then gets the error
+            await self._stop_live(pid, run_id, lv)
+
+    async def _stop_live(self, pid: str, run_id: str, lv: _Live) -> None:
         lv.exit_reason = "stopped"
         if self.switching.get(pid) == run_id:
             for nl in [x for x in self.live.values() if x.project_id == pid and x.entry.predecessor == run_id]:
@@ -2356,7 +2361,13 @@ class RunManager:
         """The global stop ("kill the amps"): drop every queued run (its agent is paused), stop every live run
         in every project, and end every run the DB still shows as running while no process is behind it. The UI
         button stops the same runs one by one."""
-        self._store_kill()
+        try:
+            self._store_kill()
+        finally:  # a stop that cannot be saved still stops everything; the caller then gets the error
+            out = await self._stop_everything()
+        return out
+
+    async def _stop_everything(self) -> dict:
         queued = list(self.queue)
         self.queue.clear()
         for e in queued:

@@ -3,7 +3,9 @@ approval starts one, a queued start is dropped, and it survives a server restart
 fake SDK."""
 
 import asyncio
+import sqlite3
 
+import pytest
 from fastapi.testclient import TestClient
 
 from moshpit import db
@@ -299,3 +301,19 @@ def test_a_stopped_project_queues_no_lead_start_either(env):  # noqa: F811
 
     assert asyncio.run(go()) == "START_STOPPED"
     assert env.mgr.queued("demo") == []
+
+
+@pytest.mark.parametrize("how", ["kill_all", "stop"])
+def test_a_stop_that_cannot_be_saved_still_stops_the_run(env, how):  # noqa: F811
+    hang(env)
+    env.conn.execute("CREATE TRIGGER broken BEFORE INSERT ON start_stop BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    env.conn.commit()
+
+    async def go():
+        await wire(env).ensure("demo")
+        await env.settle()
+        with pytest.raises(sqlite3.Error):  # the caller hears that the stop was not saved
+            await (env.mgr.kill_all() if how == "kill_all" else env.mgr.stop("demo", LEAD_RUN))
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "interrupted")
+
+    asyncio.run(go())
