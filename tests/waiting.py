@@ -23,9 +23,15 @@ def _timeout(what: str, wait_s: float, seen: Any) -> AssertionError:
 
 
 def until(cond: Callable[[], Any], what: str = "condition", wait_s: float | None = None, *,
-          observe: Callable[[], Any] | None = None, every: float = POLL_S) -> Any:
+          observe: Callable[[], Any] | None = None, every: float = POLL_S,
+          pump: Callable[[], Any] | None = None) -> Any:
     """Poll until `cond()` is truthy and return that value. On timeout the error says `what` and the last value:
-    what `cond` returned, or what `observe()` returns when it is given (use it when `cond` only answers yes or no)."""
+    what `cond` returned, or what `observe()` returns when it is given (use it when `cond` only answers yes or no).
+
+    `pump` runs between polls: whatever lets the thing waited for move while this thread waits. A Playwright test
+    passes one sync call per poll (tests/ui_routes.py `pump`), because with the sync API the event loop — and with
+    it every route handler and page event — runs only inside a sync call. A wait that only sleeps between its polls
+    never sees what the browser did while it slept, and times out on a request the page did send."""
     limit = WAIT_S if wait_s is None else wait_s
     end = time.monotonic() + limit
     while True:
@@ -34,6 +40,8 @@ def until(cond: Callable[[], Any], what: str = "condition", wait_s: float | None
             return last
         if time.monotonic() > end:
             raise _timeout(what, limit, observe() if observe else last)
+        if pump is not None:
+            pump()
         time.sleep(every)
 
 
