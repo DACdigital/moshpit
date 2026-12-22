@@ -19,8 +19,9 @@ from tests.test_seat_runs import add_user, set_owner
 from tests.test_sandbox_isolation import SECRET, World
 
 # Spelled out, not read from the code: a list taken from the code would lose an entry with the entry.
-DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug", "backups", "daemon", "ide", "ssh"]
-FILES = ["history.jsonl", ".credentials.json", ".claude.json"]
+DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug", "backups", "daemon", "ide", "ssh",
+        "jobs", "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks"]
+FILES = ["history.jsonl", ".credentials.json", ".claude.json", "remote-settings.json"]
 OPEN = ["CLAUDE.md", "settings.json", "skills/s/SKILL.md"]
 SOURCES = ["default", "seat", "second-seat", "env"]
 TABLE = [(s, n) for s in SOURCES for n in DIRS + FILES]
@@ -203,3 +204,24 @@ def test_a_run_with_its_own_config_dir_starts_and_is_refused_that_dirs_claude_js
         assert f"Read(/{cfg}/.claude.json)" in deny and f"Read(/{cfg}/daemon/**)" in deny
     finally:
         env.close()
+
+
+@needs_bwrap
+@pytest.mark.parametrize("mode", ["ro", "rw"])
+def test_a_linked_config_dir_beside_its_target_does_not_stop_the_command(world, tmp_path, monkeypatch, mode):
+    tree = tmp_path / "tree"
+    _fill(tree / "real")
+    (tree / "link").symlink_to(tree / "real")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tree / "link"))
+    r = world.run(f"echo ran; cat '{tree}/real/history.jsonl' '{tree}/link/projects/x/y.jsonl' 2>&1; true",
+                  **{mode: [tree]})
+    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
+
+
+@needs_bwrap
+def test_the_seat_database_is_read_once_per_command(world, monkeypatch):
+    calls = []
+    real = sandbox._seat_config_dirs
+    monkeypatch.setattr(sandbox, "_seat_config_dirs", lambda: calls.append(1) or real())
+    assert "ran" in world.run("echo ran").output
+    assert len(calls) == 1
