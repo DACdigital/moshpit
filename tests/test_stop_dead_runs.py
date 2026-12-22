@@ -13,7 +13,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import init_repo
 from tests.run_env import Env
-from tests.test_runs import run
+from tests.test_runs import hang_behavior, run
 
 
 @pytest.fixture
@@ -230,3 +230,53 @@ def test_a_building_task_is_left_alone(env):
     assert task["status"] == "building"  # left as it is, as recover leaves it: the lead decides
     agent = e.agent("A-05")
     assert agent["status"] == "paused" and tid in agent["step"]  # the step names the task, as recover's does
+
+
+# a dead run ends its row but leaves an agent that has another live or queued run -------------------
+
+def test_a_dead_run_leaves_an_agent_that_has_another_live_run(env):
+    """The agent runs A-05.1: ending the dead row of A-05.2 must not pause it and must not say a pause."""
+    e = env
+    e.sdk.behavior = hang_behavior()
+    tid = e.task()
+
+    async def go():
+        await e.mgr.start_run("demo", "A-05", tid)
+        await e.until(lambda: e.agent("A-05")["status"] == "running", what="the live run is on its agent")
+        before = e.agent("A-05")
+        dead_run(e, "demo", "A-05.2", "A-05")  # the DB says running; no process is behind it
+        q = e.bus.subscribe()
+        await e.mgr.stop("demo", "A-05.2")
+        await e.settle()  # the bus delivers through call_soon: give the event a turn to arrive
+        said = [ev for ev in drain(q) if ev.get("kind") == "agent"]
+        row, agent = e.run("A-05.2"), e.agent("A-05")
+        await e.mgr.stop("demo", "A-05.1")  # cleanup: end the live run
+        await e.until(lambda: not e.mgr.live, what="the live run ends")
+        return before, row, agent, said
+
+    before, row, agent, said = run(go())
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    assert agent["status"] == before["status"] and agent["step"] == before["step"]  # the agent is left as it is
+    assert before["status"] == "running"  # it runs A-05.1: the dead row's end does not pause it
+    assert not any(ev.get("fields", {}).get("status") == "paused" for ev in said)  # no pause is said on the bus
+
+
+def test_a_dead_run_leaves_an_agent_with_a_queued_run(env):
+    """The agent keeps its queued start: ending the dead row of A-05.2 must not pause it."""
+    e = env
+    e.mgr.seats["default"] = {"windows": {}, "paused_until": e.now + 9999}  # the seat holds the run back: it queues
+    tid = e.task()
+
+    async def go():
+        r = await e.mgr.start_run("demo", "A-05", tid)
+        assert r["state"] == "queued"
+        before = e.agent("A-05")
+        dead_run(e, "demo", "A-05.2", "A-05")  # a dead row for the same agent
+        await e.mgr.stop("demo", "A-05.2")
+        return r, before, e.run("A-05.2"), e.agent("A-05"), len(e.mgr.queue)
+
+    r, before, row, agent, queued = run(go())
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    assert agent["status"] == before["status"] and agent["step"] == before["step"]  # the agent is left as it is
+    assert agent["status"] == "starting" and agent["step"] == "queued"  # its queued start survives the dead row
+    assert queued == 1
