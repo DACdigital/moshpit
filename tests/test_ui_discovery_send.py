@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -104,4 +105,4 @@ def test_ctrl_enter_twice_while_a_send_is_in_flight_sends_once_then_sends_again_
         page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")
         assert len(posts) == 2, f"the composer sent {len(posts)} messages in total; each send must go out exactly once"
     finally:
-        page.close()
+        close_page(page)
