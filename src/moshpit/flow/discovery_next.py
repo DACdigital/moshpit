@@ -75,7 +75,7 @@ def live_now(mgr, pid: str) -> tuple[list[str], bool]:
 
 
 def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase: str = "discovery", *,
-               signed: bool = True, gate_decider: str = "human") -> dict:
+               signed: bool = True, gate_decider: str = "human", fix_round: int = 0) -> dict:
     """{actor, text, can_act}. `state` is discovery.state(); `live_roles` the Discovery roles with a live run.
     Past the Discovery phase nobody acts: the actor is "signed" when an approved Discovery gate exists (`signed`),
     else "nobody". `gate_decider` is the mode of the open gate: who decides it (see GATE_DECIDERS)."""
@@ -94,6 +94,15 @@ def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase:
         return _out("human", "Waiting for you: tell the analyst what you want to build", stage, "message")
     if stage == "ready":
         return _out("human", "Waiting for you: Send back or Sign", stage, "sign")
+    out = _working(state, live, lead_live)
+    if fix_round:
+        out["text"] = f"Fix round {fix_round}: {out['text']}"
+    return out
+
+
+def _working(state: dict, live: set, lead_live: bool) -> dict:
+    """The line in the stages where an agent is expected to act: working, challenge and verdict."""
+    stage = state["stage"]
     if stage == "verdict":
         if state.get("lead_silent"):
             return _out("human", "Lead did not answer. Waiting for you: Send back or Sign", stage, "send_back")
@@ -132,4 +141,5 @@ def for_project(conn: sqlite3.Connection, project: dict, mgr, assume_live: tuple
     live = [r for r in ROLES if r in assume_live or r in roles]
     return next_actor(discovery.state(conn, project), live, lead_live or "lead" in assume_live, gate is not None,
                       project["current_phase"], signed=signed_gate(conn, pid) is not None,
-                      gate_decider=gate["mode"] if gate is not None else "human")
+                      gate_decider=gate["mode"] if gate is not None else "human",
+                      fix_round=discovery.fix_rounds(conn, pid))

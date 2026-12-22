@@ -40,11 +40,11 @@ def lead_says(*answers, summary="Scope is too wide."):
     return fn
 
 
-def start(f, lead, autonomous=False):
+def start(f, lead, autonomous=False, answers_fixes=True):
     if autonomous:
         f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
-    f.script.on.update({"analyst": fixing(_analyst_script), "architect": fixing(_architect_script),
-                        "lead": lead})
+    wrap = fixing if answers_fixes else (lambda script: script)
+    f.script.on.update({"analyst": wrap(_analyst_script), "architect": wrap(_architect_script), "lead": lead})
     f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
 
 
@@ -93,8 +93,7 @@ def test_not_yet_opens_a_fix_round_and_the_lead_judges_again(flow):
 
 def test_the_stage_line_names_the_fix_round_and_who_works(flow):
     f = flow
-    start(f, lead_says(False))
-    f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})  # nobody re-marks ready
+    start(f, lead_says(False), answers_fixes=False)  # nobody re-marks ready
     f.until(lambda: rounds(f), "a fix round")
     assert disc(f)["stage"] == "working"
     assert disc(f)["next"]["text"] == "Fix round 1: Analyst and architect working"
@@ -186,10 +185,11 @@ def test_the_lead_cannot_approve_a_gate_left_from_before_a_send_back(flow):
     f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})
     f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
     engine = f.c.app.state.runs.gate
+    lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     with pytest.raises(GateError) as e:
-        asyncio.run(engine.decide(gate["id"], "approve", "fine", "A-lead", project_id="demo"))
+        asyncio.run(engine.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
     assert e.value.code == "NOT_READY"
-    assert f.phase()["discovery"] == "active"
+    assert f.phase()["discovery"] != "done" and f.approvals("phase")
 
 
 def test_a_project_stuck_on_not_yet_waits_and_nothing_starts(flow):

@@ -322,7 +322,7 @@ def silent_verdict(f):
 
 def test_the_verdict_landing_clears_lead_did_not_answer(flow, svc):
     silent_verdict(flow)
-    asyncio.run(svc.verdict_write(PID, "A-01", False, "not yet", []))
+    asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
     assert project_state(flow)["lead_silent"] is False
     assert nxt(flow)["text"] == "Waiting for you: Send back or Sign"
 
@@ -394,7 +394,7 @@ def test_start_verdict_texts_name_the_lead(flow, svc):
 
 def test_verdict_write_reply_names_the_human(flow, svc):
     project_state(flow, stage="verdict", **DONE)
-    reply = asyncio.run(svc.verdict_write(PID, "A-01", False, "not yet", []))
+    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
     assert reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
 
 

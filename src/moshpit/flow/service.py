@@ -723,39 +723,85 @@ class FlowService:
                 c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
+        opened: list[tuple[int, str]] = []  # (round, note) of the fix round this verdict opens
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "discovery")
-            if not discovery_next.accepts("verdict_write", discovery.state(c, p)["stage"]):
-                raise GateError(409, "NO_VERDICT_WANTED", "a verdict is wanted only after both challenges are written")
-            discovery.write_verdict(c, self.bus, p, best, summary, tradeoffs, actor_id=agent_id)
-            discovery.set_state(c, p, self.bus, stage="ready")
+
+            def then(v: dict) -> dict:
+                st = discovery.state(c, p)
+                if not discovery_next.accepts("verdict_write", st["stage"]):
+                    raise GateError(409, "NO_VERDICT_WANTED",
+                                    "a verdict is wanted only after both challenges are written")
+                gate = c.execute("SELECT id, payload FROM approval WHERE project_id = ? AND gate = 'phase' AND"
+                                 " status = 'open' AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
+                if gate:  # the person is deciding: show them this verdict, open no round
+                    reason = discovery.override_reason({"stage": "ready", "verdict": v})
+                    approvals.show_verdict(c, pid, gate["id"], v, reason)
+                    return {"stage": "ready"}
+                n = discovery.fix_rounds(c, pid) + 1
+                if v["best"] or n >= discovery.LEAD_ROUNDS:
+                    return {"stage": "ready"}
+                note = scrub_paths("\n".join([v["summary"], *(f"- {t}" for t in v["tradeoffs"])]))[:discovery.NOTE_MAX]
+                audit.record(c, pid, "opened fix round", "discovery", pid, {"round": n, "note": note},
+                             actor_type="agent", actor_id=agent_id)
+                opened.append((n, note))
+                return {"stage": "working", "ba_ready": False, "architect_ready": False,
+                        "ba_challenged": False, "architect_challenged": False}
+
+            discovery.write_verdict(c, self.bus, p, best, summary, tradeoffs, actor_id=agent_id, then=then)
             auto = p["autonomy"] == "autonomous"
+        if opened:
+            n, note = opened[0]
+            self._bg(self._fix_notice(pid, n, note), "open fix round", pid)
+            with self.conn() as c:
+                line = self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get the note now
+            return f"ok. The verdict is saved. Fix round {n} is open. {line}"
         with self.conn() as c:
-            if auto:  # the lead decides the gate in autonomous mode: raise it now
+            st = discovery.state(c, self.project(c, pid))
+            if auto and discovery.ready_verdict(st):  # the lead decides the gate in autonomous mode: raise it now
                 with contextlib.suppress(GateError):
                     self.sign_discovery(c, pid)
             line = self.next_line(c, pid, ("lead",))  # after the gate: the line names who decides it
-        return f"ok. The verdict is saved. Discovery is ready to sign. {line}"
+        saved = "Discovery is ready to sign." if discovery.ready_verdict(st) else "The human decides: send back or sign."
+        return f"ok. The verdict is saved. {saved} {line}"
+
+    async def _fix_notice(self, pid: str, n: int, note: str) -> None:
+        text = (f"The lead says not yet. Fix round {n} of {discovery.LEAD_ROUNDS - 1}. Note from the lead:\n\n{note}\n\n"
+                "Update your document, then call moshpit_discovery_ready again. The challenge round runs again when"
+                " both documents are ready.")
+        with self.conn() as c:
+            text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
+        for role in discovery.DOC_OF_ROLE:
+            await self._deliver(pid, role, text)
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
         p = self.project(c, pid)
         self.require_phase(p, "discovery")
+        discovery.state(c, p)  # makes the row, so the lock below covers reads only
+        c.commit()
+        db.begin_write(c)  # a verdict and this gate cannot pass each other
         missing = {d: m for d in discovery.DOCS if (m := discovery.missing_required(c, p, d))}
         if missing:
+            c.rollback()
             raise GateError(409, "DISCOVERY_INCOMPLETE", "required sections are not complete: " + "; ".join(
                 f"{d}: {', '.join(m)}" for d, m in missing.items()))
         if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
                      " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
+            c.rollback()
             raise GateError(409, "GATE_OPEN", "the gate to sign Discovery is already open")
         st = discovery.state(c, p)
         skipped = [s for s, done in (("challenge", st["ba_challenged"] and st["architect_challenged"]),
                                      ("verdict", st["verdict"] is not None)) if not done]
         chk = discovery.run_checks(c, p)
+        reason = discovery.override_reason(st)
+        if reason:  # committed with the gate by raise_gate
+            audit.record(c, pid, "raised override sign gate", "discovery", pid, {"reason": reason}, actor_id=self.actor)
         res = approvals.raise_gate(c, self.bus, pid, "phase", discovery.GATE_TITLE,
                                    payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
-                                            "skipped": skipped})
+                                            "skipped": skipped,
+                                            **({"override": True, "override_reason": reason} if reason else {})})
         return self._gate_out(c, res)
 
     def send_back_discovery(self, c, pid: str, note: str) -> dict:
@@ -768,10 +814,9 @@ class FlowService:
             raise GateError(422, "NOTE_REQUIRED", "say what to fix")
         if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
-        discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
-                            ba_challenged=False, architect_challenged=False, verdict=None)
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
-        c.commit()
+        discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
+                            ba_challenged=False, architect_challenged=False, verdict=None)  # commits both
         self._later(self._reject_notice, pid, note)
         return {"discovery": "back to working"}
 
@@ -787,6 +832,9 @@ class FlowService:
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
+        if a.get("decider_kind") == "human":  # like send back: the fix rounds count again from here
+            audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
+                         {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
         self._later(self._reject_notice, a["project_id"], a.get("decision_note"))
