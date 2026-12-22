@@ -210,7 +210,7 @@ def read_body(args: argparse.Namespace) -> str:
             raise ToolError("cannot read the pull request body file") from None
     if args.pr:
         done = subprocess.run(["gh", "pr", "view", args.pr, "--json", "body", "-q", ".body"], capture_output=True,
-                              text=True, check=False)
+                              encoding="utf-8", errors="replace", check=False)
         if done.returncode != 0:
             raise ToolError("gh pr view failed; no exemptions can be read")
         return done.stdout
@@ -293,13 +293,16 @@ class Scratch:
 
     def resolves_inside(self, module: str, seconds: float) -> bool | None:
         """Does `module` import from the copy? None when the time ran out first."""
-        code = "import importlib, sys; print(getattr(importlib.import_module(sys.argv[1]), '__file__', None) or '')"
+        # bytes both ways: what a child prints, and how text is decoded, depend on the locale
+        code = ("import importlib, os, sys; "
+                "where = getattr(importlib.import_module(sys.argv[1]), '__file__', None) or ''; "
+                "sys.stdout.buffer.write(os.fsencode(where))")
         try:
             done = subprocess.run([sys.executable, "-c", code, module], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, check=False, timeout=max(seconds, 1))
+                                  capture_output=True, check=False, timeout=max(seconds, 1))
         except subprocess.TimeoutExpired:
             return None
-        where = done.stdout.strip()
+        where = os.fsdecode(done.stdout)
         if done.returncode != 0 or not where:
             return False
         return Path(where).resolve().is_relative_to((self.root / "src").resolve())
