@@ -60,6 +60,24 @@ def test_a_merge_git_refuses_leaves_a_cleaned_cause_in_the_audit_row_and_the_rep
     assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
 
 
+def test_a_commit_msg_hook_that_prints_a_blank_line_first_still_names_the_reason(build_flow, data_dir):
+    f = build_flow
+    tid, res = _merge_request(f, data_dir)
+    hook = f.repo / ".git" / "hooks" / "commit-msg"  # installed after the build: only the merge commit meets it
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text('#!/bin/sh\necho ""\necho "merge rejected: release note missing"\nexit 1\n')
+    hook.chmod(0o755)
+    d = f.ok(f.decide(res["approval"]["id"]))
+    m = d["effects"]["merge"]
+    assert m["outcome"] == "failed" and m["code"] == "MERGE_FAILED", m
+    assert "merge rejected: release note missing" in m["message"], m["message"]  # a blank first line is no longer the cause
+    row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge conflict' AND object_id = ?", tid)[0]
+    output = json.loads(row["detail"])["output"]
+    assert output == "merge rejected: release note missing", output
+    assert f.task(tid)["status"] == "stuck"
+    assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
+
+
 def test_a_branch_delete_that_cannot_write_its_audit_row_reports_a_cleaned_error(build_flow, data_dir):
     f = build_flow
     db_fails(f, "CREATE TRIGGER zz_branch_audit BEFORE INSERT ON audit_event WHEN NEW.action = 'branch deleted'"
@@ -112,6 +130,23 @@ def test_a_real_merge_conflict_names_the_conflict_line_in_the_audit_row(build_fl
     row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge conflict' AND object_id = ?", tid)[0]
     detail = json.loads(row["detail"])
     assert detail["output"].startswith("CONFLICT") and "add.py" in detail["output"], detail["output"]
+    assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
+
+
+def test_rerere_enabled_a_real_conflict_still_names_the_conflict_line_in_the_audit_row(build_flow, data_dir):
+    f = build_flow
+    tid, res = _merge_request(f, data_dir)
+    f.git("config", "rerere.enabled", "true")  # rerere records the preimage on stderr; the CONFLICT line is on stdout
+    (f.repo / "add.py").write_text(BAD_ADD)  # main's own version of the file the task branch adds: a real conflict
+    f.git("add", "add.py")
+    f.git("commit", "-q", "-m", "main's own add.py")
+    d = f.ok(f.decide(res["approval"]["id"]))
+    m = d["effects"]["merge"]
+    assert m["outcome"] == "conflict" and m["files"] == ["add.py"], m
+    row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge conflict' AND object_id = ?", tid)[0]
+    detail = json.loads(row["detail"])
+    assert detail["output"].startswith("CONFLICT") and "add.py" in detail["output"], detail["output"]  # not the rerere note
+    assert f.task(tid)["status"] == "stuck"
     assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
 
 
