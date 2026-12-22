@@ -981,6 +981,57 @@ def test_next_version_carries_an_unparseable_screens_yaml_over_as_it_is(raced, c
     assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == body
 
 
+def test_the_copy_keeps_a_screens_yaml_without_repeats_byte_identical(raced, conn_of):
+    """No repeated id: the copy keeps the file as the agent wrote it — comment, extra key and bad entry included."""
+    repo, _, project = raced
+    yaml_with(repo, "# the agent's comment\n"
+            "screens:\n"
+            "- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png, when: 2020-01-02}\n"
+            "- {id: b, title: b, file: b.html, png: b.png, phone_png: b.phone.png}\n"
+            "- {id: c, file: c.html}\n")  # malformed: no png and no phone_png, kept as it is
+    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("body", ["- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png}\n"
+                                  "- {id: b, title: b, file: b.html, png: b.png, phone_png: b.phone.png}\n",
+                                  "screns:\n- {id: a, file: a.html}\n", ""])
+def test_the_copy_keeps_a_screens_yaml_of_another_shape_byte_identical(raced, conn_of, body):
+    """A file that is not {screens: [list]} — a top-level list, a misspelt key, an empty file: the copy keeps it."""
+    repo, _, project = raced
+    yaml_with(repo, body)
+    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
+
+
+def test_the_copy_drops_only_the_later_entry_of_a_repeated_id(raced, conn_of):
+    """A repeat is gone from the copy; every other entry and key stays as the agent wrote it."""
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n"
+            "- {id: a, title: first, file: a.html, png: a.png, phone_png: a.phone.png, when: 2020-01-02}\n"
+            "- {id: a, title: second, file: a.html, png: a.png, phone_png: a.phone.png}\n"
+            "- {id: b, file: b.html}\n")  # malformed: kept as it is
+    new = design.next_version(conn_of, None, project, actor_id="t")
+    written = yaml.safe_load((repo / ".moshpit" / "design" / f"v{new}" / "screens.yaml").read_text())
+    assert [s["id"] for s in written["screens"]] == ["a", "b"]  # the later a is gone, the bad entry stays
+    assert written["screens"][0]["title"] == "first"  # the first entry wins
+    assert "when" in written["screens"][0]  # the extra key survives the write
+    assert written["screens"][1] == {"id": "b", "file": "b.html"}
+
+
+@pytest.mark.parametrize("bad", ["when: 2020-13-45", "n: !!int abc"])
+def test_the_copy_keeps_a_screens_yaml_that_does_not_load_verbatim(raced, conn_of, bad):
+    """A value the parser rejects (a bad date, a bad tag): the copy keeps the bytes, as main does."""
+    repo, _, project = raced
+    yaml_with(repo, f"screens:\n- id: a\n  title: a\n  file: a.html\n  png: a.png\n"
+            f"  phone_png: a.phone.png\n  {bad}\n")
+    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
+
+
 @pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])
 def test_write_mockup_answers_422_when_screens_yaml_is_not_a_plain_file(raced, conn_of, tmp_path, shape):
     repo, victims, project = raced
