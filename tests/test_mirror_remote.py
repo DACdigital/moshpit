@@ -709,6 +709,8 @@ def test_every_runner_error_of_both_git_calls_is_a_fixed_category(entry, runner,
         category = ITS_OWN[cls]
     elif not issubclass(cls, gitsafe.RunnerError):
         category = "unreadable"
+    elif cls is gitsafe.GitTooOld:
+        category = "git_too_old"
     elif not local and cls in (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge):
         category = "remote_failed"
     elif not local and cls is gitsafe.ArgRefused:
@@ -716,3 +718,11 @@ def test_every_runner_error_of_both_git_calls_is_a_fixed_category(entry, runner,
     else:
         category = "git_failed"
     _fixed(e.value, tmp_path, category)
+
+
+@pytest.mark.parametrize("entry", NETWORK)
+def test_the_log_names_the_runner_error_behind_a_git_failure(entry, trusted, data, key, monkeypatch, caplog):
+    monkeypatch.setattr(gitsafe, "run_remote", _fails_with(gitsafe.GitTooOld))
+    with pytest.raises(mirror.MirrorUnavailable, match="too old"):
+        PUBLIC[entry](data, key)
+    assert "GitTooOld" in caplog.text and "secret" not in caplog.text

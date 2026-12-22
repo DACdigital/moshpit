@@ -412,7 +412,7 @@ def test_every_category_has_a_message_and_a_row_in_the_tables():
                                                                            "bad_main_branch", "task_main_branch",
                                                                            "long_main_branch", "nested"} | {
         "host_key", "bad_remote", "bad_ref", "missing_ref", "remote_failed", "bad_path", "bad_key", "bad_timeout",
-        "git_failed"}  # the network side and the runner: tests/test_mirror_remote.py
+        "git_failed", "git_too_old"}  # the network side and the runner: tests/test_mirror_remote.py
     assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
 
 
