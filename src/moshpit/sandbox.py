@@ -194,11 +194,12 @@ PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
 HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
-# What no agent may see in any Claude config dir: the session store (full transcripts), the login file, and the prompt
-# history, pastes, file copies and debug logs, which all hold secrets and client data. The one list, for the sandbox and
-# the read-only gate. The notes, settings and skills of a config dir are not on it.
+# What no agent may see in any Claude config dir: the session store (full transcripts), the login file, .claude.json (MCP
+# settings and env values) and its copies in backups, and the prompt
+# history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
+# read-only gate. The notes, settings and skills of a config dir are not on it.
 HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
-                        "file-history", "debug")
+                        "file-history", "debug", ".claude.json", "backups")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
