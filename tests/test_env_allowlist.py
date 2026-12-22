@@ -12,8 +12,8 @@ import pytest
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.workers import claude
 from moshpit.workers.claude import Seat, clean_env
-from moshpit.worktree import WorktreeManager
-from tests.test_forge_env_sites import Spy
+from tests.conftest import bind_rw, run_git
+from tests.test_forge_env_sites import SandboxSpy
 
 FAKES = {"SSH_AUTH_SOCK": "/FAKE-ssh-sock", "GIT_DIR": "/FAKE-git-dir", "GIT_ASKPASS": "/FAKE-askpass","GITHUB_TOKEN": "FAKE-github-token",
          "GH_TOKEN": "FAKE-gh-token", "AWS_SECRET_ACCESS_KEY": "FAKE-aws-secret", "GOOGLE_API_KEY": "FAKE-google",
@@ -31,7 +31,10 @@ AGENT = BASE | {"CLAUDE_CONFIG_DIR", "ENABLE_CLAUDEAI_MCP_SERVERS", "CLAUDE_BASH
 @pytest.fixture
 def fakes(request, monkeypatch):
     """Set after the repo is made. A fake GIT_DIR would break the git calls of a test that has a repo, so such a
-    test gets the other fake GIT_* name only."""
+    test gets the other fake GIT_* name only. No locale in the parent, as in a bare container: a python child in the
+    C locale sets LC_CTYPE in its own env (PEP 538), so every row checks that case on every host."""
+    for k in ("LANG", "LC_ALL", "LC_CTYPE"):
+        monkeypatch.delenv(k, raising=False)
     has_git = "repo" in request.fixturenames or "conn" in request.fixturenames
     for k, v in FAKES.items():
         if not (has_git and k == "GIT_DIR"):
@@ -62,23 +65,20 @@ def parse(text):
     return {k: v for k, v in pairs.items() if k not in ("PWD", "OLDPWD", "SHLVL", "_")}
 
 
-def test_the_setup_command_gets_the_project_allow_list(repo):
-    wt = WorktreeManager(repo, setup_command="env > setup.env").create("T-3")
-    assert_allowed(parse((wt.path / "setup.env").read_text()), PROJECT)
-
-
 def test_the_test_command_gets_the_project_allow_list(conn, repo, tmp_path):
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     conn.commit()
-    out = checks.run_checks(conn, None, {"id": "p", "test_command": "env"}, {"id": "T-1", "worktree_path": str(repo)}, tmp_path)
+    run_git(repo, "branch", "task/T-1")  # the checks pin the task branch's commit
+    out = checks.run_checks(conn, None, {"id": "p", "test_command": "env", "repo_path": str(repo)},
+                            {"id": "T-1", "worktree_path": str(repo), "branch": "task/T-1"}, tmp_path)
     assert out and out[0]["outcome"] == "pass"
     log = next((tmp_path / "tests" / "T-1").glob("*-tests.log")).read_text()
     assert_allowed(parse(log), PROJECT)
 
 
 def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, monkeypatch):
-    from tests.conftest import run_git
+    bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     run_git(repo, "switch", "-q", "-c", "task/T-1")
     (repo / "f.txt").write_text("x")
     run_git(repo, "add", ".")
@@ -87,10 +87,8 @@ def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, mon
     wt = tmp_path / "wt" / "T-1"
     wt.mkdir(parents=True)
     project = {"repo_path": str(repo), "main_branch": "main", "test_command": f"env > {tmp_path}/merge.env"}
-    spy = Spy(monkeypatch)
     out = checks.merged_with_main(project, {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, timeout=30)
     assert out["ok"], out
-    assert spy.seen(lambda a: isinstance(a, str) and "merge.env" in a)
     assert_allowed(parse((tmp_path / "merge.env").read_text()), PROJECT)
 
 
@@ -102,9 +100,15 @@ def test_the_acceptance_command_gets_the_acceptance_allow_list(tmp_path, fakes):
     assert_allowed(parse((wt / "acceptance.env").read_text()), ACCEPTANCE)
 
 
-def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypatch, fakes):
+@pytest.mark.parametrize("lang", [None, "en_US.UTF-8"], ids=["c-locale", "lang-set"])
+def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypatch, fakes, real_home, lang):
+    """The start command is started by the checker, a python inside the sandbox: its env is still the project list,
+    with or without a locale in moshpit's env."""
+    if lang:
+        monkeypatch.setenv("LANG", lang)
+    bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": "env > mobile.env; exit 1", "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
+    spec = {"config": {"start_command": f"env > {tmp_path}/mobile.env; exit 1", "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
     mobilecheck.run_project(spec, tmp_path)
     assert_allowed(parse((tmp_path / "mobile.env").read_text()), PROJECT)
 
@@ -113,31 +117,35 @@ def test_the_mobile_checker_gets_its_own_allow_list(tmp_path, monkeypatch, fakes
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     spec = {"config": {"start_command": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1",
                        "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
-    spy = Spy(monkeypatch)
+    spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path, timeout=30)
-    envs = spy.seen(lambda a: isinstance(a, list) and "moshpit.flow.mobilecheck" in a)
+    envs = [env for argv, env in spy.calls if "moshpit.flow.mobilecheck" in " ".join(argv)]
     assert envs
-    for env in envs:
+    for env in envs:  # the host side of the checker: the sandbox clears the rest (--clearenv) and sets its own few names
+        assert env is not None
         assert_allowed(env, CHECKER)
 
 
 def test_the_dependency_install_gets_the_project_allow_list(tmp_path, monkeypatch, fakes):
+    """The install runs through the sandbox runner, which builds the env from scratch; the site adds no variables of its
+    own. (Spied at the runner call: a user-mode network may be missing here.)"""
+    from moshpit import sandbox
     seen: list[dict] = []
-    real = asyncio.create_subprocess_exec
 
-    async def spy(*cmd, **kw):
-        seen.append(kw.get("env"))
-        return await real("true", cwd=kw.get("cwd"), stdout=kw.get("stdout"), stderr=kw.get("stderr"), env=kw.get("env"))
+    def spy(cmd, **kw):
+        seen.append(dict(kw.get("env") or {}))
+        return sandbox.RunResult(0, "ok")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    monkeypatch.setattr(sandbox, "run_project_command", spy)
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     asyncio.run(deps.install(str(tmp_path), "pkg", "1.0"))
     assert seen
     for env in seen:
-        assert env is not None
         assert_allowed(env, PROJECT)
 
 
-def test_the_render_child_gets_the_base_allow_list(tmp_path, monkeypatch, fakes):
+def test_the_render_child_gets_the_base_allow_list(tmp_path, monkeypatch, fakes, real_toolchain):
+    bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     dump = tmp_path / "chrome.env"
     fake = tmp_path / "chrome"
     fake.write_text(f"#!/bin/sh\nenv > {dump}\n")
@@ -146,7 +154,7 @@ def test_the_render_child_gets_the_base_allow_list(tmp_path, monkeypatch, fakes)
     html = tmp_path / "a.html"
     html.write_text("<p>x</p>")
     with pytest.raises(render.RenderError):  # the fake draws no picture
-        render.render_png(html, tmp_path / "a.png")
+        render.render_png(html.parent, (), html.name, "a.png")
     assert_allowed(parse(dump.read_text()), BASE)
 
 

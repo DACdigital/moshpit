@@ -4,16 +4,39 @@ moshpit is a local control room for a team of Claude Code agents. It takes a pro
 
 Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
+![The Crew page of moshpit: one card per agent, with its role, state (working, waiting, done or stuck) and current task](docs/img/crew.png)
+
+A short video of moshpit at work:
+
+https://github.com/user-attachments/assets/085ecb60-b979-4f6c-b10a-32c5f4d47dc4
+
 ## Install and run
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/), git 2.43 or newer (the range CI tests), Node.js (for the UI) and a signed-in Claude Code.
+You need:
+
+- Python 3.12 and [uv](https://docs.astral.sh/uv/).
+- git 2.43 or newer (the range CI tests).
+- Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
+- [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below).
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts.
+
+macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
 ```
 uv sync
 (cd ui && npm install && npm run build)
 uv run moshpit serve                 # http://127.0.0.1:8765, local only
-uv run moshpit init /path/to/repo    # write .moshpit/ into a git repo and register the project
+uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's current branch (main when it exists), register the project
 ```
+
+Open http://127.0.0.1:8765 in a browser.
+
+`moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
+
+### Sign-in
+
+- **Claude:** agents run as Claude Code sessions on your Claude account (moshpit calls it the seat). Sign in with the `claude` command before you start moshpit. moshpit never asks for or stores your login.
+- **GitHub or GitLab:** not needed to try moshpit. A token is only for posting reviews on pull requests, and a deploy key only for pushing merged branches. Both are optional. The forge and push settings are in `integrations.yaml`, and the token is in a file under `~/.moshpit/forge/` (see Integrations). Without them nothing is posted or pushed.
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
@@ -22,7 +45,9 @@ Main settings, all optional:
 | Variable | Meaning |
 |---|---|
 | `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects (default 30) |
+| `MOSHPIT_WARN_AT` | Warn when the seat's usage window reaches this share (default `0.75`). A value that is not above 0 and at most 1 is ignored |
 | `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
+| `MOSHPIT_MIN_FREE_GB` | Free disk, in GiB, that a new run waits for (default 20). `0` turns the check off |
 | `MOSHPIT_METER_POLL_S` | Seconds between polls of each seat's usage (default 300) |
 | `MOSHPIT_METER_STALE_S` | A reading older than this is stale (default 900, three missed polls). Nothing new starts on a seat with a stale or missing reading, and the panel says why. Running agents are not touched. Local models are exempt. `0` turns the stale rule off. If it is not above the poll interval, moshpit uses 3 times the poll interval. |
 | `MOSHPIT_DENY_READ` | Extra paths agents may not read, split by `:` |
@@ -298,3 +323,15 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 - **`roadmap.yaml` comments are not kept.** The file is read and written as plain YAML, so comments and hand formatting are lost on a move. Keys that moshpit does not know are kept. The planner writes no comments.
 - **Not in agent prompts.** `reorder` decisions are left out of task prompts, the lead digest and the advisor prompt.
 - **"Human only" means HTTP only.** Nothing checks who calls the route; it is not an MCP tool, and that is the whole boundary. `POST /roadmap/item/{item}/done` is the same. Authentication for human-only routes is a follow-up.
+
+## Versions
+
+The version is the latest git tag `vX.Y.Z`. After each green merge to `main` the last job of the `tests` workflow (it needs every other job, and runs only for a push to `main`) tags the merged commit with the next patch version (`v0.1.0` is the first). To bump the minor or major number, push a tag by hand, for example `v0.2.0`: the next automatic tag continues from the highest tag (`v0.2.1`). Not every merge gets a tag: when several merges land close together, GitHub runs the tag job for the first and the last and drops the ones in between, so a dropped commit stays untagged. The numbers have no gaps, because the next tag is always the highest plus one.
+
+A checkout without tags shows a development version. A shallow clone (`git clone --depth 1`) builds as `0.0.1.dev1+g<sha>`, and a source archive without `.git` (`git archive`) as `0.0.0`. In a shallow clone, `git fetch --unshallow --tags` and then `uv sync` show the real version.
+
+See the version with `moshpit --version`, in `version` of `GET /v1/overview`, or at the bottom of the UI side bar. After a `git pull` that brings new tags, run `uv sync` so the installed version follows.
+
+## License
+
+MIT. Copyright (c) 2026 DAC.Infomotion Sp. z o.o. See [LICENSE](LICENSE).

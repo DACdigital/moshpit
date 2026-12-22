@@ -26,11 +26,11 @@ def build(build_api):
         yield f
 
 
-def asker(blocking: bool, question: str = Q):
+def asker(blocking: bool, question: str = Q, kind: str | None = None):
     async def fn(client, text, tools):
         if text.startswith("Task"):
             client.reply = await tools.ask_po(question, "The cancel flow of the invented toy.", ["Yes", "No"],
-                                              "Yes, a free slot can be booked again.", blocking)
+                                              "Yes, a free slot can be booked again.", blocking, kind)
             if not blocking:
                 commit_in(client.options.cwd, {"cancel.py": GOOD_ADD})
                 await tools.done("cancel done", [])
@@ -62,7 +62,7 @@ def test_blocking_question_pauses_only_its_task_and_the_answer_becomes_a_decisio
     cancel, listing = start_build(f, asker(True), autonomy="autonomous")
     q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
     assert q["gate"] == "question" and q["status"] == "open" and q["payload"]["blocking"] is True
-    assert q["mode"] == "human"                                # blocking stays with the PO, even autonomous
+    assert q["mode"] == "human"                                # no kind: not classified, so the PO answers
     assert q["task_id"] == cancel and q["payload"]["options"] == ["Yes", "No"]
     f.until(lambda: f.sql("SELECT status, step FROM agent WHERE id = 'A-05'")[0]["status"] == "paused", "paused")
     assert q["id"] in f.sql("SELECT step FROM agent WHERE id = 'A-05'")[0]["step"]
@@ -95,7 +95,7 @@ def test_blocking_question_pauses_only_its_task_and_the_answer_becomes_a_decisio
 
 def test_autonomous_lead_answers_non_blocking_and_the_po_can_override(build):
     f = build
-    cancel, _ = start_build(f, asker(False), autonomy="autonomous")
+    cancel, _ = start_build(f, asker(False, kind="how"), autonomy="autonomous")
     q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
     assert q["mode"] == "lead" and q["payload"]["blocking"] is False
     f.wait_task(cancel, "review")                              # non-blocking: the run went on
@@ -123,7 +123,7 @@ def test_autonomous_lead_answers_non_blocking_and_the_po_can_override(build):
 
 def test_supervised_returns_open_lead_questions_to_the_po(build):
     f = build
-    start_build(f, asker(False), autonomy="autonomous")
+    start_build(f, asker(False, kind="how"), autonomy="autonomous")
     q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
     assert q["mode"] == "lead"
     out = f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "supervised"}))

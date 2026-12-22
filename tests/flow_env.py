@@ -186,7 +186,7 @@ class Flow:
         return [t["id"] for t in self.get("/tasks").json()["items"]]
 
     def wait_task(self, tid, status):
-        return self.until(lambda: self.task(tid)["status"] == status and self.task(tid), f"{tid} {status}")
+        return self.until(lambda: (t := self.task(tid))["status"] == status and t, f"{tid} {status}")
 
 
 BRIEF = {
@@ -239,8 +239,9 @@ async def _designer_script(client, text, tools):
         await tools.design_write("home", MOCKUP, "Home")
 
 
-def _fake_render_png(html: Path, png: Path, size=render.DESKTOP) -> None:
-    """Same contract as render.render_png: a PNG of the asked size at `png`, an old one removed first."""
+def _fake_render_png(repo: Path, folder, name: str, png_name: str, size=render.DESKTOP) -> None:
+    """Same contract as render.render_png: a PNG of the asked size at `repo/folder/png_name`, an old one removed first."""
+    png = Path(repo).joinpath(*folder) / png_name
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
