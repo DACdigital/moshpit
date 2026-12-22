@@ -17,7 +17,7 @@ from claude_agent_sdk import ClaudeSDKClient
 
 from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec
-from moshpit.workers.claude import ClaudeAdapter, clean_shell, in_root
+from moshpit.workers.claude import ClaudeAdapter  # names new here go through `claude.`: a test must run on main
 from tests.fakes import FakeSDK
 
 POISON = ("alias ls='echo ALIAS-RAN'\n"
@@ -157,13 +157,13 @@ def test_a_shell_that_loads_startup_files_stops_the_run(tmp_path, monkeypatch, b
     monkeypatch.setattr(claude, "WRAPPER", package / claude.WRAPPER.name)
     monkeypatch.setattr(claude, "SHELL_WRAPPER", package / "clean_shell.sh")
     with pytest.raises(RuntimeError, match="no read-only run starts"):
-        clean_shell()
+        claude.clean_shell()
 
 
 def test_a_clean_shell_the_sandbox_cannot_read_stops_the_run(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "1")
     with pytest.raises(RuntimeError, match="cannot read"):
-        clean_shell((str(tmp_path),))
+        claude.clean_shell((str(tmp_path),))
 
 
 def test_a_clean_shell_that_cannot_be_staged_or_run_stops_the_run(monkeypatch):
@@ -173,10 +173,10 @@ def test_a_clean_shell_that_cannot_be_staged_or_run_stops_the_run(monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(claude.project_sandbox, "probe_shell", lambda *a, **kw: None)
         with pytest.raises(RuntimeError, match="does not run"):
-            clean_shell()
+            claude.clean_shell()
     monkeypatch.setattr(claude, "write_new_under", disk_full)
     with pytest.raises(RuntimeError, match="cannot be set up") as caught:
-        clean_shell()
+        claude.clean_shell()
     assert "/secret" not in str(caught.value)
 
 
@@ -185,7 +185,7 @@ def test_a_shell_probe_that_cannot_start_returns_nothing(tmp_path):
 
 
 def test_the_clean_shell_is_beside_the_data_dir_not_in_it(tmp_path):
-    shell = Path(clean_shell((str(tmp_path / "data"),)))
+    shell = Path(claude.clean_shell((str(tmp_path / "data"),)))
     assert shell == tmp_path / "data-shell" / "bash"
 
 
@@ -207,11 +207,11 @@ def test_only_a_read_only_run_gets_the_clean_shell(tmp_path):
 def test_a_read_only_command_does_not_run_in_another_shell(tmp_path):
     """The CLI falls back to the operator's shell, silently, when it rejects the one moshpit names."""
     (tmp_path / "f").write_text("RAN\n")
-    command = in_root({"command": "cat f"}, str(tmp_path), clean=True)["command"]
+    command = claude.in_root({"command": "cat f"}, str(tmp_path), clean=True)["command"]
 
     def run(shell):
         return subprocess.run([shell, "-c", command], cwd=tmp_path, capture_output=True, text=True, env={})
 
     other = run("/bin/bash")
     assert other.returncode != 0 and other.stdout == ""
-    assert run(clean_shell()).stdout == "RAN\n"
+    assert run(claude.clean_shell()).stdout == "RAN\n"
