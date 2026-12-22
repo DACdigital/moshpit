@@ -430,7 +430,6 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
     if not cur:
         raise GateError(409, "NO_DESIGN", "there is no design version yet")
     new = cur + 1
-    copied = []
     try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
         for name in plain_files_under(repo, vparts(cur)):
             try:
@@ -438,26 +437,6 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
             except ReadError:  # swapped for a link or a FIFO since the listing: left out
                 continue
             write_bytes_under(repo, vparts(new), name, data)
-            copied.append(name)
-        if "screens.yaml" in copied:  # the copy drops only the later well-formed entries of a repeated screen id
-            try:  # from the raw document and keeps every other entry and key; if nothing drops, bytes stay as-is
-                doc = yaml.safe_load(read_text_safe(vdir(repo, new) / "screens.yaml"))
-                screens = doc.get("screens") if isinstance(doc, dict) else None
-                if isinstance(screens, list):
-                    seen, kept, dropped = set(), [], False
-                    for s in screens:
-                        if _screen_names_ok(s):
-                            if s["id"] in seen:
-                                dropped = True
-                                continue
-                            seen.add(s["id"])
-                        kept.append(s)
-                    if dropped:
-                        doc["screens"] = kept
-                        write_bytes_under(repo, vparts(new), "screens.yaml",
-                                          yaml.safe_dump(doc, sort_keys=False).encode())
-            except (ReadError, yaml.YAMLError, ValueError, RecursionError):
-                pass  # the parser rejects the file in any way: the copy keeps the bytes, as main does
     except (ReadError, OSError):
         raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
                         "or not valid") from None
