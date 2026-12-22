@@ -9,7 +9,6 @@ import time
 from datetime import datetime
 
 from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
-from moshpit.gates import routing
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -135,10 +134,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     def pick():
         # An agent stopped mid-work on a tool or stuck gate comes first: a planner once waited 55 minutes on a
         # read command while the card said "check 22 passes".
-        # The question shape is routing.is_crew_question's, the same check digest.py uses for its message. Scoped to
-        # the stuck gate: the questions screen lists only stuck gates, so a gate "question" approval keeps its card.
-        blocking = [a for a in open_ap if a["gate"] == "risky" or
-                    (a["gate"] == "stuck" and not routing.is_crew_question(a["gate"], a["payload"]))]
+        blocking = [a for a in open_ap if a["gate"] == "risky" or (a["gate"] == "stuck" and not a["payload"].get("question"))]
         if blocking:
             a = blocking[0]
             who = role_of.get(a["agent_id"]) or "An agent"
@@ -153,7 +149,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             screen = "design" if g["payload"].get("phase_id") == "design" else "discovery"
             title = discovery.GATE_TITLE if screen == "discovery" else "Approve the design"
             return act("sign", title, g["title"] + " is waiting for your decision.", screen, "Review", 1)
-        qs = [a for a in open_ap if a["gate"] == "stuck" and routing.is_crew_question(a["gate"], a["payload"])]
+        qs = [a for a in open_ap if a["gate"] == "stuck" and a["payload"].get("question")]
         if qs:
             roles = {role_of.get(a["agent_id"]) for a in qs}
             who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
