@@ -1,6 +1,6 @@
-"""A run may keep its transcripts in another config dir than ~/.claude: a seat's claude_config_dir or the server's
-CLAUDE_CONFIG_DIR. The read-only gate, the Read deny rules and the sandbox refuse the session store of each. FAKE dirs
-only."""
+"""A run may use another config dir than ~/.claude: a seat's claude_config_dir or the server's CLAUDE_CONFIG_DIR.
+The read-only gate, the Read deny rules and the sandbox refuse the private entries of each (the session store, the
+login file, the history and caches) and leave the notes, settings and skills readable. FAKE dirs only."""
 
 import shutil
 from pathlib import Path
@@ -14,17 +14,34 @@ from moshpit.workers.claude import bash_reads_denied, read_deny_rules
 from tests.test_sandbox_isolation import SECRET, World
 
 # Spelled out, not read from the code: a list taken from the code would lose an entry with the entry.
-FOLDERS = ["projects", "todos", "sessions"]
-SOURCES = ["seat", "second-seat", "env"]
-TABLE = [(s, f) for s in SOURCES for f in FOLDERS]
+DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug"]
+FILES = ["history.jsonl", ".credentials.json"]
+OPEN = ["CLAUDE.md", "settings.json", "skills/s/SKILL.md"]
+SOURCES = ["default", "seat", "second-seat", "env"]
+TABLE = [(s, n) for s in SOURCES for n in DIRS + FILES]
 needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is not installed")
 
 
+def _file(cfg: Path, name: str) -> Path:
+    """The file that holds the fake secret of the entry `name`."""
+    return cfg / name / "x" / "y.jsonl" if name in DIRS else cfg / name
+
+
 def _fill(cfg: Path) -> None:
-    for folder in FOLDERS:
-        (cfg / folder / "x").mkdir(parents=True)
-        (cfg / folder / "x" / "y.jsonl").write_text(SECRET)
-    (cfg / "CLAUDE.md").write_text("fine-notes")
+    for name in DIRS + FILES:
+        _file(cfg, name).parent.mkdir(parents=True, exist_ok=True)
+        _file(cfg, name).write_text(SECRET)
+    for rel in OPEN:
+        (cfg / rel).parent.mkdir(parents=True, exist_ok=True)
+        (cfg / rel).write_text("fine-notes")
+
+
+def _rules(deny) -> list[str]:
+    return [r for p in deny for r in read_deny_rules(p)]
+
+
+def _rule(path: Path) -> str:
+    return f"Read(/{path}/**)" if path.is_dir() else f"Read(/{path})"
 
 
 @pytest.fixture
@@ -33,6 +50,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(w.home))
     monkeypatch.delenv("MOSHPIT_DENY_READ", raising=False)
     w.cfg = {s: tmp_path / "cfg" / s for s in SOURCES}
+    w.cfg["default"] = w.home / ".claude"
     for cfg in w.cfg.values():
         _fill(cfg)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(w.cfg["env"]))
@@ -53,51 +71,85 @@ def _deny(w):
     return deny_read(w.conn, {"id": "p", "repo_path": str(w.repo)}, w.data)
 
 
-@pytest.mark.parametrize("source,folder", TABLE)
-def test_the_gate_and_the_read_rules_refuse_the_store_of_each_config_dir(world, source, folder):
-    store = world.cfg[source] / folder
+@pytest.mark.parametrize("source,name", TABLE)
+def test_the_gate_and_the_read_rules_refuse_each_entry_of_each_config_dir(world, source, name):
+    entry = world.cfg[source] / name
     deny = _deny(world)
-    assert bash_reads_denied(f"cat {store}/x/y.jsonl", deny, str(world.wt))
-    assert f"Read(/{store}/**)" in [r for p in deny for r in read_deny_rules(p)]
-    assert bash_reads_denied(f"cat {world.cfg[source]}/CLAUDE.md", deny, str(world.wt)) is None
+    assert bash_reads_denied(f"cat {_file(world.cfg[source], name)}", deny, str(world.wt))
+    assert _rule(entry) in _rules(deny)
 
 
-@pytest.mark.parametrize("source,folder", TABLE)
-def test_secret_paths_names_the_store_of_each_config_dir(world, source, folder):
-    assert world.cfg[source] / folder in sandbox.secret_paths(world.data)
+@pytest.mark.parametrize("source", SOURCES)
+def test_notes_settings_and_skills_stay_readable(world, source):
+    deny = _deny(world)
+    for rel in OPEN:
+        path = world.cfg[source] / rel
+        assert bash_reads_denied(f"cat {path}", deny, str(world.wt)) is None, rel
+        assert not [p for p in deny if path == Path(p) or Path(p) in path.parents], rel
 
 
 @needs_bwrap
-@pytest.mark.parametrize("mode", ["ro", "rw"])
-@pytest.mark.parametrize("source,folder", TABLE)
-def test_a_bound_config_dir_does_not_show_its_store(world, source, folder, mode):
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_bound_config_dir_still_shows_notes_settings_and_skills(world, source):
     cfg = world.cfg[source]
-    r = world.run(f"cat '{cfg}/{folder}/x/y.jsonl' 2>&1; true", **{mode: [cfg]})
-    assert SECRET not in r.output, r.output
+    r = world.run(" ".join(f"cat '{cfg / rel}';" for rel in OPEN), rw=[cfg])
+    assert r.output.count("fine-notes") == len(OPEN), f"{r.output} {r.reason}"
+
+
+@pytest.mark.parametrize("source,name", TABLE)
+def test_secret_paths_names_each_entry_of_each_config_dir(world, source, name):
+    assert world.cfg[source] / name in sandbox.secret_paths(world.data)
 
 
 @needs_bwrap
 @pytest.mark.parametrize("mode", ["ro", "rw"])
-@pytest.mark.parametrize("source,folder", TABLE)
-def test_a_dir_inside_a_store_is_not_bound(world, source, folder, mode):
-    inner = world.cfg[source] / folder / "x"
-    r = world.run(f"cat '{inner}/y.jsonl' 2>&1; true", **{mode: [inner]})
+@pytest.mark.parametrize("source,name", TABLE)
+def test_a_bound_config_dir_does_not_show_its_private_entries(world, source, name, mode):
+    cfg = world.cfg[source]
+    r = world.run(f"cat '{_file(cfg, name)}' 2>&1; echo ran", **{mode: [cfg]})
+    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
+
+
+@needs_bwrap
+@pytest.mark.parametrize("mode", ["ro", "rw"])
+@pytest.mark.parametrize("source,name", TABLE)
+def test_a_private_entry_is_not_bound(world, source, name, mode):
+    target = _file(world.cfg[source], name)
+    inner = target.parent if name in DIRS else target
+    r = world.run(f"cat '{target}' 2>&1; true", **{mode: [inner]})
     assert SECRET not in r.output, r.output
 
 
-@pytest.mark.parametrize("where", [".claude", "cfg-seat", "cfg-env"])
-def test_the_target_of_a_symlinked_store_dir_is_refused(world, tmp_path, where):
-    cfg = {".claude": world.home / ".claude", "cfg-seat": world.cfg["seat"], "cfg-env": world.cfg["env"]}[where]
+LINKS = [("default", "projects"), ("seat", "projects"), ("env", "projects"), ("seat", "history.jsonl"),
+         ("env", ".credentials.json")]
+
+
+def _link(world, tmp_path, source, name) -> Path:
+    """Replace the entry by a symlink to a place outside the config dir; returns the target."""
+    entry = world.cfg[source] / name
     target = tmp_path / "elsewhere"
-    (target / "x").mkdir(parents=True)
-    (target / "x" / "y.jsonl").write_text(SECRET)
-    cfg.mkdir(exist_ok=True)
-    shutil.rmtree(cfg / "projects", ignore_errors=True)
-    (cfg / "projects").symlink_to(target)
+    entry.rename(target)
+    entry.symlink_to(target)
+    return target
+
+
+@pytest.mark.parametrize("source,name", LINKS)
+def test_the_target_of_a_symlinked_entry_is_refused(world, tmp_path, source, name):
+    target = _link(world, tmp_path, source, name)
     deny = _deny(world)
-    assert f"Read(/{target}/**)" in [r for p in deny for r in read_deny_rules(p)]
-    assert bash_reads_denied(f"cat {target}/x/y.jsonl", deny, str(world.wt))
+    assert _rule(target) in _rules(deny)
+    assert bash_reads_denied(f"cat {target / 'x' / 'y.jsonl' if name in DIRS else target}", deny, str(world.wt))
     assert target in sandbox.secret_paths(world.data)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("mode", ["ro", "rw"])
+@pytest.mark.parametrize("source,name", LINKS)
+def test_a_command_still_runs_when_an_entry_is_a_symlink(world, tmp_path, source, name, mode):
+    cfg = world.cfg[source]
+    _link(world, tmp_path, source, name)
+    r = world.run(f"echo ran; cat '{_file(cfg, name)}' 2>&1; true", **{mode: [cfg]})
+    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
 
 
 def test_an_unreadable_seat_database_keeps_the_other_dirs_hidden(world, tmp_path, monkeypatch):
@@ -114,16 +166,3 @@ def test_a_bad_seat_value_does_not_break_the_hidden_list(world, value):
     world.conn.execute("UPDATE user SET claude_config_dir = ? WHERE id = 'u0'", (value,))
     world.conn.commit()
     assert world.cfg["second-seat"] / "projects" in sandbox.secret_paths(world.data)
-
-
-@needs_bwrap
-@pytest.mark.parametrize("mode", ["ro", "rw"])
-def test_a_command_still_runs_when_a_store_dir_is_a_symlink_under_a_bound_config_dir(world, tmp_path, mode):
-    cfg = world.cfg["seat"]
-    target = tmp_path / "elsewhere"
-    target.mkdir()
-    (target / "y.jsonl").write_text(SECRET)
-    shutil.rmtree(cfg / "projects")
-    (cfg / "projects").symlink_to(target)
-    r = world.run(f"echo ran; cat '{cfg}/projects/y.jsonl' 2>&1; true", **{mode: [cfg]})
-    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
