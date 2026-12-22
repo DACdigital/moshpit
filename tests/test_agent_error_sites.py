@@ -38,23 +38,41 @@ def details(f, action):
     return "\n".join(r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE action = ?", action))
 
 
-def test_control_decide_gives_no_git_output_of_a_failed_merge(manual):  # noqa: F811
-    f = manual
+def open_merge_gate(f, autonomy=None) -> str:
+    """A merge approval of one checked task, in a repo where the merge then fails with git naming a path."""
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
     tid = f.plan_and_approve_specs()[0]
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
     f.ok(f.post(f"/tasks/{tid}/assign"), 201)
     f.wait_task(tid, "review")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    if autonomy:
+        with f.c.app.state.flow.conn() as c:
+            c.execute("UPDATE project SET autonomy = ? WHERE id = 'demo'", (autonomy,))
+            c.commit()
     approval = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
-    f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
     (f.repo / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
     (f.repo / ".git" / "objects" / "info" / "alternates").write_text(LEAK + "\n")
     (f.repo / ".git" / "index").write_bytes(b"garbage")
-    out = Mcp(f).ok("decide", project_id="demo", approval_id=approval, outcome="approve", reason="x")
+    return approval
+
+
+def check_merge_failed(out: dict) -> None:
     merge = out["effects"]["merge"]
     assert merge["outcome"] == "failed" and merge["code"] == "GIT_FAILED", merge
     assert merge["message"] == "git status failed", merge
+
+
+def test_control_decide_gives_no_git_output_of_a_failed_merge(manual):  # noqa: F811
+    approval = open_merge_gate(manual)
+    manual.ok(manual.c.put(manual.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
+    check_merge_failed(Mcp(manual).ok("decide", project_id="demo", approval_id=approval, outcome="approve", reason="x"))
+
+
+def test_lead_decide_gives_no_git_output_of_a_failed_merge(manual):  # noqa: F811
+    approval = open_merge_gate(manual, autonomy="autonomous")
+    gate = manual.c.app.state.gate_client
+    check_merge_failed(asyncio.run(gate.decide(approval, "approve", "x", "A-01", project_id="demo")))
 
 
 def test_control_discovery_post_gives_a_clean_reason_for_the_agent_that_did_not_start(flow, monkeypatch):
