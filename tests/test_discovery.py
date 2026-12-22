@@ -370,6 +370,7 @@ def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
     ("- OD-05 Contact support@example.com, 2026-02-08", False),
     ("- OD-06 Use @types/node, 2026-02-09", False),
     ("- OD-07 Ping @example.com, 2026-02-10", False),
+    ("- OD-08 Email sales@team, 2026-02-11", False),
 ])
 def test_owners_dates_at_owner_is_a_handle_not_an_email_or_a_package(flow, line, owner):
     """An "@name" counts as an owner only at the start, after a space or after "(", and the name is not
