@@ -9,6 +9,7 @@ import threading
 import pytest
 
 from moshpit import db
+from moshpit.gates import approvals
 from tests.fakes import init_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
@@ -60,6 +61,7 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
     base, e, crash = server
     one, two = e.task("one"), e.task("two")
     page = browser.new_page(viewport={"width": 1440, "height": 900})
+    banner = page.locator("[role=status].note", has_text=STOPPED)  # the project line, not the message on a save
 
     def statuses() -> list[str]:
         return sorted(r["status"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"])
@@ -87,14 +89,23 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         page.goto(f"{base}/#/p/demo")
         page.get_by_role("button", name="Kill the amps").click()
         page.get_by_role("button", name="Stop all runs").click()
-        page.get_by_text(STOPPED).wait_for()
+        banner.wait_for()
         page.screenshot(path=str(tmp_path / "stopped.png"))
         stopped = ["failed", "interrupted"]  # the lead crashed, the worker was stopped, the queued run is gone
         until(lambda: statuses() == stopped, "the live run ended", observe=statuses)
         until(audited, "the lead restart gave up after its backoff", wait_s=BACKOFF_S + 10)
         assert statuses() == stopped  # nothing new came after the backoff
+        assert [r["status"] for r in e.q("SELECT status FROM agent WHERE project_id = 'demo' AND id = 'A-05'")] == ["stopped"]
         page.screenshot(path=str(tmp_path / "after-backoff.png"))
+        page.reload()
+        banner.wait_for()
+        page.screenshot(path=str(tmp_path / "reloaded.png"))
+        approvals.raise_gate(e.conn, e.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id="A-05",
+                             role="backend-dev", action="Bash(npm publish)")
+        page.goto(f"{base}/#/p/demo/approvals")
+        page.get_by_role("button", name="Approve").click()
+        page.get_by_text("Saved. Stopped by you").wait_for()
         assert page.request.post(f"{base}/v1/projects/demo/lead").status == 201
-        page.get_by_text(STOPPED).wait_for(state="detached")
+        banner.wait_for(state="detached")
     finally:
         close_page(page)

@@ -284,3 +284,18 @@ def test_an_approval_saved_during_a_stop_says_so(tmp_path, repo):
             assert "Nothing starts until you start the lead" in approve(raised("two"))["stopped"]
     finally:
         conn.close()
+
+
+def test_a_stopped_project_queues_no_lead_start_either(env):  # noqa: F811
+    env.conn.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot: it would wait
+    env.conn.commit()
+
+    async def go():
+        await env.mgr.kill_all()
+        try:
+            await wire(env).ensure("demo")
+        except RunError as e:
+            return e.code
+
+    assert asyncio.run(go()) == "START_STOPPED"
+    assert env.mgr.queued("demo") == []
