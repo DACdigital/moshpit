@@ -8,7 +8,7 @@ import pytest
 
 from moshpit.flow import roadmap_draft as rd
 from tests.flow_env import make_api
-from tests.test_roadmap_draft_format import BAD, MOCKINGBIRB, good
+from tests.test_roadmap_draft_format import BAD, SAMPLE_ROADMAP, good
 
 FILE = ".moshpit/discovery/roadmap-draft.yaml"
 
@@ -56,17 +56,17 @@ def tracked(f) -> bool:
 
 def test_the_architect_writes_a_draft_and_the_page_serves_it(flow):
     f = flow
-    result, error = as_role(f, "architect", lambda tools: tools.roadmap_draft_write(MOCKINGBIRB))
+    result, error = as_role(f, "architect", lambda tools: tools.roadmap_draft_write(SAMPLE_ROADMAP))
     assert error is None and json.loads(result) == {"saved": True, "problems": []}
     view = f.get("/roadmap/view").json()
-    assert view["draft_structured"] == rd.validate(MOCKINGBIRB)[0]
+    assert view["draft_structured"] == rd.validate(SAMPLE_ROADMAP)[0]
     assert [p["id"] for p in view["draft_structured"]["phases"]] == ["P0", "P1", "P2", "P3"]
     assert stored(flow) is not None and tracked(flow)  # committed, like the estimate
 
 
 def test_the_analyst_cannot_write_the_draft(flow):
     f = flow
-    _, error = as_role(f, "analyst", lambda tools: tools.roadmap_draft_write(MOCKINGBIRB))
+    _, error = as_role(f, "analyst", lambda tools: tools.roadmap_draft_write(SAMPLE_ROADMAP))
     assert isinstance(error, PermissionError) and "architect" in str(error)
     assert stored(f) is None and f.get("/roadmap/view").json()["draft_structured"] is None
 
