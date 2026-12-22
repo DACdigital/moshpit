@@ -138,7 +138,7 @@ def test_a_covered_gate_is_approved_and_cites_the_decision(conn, proj):
 def test_a_covered_note_keeps_the_answer_whole_and_cuts_only_a_long_question(conn, proj):
     bus = EventBus()
     question = " ".join(f"word{i}" for i in range(62))            # 423 characters: long but a valid question
-    answer = "Yes. " + "Details that the hotel must keep. " * 49  # 1671 characters: fits the decisions file whole
+    answer = "Yes. " + " ".join(["Details that the hotel must keep."] * 49)  # 1670 characters, fits the file whole
     _recorded(conn, po.add(conn, dict(proj), question, answer, kind="gate", by="human",
                            covers="risky Bash(npm install*)"))
     res = approvals.raise_gate(conn, bus, "demo", "risky", "Allow npm install", role="frontend-dev",
