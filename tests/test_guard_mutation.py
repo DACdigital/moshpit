@@ -390,7 +390,7 @@ def _odd_name(r):
 @pytest.mark.parametrize("make,named", [
     (_symlinked_file, "src/link.py: not a regular file"),
     (_symlinked_folder, "src/pkg/mod.py: not a regular file"),
-    (_odd_name, ".py: "),
+    (_odd_name, "src/bad?.py:2 "),
 ], ids=["symlinked file", "symlinked folder", "name that is not UTF-8"])
 def test_a_source_file_the_tool_will_not_touch_is_named_and_the_run_is_not_a_pass(repo, capsys, make, named):
     make(repo)
