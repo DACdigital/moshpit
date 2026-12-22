@@ -11,6 +11,8 @@ from tests.flow_env import GOOD_ADD, commit_in
 from tests.waiting import hold_open
 
 Q = "Should a cancelled booking free the slot at once?"
+LONGQ = ("Should a cancelled booking free the slot at once, or should the slot stay reserved until the original "
+         "guest's payment window closes, because a freed slot can be booked again by a waiting guest?")
 PLAN2 = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "Cancel", "spec": "Context: an invented booking toy.\n\n1. A booking can be cancelled.",
      "tasks": [{"title": "Cancel a booking", "owns": ["cancel_a_booking.py"], "description": "Write cancel.py.", "role": "backend-dev"}]},
@@ -207,6 +209,42 @@ def test_a_new_decision_is_sent_to_the_other_live_runs_of_the_project(build):
         runs = {r["agent_id"]: r["id"] for r in f.get("/runs").json()["items"]}
         f.until(lambda: sent(runs["A-06"]), "frontend run told")
         assert not sent(runs["A-05"])                              # the asker has its own answer message
+    finally:
+        release.set()
+
+
+def test_a_decision_with_a_long_question_is_announced_cut_at_a_word(build):
+    """The broadcast title is cut at a word and names the decision; a mid-word slice hides the question."""
+    f = build
+    release = threading.Event()
+
+    async def slow(client, text, tools):
+        if text.startswith("Task"):
+            await hold_open(release)                           # the turn is running when the decision comes
+
+    f.script.on.update({"backend-dev": asker(True, question=LONGQ), "frontend-dev": slow})
+    f.c.app.state.runs.idle_nudge = True
+    f.plan_and_approve_specs(PLAN2)
+    try:
+        f.ok(f.post("/build/dispatch"))
+        q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
+        f.ok(f.decide(q["id"], "answer", answer="Yes, at once"))
+
+        def told(run_id):
+            evs = f.get(f"/runs/{run_id}").json()["events"]
+            return [e for e in evs if e["payload"].get("event") == "message_queued"
+                    and e["payload"]["text"].startswith("New decision D-1: ")]
+
+        runs = {r["agent_id"]: r["id"] for r in f.get("/runs").json()["items"]}
+        f.until(lambda: told(runs["A-06"]), "frontend run told")
+        text = told(runs["A-06"])[0]["payload"]["text"]
+        assert text.endswith(". Check whether it changes your task.")
+        title = text[len("New decision D-1: "):-len(". Check whether it changes your task.")]
+        assert title.endswith("(cut, see D-1)")
+        assert len(title) <= 120
+        kept = title[:-len(" (cut, see D-1)")]
+        assert LONGQ.startswith(kept) and LONGQ[len(kept)] == " "     # the cut lands on a word boundary
+        assert LONGQ not in text                                      # the question is not repeated whole
     finally:
         release.set()
 

@@ -4,6 +4,7 @@ The digest is built from the database. The lead's memory lives here, not in its 
 """
 
 import json
+import re
 import sqlite3
 
 from moshpit import audit, db
@@ -21,10 +22,71 @@ DECISION_LIMIT = 5
 PAYLOAD_LIMIT = 400
 
 
+def cut_words(text: str, limit: int, ref: str | None = None) -> str:
+    """Cut `text` at a word boundary so the result fits `limit` characters; never mid-word. A cut is
+    marked "(cut)", or "(cut, see D-5)" with the decision reference `ref` so the full text stays
+    findable; the marker counts toward the limit. Text whose first word does not fit is kept whole:
+    a mid-word cut is what this fixes."""
+    if len(text) <= limit:
+        return text
+    marker = f"(cut, see {ref})" if ref else "(cut)"
+    budget = limit - len(marker) - 1  # the space before the marker
+    kept: list[str] = []
+    used = 0
+    for w in text.split():
+        size = len(w) + (1 if kept else 0)
+        if used + size > budget:
+            break
+        kept.append(w)
+        used += size
+    if not kept:  # the first word alone is over the budget: keep the text whole, never mid-word
+        return text
+    return " ".join(kept) + " " + marker
+
+
+def _line(text: str) -> str:
+    """One line, whatever a title, note or answer holds: no field can start a new line or a "## " section."""
+    return " ".join(text.split())
+
+
 def _short(value, limit: int) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+    return cut_words(_line(text), limit)
+
+
+def _cut_questions(data: dict) -> dict:
+    """`data` with its question text cut; options and everything else stay whole."""
+    return {k: cut_words(v, PAYLOAD_LIMIT) if k in ("question", "text") and isinstance(v, str) else v
+            for k, v in data.items()}
+
+
+def _context(payload: dict) -> str:
+    """The approval context for the lead. An open question, or a list of them, keeps every question, option and
+    suggested answer; only the question text is cut. Any other payload keeps the plain cut at a word."""
+    questions = payload.get("questions")
+    if isinstance(questions, list):
+        shown = {**payload, "questions": [_cut_questions(q) if isinstance(q, dict) else q for q in questions]}
+    elif isinstance(payload.get("question"), str):
+        shown = _cut_questions(payload)
+    else:
+        return _short(payload, PAYLOAD_LIMIT)
+    return json.dumps(shown, default=str)
+
+
+_COVERED_PREFIX = re.compile(r"^covered by D-\d+ \(")  # the exact prefix of the covered note the system writes
+
+
+def _decision_note(note: str, limit: int) -> str:
+    """A decision line for the digest. A human's or the lead's reason reaches whole; the covered note
+    'question -> answer' keeps the answer whole and cuts only its question part at a word. Only the exact
+    system prefix above marks a covered note; any other note is kept whole."""
+    if not _COVERED_PREFIX.match(note):
+        return note
+    head, sep, rest = note.partition("): ")
+    question, arrow, answer = rest.partition(" -> ")
+    if not sep or not arrow:  # not the covered shape we write: leave it whole
+        return note
+    return head + sep + cut_words(question, limit) + arrow + answer
 
 
 def _who(conn, pid: str, agent_id: str | None) -> str:
@@ -44,8 +106,8 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
     parts.append(f"raised {a['created_at']}")
     payload = json.loads(a["payload"] or "{}")
     if payload:
-        parts.append("context: " + _short(payload, PAYLOAD_LIMIT))
-    return " | ".join(parts)
+        parts.append("context: " + _context(payload))
+    return _line(" | ".join(parts))
 
 
 def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str) -> str:
@@ -115,18 +177,18 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
     if decided:
         out += ["", "## Recent decisions"]
         out += [f"- {a['id']} {a['status']} by {a['decider_kind']} {a['decided_by']}: "
-                f"{_short(a['decision_note'] or 'no reason', 120)}" for a in decided]
+                f"{_decision_note(a['decision_note'] or 'no reason', 120)}" for a in decided]
 
     from moshpit.flow import po  # the PO decisions file of the project repo
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
     if block:
-        out += ["", "## PO decisions", block]
+        out += ["", "## PO decisions", *block.split("\n")]
 
     events, _ = audit.list_events(conn, project_id, None, AUDIT_LIMIT)
     out += ["", "## Recent audit (newest first)"]
     out += [f"- {e['ts']} {e['actor_type']}:{e['actor_id']} {e['action']} {e['object_type']} {e['object_id']}"
             for e in events] or ["- empty"]
-    return "\n".join(out)
+    return "\n".join(_line(x) for x in out)
 
 
 def lead_prompt(conn: sqlite3.Connection, project_id: str, note: str | None = None) -> str:
