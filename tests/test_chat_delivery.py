@@ -35,7 +35,13 @@ def mine(f, text):
 
 
 def shows(f, text, delivery):
-    return f.until(lambda: (m := mine(f, text)) and m.get("delivery") == delivery, f"{text!r} shows {delivery}")
+    def cond():
+        if not (item := mine(f, text)):
+            return False
+        assert "delivery" in item, "the chat does not say whether a message was delivered"
+        return item["delivery"] == delivery
+
+    return f.until(cond, f"{text!r} shows {delivery}")
 
 
 def send(f, text, to="analyst"):
