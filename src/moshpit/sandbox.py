@@ -197,9 +197,10 @@ HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
 # What no agent may see in any Claude config dir: the session store (full transcripts), the login file, .claude.json (MCP
 # settings and env values) and its copies in backups, and the prompt
 # history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
-# read-only gate. The notes, settings and skills of a config dir are not on it.
+# read-only gate. daemon, ide and ssh hold control keys and connection tokens. The notes, settings and skills of a config
+# dir are not on it.
 HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
-                        "file-history", "debug", ".claude.json", "backups")
+                        "file-history", "debug", ".claude.json", "backups", "daemon", "ide", "ssh")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
