@@ -1481,6 +1481,62 @@ def test_plan_owners_must_not_clash_across_unordered_items(build_flow):
     _check_owners(chained)  # R-3 waits for R-2 directly and for R-1 through M2
 
 
+@pytest.fixture
+def plan_db(repo, conn):
+    """A synced demo project for calling plan.write_plan directly without the app: (conn, project)."""
+    from moshpit.sync import sync_project
+    from moshpit.template import write_template
+    write_template(repo, "Demo", "demo")
+    sync_project(conn, repo)
+    return conn, {"id": "demo", "repo_path": str(repo)}
+
+
+def test_plan_counts_two_spellings_of_one_path_as_an_overlap(plan_db):
+    """The task API normalises owns before it compares them; a plan must do the same, so two spellings
+    of one file are an overlap between items that do not wait for each other."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": ["app/store.py"]}]},
+        {"id": "R-2", "title": "Flags", "spec": "1. flags work.",
+         "tasks": [{"title": "Store flags", "owns": ["app//store.py"]}]}]}]}
+    with pytest.raises(GateError) as e:
+        plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    assert e.value.code == "OWNERS_CLASH" and "app/store.py" in e.value.message
+
+
+def test_plan_stores_owns_normalised_like_the_task_api(plan_db):
+    """Owns are stored in the one cleaning the task API uses: ./app//store.py/ and src/x/../docs/y.md
+    become app/store.py and src/docs/y.md, the spellings later overlap checks compare."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": ["./app//store.py/", "src/x/../docs/y.md"]}]}]}]}
+    plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    stored = conn.execute("SELECT owns FROM task WHERE project_id = 'demo'").fetchone()["owns"]
+    assert json.loads(stored) == ["app/store.py", "src/docs/y.md"]
+
+
+@pytest.mark.parametrize("bad", [["../outside"], ["/abs/src"], ["."]])
+def test_plan_owns_outside_the_repo_are_refused_like_the_task_api(plan_db, bad):
+    """The plan refuses what the task API refuses and names the entry: an entry that leaves the repo,
+    an absolute path or the whole repo is 422 INVALID_OWNS, before anything is written."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": bad}]}]}]}
+    with pytest.raises(GateError) as e:
+        plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    assert e.value.status == 422 and e.value.code == "INVALID_OWNS" and bad[0] in e.value.message
+    assert not conn.execute("SELECT 1 FROM task WHERE project_id = 'demo'").fetchone()
+
+
 def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):
     """A later task of the same item that owns some of the same files waits until the earlier one is done."""
     f = build_flow

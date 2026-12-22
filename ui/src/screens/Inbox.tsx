@@ -38,6 +38,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span></div>
         {blocking && open && <p className="detail" style={{ color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' }}>The agent's task is paused until you answer.</p>}
         <div className="t">{String(p.question || a.title)}</div>
+        {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.context && <p className="detail">{String(p.context)}</p>}
         {rec && (
           <p className="detail">Agent suggests: <b>{rec}</b>{open && <> <button className="btn btn-no btn-sm" onClick={() => setAnswer(rec)}>Use this</button></>}</p>

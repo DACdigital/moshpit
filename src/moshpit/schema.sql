@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS approval (
   decider_kind TEXT CHECK (decider_kind IN ('human','lead','reviewer','auto','mcp')),
   decision_note TEXT,
   escalated INTEGER NOT NULL DEFAULT 0,
+  lead_at TEXT,  -- when this row became the lead's (schema 27); NULL: it was raised for the lead, so created_at is it
   answer TEXT,
   draft_answer TEXT,
   created_at TEXT NOT NULL,
