@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from moshpit import audit, db
+from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
@@ -217,9 +218,11 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     aid = f"AP-{db.next_id(conn, project_id, 'approval')}"
     auto = decision.mode == "auto" or covered is not None
     by, kind, note = ("moshpit", "auto", "automatic by gate policy")
-    if covered:  # the lead answers it from a recorded PO decision and says which one
+    if covered:  # the lead answers it from a recorded PO decision and says which one; the question is cut at a
+        # word (the 300 limit the agent relays use), the answer stays whole so the lead reads the full decision
         d, entry = covered
-        by, kind, note = ("lead", "lead", f"covered by {d['id']} ({entry}): {d['question']} -> {d['answer']}"[:2000])
+        by, kind, note = ("lead", "lead", f"covered by {d['id']} ({entry}): "
+                         f"{cut_words(d['question'], 300, d['id'])} -> {d['answer']}")
     ts = db.now()
     conn.execute(
         "INSERT INTO approval (project_id, id, uid, gate, title, task_id, agent_id, run_id, request_id,"

@@ -542,6 +542,46 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     assert sent == [("A-05.1", 'Answer to your question "which db?": sqlite')]
 
 
+def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keeps_the_reply(env):
+    """A question over 300 chars is cut on a word boundary and marked; the reply reaches the agent whole."""
+    env.mgr.ask_wait_s = 0.05
+    long_q = " ".join(f"word{i}" for i in range(60))  # 409 chars: over the 300 the relay allows
+    reply = "the slot frees at once"
+    results, sent = [], []
+
+    async def deliver(pid, run_id, text, **kw):
+        sent.append((run_id, text))
+        return True
+
+    env.mgr.deliver = deliver
+
+    async def behavior(client, text):
+        yield init_msg()
+        results.append(await tools_of(client).ask(long_q, [], None))
+        env.gate.hold.set()
+        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    env.gate.hold = asyncio.Event()
+    env.gate.decisions = {"stuck": Decision(True, updated_input={"answer": reply})}
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: sent)
+
+    run(go())
+    assert results[0].startswith("Still waiting")
+    [(_run_id, text)] = sent
+    assert text.endswith(f'": {reply}')  # the reply is whole, whatever its length
+    body = text[len('Answer to your question "'):-len(f'": {reply}')]
+    assert body.endswith(" (cut)") and len(body) <= 300
+    part = body[:-len(" (cut)")]
+    assert long_q.startswith(part) and long_q[len(part)] == " "  # a whole word, never a half one
+    assert part != long_q and long_q not in text
+
+
 def test_lead_decide_and_propose_role(env):
     out = {}
 
