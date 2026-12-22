@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models, seats
+from moshpit import audit, db, models, sandbox, seats
 from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -232,9 +232,12 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
              Path(db.default_db_path()).resolve().parent,
              Path.home() / ".ssh", Path.home() / ".config" / "gh", Path.home() / ".claude.json"]
-    # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
+    # The private entries of every Claude config dir: transcripts, the login file, history and caches (the notes,
+    # settings and skills stay readable).
+    cands += sandbox.hidden_config_paths([r[0] for r in c.execute("SELECT claude_config_dir FROM user")])
+    # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login (above) are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).
-    cands += [Path.home() / ".claude" / ".credentials.json"] + _claude_binaries()
+    cands += _claude_binaries()
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
