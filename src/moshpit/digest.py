@@ -43,18 +43,33 @@ def cut_words(text: str, limit: int, ref: str | None = None) -> str:
     return " ".join(kept) + " " + marker
 
 
+def _line(text: str) -> str:
+    """One line, whatever a title, note or answer holds: no field can start a new line or a "## " section."""
+    return " ".join(text.split())
+
+
 def _short(value, limit: int) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    return cut_words(" ".join(text.split()), limit)
+    return cut_words(_line(text), limit)
+
+
+def _cut_questions(data: dict) -> dict:
+    """`data` with its question text cut; options and everything else stay whole."""
+    return {k: cut_words(v, PAYLOAD_LIMIT) if k in ("question", "text") and isinstance(v, str) else v
+            for k, v in data.items()}
 
 
 def _context(payload: dict) -> str:
-    """The approval context for the lead. An open question keeps every option and the suggested answer whole;
-    only the question text is cut. Any other payload keeps the plain cut at a word."""
-    if isinstance(payload.get("question"), str):
-        shown = {**payload, "question": cut_words(payload["question"], PAYLOAD_LIMIT)}
-        return " ".join(json.dumps(shown, default=str).split())
-    return _short(payload, PAYLOAD_LIMIT)
+    """The approval context for the lead. An open question, or a list of them, keeps every question, option and
+    suggested answer; only the question text is cut. Any other payload keeps the plain cut at a word."""
+    questions = payload.get("questions")
+    if isinstance(questions, list):
+        shown = {**payload, "questions": [_cut_questions(q) if isinstance(q, dict) else q for q in questions]}
+    elif isinstance(payload.get("question"), str):
+        shown = _cut_questions(payload)
+    else:
+        return _short(payload, PAYLOAD_LIMIT)
+    return json.dumps(shown, default=str)
 
 
 def _decision_note(note: str, limit: int) -> str:
@@ -87,7 +102,7 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
     payload = json.loads(a["payload"] or "{}")
     if payload:
         parts.append("context: " + _context(payload))
-    return " | ".join(parts)
+    return _line(" | ".join(parts))
 
 
 def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str) -> str:
@@ -162,13 +177,13 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
     from moshpit.flow import po  # the PO decisions file of the project repo
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
     if block:
-        out += ["", "## PO decisions", block]
+        out += ["", "## PO decisions", *block.split("\n")]
 
     events, _ = audit.list_events(conn, project_id, None, AUDIT_LIMIT)
     out += ["", "## Recent audit (newest first)"]
     out += [f"- {e['ts']} {e['actor_type']}:{e['actor_id']} {e['action']} {e['object_type']} {e['object_id']}"
             for e in events] or ["- empty"]
-    return "\n".join(out)
+    return "\n".join(_line(x) for x in out)
 
 
 def lead_prompt(conn: sqlite3.Connection, project_id: str, note: str | None = None) -> str:

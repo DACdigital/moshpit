@@ -186,6 +186,7 @@ def test_a_covered_decision_note_keeps_the_answer_whole_in_the_digest(env):
     kept = qtext[:-len(" (cut)")]
     assert question.startswith(kept) and question[len(kept)] == " "
     assert question not in field
+    assert [line for line in digest.splitlines() if line.startswith(f"- {d['id']} (gate): ")]  # one line each
 
 
 def test_a_long_question_context_keeps_every_option_in_the_approval_message(env):
