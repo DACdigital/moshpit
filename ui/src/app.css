@@ -408,9 +408,8 @@ a.chip { text-decoration: none; }
   .tabs { overflow-x: auto; flex-wrap: nowrap; }
   .tabs button { white-space: nowrap; }
   .row.wrap, .acts { gap: 8px; }
-  .runlog .ev { grid-template-columns: 54px minmax(0,1fr) auto; }
-  /* the narrow label column: a long label (tool_result) wraps inside it instead of lying over the step text */
-  .runlog .k { overflow-wrap: anywhere; }
+  /* the label column is wide enough for the longest label (tool_result): nothing breaks mid-word, nothing lies over the step text */
+  .runlog .ev { grid-template-columns: 90px minmax(0,1fr) auto; }
   .kv { grid-template-columns: 1fr; gap: 0 }
   .kv dd { margin-bottom: 8px; }
 

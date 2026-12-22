@@ -158,7 +158,10 @@ export function RunView() {
   const [stopAsk, setStopAsk] = useState(false)
   const act = useAction()
   const log = useRef<HTMLDivElement>(null)
-  const q = useAsync(() => api.run(pid!, rid!), [pid, rid])
+  // a poll must not start while a run request is in flight: a new request discards the previous one, so against a
+  // slow answer every poll would discard it and the page would never load
+  const busy = useRef(false)
+  const q = useAsync(() => { busy.current = true; return api.run(pid!, rid!).finally(() => { busy.current = false }) }, [pid, rid])
   useEffect(() => { setEvents(q.data?.events ?? []) }, [q.data])
   useProjectEvents(pid, (e) => {
     // run events carry seq and their real kind (assistant, tool_call, ...); project events do not
@@ -185,8 +188,11 @@ export function RunView() {
   }, [events])
   const live = run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting'
   const state = run?.state ?? run?.status
-  // a paused, waiting or queued run is not working: the line names that state and gets no amber warning
+  // a paused, waiting or queued run is not working; nor is a live run whose agent waits (idle, at a gate) or is
+  // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
   const held = state === 'waiting' || state === 'paused' || state === 'queued'
+    || (live && (ag?.status === 'waiting' || ag?.status === 'paused'))
+  const label = held ? ((state === 'running' ? ag?.step : state) ?? undefined) : 'Doing now'
   // while the run is live the pinned "doing now" line and the current step count up every second
   const [now, setNow] = useState(() => Date.now())
   useInterval(() => { if (live) setNow(Date.now()) }, 1000)
@@ -197,7 +203,7 @@ export function RunView() {
   // the run can end while the page is open without emitting an event (a crash emits none): refresh it, so the
   // pinned line stops counting when the run is done
   const done = run != null && (run.status === 'finished' || run.status === 'failed' || run.status === 'interrupted')
-  useInterval(() => { if (!done) q.reload() }, 3000)
+  useInterval(() => { if (!done && !busy.current) q.reload() }, 3000)
   if (!pid || !rid) return <Navigate to="/" replace />
   const send = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runMessage(pid, rid, t)) !== undefined) setMsg('') }
   const redirect = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runRedirect(pid, rid, t)) !== undefined) setMsg('') }
@@ -212,15 +218,16 @@ export function RunView() {
       <PageHead title={`Run ${rid}`} sub={run ? `${run.state ?? run.status}` : ''}>
         <Link to={`/p/${pid}/runs`} className="btn btn-line btn-sm">All runs</Link>
       </PageHead>
-      <Guard loading={q.loading && !run} error={q.error} what="the run">
+      {/* "Could not load the run" is for a first load that failed: with data on screen, a failed refresh changes nothing */}
+      <Guard loading={q.loading && !run} error={run ? undefined : q.error} what="the run">
         {run && (
           <div className="disc" style={{ gridTemplateColumns: 'minmax(0,8fr) minmax(260px,3fr)' }}>
             <div className="stack">
               {live && (
-                <div className={`nowline${!held && nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label={held ? state : 'Doing now'}>
-                  <span className="lbl">{held ? state : 'Doing now'}</span>
+                <div className={`nowline${!held && nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label={label}>
+                  <span className="lbl">{label}</span>
                   <span className="act">{last ? `${last.kind} · ${line(last)}` : 'No output yet. The log fills as the agent works.'}</span>
-                  {nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
+                  {!held && nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
                 </div>
               )}
               <div className="runlog" ref={log} tabIndex={0} aria-label="Run log" aria-live="polite" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollTop + t.clientHeight >= t.scrollHeight - 30) }}>
@@ -233,8 +240,9 @@ export function RunView() {
                       <pre>{line(e)}</pre>
                       <span className="t">
                         <span className="clock">{clockOf(e.ts)}</span>
-                        {/* the duration of the current step ticks every second: keep it out of the announced log */}
-                        {secs != null && <span className={`d${secs > OVER_S ? ' over' : ''}`} aria-hidden={live && e.seq === last?.seq ? 'true' : undefined}>{durLabel(secs)}</span>}
+                        {/* the duration of the current step ticks every second: keep it out of the announced log, and
+                            off a held run's last row, whose timer must not count up */}
+                        {secs != null && !(held && live && e.seq === last?.seq) && <span className={`d${!held && secs > OVER_S ? ' over' : ''}`} aria-hidden={live && e.seq === last?.seq ? 'true' : undefined}>{durLabel(secs)}</span>}
                       </span>
                     </div>
                   )
