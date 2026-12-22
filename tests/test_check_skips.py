@@ -272,11 +272,11 @@ def workflow_allowed_lines():
 
 def test_every_workflow_entry_parses_and_names_a_real_test(tmp_path):
     lines = workflow_allowed_lines()
-    assert len([ln for ln in lines if ln.strip()]) == 12
+    assert len([ln for ln in lines if ln.strip()]) == 11
     allowed = tmp_path / "allowed.txt"
     allowed.write_text("\n".join(lines) + "\n")
     parsed = check_skips.parse_allowed(allowed)
-    assert len(parsed) == 12
+    assert len(parsed) == 11
     for node in parsed:
         path, _, rest = node.partition("::")
         name = rest.split("[", 1)[0]
