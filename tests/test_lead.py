@@ -9,12 +9,13 @@ import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from moshpit import audit, db
-from moshpit.digest import approval_message, build_digest, cut_words
+from moshpit.digest import approval_message, build_digest, cut_words, lead_prompt
 from moshpit.flow import po
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.client import EngineGate
 from moshpit.gates.errors import GateError
+from moshpit.handoff import build_handoff
 from moshpit.lead import LeadAgent
 from moshpit.runs.manager import HANDOFF_PROMPT
 from moshpit.workers.mcp import build_tools
@@ -259,7 +260,7 @@ def test_a_list_of_long_questions_keeps_every_question_and_its_options(env, key)
 
 def test_the_message_names_the_tool_that_accepts_the_answer_and_answering_it_works(env):
     """A crew-question approval names moshpit_answer whichever shape it has: a stuck gate with a questions list
-    (AskUserQuestion) or one with a single question (moshpit_ask). Calling the named tool answers the approval.
+    and a kind (a direct API call) or one with a single question (moshpit_ask). Calling the named tool answers the approval.
     A stuck gate with neither is not a question: it keeps naming moshpit_decide."""
     set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="t")
     questions_list = approvals.raise_gate(env.conn, env.bus, "demo", "stuck", "PO: which database?", role="backend-dev",
@@ -302,6 +303,71 @@ def test_the_message_names_the_tool_that_accepts_the_answer_and_answering_it_wor
     msg = approval_message(env.conn, "demo", gave_up.approval["id"])
     assert msg.startswith("Approval waiting for you")  # not a crew question
     assert "moshpit_decide" in msg and "moshpit_answer" not in msg
+
+
+# every text to the lead names the tool that can settle the approval ----------------------------------
+
+ASK = {"question": "which cache?", "options": ["redis", "memcached"], "recommendation": "redis", "kind": "how"}
+# (gate point or gate, payload, the tool that settles it)
+LEAD_APPROVALS = {
+    "moshpit_ask": ("stuck", ASK, "moshpit_answer"),
+    "po_question": ("question", {"question": "which database?", "context": "", "options": [], "recommendation": "",
+                                 "blocking": False, "kind": "what"}, "moshpit_answer"),
+    "questions_list": ("stuck", {"questions": [{"text": "which database?", "multi": False, "options": ["sqlite"]}],
+                                 "kind": "how"}, "moshpit_answer"),
+    "gave_up": ("stuck", {"reason": "ended without done", "last_message": "I cannot."}, "moshpit_decide"),
+    "risky": ("risky", {"tool": "Bash", "input": {"command": "npm publish"}}, "moshpit_decide"),
+}
+
+
+def lead_approval(env, name) -> tuple[str, str, str]:
+    """Raise one open lead-mode approval; returns (id, the tool that settles it, the other tool)."""
+    set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="t")
+    gate, payload, tool = LEAD_APPROVALS[name]
+
+    async def through_the_gate_client():  # as a run does: it raises the gate, then waits for the decision
+        waiting = asyncio.create_task(env.mgr.gate.request_decision(
+            gate, "backend-dev", payload, {"project_id": "demo", "agent_id": "A-05"}))
+        await asyncio.sleep(0)
+        waiting.cancel()
+
+    if gate == "question":  # raised by the flow service, not by the gate client
+        approvals.raise_gate(env.conn, env.bus, "demo", gate, "PO: which database?", role="backend-dev",
+                             agent_id="A-05", payload=dict(payload))
+    else:
+        asyncio.run(through_the_gate_client())
+    (a,) = approvals_of(env)
+    assert a["mode"] == "lead" and a["status"] == "open"
+    return a["id"], tool, ({"moshpit_answer", "moshpit_decide"} - {tool}).pop()
+
+
+@pytest.mark.parametrize("name", LEAD_APPROVALS)
+def test_the_lead_message_names_the_tool_that_settles_the_approval(env, name):
+    aid, tool, other = lead_approval(env, name)
+    msg = approval_message(env.conn, "demo", aid)
+    assert f"{tool}({aid}" in msg and other not in msg
+
+
+@pytest.mark.parametrize("name", LEAD_APPROVALS)
+def test_the_start_prompt_names_the_tool_on_the_approval_line(env, name):
+    aid, tool, other = lead_approval(env, name)
+    prompt = lead_prompt(env.conn, "demo")
+    intro = prompt.split("# Project digest")[0]
+    assert "moshpit_answer" in intro and "moshpit_decide" in intro
+    (line,) = [x for x in prompt.splitlines() if x.startswith(f"- {aid} [")]
+    assert tool in line and other not in line
+
+
+@pytest.mark.parametrize("name", LEAD_APPROVALS)
+def test_the_handoff_step_names_the_tool_that_settles_the_approval(env, name):
+    aid, tool, other = lead_approval(env, name)
+    (line,) = [x for x in build_handoff(env.conn, "demo", reason="context_size").splitlines() if aid in x]
+    assert tool in line and other not in line
+
+
+def test_the_answer_tool_says_it_answers_a_stuck_agents_question_too():
+    description = {t.name: t for t in build_tools(None, lead=True)}["moshpit_answer"].description
+    assert "crew question" in description and "non-blocking" not in description
 
 
 # exit check: autonomous -> lead decides with a reason, supervised -> human decides ------------------
