@@ -47,6 +47,18 @@ PAGES = {
     "/hidden": GOOD.replace("<p>", "<a href='#' style='position:absolute;left:-9999px'>skip</a>"
                             "<button style='opacity:0;width:10px;height:10px'>x</button><p>"),
     "/clipped": GOOD.replace("<p>", "<div style='width:50px;overflow:hidden;white-space:nowrap'>a very long clipped line</div><p>"),
+    "/drawer-abs": GOOD.replace("<p>", "<nav style='position:absolute;top:0;left:0;width:300px;height:100%;"
+                                "transform:translateX(100vw)'><a href='#' style='display:block;width:300px;height:50px'>Menu</a>"
+                                "</nav><p>"),
+    "/drawer-open": GOOD.replace("<p>", "<nav style='position:fixed;top:0;left:0;width:120vw;height:100%'>"
+                                 "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/abs-escape": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'>"
+                                "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-clipped": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                                 "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/nav-inline": GOOD.replace("<p>", "<nav><a href='#'>Home</a> <a href='#'>About</a> <a href='#'>Contact</a></nav><p>"),
+    "/nav-big": GOOD.replace("<p>", "<nav><a href='#' style='display:inline-block;min-width:48px;min-height:48px'>Home</a>"
+                             " <a href='#' style='display:inline-block;min-width:48px;min-height:48px'>About</a></nav><p>"),
 }
 
 
@@ -85,9 +97,32 @@ def test_a_bad_page_is_found(site, name, kind):
     assert kind in kinds(check(site, name))
 
 
-@pytest.mark.parametrize("name", ["drawer", "table", "carousel", "inline", "footer", "checkbox", "hidden"])
+@pytest.mark.parametrize("name", ["drawer", "table", "carousel", "inline", "footer", "checkbox", "hidden",
+                                  "abs-clipped", "nav-big"])
 def test_good_patterns_do_not_fail(site, name):
     assert check(site, name)["findings"] == []
+
+
+def test_a_closed_drawer_parked_off_the_screen_is_not_content_past_the_edge(site):
+    """A drawer closed by transform is parked outside the screen: its links are not findings. The page can still
+    scroll sideways into it, and that horizontal-scroll finding stays: it is a true defect of the page."""
+    res = check(site, "drawer-abs")
+    assert [f for f in res["findings"] if f["where"] != "html"] == []
+
+
+def test_an_open_drawer_past_the_edge_is_still_found(site):
+    assert "past-right-edge" in kinds(check(site, "drawer-open"))
+
+
+def test_an_absolute_child_that_escapes_a_static_box_is_found(site):
+    """overflow:hidden on a static box does not clip an absolute child whose containing block is outside it."""
+    assert "past-right-edge" in kinds(check(site, "abs-escape"))
+
+
+def test_inline_nav_rows_are_checked(site):
+    """A row of nav links is a row of targets, not prose with an inline link: the WCAG inline exception does not
+    cover it."""
+    assert "small-touch-target" in kinds(check(site, "nav-inline"))
 
 
 def test_a_lone_small_icon_button_still_fails(site):
@@ -297,15 +332,42 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     until(group_gone, "the process group is gone")
 
 
-def test_the_start_failure_keeps_the_app_output_and_has_its_own_hint(monkeypatch, tmp_path, real_home):
+def test_a_start_failure_is_a_skipped_warning_that_keeps_the_app_output(monkeypatch, tmp_path, real_home):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     spec = {"config": {"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"]}
     r = mobilecheck.run_project(spec, tmp_path)
-    assert r["status"] == "fail" and r["start_failed"] and "no node_modules here" in r["message"]
+    assert r["status"] == "skipped" and r["start_failed"] and "no node_modules here" in r["message"]
+
+
+def test_a_runner_failure_keeps_its_own_hint(monkeypatch, tmp_path, real_home):
+    from moshpit.sandbox import RunResult
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command",
+                        lambda cmd, **kw: RunResult(0, "", limit="output", reason="the output limit"))
+    r = mobilecheck.run_project({"config": {"start_command": "true", "url": "http://127.0.0.1:{port}/"},
+                                 "viewports": ["phone"]}, tmp_path)
+    assert r["status"] == "fail" and r["start_failed"] and "the output limit" in r["message"]
     from moshpit.flow.service import merge_check_message
     msg = merge_check_message({"reason": "mobile_fail", "start_failed": True, "message": r["message"]}, "main")
     assert "could not start the app" in msg and "fix the layout" not in msg.lower()
+
+
+def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, monkeypatch, real_home):
+    """The check phase gets one timeout for all viewports together, not one per viewport."""
+    from moshpit.sandbox import RunResult
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw["timeout"])
+        return RunResult(0, '{"status": "pass", "message": "", "findings": []}')
+
+    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", fake_run)
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    cfg = {"start_command": "true", "url": "http://127.0.0.1:{port}/", "paths": ["/"]}
+    for vps in (["phone"], ["phone", "tablet", "desktop"]):
+        mobilecheck.run_project({"config": cfg, "viewports": vps}, tmp_path, timeout=10)
+    assert seen == [mobilecheck.START_WAIT_S + 10 + mobilecheck.STOP_GRACE_S + 10] * 2
 
 
 def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
