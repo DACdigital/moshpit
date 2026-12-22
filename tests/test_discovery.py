@@ -461,6 +461,10 @@ def test_owners_dates_at_owner_is_a_handle_not_an_email_or_a_package(flow, line,
     "- OD-25 Pick a name. owner: *TBD*, 2026-02-01",
     "- OD-26 Pick a name. owner: _TBD_ 2026-02-01",
     "- OD-27 Pick a name. owner: <TBD>, 2026-02-01",
+    # a date alone is no owner; "@tbd" and "no owner yet" are placeholders after "owner:" too
+    "- OD-36 Pick a name. owner: 2026-02-01",
+    "- OD-37 Pick a name. owner: @tbd, 2026-02-02",
+    "- OD-38 Pick a name. owner: no owner yet, 2026-02-03",
 ])
 def test_owners_dates_placeholder_owners_do_not_count(flow, line):
     """A placeholder — empty, "-", TBD, TBC, ?, none, n/a, "to be decided" — is no owner, even when a
