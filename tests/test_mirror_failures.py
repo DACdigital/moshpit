@@ -105,11 +105,13 @@ def test_the_bodys_own_error_passes_through(entry, data):
 def test_a_second_open_in_the_same_thread_is_refused_not_a_hang(entry, data, tmp_path):
     alias = tmp_path / "alias"
     alias.symlink_to(data)  # the same lock file by another spelling
+    open_files = len(os.listdir("/proc/self/fd"))
     for again in (data, alias):
         with mirror.locks(data, PID):
             with pytest.raises(mirror.MirrorUnavailable) as e:
                 _enter(mirror.locks(again, PID) if entry == "locks" else mirror.opened(again, PID, MAIN))
             _fixed(e.value, tmp_path, "nested")
+    assert len(os.listdir("/proc/self/fd")) == open_files  # a refused open closes what it opened
     with mirror.opened(data, PID, MAIN):  # nothing is left marked as open
         pass
 
@@ -120,9 +122,9 @@ def test_another_mirror_may_be_opened_inside(data):
         pass
 
 
-def test_create_needs_the_repo_path_written_out(data):
-    with pytest.raises(TypeError):
-        mirror.create(data, "new", MAIN)
+def test_create_needs_the_repo_path_written_out():
+    """A caller that forgets it must not silently get no overlap check: it has no default (mypy refuses the call)."""
+    assert inspect.signature(mirror.create).parameters["repo_path"].default is inspect.Parameter.empty
 
 
 def _error(cls: type) -> Exception:

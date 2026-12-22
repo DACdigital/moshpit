@@ -214,7 +214,7 @@ def test_a_project_without_a_mirror_is_missing(data, tmp_path):
 
 
 BAD_IDS = ["", "a/b", "..", "a.b", "x" * 65, "a b", "é", "a\n", "/abs"]
-BAD_BRANCHES = ["", "-x", "a b", "a..b", "x.lock", "/a", "a//b", "a\n", "x" * 101, "é"]
+BAD_BRANCHES = ["", "-x", "a b", "a..b", "x.lock", "/a", "a//b", "a\n", "é"]
 
 
 @pytest.mark.parametrize("bad", BAD_IDS)
@@ -410,7 +410,7 @@ def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):
 def test_every_category_has_a_message_and_a_row_in_the_tables():
     covered = {r[1] for r in STATUS_ROWS} | {r[1] for r in CREATE_ROWS} | {"missing", "bad_project_id",
                                                                            "bad_main_branch", "task_main_branch",
-                                                                           "nested"}
+                                                                           "long_main_branch", "nested"}
     assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
 
 

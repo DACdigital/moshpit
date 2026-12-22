@@ -25,7 +25,7 @@ def _data(tmp_path: Path) -> Path:
     return d
 
 
-GOOD = ["main", "release/2.0", "feature/a-b_c.d", "_x", "tasks", "a/task", "Task", "x" * 100]
+GOOD = ["main", "release/2.0", "feature/a-b_c.d", "_x", "tasks", "a/task", "Task", "x" * 200]
 
 
 @pytest.mark.parametrize("name", GOOD)
@@ -36,11 +36,27 @@ def test_a_good_main_branch_works_in_init_and_in_create(name, tmp_path):
     assert mirror.status(data, "toy", name).state == "ok"
 
 
+@pytest.mark.parametrize("name", ["x" * 201, "a/" * 100 + "b"], ids=["one-part", "many-parts"])
+def test_a_name_over_200_characters_is_refused_by_both_with_the_reason(name, tmp_path):
+    with pytest.raises(NoBranch, match="longer than 200 characters"):
+        check_branch_name(tmp_path, name)
+    with pytest.raises(mirror.MirrorUnavailable, match="longer than 200 characters") as e:
+        mirror.create(_data(tmp_path), "toy", name, repo_path=None)
+    assert e.value.category == "long_main_branch"
+
+
+@pytest.mark.parametrize("name", [None, 5, b"main"])
+def test_a_main_branch_that_is_not_text_is_a_bad_name(name, tmp_path):
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror.create(_data(tmp_path), "toy", name, repo_path=None)
+    assert e.value.category == "bad_main_branch"
+
+
 def test_init_records_a_slash_branch(tmp_path):
     assert init_branch(_repo(tmp_path / "r", "release/2.0")) == "release/2.0"
 
 
-BAD = ["", "-x", "a b", "é", "a\n", "a\0", "a~b", "x" * 101, "a..b", "a//b", "/a", "a/", ".a", "a/.b", "a.lock",
+BAD = ["", "-x", "a b", "é", "a\n", "a\0", "a~b", "a..b", "a//b", "/a", "a/", ".a", "a/.b", "a.lock",
        "a.lock/b", "a."]
 TASK = ["task", "task/a", "task/a/b"]
 
