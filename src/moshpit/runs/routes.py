@@ -279,6 +279,7 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
     app.state.lead = lead = LeadAgent(lambda: app.state.runs, app.state.db_path, app.state.bus,
                                       auto_start=lead_auto)
     mgr.lead_exit_hook = lead.on_lead_exit
+    mgr.lead_gone_hook = lead.escalate_run_ended
     mgr.recover()
 
     @app.exception_handler(RunError)
