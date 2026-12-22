@@ -45,11 +45,13 @@ function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: st
       {queued.length > 0 && <div className="muted">Queued for the {queued.join(' and the ')}: not delivered yet.</div>}
       {lost.length > 0 && <>
         <div className="lost"><Icon name="alert" />Not delivered to the {lost.join(' or the ')}.</div>
-        {!msg.attachment && <div className="row wrap">
-          <span className="muted">The agent may already have it.</span>
-          <button className="btn btn-line btn-sm" onClick={() => act.run(() => copy(msg.text)).then((done) => setCopied(!!done))}>{copied ? 'Copied' : 'Copy text'}</button>
-          {!closed && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={resend}>Send again</button>}
-        </div>}
+        {!msg.attachment && <>
+          <div className="muted">The agent may already have it.</div>
+          <div className="row wrap">
+            <button className="btn btn-line btn-sm" onClick={() => act.run(() => copy(msg.text)).then((done) => setCopied(!!done))}>{copied ? 'Copied' : 'Copy text'}</button>
+            {!closed && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={resend}>Send again</button>}
+          </div>
+        </>}
       </>}
       {act.error && <ErrorBox error={act.error} />}
     </div>
