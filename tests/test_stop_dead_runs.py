@@ -149,6 +149,41 @@ def test_a_queued_run_is_not_ended_as_a_dead_run(env):
     assert not e.q("SELECT 1 AS x FROM run WHERE project_id='demo' AND id=?", r["id"])  # no row was ever made
 
 
+# a queued run id in one project does not block a dead run with the same id in another ---------------
+
+def test_a_queued_run_id_in_another_project_does_not_block_a_dead_run(env, tmp_path):
+    """Queued runs have no row: the queued id of one project must not keep the error for a dead run with the
+    same id in another. Per-run stop ends it; kill_all lists and ends it too."""
+    e = env
+    repo2 = init_repo(tmp_path / "repo2")
+    write_template(repo2, "Demo2", "demo2")
+    sync_project(e.conn, repo2)
+    other = e.q("SELECT id FROM agent WHERE project_id='demo2' ORDER BY id LIMIT 1")[0]["id"]
+    e.mgr.seats["default"] = {"windows": {}, "paused_until": e.now + 9999}  # the seat holds the run back: it queues
+    tid = e.task()
+
+    async def go():
+        r = await e.mgr.start_run("demo", "A-05", tid)
+        assert r["state"] == "queued"  # its id has no row in any project
+        dead_run(e, "demo2", r["id"], other)  # a dead run with the same id in the other project
+        await e.mgr.stop("demo2", r["id"])
+        row = e.q("SELECT status, exit_reason, ended_at FROM run WHERE project_id='demo2' AND id=?", r["id"])[0]
+        agent = e.q("SELECT status FROM agent WHERE project_id='demo2' AND id=?", other)[0]
+        queued = len(e.mgr.queue) == 1  # the queued run of demo is untouched by the other project's stop
+        e.conn.execute("UPDATE run SET status='running', exit_reason=NULL, ended_at=NULL"
+                       " WHERE project_id='demo2' AND id=?", (r["id"],))  # another dead run with the same id
+        e.conn.commit()
+        res = await e.mgr.kill_all()
+        return r, row, agent, queued, res
+
+    r, row, agent, queued, res = run(go())
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    assert agent["status"] == "paused"  # the dead run's own agent is released
+    assert queued
+    assert {"project_id": "demo2", "run_id": r["id"]} in res["stopped"]
+    assert res["dropped_from_queue"] == [{"project_id": "demo", "run_id": r["id"]}]
+
+
 def test_a_starting_run_is_not_ended_as_a_dead_run(env):
     e = env
     tid = e.task()
