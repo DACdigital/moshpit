@@ -244,7 +244,16 @@ _FORMS = [
      "def f(key, value):\n    buckets[key].append(value)\n", ("buckets",)),
     ("bound inside a module-level if block", "if DEBUG:\n    trace = []\nelse:\n    trace = None\n\n\n"
      "def f(x):\n    trace.append(x)\n", ("trace",)),
+    ("bound inside a module-level try", "try:\n    trace = []\nexcept OSError:\n    trace = None\n\n\n"
+     "def f(x):\n    trace.append(x)\n", ("trace",)),
+    ("bound by a module-level for", "for cache in [{}, {}]:\n    pass\n\n\ndef f(key):\n    cache[key] = 1\n",
+     ("cache",)),
+    ("bound by a module-level with", "with ctx() as guard:\n    pass\n\n\ndef f():\n    guard.add(1)\n",
+     ("guard",)),
     ("bound by a tuple unpack", "a, b = [], []\n\n\ndef f(x):\n    a.append(x)\n    b.append(x)\n", ("a", "b")),
+    ("bound by a starred target", "first, *rest = [], []\n\n\ndef f(x):\n    rest.append(x)\n", ("rest",)),
+    ("bound by a def statement", "def handler():\n    pass\n\n\ndef f():\n    global handler\n    handler = None\n",
+     ("handler",)),
     ("comprehension value", "seen = {x for x in range(3)}\n\n\ndef f(x):\n    seen.add(x)\n", ("seen",)),
     ("mutation in a nested function", "items = []\n\n\ndef outer():\n    def inner():\n        items.append(1)\n"
      "    return inner\n", ("items",)),
