@@ -31,7 +31,7 @@ from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
-from moshpit.privacy import scrub_paths, short_reason
+from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import transcript
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -1563,7 +1563,7 @@ class RunManager:
         try:
             return await self.gate.request_decision(point, live.role_id, action, ctx)
         except Exception as ex:
-            return Decision(False, f"gate error: {type(ex).__name__}: {ex}")
+            return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         finally:
             live.waiting -= 1
             if not live.waiting and not live.paused:

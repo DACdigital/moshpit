@@ -32,11 +32,41 @@ def _exception_name(name: str) -> bool:
     return name.endswith(_NAME_SUFFIX) or last in BUILTIN_EXCEPTIONS
 
 
+_PATH_START = r"(?:file://)?(?:~[\w.-]*)?/"  # an absolute path, a home path or a file URL
+# A quoted path ends at its own quote; a quote inside a word (Bob's) does not end it.
+_QUOTED_PATH = re.compile(rf"(?<!\w)([\"'`]){_PATH_START}.*?\1(?!\w)")
+# An unquoted path may hold spaces, so it runs to a clear end: ": ", "; ", a quote, the next path or the line end.
+# Words after a path are lost with it: better than leaving the rest of a folder or file name. "://" is a URL, not a path.
+_BARE_PATH = re.compile(
+    rf"(?:(?<![\w./\\~<>-])|(?<=\s-[A-Za-z]))(?!(?<=:)//){_PATH_START}(?=\S).*?"  # also glued to a flag, -I/x
+    rf"(?=:(?:\s|$)|;\s|[ \t][\"'`]|[\"'`](?!\w)|(?:[ \t](?:and|or|to|->))?[ \t]+{_PATH_START}\S|[ \t]*$)", re.M)
+_YAML_QUOTE = re.compile(r"\n[ \t]+[^\n]*\n[ \t]*\^")  # the lines of the file a YAML error prints, with their mark
+_GIT_OUTPUT = re.compile(r"\bgit ([\w-]+)((?: [\w-]+)?)[^\n]*? failed:(?s:.*)")
+_SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+\)):(?s:.*)")
+
+
+def _hide_paths(text: str) -> str:
+    return _BARE_PATH.sub("<path>", _QUOTED_PATH.sub(r"\1<path>\1", text))
+
+
+def agent_text(text: str) -> str:
+    """Error text that an agent may read: no git or setup output, no quoted file lines, no absolute or home path.
+    Relative paths and the other lines stay: the agent needs them to act."""
+    text = _SETUP_OUTPUT.sub(r"\1", _GIT_OUTPUT.sub(r"git \1\2 failed", text))
+    return _hide_paths(_YAML_QUOTE.sub("", text))
+
+
+def agent_error(e: BaseException) -> str:
+    """`agent_text` of an exception. An OS error gives its reason only, never the file name."""
+    message = getattr(e, "message", None)
+    return agent_text((isinstance(e, OSError) and e.strerror) or (message if isinstance(message, str) else str(e)))
+
+
 def short_reason(text: str) -> str:
     """A failure reason for a task's history or a run event: the first line, no paths, no key-like tokens, at most
     200 characters. Only a leading exception name is spared."""
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-    line = re.sub(r"\S*/\S*", "<path>", line)  # every absolute path, not only one under the home directory
+    line = re.sub(r"\S*/\S*", "<path>", _hide_paths(line))  # every path, not only one under the home directory
     lead = _LEAD.match(line)
     head, line = (lead.group(0), line[lead.end():]) if lead and _exception_name(lead.group(1)) else ("", line)
     # `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.

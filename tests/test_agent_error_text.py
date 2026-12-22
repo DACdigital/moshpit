@@ -68,7 +68,7 @@ def raising(error):
     (GateError(409, "GIT_FAILED", "A-05: git merge failed: secret line"), "GateError: A-05: git merge failed"),
     (GateError(409, "GIT_FAILED", "'main' is not a branch name"), "GateError: 'main' is not a branch name"),
     (RunError(409, "WORKTREE_FAILED", "git worktree add /srv/a b -b t failed: fatal: x"),
-     "RunError: git worktree failed"),
+     "RunError: git worktree add failed"),
     (WorktreeError("setup command failed (2): print of a file"), "WorktreeError: setup command failed (2)"),
     (FileNotFoundError(2, "No such file or directory", "/srv/a b/c"), "FileNotFoundError: No such file or directory"),
     (ValueError("cannot read /srv/My Data/x.txt: bad\nand '/opt/o p/q' too"),
@@ -80,10 +80,8 @@ def test_a_failing_worker_tool_gives_no_path_or_git_output(error, expected):
     assert reply(raising(error)) == expected
 
 
-def test_the_home_folder_glued_to_a_flag_is_hidden(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home" / "alex"))
-    out = reply(raising(ValueError(f"cc -I{tmp_path}/home/alex/inc")))
-    assert str(tmp_path) not in out, out
+def test_a_path_glued_to_a_flag_is_hidden():
+    assert reply(raising(ValueError("cc -I/home/alex/inc failed: x"))) == "ValueError: cc -I<path>: x"
 
 
 def test_a_yaml_error_does_not_quote_the_file():
@@ -126,7 +124,7 @@ def test_a_gate_that_crashes_denies_without_a_path(tmp_path, repo, monkeypatch):
         run = await env.mgr.start_run("demo", "A-05", env.task())
         await env.until(lambda: env.sdk.clients, what="client")
         out = await env.client().call_tool_gate("Bash", {"command": "git push origin HEAD"})
-        await env.mgr.stop_run("demo", run["id"])
+        await env.mgr.stop("demo", run["id"])
         return out
 
     try:
