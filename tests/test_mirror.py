@@ -39,7 +39,7 @@ def data(tmp_path) -> Path:
 
 @pytest.fixture
 def made(data) -> Path:
-    return mirror.create(data, PID, MAIN)
+    return mirror.create(data, PID, MAIN, repo_path=None)
 
 
 def mirrors_of(data: Path) -> Path:
@@ -214,12 +214,12 @@ def test_a_project_without_a_mirror_is_missing(data, tmp_path):
 
 
 BAD_IDS = ["", "a/b", "..", "a.b", "x" * 65, "a b", "é", "a\n", "/abs"]
-BAD_BRANCHES = ["", "-x", "a b", "a..b", "x.lock", "/a", "a/b", "a\n", "x" * 101, "é"]
+BAD_BRANCHES = ["", "-x", "a b", "a..b", "x.lock", "/a", "a//b", "a\n", "é"]
 
 
 @pytest.mark.parametrize("bad", BAD_IDS)
 def test_a_project_id_that_is_not_path_safe_refuses_every_call(bad, data, tmp_path):
-    calls = [lambda: mirror.create(data, bad, MAIN), lambda: mirror.mirror_path(data, bad),
+    calls = [lambda: mirror.create(data, bad, MAIN, repo_path=None), lambda: mirror.mirror_path(data, bad),
              lambda: mirror.opened(data, bad, MAIN).__enter__(), lambda: mirror.locks(data, bad).__enter__()]
     for call in calls:
         err = _refusal(call)
@@ -232,13 +232,13 @@ def test_a_project_id_that_is_not_path_safe_refuses_every_call(bad, data, tmp_pa
 @pytest.mark.parametrize("bad", BAD_BRANCHES)
 def test_a_main_branch_name_outside_the_allow_list_is_refused(bad, data, made, tmp_path):
     other = "other"
-    assert _refusal(lambda: mirror.create(data, other, bad)).category == "bad_main_branch"
+    assert _refusal(lambda: mirror.create(data, other, bad, repo_path=None)).category == "bad_main_branch"
     assert not (mirrors_of(data) / f"{other}.git").exists()
     assert mirror.status(data, PID, bad) == mirror.Status("refused", "bad_main_branch")
 
 
 def _exists(data):
-    mirror.create(data, PID, MAIN)
+    mirror.create(data, PID, MAIN, repo_path=None)
     return PID, {}
 
 
@@ -320,6 +320,7 @@ CREATE_ROWS = [
 @pytest.mark.parametrize("name,category,arrange", CREATE_ROWS, ids=[r[0] for r in CREATE_ROWS])
 def test_create_refuses_what_it_must_and_changes_nothing(name, category, arrange, data, tmp_path):
     pid, kw = arrange(data)
+    kw.setdefault("repo_path", None)
     data_arg = kw.pop("data_dir", data)
 
     def listing():  # the lock file is the one expected leftover of a refused create
@@ -337,12 +338,12 @@ def test_a_failure_while_building_cleans_up_and_leaks_no_path(data, tmp_path):
     exists: the tmp build is removed (a retry is not blocked) and the error is the fixed text, not an OSError."""
     mirrors_of(data).mkdir(mode=0o700)
     (mirrors_of(data) / f"{PID}.check.tmp").mkdir()
-    err = _refusal(lambda: mirror.create(data, PID, MAIN))
+    err = _refusal(lambda: mirror.create(data, PID, MAIN, repo_path=None))
     assert err.category == "unreadable"
     _no_host_path(err, tmp_path)
     assert not (mirrors_of(data) / f"{PID}.git.tmp").exists() and not (mirrors_of(data) / f"{PID}.git").exists()
     (mirrors_of(data) / f"{PID}.check.tmp").rmdir()
-    assert mirror.create(data, PID, MAIN).is_dir()
+    assert mirror.create(data, PID, MAIN, repo_path=None).is_dir()
 
 
 def test_a_mirrors_dir_that_cannot_be_made_leaks_no_path(tmp_path):
@@ -352,7 +353,7 @@ def test_a_mirrors_dir_that_cannot_be_made_leaks_no_path(tmp_path):
     while limit - len(os.fsencode(deep)) > 5:
         deep = deep / ("d" * min(200, limit - len(os.fsencode(deep)) - 5))
     deep.mkdir(parents=True)
-    err = _refusal(lambda: mirror.create(deep, PID, MAIN))
+    err = _refusal(lambda: mirror.create(deep, PID, MAIN, repo_path=None))
     assert err.category == "unreadable"
     _no_host_path(err, tmp_path)
 
@@ -372,7 +373,7 @@ def test_an_existing_lock_file_with_a_wide_mode_is_narrowed(made, data):
 
 def test_a_relative_data_dir_is_refused_and_nothing_is_built(data, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    err = _refusal(lambda: mirror.create(Path("data"), PID, MAIN))
+    err = _refusal(lambda: mirror.create(Path("data"), PID, MAIN, repo_path=None))
     assert err.category == "unreadable"
     assert not mirrors_of(data).exists()
 
@@ -380,7 +381,7 @@ def test_a_relative_data_dir_is_refused_and_nothing_is_built(data, tmp_path, mon
 def test_a_check_tmp_file_left_by_a_crash_does_not_block_create(data):
     mirrors_of(data).mkdir(mode=0o700)
     (mirrors_of(data) / f"{PID}.check.tmp").write_text("half")
-    assert mirror.create(data, PID, MAIN).is_dir()
+    assert mirror.create(data, PID, MAIN, repo_path=None).is_dir()
     assert mirror.status(data, PID, MAIN).state == "ok"
 
 
@@ -408,7 +409,8 @@ def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):
 
 def test_every_category_has_a_message_and_a_row_in_the_tables():
     covered = {r[1] for r in STATUS_ROWS} | {r[1] for r in CREATE_ROWS} | {"missing", "bad_project_id",
-                                                                           "bad_main_branch"}
+                                                                           "bad_main_branch", "task_main_branch",
+                                                                           "long_main_branch", "nested"}
     assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
 
 
@@ -559,7 +561,7 @@ def test_create_runs_under_the_locks(data):
     done = threading.Event()
 
     def worker():
-        mirror.create(data, PID, MAIN)
+        mirror.create(data, PID, MAIN, repo_path=None)
         done.set()
 
     t = threading.Thread(target=worker)

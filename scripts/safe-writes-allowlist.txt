@@ -68,7 +68,7 @@ src/moshpit/template.py:_set_options:write: not agent-writable: edits project.ya
 src/moshpit/workers/claude.py:stage_wrapper:write: not agent-writable: a private 0700 staging folder in the operator's data folder, temp file made with O_EXCL and O_NOFOLLOW
 
 # The push mirror (mirror.py): private modes (0600, 0700) and folder renames, which the helpers do not make.
-src/moshpit/mirror.py:locks:write: not agent-writable: the lock file in the mirrors folder of the operator's data folder, which the sandbox hides from project commands; opened with O_NOFOLLOW
+src/moshpit/mirror.py:_flock:write: not agent-writable: the lock file in the mirrors folder of the operator's data folder, which the sandbox hides from project commands; opened with O_NOFOLLOW
 src/moshpit/mirror.py:_ensure_mirrors_dir:write: not agent-writable: the mirrors folder in that data folder, refused unless it is a real 0700 folder of this user
 src/moshpit/mirror.py:_write_new:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW) in a build folder under that mirrors folder
 src/moshpit/mirror.py:create:write: not agent-writable: builds, renames and cleans up one mirror under that mirrors folder, under the lock

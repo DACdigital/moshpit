@@ -14,7 +14,8 @@ Lock order, always: `REPO_LOCK` first, then the flock. Both are taken by `locks`
 also when the body raises. Never take them one by one.
 
 A refusal is a `MirrorUnavailable` with a fixed `category` and a fixed text. The text never holds a path; callers use
-the category and never parse text.
+the category and never parse text. Every public function runs under `refusals`, so no other error leaves it (an
+exception raised by the body of `locks` or `opened` is the caller's own and passes through).
 """
 
 import errno
@@ -25,12 +26,13 @@ import os
 import re
 import shutil
 import stat
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import gitsafe
+from moshpit import branchname, gitsafe
 from moshpit.flow.gitio import REPO_LOCK
 
 # The one config a mirror has. `check` compares the file with its hash, so a changed config (a filter, a hook path, an
@@ -57,12 +59,15 @@ MESSAGES = {
     "exists": "the project already has a mirror",
     "leftover_tmp": "an unfinished mirror build is in the way",
     "path_overlap": "the data dir and the project repo overlap",
+    "task_main_branch": "the main branch must not be named task or be under task/: those names are for task branches",
+    "long_main_branch": f"the main branch name is longer than {branchname.MAX_LENGTH} characters",
+    "nested": "this mirror is already open in this thread",
 }
 CATEGORIES = tuple(MESSAGES)
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
-_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _SMALL = 4096  # the config and the check file are tiny; a bigger one is not ours
+_open = threading.local()  # the lock files this thread holds, as (device, inode)
 
 
 class MirrorUnavailable(Exception):
@@ -72,6 +77,20 @@ class MirrorUnavailable(Exception):
         super().__init__(MESSAGES[category])
         self.category = category
         self.state = "missing" if category == "missing" else "refused"
+
+
+@contextmanager
+def refusals(otherwise: str = "unreadable") -> Iterator[None]:
+    """Every failure inside leaves as a MirrorUnavailable with a fixed category, never with the error's own text (it
+    may name a host path). `otherwise` is the category of an error that has none of its own."""
+    try:
+        yield
+    except MirrorUnavailable:
+        raise
+    except gitsafe.MirrorRefused as e:
+        raise MirrorUnavailable(e.category if e.category in MESSAGES else otherwise) from None
+    except Exception:
+        raise MirrorUnavailable(otherwise) from None
 
 
 @dataclass(frozen=True)
@@ -86,9 +105,13 @@ def _project_id(pid: str) -> str:
     return pid
 
 
+_WHY = {"long": "long_main_branch", "task": "task_main_branch"}
+
+
 def _branch(name: str) -> str:
-    if not isinstance(name, str) or not _BRANCH.match(name) or ".." in name or name.endswith(".lock"):
-        raise MirrorUnavailable("bad_main_branch")
+    why = branchname.refusal(name)
+    if why is not None:
+        raise MirrorUnavailable(_WHY.get(why, "bad_main_branch"))
     return name
 
 
@@ -99,10 +122,12 @@ def _data(data_dir: Path | str) -> Path:
     return p
 
 
+@refusals()
 def mirror_path(data_dir: Path | str, pid: str) -> Path:
     return _data(data_dir) / "mirrors" / f"{_project_id(pid)}.git"
 
 
+@refusals()
 def lock_path(data_dir: Path | str, pid: str) -> Path:
     return _data(data_dir) / "mirrors" / f"{_project_id(pid)}.lock"
 
@@ -132,15 +157,13 @@ def _read_small(path: Path, absent: str) -> bytes:
     return data
 
 
+@refusals()
 def _check(data_dir: Path | str, pid: str, main_branch: str) -> Path:
     """The mirror path when every check passes. Raises MirrorUnavailable. Callers that need the answer to stay true
     for a while hold `locks` (see `opened`)."""
     m = mirror_path(data_dir, pid)
     _branch(main_branch)
-    try:
-        gitsafe.check_mirror(m)
-    except gitsafe.MirrorRefused as e:
-        raise MirrorUnavailable(e.category if e.category in MESSAGES else "unreadable") from None
+    gitsafe.check_mirror(m)
     if hashlib.sha256(_read_small(m / "config", "config_hash")).hexdigest() != CONFIG_SHA256:
         raise MirrorUnavailable("config_hash")
     raw = _read_small(_check_path(data_dir, pid), "config_hash")
@@ -172,30 +195,54 @@ def status(data_dir: Path | str, pid: str, main_branch: str) -> Status:
     return Status("ok", None)
 
 
+def _held() -> set[tuple[int, int]]:
+    if not hasattr(_open, "files"):
+        _open.files = set()
+    return _open.files
+
+
+def _flock(path: Path) -> tuple[int, tuple[int, int]]:
+    """The open and locked lock file, and which file it is. A second lock of one file in one thread would wait for
+    itself for ever, with REPO_LOCK held: it is refused."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileNotFoundError:
+        raise MirrorUnavailable("missing") from None
+    except OSError as e:
+        raise MirrorUnavailable("symlink" if e.errno == errno.ELOOP else "unreadable") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise MirrorUnavailable("owner_or_mode")
+        which = (st.st_dev, st.st_ino)
+        if which in _held():
+            raise MirrorUnavailable("nested")
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, which
+
+
 @contextmanager
 def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
     """REPO_LOCK, then the file lock of the project's mirror; released in the reverse order, also on an exception.
-    The mirrors dir must exist (`create` makes it)."""
+    The mirrors dir must exist (`create` makes it). One thread cannot open the same mirror twice."""
     path = lock_path(data_dir, pid)
     with REPO_LOCK:
+        with refusals():
+            fd, which = _flock(path)
+        _held().add(which)
         try:
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        except FileNotFoundError:
-            raise MirrorUnavailable("missing") from None
-        except OSError as e:
-            raise MirrorUnavailable("symlink" if e.errno == errno.ELOOP else "unreadable") from None
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-                raise MirrorUnavailable("owner_or_mode")
-            os.fchmod(fd, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            yield
         finally:
-            os.close(fd)
+            _held().discard(which)
+            with refusals():
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
 
 
 @contextmanager
@@ -251,10 +298,12 @@ def _write_new(path: Path, content: bytes) -> None:
         os.close(fd)
 
 
-def create(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path | str | None = None) -> Path:
+@refusals()
+def create(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path | str | None) -> Path:
     """Make the mirror: an empty bare repo, built by hand (no `git init`, so no template hooks) in a tmp dir, then
     renamed. Refuses when the mirror exists, when a tmp build is left over, and when the data dir and `repo_path` (the
-    agent clone) lie inside each other: the clone's own paths must never reach the data dir. Returns the path."""
+    agent clone) lie inside each other: the clone's own paths must never reach the data dir. A caller with no clone
+    writes out `repo_path=None`. Returns the path."""
     final = mirror_path(data_dir, pid)
     _branch(main_branch)
     data = _data(data_dir)
@@ -284,11 +333,9 @@ def create(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path 
             _write_new(check_tmp, json.dumps({"config_sha256": CONFIG_SHA256, "main_branch": main_branch}).encode())
             os.replace(check_tmp, check)  # a `.check` with no mirror is only a note: it is replaced here
             os.rename(tmp, final)
-        except BaseException as e:
+        except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             with suppress(OSError):
                 os.unlink(check_tmp)
-            if isinstance(e, OSError):
-                raise MirrorUnavailable("unreadable") from None  # an OSError text names a path
             raise
     return final
