@@ -28,7 +28,7 @@ def dead_run(e, project, rid, agent, status="running"):
     in when its process died without the row being settled."""
     e.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
                    " VALUES (?, ?, ?, ?, 'build', ?, ?, ?)",
-                   (project, rid, f"u-{rid}", agent, status, db.now(), db.now()))
+                   (project, rid, f"u-{project}-{rid}", agent, status, db.now(), db.now()))
     e.conn.commit()
 
 
@@ -184,6 +184,25 @@ def test_a_queued_run_id_in_another_project_does_not_block_a_dead_run(env, tmp_p
     assert res["dropped_from_queue"] == [{"project_id": "demo", "run_id": r["id"]}]
 
 
+def test_a_settled_row_with_the_same_id_in_another_project_does_not_hide_a_dead_run(env, tmp_path):
+    """Run ids embed the agent id, so two projects hold the same ids. A stop ends the dead run of its own project
+    even when another project holds a settled row with the same id: the row lookup is scoped to (project, id)."""
+    e = env
+    repo2 = init_repo(tmp_path / "repo2")
+    write_template(repo2, "Demo2", "demo2")
+    sync_project(e.conn, repo2)
+    dead_run(e, "demo", "A-05.1", "A-05", status="finished")  # settled in demo, the row that comes first
+    dead_run(e, "demo2", "A-05.1", "A-05")  # a dead run with the same id in the other project
+
+    run(e.mgr.stop("demo2", "A-05.1"))
+    row = e.q("SELECT status, exit_reason FROM run WHERE project_id='demo2' AND id='A-05.1'")[0]
+    settled = e.q("SELECT status FROM run WHERE project_id='demo' AND id='A-05.1'")[0]
+    agent = e.q("SELECT status FROM agent WHERE project_id='demo2' AND id='A-05'")[0]
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped"  # demo2's dead row is ended
+    assert settled["status"] == "finished"  # demo's settled row is untouched
+    assert agent["status"] == "paused"  # demo2's own agent is released
+
+
 def test_a_starting_run_is_not_ended_as_a_dead_run(env):
     e = env
     tid = e.task()
@@ -234,9 +253,13 @@ def test_a_building_task_is_left_alone(env):
 
 # a dead run ends its row but leaves an agent that has another live or queued run -------------------
 
-def test_a_dead_run_leaves_an_agent_that_has_another_live_run(env):
-    """The agent runs A-05.1: ending the dead row of A-05.2 must not pause it and must not say a pause."""
+def test_a_dead_run_leaves_an_agent_that_has_another_live_run(env, tmp_path):
+    """The agent runs A-05.1: ending the dead row of A-05.2 must not pause it and must not say a pause. The busy
+    check is per project: a dead run in another project under the same agent id is ended and its agent released."""
     e = env
+    repo2 = init_repo(tmp_path / "repo2")
+    write_template(repo2, "Demo2", "demo2")
+    sync_project(e.conn, repo2)
     e.sdk.behavior = hang_behavior()
     tid = e.task()
 
@@ -250,20 +273,30 @@ def test_a_dead_run_leaves_an_agent_that_has_another_live_run(env):
         await e.settle()  # the bus delivers through call_soon: give the event a turn to arrive
         said = [ev for ev in drain(q) if ev.get("kind") == "agent"]
         row, agent = e.run("A-05.2"), e.agent("A-05")
+        dead_run(e, "demo2", "A-05.2", "A-05")  # demo2 holds the same agent id: busy is judged per project
+        await e.mgr.stop("demo2", "A-05.2")
+        cross = e.q("SELECT status FROM agent WHERE project_id='demo2' AND id='A-05'")[0]
+        demo_row = e.q("SELECT status FROM run WHERE project_id='demo' AND id='A-05.1'")[0]
         await e.mgr.stop("demo", "A-05.1")  # cleanup: end the live run
         await e.until(lambda: not e.mgr.live, what="the live run ends")
-        return before, row, agent, said
+        return before, row, agent, said, cross, demo_row
 
-    before, row, agent, said = run(go())
+    before, row, agent, said, cross, demo_row = run(go())
     assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
     assert agent["status"] == before["status"] and agent["step"] == before["step"]  # the agent is left as it is
     assert before["status"] == "running"  # it runs A-05.1: the dead row's end does not pause it
     assert not any(ev.get("fields", {}).get("status") == "paused" for ev in said)  # no pause is said on the bus
+    assert cross["status"] == "paused"  # demo2's A-05 runs nothing of its own: the dead row ends and it is released
+    assert demo_row["status"] == "running"  # demo's live run is untouched by the other project's stop
 
 
-def test_a_dead_run_leaves_an_agent_with_a_queued_run(env):
-    """The agent keeps its queued start: ending the dead row of A-05.2 must not pause it."""
+def test_a_dead_run_leaves_an_agent_with_a_queued_run(env, tmp_path):
+    """The agent keeps its queued start: ending the dead row of A-05.2 must not pause it. The busy check is per
+    project: a dead run in another project under the same agent id is ended and its agent released."""
     e = env
+    repo2 = init_repo(tmp_path / "repo2")
+    write_template(repo2, "Demo2", "demo2")
+    sync_project(e.conn, repo2)
     e.mgr.seats["default"] = {"windows": {}, "paused_until": e.now + 9999}  # the seat holds the run back: it queues
     tid = e.task()
 
@@ -273,13 +306,17 @@ def test_a_dead_run_leaves_an_agent_with_a_queued_run(env):
         before = e.agent("A-05")
         dead_run(e, "demo", "A-05.2", "A-05")  # a dead row for the same agent
         await e.mgr.stop("demo", "A-05.2")
-        return r, before, e.run("A-05.2"), e.agent("A-05"), len(e.mgr.queue)
+        dead_run(e, "demo2", "A-05.2", "A-05")  # demo2 holds the same agent id: busy is judged per project
+        await e.mgr.stop("demo2", "A-05.2")
+        cross = e.q("SELECT status FROM agent WHERE project_id='demo2' AND id='A-05'")[0]
+        return r, before, e.run("A-05.2"), e.agent("A-05"), len(e.mgr.queue), cross
 
-    r, before, row, agent, queued = run(go())
+    r, before, row, agent, queued, cross = run(go())
     assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
     assert agent["status"] == before["status"] and agent["step"] == before["step"]  # the agent is left as it is
     assert agent["status"] == "starting" and agent["step"] == "queued"  # its queued start survives the dead row
     assert queued == 1
+    assert cross["status"] == "paused"  # demo2's A-05 runs nothing of its own: demo's queued run does not make it busy
 
 
 # a finishing run is not a dead run: a stop in the finish-retry window keeps its error -------------
