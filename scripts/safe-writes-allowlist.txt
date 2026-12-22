@@ -1,0 +1,74 @@
+# One `path:function:kind: reason` per line. `function` is the innermost def (or class, or <module>) that holds the
+# call; `kind` is write or serve. The match is by name, never by line number, so two functions of one name in one
+# file cannot share a line (the check refuses that: rename one). The reason starts with one of three labels:
+#   pending: <the part that moves the site to a safe helper>   (that part removes the line)
+#   not agent-writable: <why no agent can place or change anything on this path>
+#   agent-writable, already safe: <why the code already follows no link, with the mechanism>
+# A line that matches no site is a warning: remove it. A site that is not listed fails the check.
+
+# pending: write sites (spec, roadmap, material, agents, evidence, worktrees), moved in later parts
+src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadmap writers)
+src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
+src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
+src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
+src/moshpit/flow/discovery.py:save_material:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/discovery.py:write_challenge:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/discovery.py:_write_doc:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/discovery.py:write_estimate:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/discovery.py:write_verdict:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/sources.py:_write:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/po.py:_write:write: pending: write part 3 (discovery and agent files)
+src/moshpit/api.py:create_agent:write: pending: write part 3 (discovery and agent files)
+src/moshpit/flow/acceptance.py:write_scenarios:write: pending: write part 4 (open-PR files)
+src/moshpit/flow/acceptance.py:_ingest:write: pending: write part 4 (open-PR files)
+src/moshpit/flow/acceptance.py:_copy_regular:write: pending: write part 4 (open-PR files); copies one evidence file, opened with mode x, into the data folder
+src/moshpit/flow/acceptance.py:run:write: pending: write part 4 (open-PR files)
+src/moshpit/flow/acceptance.py:prune:write: pending: write part 4 (open-PR files)
+src/moshpit/worktree.py:_exclude_root:write: pending: write part 4 (open-PR files); writes the checkout's .git/info/exclude
+src/moshpit/worktree.py:create:write: pending: write part 4 (open-PR files); the base is .worktrees or worktree_dir of the checkout. check_worktree_dir checks it at one moment; part 4 walks the base with a descriptor
+src/moshpit/flow/checks.py:_remove_stale:write: pending: write part 4 (open-PR files); removes scratch worktrees under that same checkout base
+src/moshpit/gates/approvals.py:after:write: pending: write part 4 (open-PR files)
+src/moshpit/template.py:write_template:write: pending: write part 4 (open-PR files); writes .gitignore of an existing checkout and follows a link that is already there
+src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR files); removes the scratch checkout under the worktree base
+src/moshpit/flow/checks.py:_run_cmds:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
+src/moshpit/runs/manager.py:handoff:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
+src/moshpit/runs/manager.py:_switch_locked:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
+
+# pending: serve sites, moved in the serve parts
+src/moshpit/flow/routes.py:design_file:serve: pending: serve part 1 (design files)
+src/moshpit/flow/routes.py:evidence_file:serve: pending: serve part 2 (evidence files)
+
+# the UI bundle: files of the operator's build, not written by an agent
+src/moshpit/api.py:SpaFiles:serve: not agent-writable: serves the built UI folder of the operator
+
+# agent-writable, already safe
+src/moshpit/gates/autonomy.py:_follow_in_working_tree:write: agent-writable, already safe: writes .moshpit/gates.yaml of the checkout through a folder descriptor opened with O_NOFOLLOW, an O_EXCL|O_NOFOLLOW temp file and renameat, and only when the file is byte-equal to the committed one
+src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .venv in the checkout root; mkdir makes nothing through a link at the last name, and the sandbox refuses a linked folder at its writable bind
+
+# not agent-writable
+src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
+src/moshpit/flow/mobilecheck.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before the app starts
+src/moshpit/flow/render_driver.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before Chrome starts
+src/moshpit/gitsafe.py:_scratch_dir:write: not agent-writable: a private folder made by mkdtemp as HOME and TMPDIR of one host git call, then removed
+src/moshpit/gitsafe.py:_empty_dir:write: not agent-writable: a scratch folder the calling code names, refused unless an empty 0700 folder of this user; no link is followed when it is emptied
+src/moshpit/sandbox.py:_seat_config_dirs:write: not agent-writable: opens the operator's database read only
+src/moshpit/integrations/plane.py:stdio_session:write: not agent-writable: opens the null device
+src/moshpit/integrations/forge.py:_private_dir:write: not agent-writable: the operator's private data folder, refused unless it is a real 0700 folder of this user
+src/moshpit/integrations/forge.py:run_tool:write: not agent-writable: a temporary folder inside that private folder
+src/moshpit/integrations/forge.py:save_review:write: not agent-writable: a review file in the operator's data folder
+src/moshpit/control_mcp.py:_create_token_file:write: not agent-writable: the operator's token file in the data folder, made with O_EXCL and O_NOFOLLOW
+src/moshpit/control_mcp.py:load_token:write: not agent-writable: the operator's token folder and file
+src/moshpit/runs/manager.py:_launch_inner:write: not agent-writable: the operator's seat config folder
+src/moshpit/db.py:connect:write: not agent-writable: opens the operator's database file
+src/moshpit/runs/routes.py:start_run:write: not agent-writable: opens the operator's database file
+src/moshpit/integrations/plane.py:dry_run:write: not agent-writable: opens a copy of the operator's database made for the dry run
+src/moshpit/template.py:_copy:write: not agent-writable: fills .moshpit, a folder that did not exist when the call began (write_template refuses an existing one)
+src/moshpit/template.py:git_init:write: not agent-writable: makes the repository the operator named
+src/moshpit/template.py:_set_options:write: not agent-writable: edits project.yaml in the .moshpit folder that write_template just made
+src/moshpit/workers/claude.py:stage_wrapper:write: not agent-writable: a private 0700 staging folder in the operator's data folder, temp file made with O_EXCL and O_NOFOLLOW
+
+# The push mirror (mirror.py): private modes (0600, 0700) and folder renames, which the helpers do not make.
+src/moshpit/mirror.py:locks:write: not agent-writable: the lock file in the mirrors folder of the operator's data folder, which the sandbox hides from project commands; opened with O_NOFOLLOW
+src/moshpit/mirror.py:_ensure_mirrors_dir:write: not agent-writable: the mirrors folder in that data folder, refused unless it is a real 0700 folder of this user
+src/moshpit/mirror.py:_write_new:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW) in a build folder under that mirrors folder
+src/moshpit/mirror.py:create:write: not agent-writable: builds, renames and cleans up one mirror under that mirrors folder, under the lock

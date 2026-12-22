@@ -1,5 +1,7 @@
 """Git worktree manager: one worktree per task, branch task/<T-id>."""
 
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,12 +30,44 @@ def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
     return r.stdout.strip()
 
 
+DEFAULT_WORKTREE_DIR = ".worktrees"
+WORKTREE_DIR_REFUSED = "worktree_dir must be a relative path of plain folder names inside the repo"
+WORKTREE_DIR_LINK = "worktree_dir has a link or a file in its path"
+
+
+def check_worktree_dir(repo: Path | str, value: str) -> str | None:
+    """None when `value` is a fine worktree folder for `repo`, else a fixed sentence that says why not (no path).
+    Fine: relative, every part a plain name (not empty, `.` or `..`, no NUL) and no link or file in the part of the
+    path that exists under the repo, so the folder cannot lead out of the repo, for example into the data folder.
+    This is a check at one moment: the descriptor walk that closes the gap between check and use is separate work."""
+    if not isinstance(value, str) or value.startswith("/"):
+        return WORKTREE_DIR_REFUSED
+    parts = value.split("/")
+    if any(p in ("", ".", "..") or "\0" in p for p in parts):
+        return WORKTREE_DIR_REFUSED
+    here = Path(repo)
+    for p in parts:
+        here = here / p
+        try:
+            mode = os.lstat(here).st_mode
+        except FileNotFoundError:
+            return None  # nothing below this exists yet: the folder will be made as a plain one
+        except OSError:
+            return WORKTREE_DIR_LINK
+        if not stat.S_ISDIR(mode):
+            return WORKTREE_DIR_LINK
+    return None
+
+
 class WorktreeManager:
-    def __init__(self, repo_path: Path | str, worktree_dir: str = ".worktrees",
+    """`worktree_dir` that `check_worktree_dir` refuses is not used: the manager keeps the default folder for what
+    it only reads, and `create` and `remove` raise WorktreeError, so nothing is made or removed at the odd place."""
+
+    def __init__(self, repo_path: Path | str, worktree_dir: str = DEFAULT_WORKTREE_DIR,
                  main_branch: str = "main", setup_command: str | None = None):
         self.repo = Path(repo_path).resolve()
-        wd = Path(worktree_dir)
-        self.root = wd if wd.is_absolute() else self.repo / wd
+        self.dir_error = check_worktree_dir(self.repo, worktree_dir)
+        self.root = self.repo / (DEFAULT_WORKTREE_DIR if self.dir_error else worktree_dir)
         self.main_branch = main_branch
         self.setup_command = setup_command
 
@@ -45,6 +79,8 @@ class WorktreeManager:
         return self.root / task_id
 
     def create(self, task_id: str) -> Worktree:
+        if self.dir_error:
+            raise WorktreeError(self.dir_error)
         path = self.path_for(task_id)
         if path.exists():
             raise WorktreeError(f"worktree already exists: {path}")
@@ -94,6 +130,8 @@ class WorktreeManager:
         return result
 
     def remove(self, task_id: str, force: bool = False, delete_branch: bool = False) -> None:
+        if self.dir_error:
+            raise WorktreeError(self.dir_error)
         path = self.path_for(task_id)
         args = ["worktree", "remove", str(path)]
         if force:
