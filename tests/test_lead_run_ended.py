@@ -1,0 +1,305 @@
+"""A question routed to the lead whose lead run ends without answering it goes to the human, with the reason. A run
+that another lead takes over from (restart, handoff) keeps the question with the lead. Real gate engine and run
+manager, fake SDK."""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from moshpit import db
+from moshpit.api import create_app
+from moshpit.events import EventBus
+from moshpit.gates import approvals, questions
+from moshpit.lead import LeadAgent
+from moshpit.workers.base import AuthStatus
+from tests.fakes import init_msg, result_msg
+from tests.test_approvals import DEV, set_rules
+from tests.test_lead import env, lead_agent  # noqa: F401  (env is a fixture)
+
+REASON = "the lead run ended"
+LEAD_AGENT = "A-01"
+
+
+def ask(conn, bus, text="Which index should the search use?") -> str:
+    role = conn.execute("SELECT role_id FROM agent WHERE project_id = 'demo' AND id = ?", (DEV,)).fetchone()[0]
+    batch = questions.check_batch([{"question": text, "why": "It decides the speed.", "suggested_answer": "btree",
+                                    "kind": "how"}])
+    a = questions.raise_batch(conn, bus, "demo", batch, role=role, agent_id=DEV, run_id=None, task_id=None)[0]
+    assert a["mode"] == "lead" and a["status"] == "open"
+    return a["id"]
+
+
+def row(conn, aid) -> dict:
+    return approvals.get(conn, "demo", aid)
+
+
+def state(conn, aid) -> tuple:
+    a = row(conn, aid)
+    return a["mode"], a["status"], a["payload"].get("human_reason")
+
+
+WITH_LEAD = ("lead", "open", None)
+WITH_HUMAN = ("human", "open", REASON)
+
+
+def autonomous(conn) -> None:
+    set_rules(conn, "demo", ("stuck", "human", None, None), ("question", "human", None, None), autonomy="autonomous")
+
+
+def wire(env, **kw) -> LeadAgent:
+    lead = lead_agent(env, **kw)
+    env.mgr.lead_gone_hook = lead.escalate_run_ended
+    env.mgr.lead_exit_hook = lead.on_lead_exit
+    return lead
+
+
+def lead_hangs(env) -> asyncio.Event:
+    """The lead stays in its turn until the event is set; set it to make the run fail."""
+    fail = asyncio.Event()
+
+    async def behavior(client, text):
+        yield init_msg()
+        await fail.wait()
+        raise RuntimeError("boom")
+
+    env.sdk.behavior = behavior
+    return fail
+
+
+async def ended(env, rid):
+    await env.until(lambda: env.run(rid)["status"] != "running" and not env.mgr.lead_runs("demo"))
+    await env.settle()
+
+
+@pytest.fixture
+def asked(env):  # noqa: F811
+    autonomous(env.conn)
+    return ask(env.conn, env.bus)
+
+
+def test_a_crashed_lead_run_gives_its_open_question_to_the_human(env, asked):  # noqa: F811
+    fail = lead_hangs(env)
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        assert state(env.conn, asked) == WITH_LEAD  # the control: nothing happens while the run lives
+        fail.set()
+        await ended(env, "A-01.1")
+
+    asyncio.run(go())
+    assert state(env.conn, asked) == WITH_HUMAN
+    assert row(env.conn, asked)["escalated"] == 1
+
+
+@pytest.mark.parametrize("how", ["stop", "kill_all"])
+def test_a_stopped_lead_run_gives_its_open_question_to_the_human(env, asked, how):  # noqa: F811
+    lead_hangs(env)
+
+    async def go():
+        await wire(env).ensure("demo")
+        await env.settle()
+        await (env.mgr.stop("demo", "A-01.1") if how == "stop" else env.mgr.kill_all())
+        await ended(env, "A-01.1")
+
+    asyncio.run(go())
+    assert state(env.conn, asked) == WITH_HUMAN
+
+
+def test_a_crash_that_a_new_lead_takes_over_keeps_the_question_with_the_lead(env, asked):  # noqa: F811
+    seen = {"n": 0}
+
+    async def behavior(client, text):
+        seen["n"] += 1
+        yield init_msg()
+        if seen["n"] == 1:
+            raise RuntimeError("boom")
+        await asyncio.Event().wait()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        lead = wire(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        await lead.ensure("demo")
+        await env.until(lambda: seen["n"] == 2 and env.mgr.lead_runs("demo"))
+        await env.settle(50)
+        assert state(env.conn, asked) == WITH_LEAD
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_when_the_restarts_are_used_up_the_question_goes_to_the_human(env, asked):  # noqa: F811
+    async def behavior(client, text):
+        yield init_msg()
+        raise RuntimeError("boom")
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        lead = wire(env, auto_start=True)
+        lead.restart_base_s, lead.max_restarts = 0.0, 1
+        await lead.ensure("demo")
+        await env.until(lambda: state(env.conn, asked) == WITH_HUMAN)
+
+    asyncio.run(go())
+    assert len(env.q("SELECT 1 FROM run WHERE agent_id = ?", LEAD_AGENT)) == 2  # only after the last lead ended
+
+
+def test_a_handoff_to_a_fresh_lead_keeps_the_question_with_the_lead(env, asked):  # noqa: F811
+    async def behavior(client, text):
+        yield init_msg()
+        if "handoff note" in text.lower():
+            await env.tools["A-01.1"].handoff("watch T-1")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        await env.mgr.request_handoff("demo", "A-01.1")
+        await env.until(lambda: env.mgr.lead_runs("demo") == [("demo", "A-01.2")])
+        await env.until(lambda: env.run("A-01.1")["status"] == "finished")
+        await env.settle()
+        assert state(env.conn, asked) == WITH_LEAD
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_handoff_with_no_fresh_lead_gives_the_question_to_the_human(env, asked):  # noqa: F811
+    async def behavior(client, text):
+        yield init_msg()
+        if "handoff note" in text.lower():
+            await env.tools["A-01.1"].handoff("watch T-1")
+            env.conn.execute("UPDATE agent SET def_status = 'removed' WHERE project_id = 'demo' AND id = ?",
+                             (LEAD_AGENT,))
+            env.conn.commit()
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        await wire(env).ensure("demo")
+        await env.settle()
+        await env.mgr.request_handoff("demo", "A-01.1")
+        await ended(env, "A-01.1")
+
+    asyncio.run(go())
+    assert env.run("A-01.1")["exit_reason"] == "handoff"
+    assert len(env.q("SELECT 1 FROM run WHERE agent_id = ?", LEAD_AGENT)) == 1
+    assert state(env.conn, asked) == WITH_HUMAN
+
+
+def test_a_lead_that_fails_to_start_gives_the_question_to_the_human(env, asked):  # noqa: F811
+    async def refuse(seat):
+        return AuthStatus(False, "not logged in")
+
+    env.mgr.adapter.check = refuse
+    env.mgr.auth_check = True
+
+    async def go():
+        await wire(env).ensure("demo")
+
+    asyncio.run(go())
+    assert env.run("A-01.1")["status"] == "failed"
+    assert state(env.conn, asked) == WITH_HUMAN
+
+
+def test_a_server_shutdown_leaves_the_question_and_the_next_start_gives_it_to_the_human(env, asked):  # noqa: F811
+    lead_hangs(env)
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        await env.mgr.stop_all()
+        await ended(env, "A-01.1")
+        assert state(env.conn, asked) == WITH_LEAD  # nobody is there to see an event while the server stops
+        fresh = LeadAgent(lambda: env.mgr, env.db_path, EventBus())
+        await fresh.start()
+        await fresh.stop()
+
+    asyncio.run(go())
+    assert state(env.conn, asked) == WITH_HUMAN
+
+
+def dead_lead_run(conn, ended_at=None) -> None:
+    """A lead run row with no process behind it: running, or ended at `ended_at`."""
+    conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                 " VALUES ('demo', 'A-01.9', 'u-dead', ?, 'build', ?, ?, ?, ?)",
+                 (LEAD_AGENT, "interrupted" if ended_at else "running", db.now(), ended_at, db.now()))
+    conn.commit()
+
+
+def start_up(env) -> None:
+    async def go():
+        lead = LeadAgent(lambda: env.mgr, env.db_path, env.bus)
+        await lead.start()
+        await lead.stop()
+
+    asyncio.run(go())
+
+
+def test_after_a_restart_interrupted_the_lead_its_question_goes_to_the_human(env, asked):  # noqa: F811
+    dead_lead_run(env.conn)
+    env.mgr.recover()
+    start_up(env)
+    assert state(env.conn, asked) == WITH_HUMAN
+
+
+def test_a_question_the_lead_got_after_its_last_run_ended_stays_with_the_lead(env):  # noqa: F811
+    autonomous(env.conn)
+    dead_lead_run(env.conn, ended_at="2024-01-01T12:00:00+00:00")
+    asked = ask(env.conn, env.bus)
+    start_up(env)
+    assert state(env.conn, asked) == WITH_LEAD  # no run held it: the timeout covers it
+
+
+def test_stopping_a_lead_run_with_no_process_reaches_the_human_through_the_app(tmp_path, repo):
+    from moshpit.sync import sync_project
+    from moshpit.template import write_template
+
+    app = create_app(tmp_path / "db" / "app.db")
+    conn = db.connect(app.state.db_path)
+    try:
+        write_template(repo, "Demo", "demo")
+        sync_project(conn, repo)
+        autonomous(conn)
+        asked = ask(conn, app.state.bus)
+        dead_lead_run(conn)
+        r = TestClient(app).post("/v1/projects/demo/runs/A-01.9/stop")
+        assert r.status_code < 300, r.text
+        assert state(conn, asked) == WITH_HUMAN
+    finally:
+        conn.close()
+
+
+def test_a_question_answered_while_the_others_are_escalated_stays_answered(env, asked):  # noqa: F811
+    second = ask(env.conn, env.bus, "Which cache should the search use?")
+    dead_lead_run(env.conn, ended_at=db.now())
+
+    class AnswersSecond(EventBus):
+        def publish(self, event):
+            if event.get("event") == "escalated" and event.get("approval_id") == asked:
+                approvals.decide(env.conn, self, "demo", second, "answer", decider_kind="human", decider_id="human",
+                                 answer="redis")
+            super().publish(event)
+
+    LeadAgent(lambda: env.mgr, env.db_path, AnswersSecond()).escalate_run_ended("demo")
+    a = row(env.conn, second)
+    assert (a["status"], a["escalated"]) == ("answered", 0) and not a["payload"].get("human_reason")
+
+
+def test_the_timeout_does_not_escalate_a_question_the_run_end_already_did(env, asked):  # noqa: F811
+    dead_lead_run(env.conn, ended_at=db.now())
+    lead = LeadAgent(lambda: env.mgr, env.db_path, env.bus, clock=lambda: 10**11)  # long past every timeout
+    assert lead.escalate_run_ended("demo") == [asked]
+    assert lead.escalate_unanswered() == [] and lead.escalate_run_ended("demo") == []
+    assert state(env.conn, asked) == WITH_HUMAN
+    assert len(env.q("SELECT 1 FROM audit_event WHERE action = 'escalated approval'")) == 1
