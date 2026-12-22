@@ -4,6 +4,7 @@ The digest is built from the database. The lead's memory lives here, not in its 
 """
 
 import json
+import re
 import sqlite3
 
 from moshpit import audit, db
@@ -72,10 +73,14 @@ def _context(payload: dict) -> str:
     return json.dumps(shown, default=str)
 
 
+_COVERED_PREFIX = re.compile(r"^covered by D-\d+ \(")  # the exact prefix of the covered note the system writes
+
+
 def _decision_note(note: str, limit: int) -> str:
     """A decision line for the digest. A human's or the lead's reason reaches whole; the covered note
-    'question -> answer' keeps the answer whole and cuts only its question part at a word."""
-    if not note.startswith("covered by "):
+    'question -> answer' keeps the answer whole and cuts only its question part at a word. Only the exact
+    system prefix above marks a covered note; any other note is kept whole."""
+    if not _COVERED_PREFIX.match(note):
         return note
     head, sep, rest = note.partition("): ")
     question, arrow, answer = rest.partition(" -> ")
