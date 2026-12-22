@@ -79,9 +79,17 @@ def test_the_owner_chip_is_neutral_and_names_the_seat_and_file(browser, base_url
 
 
 def test_the_tooltip_instruction_resolves_to_an_owner(tmp_path):
-    """The config line the tooltip tells the user to add really works: an owner of kind human, no ConfigError."""
+    """The config line the tooltip tells the user to add really works: an owner of kind human, no ConfigError.
+
+    The line is taken from the tooltip template in ui/src/Shell.tsx, the one source, so this check
+    cannot drift from what the chip actually shows."""
+    tsx = (Path(__file__).resolve().parents[1] / "ui" / "src" / "Shell.tsx").read_text(encoding="utf-8")
+    _, sep, tail = tsx.partition("under ${pid}: ")
+    assert sep, "the owner chip tooltip no longer names the project id, the check lost its source line"
+    line = tail.split("`", 1)[0].strip()
+    assert line.startswith("seats: "), f"the tooltip no longer gives a seats config line: {line!r}"
     data = tmp_path / "data"
     data.mkdir()
-    (data / "integrations.yaml").write_text(f"{DEMO_ID}:\n  seats: {{label: {{kind: human, name: Your name}}}}\n")
+    (data / "integrations.yaml").write_text(f"{DEMO_ID}:\n  {line}\n")
     out = seats.resolve(data, DEMO_ID, roles=set(), lead_role=None)
     assert out["label"] == {"kind": "human", "name": "Your name", "role": None, "source": "configured"}
