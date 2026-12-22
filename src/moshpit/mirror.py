@@ -21,6 +21,7 @@ exception raised by the body of `locks` or `opened` is the caller's own and pass
 import errno
 import fcntl
 import hashlib
+import logging
 import json
 import os
 import re
@@ -65,6 +66,8 @@ MESSAGES = {
 }
 CATEGORIES = tuple(MESSAGES)
 
+log = logging.getLogger(__name__)
+
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SMALL = 4096  # the config and the check file are tiny; a bigger one is not ours
 _open = threading.local()  # the lock files this thread holds, as (device, inode)
@@ -89,7 +92,8 @@ def refusals(otherwise: str = "unreadable") -> Iterator[None]:
         raise
     except gitsafe.MirrorRefused as e:
         raise MirrorUnavailable(e.category if e.category in MESSAGES else otherwise) from None
-    except Exception:
+    except Exception as e:
+        log.warning("mirror failure: %s", type(e).__name__)  # the type only: the text may name a host path
         raise MirrorUnavailable(otherwise) from None
 
 

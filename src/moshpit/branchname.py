@@ -11,7 +11,7 @@ def refusal(name: str) -> str | None:
     (anything else), or None when it can."""
     if isinstance(name, str) and len(name) > MAX_LENGTH:
         return "long"
-    if not isinstance(name, str) or not _CHARS.fullmatch(name) or name.startswith("-") or ".." in name:
+    if not isinstance(name, str) or not _CHARS.fullmatch(name) or name.startswith("-") or ".." in name or name == "HEAD":
         return "bad"
     if name.endswith(".") or any(not part or part.startswith(".") or part.endswith(".lock")
                                  for part in name.split("/")):  # an empty part: "//", or a slash at an end
