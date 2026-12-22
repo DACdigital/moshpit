@@ -964,6 +964,23 @@ def test_a_repeated_id_is_drawn_counted_and_saved_once_in_the_new_version(raced,
     assert written["screens"][0]["title"] == "first"  # the first entry wins, as read_screens_strict keeps it
 
 
+def test_next_version_does_not_invent_a_screens_yaml(raced, conn_of):
+    """The copy keeps one entry per id and nothing else: a version with no screens.yaml stays without one."""
+    repo, _, project = raced
+    (repo / ".moshpit" / "design" / "v1" / "screens.yaml").unlink()
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    assert not (repo / ".moshpit" / "design" / "v2" / "screens.yaml").exists()
+
+
+def test_next_version_carries_an_unparseable_screens_yaml_over_as_it_is(raced, conn_of):
+    """A yaml the dedup cannot read is copied as the agent wrote it: the rewrite must not turn the copy into a 422."""
+    repo, _, project = raced
+    yaml_with(repo, "screens: [")  # does not parse
+    body = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
+    assert design.next_version(conn_of, None, project, actor_id="t") == 2
+    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == body
+
+
 @pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])
 def test_write_mockup_answers_422_when_screens_yaml_is_not_a_plain_file(raced, conn_of, tmp_path, shape):
     repo, victims, project = raced
