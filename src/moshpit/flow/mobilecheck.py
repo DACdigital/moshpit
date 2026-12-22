@@ -34,7 +34,7 @@ import yaml
 from moshpit import audit, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
-from moshpit.privacy import agent_error, agent_text, short_reason
+from moshpit.privacy import agent_text, short_reason
 from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
@@ -344,7 +344,7 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
     try:
         base, urls = _urls(cfg, port)
     except ValueError as e:
-        return {"status": "fail", "message": agent_error(e), "findings": [], "start_failed": True}
+        return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
     job = {"start_command": str(cfg["start_command"]).replace("{port}", str(port)), "base": base, "urls": urls,
            "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
     # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a

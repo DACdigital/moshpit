@@ -23,7 +23,7 @@ LEAK = "/srv/My Data/alex/objects"
 
 
 def clean(text: str) -> bool:
-    return "My Data" not in text and "secret line" not in text
+    return not any(part in text for part in ("My Data", "alex", "secret"))
 
 
 @pytest.fixture
@@ -118,6 +118,16 @@ def test_a_crashed_mobile_check_gives_one_clean_line(monkeypatch, tmp_path, resu
     assert out["message"] == expected, out
 
 
+def test_a_broken_page_check_gives_no_path_in_the_finding(monkeypatch, capsys):
+    def broken(*a, **kw):
+        raise OSError(f"cannot open {LEAK}/page")
+
+    monkeypatch.setattr(mobilecheck, "check_pages", broken)
+    assert mobilecheck.main(["http://127.0.0.1:1/"]) == 0
+    detail = json.loads(capsys.readouterr().out)["findings"][0]["detail"]
+    assert detail == "page did not load: OSError: cannot open <path>", detail
+
+
 def test_a_failed_render_gives_no_path_in_the_tool_result_or_the_audit(flow, monkeypatch):
     def fail(*a, **kw):
         raise render.RenderError(f"Chrome said: cannot write {LEAK}/a.png")
@@ -151,7 +161,7 @@ def test_an_unparsable_handoff_setting_is_audited_without_a_line_of_the_file(env
         lead = lead_agent(env)
         await lead.ensure("demo")
         # broken only now: the run itself refuses to start on a file it cannot read
-        (env.mgr.data_dir / "integrations.yaml").write_text("demo:\n  lead_handoff: {secret line: [\n")
+        (env.mgr.data_dir / "integrations.yaml").write_text("demo: a: secret line\n")  # the parser quotes this line
         await lead.tick()
         await env.settle()
         await env.mgr.stop_all()

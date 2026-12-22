@@ -26,6 +26,7 @@ src/moshpit/flow/merge.py :: branches["error"] = short_reason(f"{type(e).__name_
 src/moshpit/flow/mobilecheck.py :: return lambda e: errors.append(str(e)[:200]) :: stored field
 src/moshpit/flow/mobilecheck.py :: findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")) :: stored field
 src/moshpit/flow/mobilecheck.py :: res = {"viewport": a.viewport, "findings": [_load_failure(a.urls[0], f"{type(e).__name__}: {e}")]} :: stored field
+src/moshpit/flow/mobilecheck.py :: return {"status": "fail", "message": str(e), "findings": [], "start_failed": True} :: response
 src/moshpit/flow/service.py :: {"error": short_reason(f"{type(e).__name__}: {e}")}, :: event; scrubbed by short_reason
 src/moshpit/flow/service.py :: raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None :: response
