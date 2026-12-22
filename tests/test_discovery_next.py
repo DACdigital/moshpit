@@ -315,6 +315,14 @@ def test_ask_lead_giving_up_shows_lead_did_not_answer(flow, monkeypatch):
     assert "lead did not answer" in [e["action"] for e in flow.get("/audit").json()["items"]]
 
 
+def test_a_verdict_asked_of_a_stopped_lead_waits_for_the_human(flow):
+    s = flow.c.app.state.flow
+    project_state(flow, stage="verdict", **DONE)
+    flow.c.post("/v1/stop-all")
+    asyncio.run(s._start_verdict(PID))
+    assert project_state(flow)["lead_silent"] is True and nxt(flow)["actor"] == "human"
+
+
 def silent_verdict(f):
     project_state(f, stage="verdict", verdict=None, lead_silent=True, **DONE)
     assert nxt(f)["text"].startswith("Lead did not answer")

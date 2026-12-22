@@ -35,6 +35,7 @@ export default function Home() {
                   <Icon name={p.autonomy === 'autonomous' ? 'flame' : 'lock'} />{p.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
                 </span>
               </div>
+              {p.stopped && <div className="note" role="note"><Icon name="power" /> {p.stopped}</div>}
               <PhaseBar phases={p.phases} small />
               <div>
                 <div className="row" style={{ marginBottom: 4 }}>

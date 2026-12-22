@@ -551,7 +551,7 @@ class RunManager:
     # start -----------------------------------------------------------------------------------
 
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
-                        actor_id: str = "human") -> dict:
+                        actor_id: str = "human", manual: bool = False) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -589,6 +589,7 @@ class RunManager:
         entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
+            entry.manual = manual
             return await self._enqueue(entry, setup["mode"])
         except Exception as ex:  # RunError or not: nothing started, so the task goes back
             if entry is not None and (project_id, run_id) not in self.live and self._has_run_row(project_id, run_id):
@@ -920,7 +921,8 @@ class RunManager:
             live.outbox.remove(m)
             self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"]]})
 
-    async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None) -> dict:
+    async def resume_run(self, project_id: str, run_id: str, prompt: str | None = None,
+                         manual: bool = False) -> dict:
         """New run on the session of an ended run (same worktree). Goes first in the queue."""
         with self._db() as c:
             old = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (project_id, run_id)).fetchone()
@@ -938,7 +940,12 @@ class RunManager:
         entry = self._entry(project_id, agent_id, f"{agent_id}.{n}", prompt or "Continue.", task,
                             project["lead_role"] == role["id"], agent)
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
-        entry.manual = True  # only a person resumes a run
+        entry.manual = manual  # only the screens' route says a person asked
+        if not manual:
+            with self._db() as c:
+                why = stops.refusal(c, project_id, work=entry.task_id or agent_id, lead=entry.lead)
+            if why:
+                raise RunError(409, stops.STOPPED, why)
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
     def _load(self, c, pid: str, agent_id: str, task_id: str | None, phase: bool = False):
@@ -1059,15 +1066,11 @@ class RunManager:
         with self._db() as c:
             role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
         loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
-        return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=self._kills,
+        return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None,
                       seat_key=f"local:{loc[0]}" if loc else seat_key)
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
-        if entry.lead and entry.manual:  # a person starts the lead: the project is not stopped any more
-            with self._db() as c:
-                stops.lift(c, entry.project_id)
-                c.commit()
         self._refuse_stopped(entry)
         if self._can_start(entry):
             await self._launch(entry)
@@ -1079,6 +1082,15 @@ class RunManager:
         return self.get_run(entry.project_id, entry.run_id)
 
     # the stop ----------------------------------------------------------------------------
+
+    @property
+    def kills(self) -> int:
+        """Kill the amps presses seen. A step that decides to start something notes it (`stops.decision`)."""
+        return self._kills
+
+    def lead_stopping(self, pid: str) -> bool:
+        """A person's stop is ending the project's lead: it is still live, and takes no more work."""
+        return any(self.live[k].exit_reason == "stopped" for k in self.lead_runs(pid))
 
     def stopped_line(self, pid: str) -> str | None:
         """What to tell the person about a stopped project, else None."""
@@ -1096,14 +1108,19 @@ class RunManager:
                 self._lead_gone(e.project_id, stopped=True, dropped=True)
             raise RunError(409, "START_STOPPED", line or "stopped by you while it was starting")
 
-    def _note_lead_stop(self, pid: str, run_id: str) -> None:
-        """A person stopped a run. When it was the lead's, no lead starts on its own until a person starts it."""
+    def _note_stop(self, pid: str, run_id: str) -> None:
+        """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A worker's: only
+        the person can start it again."""
         with self._db() as c:
-            if c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
-                         " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND r.id = ?"
-                         " AND a.role_id = p.lead_role", (pid, run_id)).fetchone():
+            row = c.execute("SELECT a.id, a.task_id, a.role_id = p.lead_role AS lead FROM run r JOIN agent a ON"
+                            " a.project_id = r.project_id AND a.id = r.agent_id JOIN project p ON p.id = r.project_id"
+                            " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
+            if row and row["lead"]:
                 stops.stop(c, pid, stops.LEAD)
-                c.commit()
+            elif row:
+                lv = self.live.get((pid, run_id))
+                stops.stop_work(c, pid, (lv.entry.task_id if lv else row["task_id"]) or row["id"])
+            c.commit()
 
     def _store_kill(self) -> None:
         """Kill the amps, the part that must be on record before anything is awaited: every project is stopped, and
@@ -1244,6 +1261,9 @@ class RunManager:
             try:
                 await self._launch(nxt)
             except Exception as e:  # a RunError for one agent must not stop the others
+                if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
+                    self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    continue
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
                     self._fail_start(nxt, "start", _start_failure(e))
@@ -1452,6 +1472,17 @@ class RunManager:
             self._event(live, None, "system", {"event": "warning", "message": warning})
         live.driver = asyncio.create_task(self._drive(live))
         await live.ready.wait()
+        if e.manual and live.handle and live.exit_reason is None and e.kills == self._kills:
+            self._lift(e)  # only now: a start that failed to launch leaves the stop in place
+
+    def _lift(self, e: _Entry) -> None:
+        """A person's run is up: what they stopped of it is not stopped any more. The lead's: the whole project."""
+        with self._db() as c:
+            if e.lead:
+                stops.lift(c, e.project_id)
+            else:
+                stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
+            c.commit()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
@@ -2383,18 +2414,20 @@ class RunManager:
             await self.send_message(pid, run_id, text)
         return {"interrupted": True}
 
-    async def stop(self, pid: str, run_id: str) -> None:
-        """A human stop. During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
+    async def stop(self, pid: str, run_id: str, *, by_moshpit: bool = False) -> None:
+        """A human stop, unless `by_moshpit` (the flow ending a run it no longer wants: nothing is held after it). During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
         shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
         a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
         if (pid, run_id) not in self.live:
             if self._end_untracked_run(pid, run_id) is None:
                 raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
-            self._note_lead_stop(pid, run_id)
+            if not by_moshpit:
+                self._note_stop(pid, run_id)
             return
         lv = self._live(pid, run_id)
         try:
-            self._note_lead_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
+            if not by_moshpit:
+                self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
         finally:  # a stop that cannot be saved still stops the run; the caller then gets the error
             await self._stop_live(pid, run_id, lv)
 
@@ -2420,8 +2453,7 @@ class RunManager:
 
     async def kill_all(self) -> dict:
         """The global stop ("kill the amps"): drop every queued run (its agent is paused), stop every live run
-        in every project, and end every run the DB still shows as running while no process is behind it. The UI
-        button stops the same runs one by one."""
+        in every project, and end every run the DB still shows as running while no process is behind it."""
         try:
             self._store_kill()
         finally:  # a stop that cannot be saved still stops everything; the caller then gets the error

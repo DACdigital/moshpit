@@ -47,7 +47,7 @@ async def start_run(pid: str, body: StartRun, request: Request):
     if wrong:
         raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
     return await _mgr(request).start_run(pid, body.agent_id, body.task_id, body.prompt,
-                                         actor_id=request.app.state.actor)
+                                         actor_id=request.app.state.actor, manual=True)
 
 
 def _k(n: int) -> str:
@@ -228,7 +228,7 @@ async def stop(pid: str, rid: str, request: Request):
 
 @router.post("/projects/{pid}/runs/{rid}/resume", status_code=201)
 async def resume(pid: str, rid: str, request: Request, body: ResumeRun | None = None):
-    return await _mgr(request).resume_run(pid, rid, body.prompt if body else None)
+    return await _mgr(request).resume_run(pid, rid, body.prompt if body else None, manual=True)
 
 
 @router.post("/projects/{pid}/lead", status_code=201)

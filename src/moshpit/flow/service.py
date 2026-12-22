@@ -177,6 +177,14 @@ class FlowService:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
     def _spawn(self, coro) -> None:
+        kills = stops.decided(self.get_mgr().kills)  # decided now: a Kill before it starts anything refuses it
+        step = coro
+
+        async def dated() -> None:
+            with stops.decision(kills):
+                await step
+
+        coro = dated()
         t = asyncio.create_task(coro)
         self.background.add(t)
         t.add_done_callback(self.background.discard)
@@ -715,7 +723,13 @@ class FlowService:
                 await self._deliver(pid, role, (
                     f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):\n\n"
                     f"{v['text']}\n\nUpdate your document if the challenge is right. This is the only round. {line}"))
-        if await self._ask_lead(pid, lead_text):  # gave up: the stage line says so and the human decides
+        try:
+            silent = await self._ask_lead(pid, lead_text)
+        except GateError as e:
+            if e.code != stops.STOPPED:
+                raise
+            silent = True  # a stop holds the lead: the person decides, as when it does not answer
+        if silent:  # gave up: the stage line says so and the human decides
             with self.conn() as c:
                 discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
                 audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries},
@@ -1322,7 +1336,7 @@ class FlowService:
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
-        with self._working(pid, tid):
+        with self._working(pid, tid), stops.decision(stops.decided(self.get_mgr().kills)):
             return await self._send_back_step(pid, tid, text, stuck_note)
 
     async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
@@ -1361,6 +1375,12 @@ class FlowService:
         """A start was refused: busy or no agent -> queued as it is; any other error -> queued with one failure
         counted (three stop it). The refusal is never only audited."""
         code = getattr(err, "code", type(err).__name__)
+        if code == stops.STOPPED:  # asked for before a Kill: it is not queued again
+            with self.conn() as c:
+                audit.record(c, pid, "dropped queued start", "scenarios" if key.startswith("item:") else "task", key,
+                             {"kind": kind, "why": "stopped by you"}, actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            return
         busy = code in start_queue.BUSY_CODES
         cause = "" if busy else self._queue_cause(pid, err)  # cleaned here: it reaches the db, the audit log and a card
         new = False
@@ -1490,6 +1510,7 @@ class FlowService:
             skip = self._just_failed if waited else set()
             with self.conn() as c:
                 rows = start_queue.pending(c)
+            kills = self.get_mgr().kills  # the rows are read: a Kill from here on refuses their starts
             started: set[str] = set()
             self._just_failed = set()
             for row in rows:
@@ -1497,8 +1518,9 @@ class FlowService:
                 if key in skip:
                     continue
                 try:
-                    if await self._start_queued(row):
-                        started.add(row["project_id"])
+                    with stops.decision(kills):
+                        if await self._start_queued(row):
+                            started.add(row["project_id"])
                 except Exception:  # noqa: BLE001 - one bad row must not stop the others
                     log.exception("start queue: %s of %s failed", row["kind"], row["task_id"])
                 with self.conn() as c:
@@ -1528,6 +1550,8 @@ class FlowService:
                     return self._drop_queued(row, "scenarios are not being written")
                 await self._start(pid, "po-agent", self._po_text(pid, item, p.get("note")))
         except (GateError, RunError) as e:
+            if e.code == stops.STOPPED:
+                return self._drop_queued(row, "stopped by you")
             if e.code in start_queue.BUSY_CODES:
                 return False
             if e.code == "NOT_IN_REVIEW" or e.status == 404:
@@ -2717,4 +2741,4 @@ class FlowService:
     async def _stop_runs(self, pid: str, runs: list[str]) -> None:
         for run in runs:
             with contextlib.suppress(Exception):
-                await self.get_mgr().stop(pid, run)
+                await self.get_mgr().stop(pid, run, by_moshpit=True)
