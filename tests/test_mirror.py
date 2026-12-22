@@ -410,7 +410,9 @@ def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):
 def test_every_category_has_a_message_and_a_row_in_the_tables():
     covered = {r[1] for r in STATUS_ROWS} | {r[1] for r in CREATE_ROWS} | {"missing", "bad_project_id",
                                                                            "bad_main_branch", "task_main_branch",
-                                                                           "long_main_branch", "nested"}
+                                                                           "long_main_branch", "nested"} | {
+        "host_key", "bad_remote", "bad_ref", "missing_ref", "remote_failed", "bad_path", "bad_key", "bad_timeout",
+        "git_failed"}  # the network side and the runner: tests/test_mirror_remote.py
     assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
 
 

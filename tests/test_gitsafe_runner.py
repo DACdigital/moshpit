@@ -438,7 +438,20 @@ def _key_is_relative(d):
     return Path("k")  # exists from here, but ssh runs in another directory
 
 
-BAD_KEYS = {"missing": _key_missing, "symlink": _key_is_a_symlink, "directory": _key_is_a_dir,
+def _key_with_mode(mode):
+    def arrange(d):
+        key = _key(d)
+        key.chmod(mode)
+        return key
+    return arrange
+
+
+def _key_with_a_nul(d):
+    return f"{_key(d)}\0"
+
+
+BAD_KEYS = {**{f"mode-{m:o}": _key_with_mode(m) for m in (0o644, 0o640, 0o604, 0o620, 0o601)},
+            "nul": _key_with_a_nul, "missing": _key_missing, "symlink": _key_is_a_symlink, "directory": _key_is_a_dir,
             "pipe": _key_is_a_pipe, "no-read-bit": _key_has_no_read_bit, "relative": _key_is_relative}
 
 

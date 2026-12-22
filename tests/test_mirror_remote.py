@@ -4,10 +4,12 @@ and tokens here are FAKE."""
 
 import base64
 import hashlib
+import inspect
 import logging
 import os
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -56,7 +58,7 @@ def data(tmp_path) -> Path:
 
 @pytest.fixture
 def made(data) -> Path:
-    return mirror.create(data, PID, MAIN)
+    return mirror.create(data, PID, MAIN, repo_path=None)
 
 
 @pytest.fixture
@@ -315,6 +317,7 @@ def test_a_key_path_ssh_cannot_take_is_a_bad_path_and_no_ssh_runs(made, data, ke
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     bad = key.parent / "${HOME}"
     bad.write_text("FAKE KEY, not a key\n")
+    bad.chmod(0o600)
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=bad)
     assert e.value.category == "bad_path" and str(tmp_path) not in str(e.value)
@@ -592,3 +595,124 @@ def test_the_module_reads_no_environment_and_no_home():
     text = Path(mirror_remote.__file__).read_text()
     for banned in ("os.environ", "expanduser", "Path.home", "getenv", ".ssh"):
         assert banned not in text
+
+
+PUBLIC = {
+    "known_hosts_path": lambda d, key: mirror_remote.known_hosts_path(d, PID),
+    "host_key_fingerprint": lambda d, key: mirror_remote.host_key_fingerprint(d),
+    "trust_host": lambda d, key: mirror_remote.trust_host(d, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR),
+    "ls_remote": lambda d, key: mirror_remote.ls_remote(d, PID, MAIN, remote=REMOTE_URL, key=key),
+    "push_ref": lambda d, key: mirror_remote.push_ref(d, PID, MAIN, remote=REMOTE_URL, key=key,
+                                                     ref="refs/heads/task/a"),
+}
+NETWORK = ["ls_remote", "push_ref"]
+
+
+def _fixed(err: mirror.MirrorUnavailable, tmp_path: Path, category: str) -> None:
+    assert err.category == category and str(err) == mirror.MESSAGES[category]
+    assert str(tmp_path) not in str(err) and err.__suppress_context__ | (err.__context__ is None)
+
+
+def test_the_table_names_every_public_function_of_the_remote_side():
+    public = {n for n, f in vars(mirror_remote).items()
+              if not n.startswith("_") and inspect.isfunction(f) and f.__module__ == mirror_remote.__name__}
+    assert public == set(PUBLIC)
+
+
+@pytest.mark.parametrize("entry,arg,category", [
+    *((e, "nul", "unreadable") for e in ["trust_host", *NETWORK]),
+    *((e, None, "unreadable") for e in ["known_hosts_path", "trust_host", *NETWORK]),
+    ("host_key_fingerprint", None, "host_key"),
+])
+def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        PUBLIC[entry](str(data) + "\0" if arg else None, key)
+    _fixed(e.value, tmp_path, category)
+
+
+@pytest.fixture
+def trusted(made, data, remote, tmp_path, monkeypatch) -> Path:
+    """A project that could push; the ssh is a stub and its log stays empty."""
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    put_task_branch(made, remote)
+    return log
+
+
+@pytest.mark.parametrize("bad", ["a\0b", None, 5], ids=["nul", "none", "number"])
+@pytest.mark.parametrize("entry", NETWORK)
+def test_a_key_that_is_no_path_is_a_bad_key(entry, bad, trusted, data, tmp_path):
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        PUBLIC[entry](data, bad)
+    _fixed(e.value, tmp_path, "bad_key")
+    assert not trusted.exists()
+
+
+@pytest.mark.parametrize("entry", NETWORK)
+def test_a_deploy_key_others_can_read_is_a_bad_key_and_no_ssh_runs(entry, trusted, data, key, tmp_path):
+    key.chmod(0o644)
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        PUBLIC[entry](data, key)
+    _fixed(e.value, tmp_path, "bad_key")
+    assert not trusted.exists()
+
+
+@pytest.mark.parametrize("timeout", [0, -1, None, "5", float("inf"), float("nan"), True])
+@pytest.mark.parametrize("call", NETWORK)
+def test_a_time_limit_that_is_none_is_named_as_such(call, timeout, trusted, data, key, tmp_path):
+    kw = {"remote": REMOTE_URL, "key": key, "timeout": timeout}
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        if call == "push_ref":
+            mirror_remote.push_ref(data, PID, MAIN, ref="refs/heads/task/a", **kw)
+        else:
+            mirror_remote.ls_remote(data, PID, MAIN, **kw)
+    _fixed(e.value, tmp_path, "bad_timeout")
+    assert not trusted.exists()
+
+
+@pytest.mark.parametrize("entry", NETWORK)
+def test_a_missing_temp_folder_is_a_fixed_category(entry, trusted, data, key, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-folder"))
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        PUBLIC[entry](data, key)
+    _fixed(e.value, tmp_path, "unreadable")
+
+
+RAISED = sorted((c for c in vars(gitsafe).values()
+                 if isinstance(c, type) and issubclass(c, gitsafe.RunnerError)), key=lambda c: c.__name__)
+ITS_OWN = {gitsafe.HostKeyNotTrusted: "host_key", gitsafe.KeyFileRefused: "bad_key",
+           gitsafe.SshPathRefused: "bad_path"}
+
+
+def _fails_with(cls: type):
+    def call(*args, **kwargs):
+        if cls in (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge, gitsafe.AgentRepoRefused, gitsafe.SshPathRefused,
+                   gitsafe.KeyFileRefused):
+            raise cls()
+        raise cls("/host/secret/path")
+    return call
+
+
+@pytest.mark.parametrize("cls", [*RAISED, OSError, ValueError, RuntimeError], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("entry,runner", [("push_ref", "run_mirror"), ("push_ref", "run_remote"),
+                                          ("ls_remote", "run_remote")])
+def test_every_runner_error_of_both_git_calls_is_a_fixed_category(entry, runner, cls, trusted, data, key, tmp_path,
+                                                                  monkeypatch):
+    local = runner == "run_mirror"
+    monkeypatch.setattr(gitsafe, runner, _fails_with(cls))
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        PUBLIC[entry](data, key)
+    if cls is gitsafe.MirrorRefused:
+        category = "unreadable"
+    elif cls in ITS_OWN:
+        category = ITS_OWN[cls]
+    elif not issubclass(cls, gitsafe.RunnerError):
+        category = "unreadable"
+    elif not local and cls in (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge):
+        category = "remote_failed"
+    elif not local and cls is gitsafe.ArgRefused:
+        category = "bad_remote"
+    else:
+        category = "git_failed"
+    _fixed(e.value, tmp_path, category)

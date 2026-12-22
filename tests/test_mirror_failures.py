@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import gitsafe, mirror
+from moshpit import gitsafe, mirror, mirror_remote
 
 PID = "toy"
 MAIN = "main"
@@ -148,7 +148,7 @@ def test_every_error_the_runner_or_python_can_raise_becomes_a_known_category(cls
     assert "/" not in str(e.value).replace("refs/", "").replace("task/", "")
 
 
-FIXED_ERRORS = {"MirrorUnavailable", "RemoteUnavailable", "RemoteFailed", "bad"}
+FIXED_ERRORS = {"MirrorUnavailable", "RemoteUnavailable", "RemoteFailed", "kind", "bad"}
 
 
 def _raises(module):
@@ -157,7 +157,7 @@ def _raises(module):
             yield node
 
 
-@pytest.mark.parametrize("module", [mirror], ids=["mirror"])
+@pytest.mark.parametrize("module", [mirror, mirror_remote], ids=["mirror", "mirror_remote"])
 def test_every_raise_is_a_fixed_category(module):
     found = list(_raises(module))
     assert found
