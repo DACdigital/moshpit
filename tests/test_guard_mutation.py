@@ -654,3 +654,55 @@ def test_the_signal_handlers_of_the_caller_are_put_back(repo, capsys):
     check(repo, capsys)
 
     assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)] == before
+
+
+# --- which new file counts as moved from which deleted one ------------------------------------------------------
+
+def test_a_new_file_that_is_mostly_different_is_not_a_moved_one(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    filler = "".join(f"X{n} = {n}\n" for n in range(20))
+    write(r, {"src/other.py": filler + ONE_GUARD})
+
+    code, out = check(r, capsys)
+
+    assert code == 1 and "NO TEST src/other.py:" in out, out
+
+
+def test_one_deleted_file_explains_only_one_new_file(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    write(r, {"src/first.py": ONE_GUARD, "src/second.py": ONE_GUARD})
+
+    code, out = check(r, capsys)
+
+    assert code == 1 and "NO TEST src/second.py:2 " in out and "src/first.py" not in out, out
+
+
+def test_a_symlink_does_not_take_the_place_of_the_moved_file(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    write(r, {"same.py": ONE_GUARD})
+    _move(r, "not staged")
+    (r / "src" / "a_link.py").symlink_to("../same.py")
+
+    code, out = check(r, capsys)
+
+    assert code == 3, out
+    assert "cannot mutate src/a_link.py: not a regular file" in out and "src/sums.py" not in out, out
+
+
+def test_an_unreadable_new_file_next_to_a_deleted_one_is_named(tmp_path, capsys, monkeypatch):
+    r = _guarded_base(tmp_path)
+    _move(r, "not staged")
+    moved, read = r / "src" / "sums.py", Path.read_bytes
+
+    def refuse(path):
+        if path == moved:
+            raise PermissionError(13, "Permission denied")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+
+    code, out = check(r, capsys)
+
+    assert code == 3 and "cannot mutate src/sums.py: cannot be read" in out, out

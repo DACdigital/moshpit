@@ -160,6 +160,32 @@ def _lines(data: bytes) -> list[str]:
     return NEWLINE.split(data.decode("utf-8", errors="replace"))
 
 
+def moved_from(repo: Path, gone: dict[str, str], new: list[str]) -> dict[str, str]:
+    """new path -> the path it was moved from: at least half alike, the closest pairs first, each used once.
+
+    Compared here and not by git, which does not know about a move that is not staged.
+    """
+    old_lines = {name: _lines(git(repo, "cat-file", "blob", blob)) for name, blob in gone.items()}
+    pairs: list[tuple[float, str, str]] = []
+    for name in new:
+        file = repo / name
+        try:
+            if not old_lines or file.is_symlink() or not file.is_file():
+                continue
+            lines = _lines(file.read_bytes())
+        except OSError:
+            continue  # added_lines names it
+        for old, previous in old_lines.items():
+            matcher = difflib.SequenceMatcher(a=previous, b=lines, autojunk=False)
+            if matcher.quick_ratio() >= 0.5 and (ratio := matcher.ratio()) >= 0.5:
+                pairs.append((ratio, name, old))
+    found: dict[str, str] = {}
+    for _, name, old in sorted(pairs, key=lambda p: (-p[0], p[1], p[2])):
+        if name not in found and old not in found.values():
+            found[name] = old
+    return found
+
+
 def added_lines(repo: Path, base: str) -> dict[str, set[int]]:
     """src/*.py files that differ from the merge base, in the working tree, with their added line numbers.
 
@@ -171,14 +197,14 @@ def added_lines(repo: Path, base: str) -> dict[str, set[int]]:
         meta, name = entry.split("\t", 1)
         mode, _, blob = meta.split()
         before[name] = (mode, blob)
-    # plumbing with explicit flags: diff.renames and the rename limit of the user do not apply
-    moved = nul_fields(git(repo, "diff-index", "-z", "-M", "-l0", "--name-status", "--diff-filter=R", mb, "--", "src"))
-    old_name = {new: old for old, new in zip(moved[1::3], moved[2::3], strict=True)}
+    present = [name for name in work_files(repo, "src") if os.path.lexists(repo / name)]  # the rest is deleted
+    old_name = moved_from(repo, {n: blob for n, (_, blob) in before.items() if n not in present},
+                          [n for n in present if n not in before and n.endswith(".py")])
 
     out: dict[str, set[int]] = {}
-    for name in work_files(repo, "src"):
+    for name in present:
         file = repo / name
-        if not name.endswith(".py") or (not os.path.lexists(file)):  # not Python, or deleted
+        if not name.endswith(".py"):
             continue
         known = before.get(old_name.get(name, name))
         old = git(repo, "cat-file", "blob", known[1]) if known else None
@@ -281,9 +307,9 @@ class Scratch:
     def _copy(self, source: Path, target: Path) -> None:
         """One file or symlink. Nothing is followed, and nothing is written outside the copy."""
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
             if not target.parent.resolve().is_relative_to(self.root.resolve()):
-                return  # a folder that became a symlink: its old files are not written through it
+                return  # a folder that became a symlink: nothing is made or written through it
+            target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_symlink():
                 target.symlink_to(os.readlink(source))
             elif source.is_file():
