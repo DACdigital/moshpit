@@ -166,7 +166,8 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
                                (project_id, t["id"])).fetchone()[0]
             aside.append(f"- {t['id']} {t['title']}: {json.loads(why)['note']} (was {t['status_before_stuck']})")
     if aside:
-        out += ["", "## Stopped by the human", "Nothing restarts these on its own. Decide which to start.", *aside]
+        out += ["", "## Stopped by the human", "Nothing restarts these on its own. Decide which to start: moshpit_task_restart for a builder task, "
+                "moshpit_retry_review for one that was in review.", *aside]
 
     stuck_tasks = [t for t in open_tasks if t["status"] == "stuck"]
     stuck_agents = conn.execute(

@@ -30,6 +30,7 @@ class RunTools(Protocol):
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
+    async def task_restart(self, task_id: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
     async def handoff(self, note: str) -> str: ...
     async def done(self, summary: str, commits: list[str]) -> str: ...
@@ -72,7 +73,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"], "po-agent": ["scenarios_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
-LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review"]
+LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "task_restart"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
@@ -213,8 +214,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def retry_review(args):
             return await guarded(tools.retry_review, args["task_id"])
 
+        @tool("moshpit_task_restart",
+              "Lead only: start again a builder task the human stopped (the digest lists them). It goes back to ready, "
+              "with its branch, and the dispatcher gives it to a builder. No other stuck task.",
+              {"task_id": str})
+        async def task_restart(args):
+            return await guarded(tools.task_restart, args["task_id"])
+
         all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
-                      retry_review]
+                      retry_review, task_restart]
 
     wanted = ROLE_TOOLS.get(role_id or "", [])
 

@@ -11,8 +11,10 @@ from moshpit.api import create_app
 from moshpit.digest import build_digest
 from moshpit.flow import start_queue
 from moshpit.flow.service import FlowService
+from moshpit.gates.errors import GateError
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError
 from moshpit.workers.base import AuthStatus
+from moshpit.workers.mcp import build_tools, tool_names
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_lead import env, tools_of  # noqa: F401  (env is a fixture)
@@ -329,3 +331,42 @@ def test_a_kill_while_a_task_start_is_in_flight_leaves_the_task_set_aside(env): 
 
     asyncio.run(go())
     assert task(env, tid)["status"] == "stuck" and runs(env) == []
+
+
+def test_the_lead_can_start_a_set_aside_task_and_no_other_stuck_one(env):  # noqa: F811
+    hang(env)
+    mine, gave_up = env.task("stopped", "ready"), env.task("builder gave up", "stuck")
+
+    async def go():
+        flow = flow_of(env)
+        await env.mgr.start_run("demo", "A-05", mine)
+        await env.settle()
+        await env.mgr.kill_all()
+        await env.settle()
+        before = task(env, mine)
+        await wire(env).ensure("demo", manual=True)
+        with pytest.raises(GateError) as e:
+            await flow.restart_stopped("demo", gave_up, actor_id="A-01")
+        assert e.value.code == "NOT_SET_ASIDE"
+        await flow.restart_stopped("demo", mine, actor_id="A-01")
+        assert task(env, mine)["status"] == "ready" and task(env, mine)["branch"] == before["branch"]
+        await flow.dispatcher.run_pass("demo")
+        assert task(env, mine)["status"] == "building"
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_only_the_lead_gets_the_tool_that_starts_a_set_aside_task():
+    asked = []
+
+    class Tools:
+        async def task_restart(self, task_id):
+            asked.append(task_id)
+            return "ok"
+
+    assert "moshpit_task_restart" in tool_names(True, "lead")
+    assert "moshpit_task_restart" not in tool_names(False, "backend-dev")
+    tool = {t.name: t for t in build_tools(Tools(), True, "lead")}["moshpit_task_restart"]
+    asyncio.run(tool.handler({"task_id": "T-1"}))
+    assert asked == ["T-1"]

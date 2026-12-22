@@ -1164,6 +1164,20 @@ class FlowService:
         self._spawn(self._retry_step(pid, tid, person=not lead))
         return {"task": tid, "status": "review"}
 
+    async def restart_stopped(self, pid: str, tid: str, *, actor_id: str) -> None:
+        """The lead takes back a builder task a person's stop set aside: stuck -> ready, and the dispatcher starts it.
+        Any other stuck task is refused: a person or the review retry is for those."""
+        with self.conn() as c:
+            db.begin_write(c)
+            t = tasks.get(c, pid, tid)
+            if t["status"] != "stuck" or t["status_before_stuck"] != "building" or retry.stuck_via(c, pid, tid) != stops.VIA:
+                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a builder task the human stopped")
+            out = tasks.apply_transition(c, pid, tid, "ready", actor_type="agent", actor_id=actor_id,
+                                         note="started again by the lead", via="task restart")
+            c.commit()
+        tasks.publish_task(self.bus, pid, out)
+        self.dispatcher.wake(pid)
+
     async def _retry_step(self, pid: str, tid: str, *, person: bool) -> None:
         with stops.by_person() if person else contextlib.nullcontext(), self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
             try:

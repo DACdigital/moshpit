@@ -2816,6 +2816,11 @@ class _Tools:
         await self._flow().retry_review(self.lv.project_id, task_id, by="lead", actor_id=self.lv.agent_id)
         return f"ok. {task_id} is back in review: the checks and the reviewer run again."
 
+    async def task_restart(self, task_id: str) -> str:
+        self._lead_only()
+        await self._flow().restart_stopped(self.lv.project_id, task_id, actor_id=self.lv.agent_id)
+        return f"ok. {task_id} is ready again: the dispatcher gives it to a builder."
+
     async def proposal_applied(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().proposal_applied(self.lv.project_id, self.lv.agent_id, proposal_id, note)

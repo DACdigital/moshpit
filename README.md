@@ -252,7 +252,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `POST .../runs/{rid}/messages`, `redirect`, `interrupt`, `stop`, `resume` | Talk to or control a run. A message sent while a turn runs is queued and sent at turn end (`GET .../messages` lists the queue). `redirect` cuts the turn, keeps the run, and sends the text next |
 | `GET /projects/{id}/audit` | Audit log, newest first |
 | `GET /projects/{id}/events` | Server-sent events |
-| `POST /stop-all` | Stop every live run and drop the queue; no lead starts again until a person starts it |
+| `POST /stop-all` | Stop every live run, drop the queue and set their tasks aside; nothing starts on its own until a person starts the lead |
 
 The routers are in `src/moshpit/gates/routes.py`, `src/moshpit/runs/routes.py` and `src/moshpit/flow/routes.py`.
 
