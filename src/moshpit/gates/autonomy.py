@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from moshpit import audit
+from moshpit import audit, db
 from moshpit.gates import approvals
 from moshpit.flow.gitio import REPO_LOCK, identity_args
 from moshpit.gates.errors import GateError
@@ -158,7 +158,13 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
         moved = [r["id"] for r in rows
                  if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]))]
         for aid in moved:
-            conn.execute("UPDATE approval SET mode = 'lead' WHERE project_id = ? AND id = ?", (project_id, aid))
+            # The wait for the lead's answer starts now, the row is not escalated already, and the reason the human was
+            # needed is dropped: a question that went to the human and comes back to the lead is the lead's again, it can
+            # be escalated again, and no screen may tell the human the lead missed a timeout it has not missed yet.
+            payload = dict(approvals.get(conn, project_id, aid)["payload"])
+            payload.pop("human_reason", None)
+            conn.execute("UPDATE approval SET mode = 'lead', lead_at = ?, escalated = 0, payload = ?"
+                         " WHERE project_id = ? AND id = ?", (db.now(), db.dumps(payload), project_id, aid))
             audit.record(conn, project_id, "moved approval to lead", "approval", aid,
                          {"reason": "autonomy set to autonomous"}, actor_type="moshpit", actor_id="moshpit")
     audit.record(conn, project_id, "changed autonomy", "project", project_id,
