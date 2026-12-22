@@ -143,6 +143,8 @@ def test_a_rejected_decision_note_reaches_the_digest_whole(env):
 @pytest.mark.parametrize("note", [
     "Reject (policy): " + " ".join(f"reason{i}" for i in range(30)) + " -> ship nothing",  # a human's words that
     # happen to contain the covered shape: still the human's, whole
+    "covered by the plan): " + " ".join(f"word{i}" for i in range(30)) + " -> ship nothing",  # starts like a
+    # covered note but is not the system prefix: a human's words, whole
     "covered by D-1 (risky Bash(npm install*)): " + " ".join(f"word{i}" for i in range(30)),  # covered-looking,
     # but no " -> " answer part: malformed, so nothing of it may be lost
     "automatic by gate policy",  # the short automatic note, unchanged
