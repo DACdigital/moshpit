@@ -8,9 +8,10 @@ person's start from the screens lifts a stop, and only once the run is really up
 decision and the start refuses it.
 """
 
+import asyncio
 import sqlite3
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import datetime
 
 from moshpit import db
@@ -32,6 +33,16 @@ def decision(kills: int):
     finally:
         mark[1] = False
         _decision.reset(token)
+
+
+def dated_task(coro, kills: int) -> asyncio.Task:
+    """A background step as a task that carries its decision, ended with the task. The coroutine stays as it is."""
+    mark = [kills, True]
+    context = copy_context()
+    context.run(_decision.set, mark)
+    task = asyncio.create_task(coro, context=context)
+    task.add_done_callback(lambda _: mark.__setitem__(1, False))
+    return task
 
 
 def decided(now: int) -> int:

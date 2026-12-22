@@ -498,7 +498,7 @@ def test_the_screens_resume_lifts_the_stop(tmp_path, repo, monkeypatch):
     try:
         with TestClient(app) as http:
             http.post("/v1/stop-all")
-            r = http.post(f"/v1/projects/demo/runs/A-01.9/resume")
+            r = http.post("/v1/projects/demo/runs/A-01.9/resume")
             assert r.status_code == 201, r.text
             assert http.get("/v1/projects/demo").json()["stopped"] is None
     finally:
@@ -509,10 +509,41 @@ def test_the_screens_resume_lifts_the_stop(tmp_path, repo, monkeypatch):
 
 def _builders(env, n: int, status: str) -> list:
     ids = [env.task(f"t{i}", status) for i in range(n)]
-    for tid, agent in zip(ids, ("A-05", "A-06")):
+    for tid, agent in zip(ids, ("A-05", "A-06"), strict=True):
         env.conn.execute("UPDATE task SET agent_id = ? WHERE project_id = 'demo' AND id = ?", (agent, tid))
     env.conn.commit()
     return ids
+
+
+def test_a_kill_during_a_dispatch_pass_stops_the_rest_of_the_pass(env):  # noqa: F811
+    hang(env)
+    ids = _builders(env, 2, "ready")
+    env.conn.execute("UPDATE task SET role_id = 'frontend-dev' WHERE project_id = 'demo' AND id = ?", (ids[1],))
+    env.conn.execute("UPDATE task SET agent_id = NULL WHERE project_id = 'demo'")
+    env.conn.commit()
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        entered, release, checks = asyncio.Event(), asyncio.Event(), []
+
+        async def check(seat):
+            checks.append(seat)
+            entered.set()
+            await release.wait()
+            return AuthStatus(True, "ok")
+
+        env.mgr.auth_check, env.mgr.adapter.check = True, check
+        with flow.conn() as c:  # the pass has two tasks to start
+            assert len([r for r in flow.dispatcher.evaluate(c, "demo") if r["agent_id"]]) == 2
+        job = asyncio.create_task(flow.dispatcher.run_pass("demo"))
+        await entered.wait()
+        await env.mgr.kill_all()
+        release.set()
+        await job
+        await env.settle()
+
+    asyncio.run(go())
+    assert env.q("SELECT id FROM run") == []
 
 
 @pytest.mark.parametrize("path", ["parked", "sent back", "dispatched", "background step"])
@@ -520,7 +551,7 @@ def test_a_start_decided_before_a_kill_never_happens(env, path):  # noqa: F811
     hang(env)
     ids = _builders(env, 2, {"parked": "building", "sent back": "review"}.get(path, "ready"))
     if path == "parked":
-        for tid, agent in zip(ids, ("A-05", "A-06")):
+        for tid, agent in zip(ids, ("A-05", "A-06"), strict=True):
             env.conn.execute("INSERT INTO start_queue (project_id, task_id, kind, role, payload, queued_at) VALUES"
                              " ('demo', ?, 'builder_restart', 'backend-dev', ?, '2026-01-01T00:00:00+00:00')",
                              (tid, db.dumps({"agent_id": agent})))

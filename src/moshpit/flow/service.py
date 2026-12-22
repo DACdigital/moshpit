@@ -177,15 +177,9 @@ class FlowService:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
     def _spawn(self, coro) -> None:
-        kills = stops.decided(self.get_mgr().kills)  # decided now: a Kill before it starts anything refuses it
-        step = coro
-
-        async def dated() -> None:
-            with stops.decision(kills):
-                await step
-
-        coro = dated()
-        t = asyncio.create_task(coro)
+        # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
+        kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
+        t = stops.dated_task(coro, kills)
         self.background.add(t)
         t.add_done_callback(self.background.discard)
 
@@ -1336,7 +1330,7 @@ class FlowService:
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
-        with self._working(pid, tid), stops.decision(stops.decided(self.get_mgr().kills)):
+        with self._working(pid, tid):
             return await self._send_back_step(pid, tid, text, stuck_note)
 
     async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
