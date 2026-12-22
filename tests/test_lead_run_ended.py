@@ -12,6 +12,7 @@ from moshpit.api import create_app
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
 from moshpit.lead import LeadAgent
+from moshpit.runs.manager import HANDOFF_PROMPT
 from moshpit.workers.base import AuthStatus
 from tests.fakes import init_msg, result_msg
 from tests.test_approvals import DEV, set_rules
@@ -152,7 +153,7 @@ def test_when_the_restarts_are_used_up_the_question_goes_to_the_human(env, asked
 def test_a_handoff_to_a_fresh_lead_keeps_the_question_with_the_lead(env, asked):  # noqa: F811
     async def behavior(client, text):
         yield init_msg()
-        if "handoff note" in text.lower():
+        if text == HANDOFF_PROMPT:
             await env.tools["A-01.1"].handoff("watch T-1")
         yield result_msg()
 
@@ -175,11 +176,8 @@ def test_a_handoff_to_a_fresh_lead_keeps_the_question_with_the_lead(env, asked):
 def test_a_handoff_with_no_fresh_lead_gives_the_question_to_the_human(env, asked):  # noqa: F811
     async def behavior(client, text):
         yield init_msg()
-        if "handoff note" in text.lower():
+        if text == HANDOFF_PROMPT:
             await env.tools["A-01.1"].handoff("watch T-1")
-            env.conn.execute("UPDATE agent SET def_status = 'removed' WHERE project_id = 'demo' AND id = ?",
-                             (LEAD_AGENT,))
-            env.conn.commit()
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -187,6 +185,9 @@ def test_a_handoff_with_no_fresh_lead_gives_the_question_to_the_human(env, asked
     async def go():
         await wire(env).ensure("demo")
         await env.settle()
+        env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND id = ?",
+                         (LEAD_AGENT,))  # no fresh run can start for this agent
+        env.conn.commit()
         await env.mgr.request_handoff("demo", "A-01.1")
         await ended(env, "A-01.1")
 
@@ -303,3 +304,49 @@ def test_the_timeout_does_not_escalate_a_question_the_run_end_already_did(env, a
     assert lead.escalate_unanswered() == [] and lead.escalate_run_ended("demo") == []
     assert state(env.conn, asked) == WITH_HUMAN
     assert len(env.q("SELECT 1 FROM audit_event WHERE action = 'escalated approval'")) == 1
+
+
+def test_two_triggers_at_the_same_moment_escalate_each_question_once(env, asked):  # noqa: F811
+    dead_lead_run(env.conn, ended_at=db.now())
+    seen = []
+
+    class SecondTrigger(EventBus):
+        def publish(self, event):
+            if event.get("event") == "escalated":
+                seen.append(event["approval_id"])
+                lead.escalate_run_ended("demo")  # both other triggers fire while the first is still at work
+                lead.escalate_unanswered()
+            super().publish(event)
+
+    lead = LeadAgent(lambda: env.mgr, env.db_path, SecondTrigger(), clock=lambda: 10**11)
+    second = ask(env.conn, env.bus, "Which cache should the search use?")
+    env.conn.execute("UPDATE run SET ended_at = ?", (db.now(),))
+    env.conn.commit()
+    lead.escalate_run_ended("demo")
+    assert sorted(seen) == sorted([asked, second])
+    assert len(env.q("SELECT 1 FROM audit_event WHERE action = 'escalated approval'")) == 2
+
+
+@pytest.mark.parametrize("how", ["stop", "kill_all"])
+def test_a_human_stop_starts_no_new_lead_for_a_message_still_waiting(env, how):  # noqa: F811
+    autonomous(env.conn)
+    lead_hangs(env)
+
+    async def go():
+        lead = wire(env, auto_start=True)
+        await lead.ensure("demo")
+        await env.settle()
+        env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}  # a rate limit: nothing can be sent
+        aid = ask(env.conn, env.bus)
+        await lead.on_lead_approval("demo", aid)  # the message about the question waits to be sent
+        await env.settle()
+        await (env.mgr.stop("demo", "A-01.1") if how == "stop" else env.mgr.kill_all())
+        await ended(env, "A-01.1")
+        await asyncio.sleep(0.1)  # several polls of the waiting sender
+        await env.settle()
+        assert not env.mgr.lead_runs("demo") and not env.mgr.queued("demo")
+        assert state(env.conn, aid) == WITH_HUMAN
+        await lead.stop()
+
+    asyncio.run(go())
+    assert len(env.q("SELECT 1 FROM run WHERE agent_id = ?", LEAD_AGENT)) == 1

@@ -491,6 +491,9 @@ class RunManager:
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
+        self.lead_gone_hook: Callable | None = None  # (project): a lead run ended and no lead is left or on its way
+        self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
+        self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
     def active_task_ids(self, pid: str) -> set[str]:
         """Tasks of the project with a live run, a queued run or a launch in flight."""
@@ -1375,6 +1378,8 @@ class RunManager:
                      db.now()))
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
+        if e.lead:
+            self._lead_gone(e.project_id)
         self._publish_task(e.project_id, stuck)
         self._tell_lead_stuck(e.project_id, stuck, message)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
@@ -1904,6 +1909,8 @@ class RunManager:
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
+        if live.lead and live.project_id not in self._restarting.values():  # else the exit hook says it, when done
+            self._lead_gone(live.project_id)
         await self._drain()
 
     async def _stick_failed_start(self, live: _Live) -> None:
@@ -1945,6 +1952,7 @@ class RunManager:
         key = "lead-exit:" + run_id
         if not self.lead_exit_hook or key in self._timers:
             return
+        self._restarting[key] = live.project_id
         self._timers[key] = asyncio.create_task(self._run_exit_hook(live, run_id, reason))
 
     async def _run_exit_hook(self, live: _Live, run_id: str, reason: str) -> None:
@@ -1963,6 +1971,18 @@ class RunManager:
             if left:
                 self._event(live, None, "system", {"event": "messages_undelivered",
                                                    "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
+            self._restarting.pop("lead-exit:" + run_id, None)
+            self._lead_gone(live.project_id)
+
+    def _lead_gone(self, pid: str) -> None:
+        """Tell the hook that the project has no lead, live or queued, after a lead run ended."""
+        if not self.lead_gone_hook or self._closing or self.lead_runs(pid) \
+                or any(e.lead and e.project_id == pid for e in self.queue):
+            return
+        try:
+            self.lead_gone_hook(pid)
+        except Exception:  # the run has ended; a failing hook must not undo that
+            log.exception("moshpit: the lead-gone hook for project %s failed", pid)
 
     async def _hand_over(self, live: _Live) -> None:
         """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their
@@ -2268,6 +2288,7 @@ class RunManager:
         await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_all(self) -> None:
+        self._closing = True
         for lv in list(self.live.values()):
             lv.exit_reason = "stopped"
             if lv.handle:
@@ -2341,10 +2362,12 @@ class RunManager:
                 # the agent has another run of its own: end the dead row, leave the agent as it is
                 self._end_row(c, pid, run_id, "stopped")
                 c.commit()
+                self._lead_gone(pid)
                 return STOPPED_NO_PROCESS
             step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
             c.commit()
         self._announce_paused(pid, agent_id, step)
+        self._lead_gone(pid)
         return step
 
     def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
