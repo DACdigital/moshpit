@@ -148,11 +148,13 @@ def test_a_long_question_payload_in_the_approval_message_is_cut_at_a_word(env):
     msg = approval_message(env.conn, "demo", r.approval["id"])
     assert msg.startswith("Crew question waiting for you")
     ctx = msg.splitlines()[0].split("context: ", 1)[1]
-    norm = " ".join(json.dumps(payload, default=str).split())
+    row = env.conn.execute("SELECT payload FROM approval WHERE project_id = 'demo' AND id = ?",
+                           (r.approval["id"],)).fetchone()
+    saved = " ".join(json.dumps(json.loads(row["payload"]), default=str).split())  # what _short truncates
     assert ctx.endswith(" (cut)") and len(ctx) <= 400
     part = ctx[:-len(" (cut)")]
-    assert norm.startswith(part) and norm[len(part)] == " "  # the cut lands on a word boundary
-    assert norm not in msg
+    assert saved.startswith(part) and saved[len(part)] == " "  # the cut lands on a word boundary
+    assert saved not in msg
 
 
 # exit check: autonomous -> lead decides with a reason, supervised -> human decides ------------------

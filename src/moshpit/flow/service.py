@@ -23,7 +23,7 @@ from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps,
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import expand_home, neutral_actor, scrub_paths
-from moshpit.digest import lead_prompt
+from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post
@@ -2115,7 +2115,8 @@ class FlowService:
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
-                        f"Answer to Q-{pl['number']} ({pl['question'][:300]}): {po.answer_text(a['answer'])}")
+                        f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, ids[-1])}): "
+                        f"{po.answer_text(a['answer'])}")
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
@@ -2600,7 +2601,7 @@ class FlowService:
             c.commit()
             publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
             self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],
-                        f"Q-{pl['number']} ({pl['question'][:300]}) is not answered"
+                        f"Q-{pl['number']} ({cut_words(pl['question'], 300, d['id'])}) is not answered"
                         + (f": {note}" if note else "") + ". Go with your suggested answer.")
             return {"question": "rejected", "decision": d["id"]}
         if a["status"] == "rejected" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":

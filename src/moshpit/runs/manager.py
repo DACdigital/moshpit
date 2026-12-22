@@ -23,7 +23,7 @@ from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import audit, db, models, sandbox, seats
 from moshpit import seat as seat_rule
-from moshpit.digest import lead_prompt
+from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.gates import tasks as gate_tasks
@@ -2459,7 +2459,8 @@ class _Tools:
 
     @staticmethod
     def _late_text(question: str, reply: str) -> str:
-        return f"Answer to your question \"{question[:300]}\": {reply}"
+        # no decision reference here: the D-n is recorded by a flow effect that races this late hook
+        return f"Answer to your question \"{cut_words(question, 300)}\": {reply}"
 
     def _late_answer(self, question: str, task: Any) -> None:
         """The ask timed out and the agent did not collect the answer with a second call: send it."""

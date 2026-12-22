@@ -21,10 +21,31 @@ DECISION_LIMIT = 5
 PAYLOAD_LIMIT = 400
 
 
+def cut_words(text: str, limit: int, ref: str | None = None) -> str:
+    """Cut `text` at a word boundary so the result fits `limit` characters; never mid-word. A cut is
+    marked "(cut)", or "(cut, see D-5)" with the decision reference `ref` so the full text stays
+    findable; the marker counts toward the limit. Text whose first word does not fit is kept whole:
+    a mid-word cut is what this fixes."""
+    if len(text) <= limit:
+        return text
+    marker = f"(cut, see {ref})" if ref else "(cut)"
+    budget = limit - len(marker) - 1  # the space before the marker
+    kept: list[str] = []
+    used = 0
+    for w in text.split():
+        size = len(w) + (1 if kept else 0)
+        if used + size > budget:
+            break
+        kept.append(w)
+        used += size
+    if not kept:  # the first word alone is over the budget: keep the text whole, never mid-word
+        return text
+    return " ".join(kept) + " " + marker
+
+
 def _short(value, limit: int) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+    return cut_words(" ".join(text.split()), limit)
 
 
 def _who(conn, pid: str, agent_id: str | None) -> str:
