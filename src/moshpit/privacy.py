@@ -39,9 +39,10 @@ _QUOTED_PATH = re.compile(rf"(?<!\w)([\"'`]){_PATH_START}.*?\1(?!\w)")
 # Words after a path are lost with it: better than leaving the rest of a folder or file name. "://" is a URL, not a path.
 _BARE_PATH = re.compile(
     rf"(?:(?<![\w./\\~<>-])|(?<=\s-[A-Za-z]))(?!(?<=:)//){_PATH_START}(?=\S).*?"  # also glued to a flag, -I/x
-    rf"(?=:(?:\s|$)|;\s|[ \t][\"'`]|[\"'`](?!\w)|(?:[ \t](?:and|or|to|->))?[ \t]+{_PATH_START}\S|[ \t]*$)", re.M)
+    rf"(?=:(?:\s|$)|;\s|[ \t][\"'`]|[\"'`](?!\w)|$"
+    rf"|(?<![ \t])(?:(?:[ \t](?:and|or|to|->))?[ \t]+{_PATH_START}\S|[ \t]+$))", re.M)  # once per run of spaces: linear
 _YAML_QUOTE = re.compile(r"\n[ \t]+[^\n]*\n[ \t]*\^")  # the lines of the file a YAML error prints, with their mark
-_GIT_OUTPUT = re.compile(r"\bgit ([\w-]+)((?: [\w-]+)?)[^\n]*? failed:(?s:.*)")
+_GIT_OUTPUT = re.compile(r"\bgit ([\w-]+)((?: [\w-]+)?)[^\n]{0,300}? failed:(?s:.*)")
 _SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+\)):(?s:.*)")
 
 

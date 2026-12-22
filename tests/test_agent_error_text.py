@@ -31,6 +31,7 @@ from tests.run_env import Env
     ("url=file:///home/alex/My Docs/a.md; retry", "url=<path>; retry"),
     ("fatal: Unable to create '/srv/a b/.git/index.lock': File exists.",
      "fatal: Unable to create '<path>': File exists."),
+    ("open '/srv/Notes: old; draft/a b.txt' failed", "open '<path>' failed"),  # in quotes, ": " is part of the name
 ])
 def test_a_path_with_spaces_leaves_nothing_behind(text, expected):
     assert short_reason(text) == expected
