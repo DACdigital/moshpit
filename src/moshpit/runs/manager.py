@@ -484,7 +484,7 @@ class RunManager:
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
         self._handing: dict[tuple[str, str], _Live] = {}  # ended for a handoff, the fresh run is not there yet
-        self._starting: dict[tuple[str, str], _Entry] = {}  # in _launch: neither queued nor live
+        self._starting: dict[int, _Entry] = {}  # by id(entry); in _launch: neither queued nor live
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
@@ -1301,7 +1301,7 @@ class RunManager:
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
-        self._starting[(e.project_id, e.run_id)] = e  # out of the queue, not live yet: its chat refs stay held
+        self._starting[id(e)] = e  # out of the queue, not live yet: its chat refs stay held
         key = (e.project_id, e.task_id) if e.task_id else None
         if key:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
@@ -1309,7 +1309,7 @@ class RunManager:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
-            del self._starting[(e.project_id, e.run_id)]
+            del self._starting[id(e)]
             if key:
                 if self._launching_tasks[key] <= 1:
                     del self._launching_tasks[key]
