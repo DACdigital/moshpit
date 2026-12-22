@@ -113,13 +113,29 @@ def test_every_version_before_the_store_is_migrated_and_keeps_a_persons_stop(tmp
     c.close()
 
 
-def test_a_project_with_no_commands_gets_no_proposals(tmp_path):
+def test_a_project_with_no_commands_gets_no_proposals(tmp_path, caplog):
     path = tmp_path / "db" / "old.db"
     make_old(path, lambda c: add_project(c, setup=None, test="   "))
     db.init_db(path)
     c = db.connect(path)
     assert commands.pending(c, "p") == []
     assert actions(c) == []
+    assert "not migrated" not in caplog.text  # a blank value is not set: nothing to warn about
+    c.close()
+
+
+def test_a_role_left_without_its_project_does_not_stop_the_migration(tmp_path):
+    path = tmp_path / "db" / "old.db"
+
+    def fill(c):
+        add_project(c, setup="make setup")
+        c.commit()
+        c.execute("PRAGMA foreign_keys = OFF")
+        add_role(c, "builder", "make eval", pid="gone")
+    make_old(path, fill)
+    db.init_db(path)
+    c = db.connect(path)
+    assert [r["name"] for r in commands.pending(c, "p")] == ["setup"] and commands.pending(c, "gone") == []
     c.close()
 
 
@@ -222,7 +238,7 @@ def test_set_stores_argv_and_writes_an_audit_row(store):
     ("setup", None), ("test", None), ("acceptance", None), ("mobile_start", None), ("eval:agentic-engineer", None),
     ("eval:", "UNKNOWN_COMMAND"), ("eval:Bad_Role", "UNKNOWN_COMMAND"), ("eval:-x", "UNKNOWN_COMMAND"),
     ("eval:../x", "UNKNOWN_COMMAND"), ("deploy", "UNKNOWN_COMMAND"), ("Setup", "UNKNOWN_COMMAND"),
-    ("setup ", "UNKNOWN_COMMAND"), ("", "UNKNOWN_COMMAND"),
+    ("setup ", "UNKNOWN_COMMAND"), ("", "UNKNOWN_COMMAND"), (None, "UNKNOWN_COMMAND"),
 ])
 def test_command_names(store, name, code):
     if code is None:
@@ -297,7 +313,7 @@ def test_a_text_equal_to_the_store_adds_no_proposal_and_drops_the_pending_one(st
     assert [p["state"] for p in proposals(store)] == ["superseded"]
 
 
-@pytest.mark.parametrize("text,code", [("", "EMPTY_COMMAND"), ("   ", "EMPTY_COMMAND"), ("a\0b", "BAD_CHARACTER"),
+@pytest.mark.parametrize("text,code", [(None, "EMPTY_COMMAND"), ("", "EMPTY_COMMAND"), ("   ", "EMPTY_COMMAND"), ("a\0b", "BAD_CHARACTER"),
                                        ("x" * (8192 + 1), "TOO_LONG")])
 def test_propose_refuses_text_that_cannot_be_a_command(store, text, code):
     with pytest.raises(CommandError) as e:
@@ -346,6 +362,28 @@ def test_adopt_refusals(store, case, code):
     assert (proposals(store), commands.get(store, "p", "test")) == before
 
 
+@pytest.mark.parametrize("step", ["set", "propose_again", "adopt"])
+def test_the_write_lock_is_taken_before_the_first_read(store, step):
+    """The check and the write after it are one step: no other writer can get in between."""
+    propose(store, "test", "pytest")
+    store.commit()
+    seen: list[str] = []
+    store.set_trace_callback(seen.append)
+    {"set": lambda: commands.set(store, "p", "test", ["pytest"], by="local"),
+     "propose_again": lambda: propose(store, "test", "pytest"),
+     "adopt": lambda: commands.adopt(store, "p", "test", sha("pytest"), by="local")}[step]()
+    store.set_trace_callback(None)
+    assert seen[0] == "BEGIN IMMEDIATE"
+
+
+def test_adopt_stores_nothing_when_the_proposal_cannot_be_marked_adopted(store):
+    propose(store, "test", "pytest")
+    store.execute("CREATE TEMP TRIGGER stuck BEFORE UPDATE ON command_proposal BEGIN SELECT RAISE(IGNORE); END")
+    with pytest.raises(CommandError) as e:
+        commands.adopt(store, "p", "test", sha("pytest"), by="local")
+    assert e.value.code == "PROPOSAL_CHANGED" and commands.get(store, "p", "test") is None
+
+
 def test_adopt_needs_who(store):
     propose(store, "test", "pytest")
     with pytest.raises(CommandError) as e:
@@ -373,6 +411,8 @@ def test_only_one_pending_proposal_per_name_in_the_database(store):
     with pytest.raises(Exception, match="UNIQUE"):
         store.execute("INSERT INTO command_proposal (project_id, name, text, sha256, reason, state, created_at, updated_at)"
                       " VALUES ('p', 'test', 'x', 'h', 'r', 'pending', 't', 't')")
+    with pytest.raises(Exception, match="CHECK"):
+        store.execute("UPDATE command_proposal SET state = 'running'")
 
 
 # --- parse_line --------------------------------------------------------------------------------------------------
@@ -403,7 +443,7 @@ def test_parse_line_splits_like_a_shell_would(text, argv):
 
 
 @pytest.mark.parametrize("text,code", [
-    ("", "EMPTY_COMMAND"), ("   ", "EMPTY_COMMAND"), ("''", "EMPTY_COMMAND"), ("x" * (commands.MAX_LINE + 1), "TOO_LONG"),
+    (None, "EMPTY_COMMAND"), ("", "EMPTY_COMMAND"), ("   ", "EMPTY_COMMAND"), ("''", "EMPTY_COMMAND"), ("x" * (commands.MAX_LINE + 1), "TOO_LONG"),
     ("a\0b", "BAD_CHARACTER"), ("echo 'open", "BAD_QUOTING"), ("run {nope}", "UNKNOWN_PLACEHOLDER"),
 ])
 def test_parse_line_refuses(text, code):

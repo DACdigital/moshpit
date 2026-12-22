@@ -172,8 +172,6 @@ def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, sou
     added: the text is the pending proposal already, or it splits to the argv in the store (then a pending proposal
     for another text is superseded). A new text supersedes the pending one. Nothing runs a proposal."""
     check_name(name)
-    if not isinstance(text, str):
-        raise CommandError("EMPTY_COMMAND", "the command is empty")
     try:
         argv: list[str] | None = parse_line(text)
     except CommandError as e:
