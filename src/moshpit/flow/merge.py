@@ -54,7 +54,7 @@ def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_
     r = git(repo, "branch", "-d", branch, check=False)
     local = "deleted" if r.returncode == 0 else "failed"
     audit.record(conn, pid, "branch deleted" if local == "deleted" else "branch delete failed", "branch", branch,
-                 {"output": (r.stderr or r.stdout).strip()[-300:]} if local == "failed" else {},
+                 {"output": short_reason(r.stderr or r.stdout)} if local == "failed" else {},
                  actor_type=actor_type, actor_id=actor_id)
     return {"local": local}
 
@@ -133,7 +133,9 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     if r.returncode != 0:
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)
-        cause = short_reason(r.stderr or r.stdout)  # the audit row and the reply carry this cleaned cause, never the raw output
+        lines = (r.stderr or r.stdout).splitlines()  # the cause is the line that says why: a conflict marker, an error or a
+        marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
+        cause = short_reason(marker)  # the audit row and the reply carry this cleaned cause, never the raw output
         out = tasks.apply_transition(conn, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
                                      note=f"merge conflict in {', '.join(files) or 'unknown files'}", via="merge")
         audit.record(conn, pid, "merge conflict", "task", tid, {"files": files, "output": cause},

@@ -22,7 +22,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths
+from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -230,7 +230,8 @@ class FlowService:
                 raise
             except Exception as e:
                 with self.conn() as c:
-                    audit.record(c, pid, f"{what} failed", "discovery", what, {"error": f"{type(e).__name__}: {e}"},
+                    audit.record(c, pid, f"{what} failed", "discovery", what,
+                                 {"error": short_reason(f"{type(e).__name__}: {e}")},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
         self._spawn(run())
