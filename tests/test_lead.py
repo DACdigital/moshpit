@@ -8,8 +8,9 @@ import time
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
-from moshpit import db
+from moshpit import audit, db
 from moshpit.digest import approval_message, build_digest, cut_words
+from moshpit.flow import po
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.client import EngineGate
@@ -125,8 +126,9 @@ def test_a_single_very_long_word_is_kept_whole_and_not_cut_mid_word():
     assert cut_words(text, 300) == text
 
 
-def test_a_long_decision_note_is_cut_at_a_word_in_the_digest(env):
-    note = " ".join(f"reason{i}" for i in range(40))  # 349 chars: over the digest's 120
+def test_a_rejected_decision_note_reaches_the_digest_whole(env):
+    """A rejection reason is a human's words: it reaches the lead whole, never cut."""
+    note = " ".join(f"reason{i}" for i in range(40))  # 349 chars: over the old digest budget of 120
     r = approvals.raise_gate(env.conn, env.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id="A-05",
                              role="backend-dev", action="Bash(npm publish)")
     approvals.decide(env.conn, env.bus, "demo", r.approval["id"], "reject", decider_kind="human",
@@ -134,27 +136,55 @@ def test_a_long_decision_note_is_cut_at_a_word_in_the_digest(env):
     d = build_digest(env.conn, "demo")
     line = next(ln for ln in d.splitlines() if "rejected by human human:" in ln)
     field = line.split("human: ", 1)[1]
-    assert field.endswith(" (cut)") and len(field) <= 120
-    part = field[:-len(" (cut)")]
-    norm = " ".join(note.split())
-    assert norm.startswith(part) and norm[len(part)] == " "  # a whole word, never a half one
-    assert note not in d
+    assert field == " ".join(note.split())  # the whole reason, no "(cut)" marker
+    assert "(cut)" not in field
 
 
-def test_a_long_question_payload_in_the_approval_message_is_cut_at_a_word(env):
-    payload = {"question": " ".join(f"word{i}" for i in range(80)), "options": ["Alpha", "Beta"]}
+def test_a_covered_decision_note_keeps_the_answer_whole_in_the_digest(env):
+    """The digest decision line: in a covered note 'question -> answer' only the question part is cut;
+    the human's answer reaches the lead whole (review repro: the note ended '-> Use SQLite (cut)')."""
+    proj = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    question = " ".join(f"word{i}" for i in range(62))  # 423 chars: long but a valid question
+    answer = "Yes. Use SQLite for the store. " + "The lead must read every word of this answer." * 25  # 1077
+    d = po.add(env.conn, proj, question, answer, kind="gate", by="human", covers="risky Bash(npm install*)")
+    audit.record(env.conn, "demo", "recorded decision", "decision", d["id"], {"covers": d["covers"]},
+                 actor_type="human", actor_id="po")
+    env.conn.commit()
+    r = approvals.raise_gate(env.conn, env.bus, "demo", "risky", "Allow npm install", role="frontend-dev",
+                             action="Bash(npm install left-pad)")
+    assert r.outcome == "approved"
+    assert r.approval["decision_note"].endswith(answer)  # stored whole
+    digest = build_digest(env.conn, "demo")
+    line = next(ln for ln in digest.splitlines() if ln.startswith("- AP-") and "covered by" in ln)
+    field = line.split("lead lead: ", 1)[1]
+    qpart, ans = field.split(" -> ", 1)
+    assert ans == answer and answer in digest  # the answer is whole in the line, never cut
+    head, qtext = qpart.split("): ", 1)
+    assert head.startswith("covered by D-1 (")
+    assert qtext.endswith(" (cut)") and len(qtext) <= 120  # only the question part, cut at a word
+    kept = qtext[:-len(" (cut)")]
+    assert question.startswith(kept) and question[len(kept)] == " "
+    assert question not in field
+
+
+def test_a_long_question_context_keeps_every_option_in_the_approval_message(env):
+    """The open-question context keeps every option and the suggested answer whole; only the question text is cut."""
+    payload = {"question": " ".join(f"word{i}" for i in range(80)),  # 479 chars: over the 400 budget
+               "options": ["Free the slot", "Keep it reserved", "Ask the guest"],
+               "suggested_answer": "Free the slot"}
     r = approvals.raise_gate(env.conn, env.bus, "demo", "question", "PO: which store?", role="backend-dev",
                              agent_id="A-05", payload=payload)
     msg = approval_message(env.conn, "demo", r.approval["id"])
     assert msg.startswith("Crew question waiting for you")
     ctx = msg.splitlines()[0].split("context: ", 1)[1]
-    row = env.conn.execute("SELECT payload FROM approval WHERE project_id = 'demo' AND id = ?",
-                           (r.approval["id"],)).fetchone()
-    saved = " ".join(json.dumps(json.loads(row["payload"]), default=str).split())  # what _short truncates
-    assert ctx.endswith(" (cut)") and len(ctx) <= 400
-    part = ctx[:-len(" (cut)")]
-    assert saved.startswith(part) and saved[len(part)] == " "  # the cut lands on a word boundary
-    assert saved not in msg
+    shown = json.loads(ctx)  # the context is still valid JSON
+    assert shown["options"] == payload["options"]  # every option survives
+    assert shown["suggested_answer"] == payload["suggested_answer"]
+    q = shown["question"]
+    assert q.endswith(" (cut)") and len(q) <= 400
+    part = q[:-len(" (cut)")]
+    assert payload["question"].startswith(part) and payload["question"][len(part)] == " "
+    assert payload["question"] not in msg
 
 
 # exit check: autonomous -> lead decides with a reason, supervised -> human decides ------------------
