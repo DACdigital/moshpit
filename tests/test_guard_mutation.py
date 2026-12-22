@@ -363,7 +363,8 @@ def test_a_guard_added_to_a_moved_file_is_the_only_one_reported(tmp_path, capsys
     code, out = check(r, capsys)
 
     assert code == 1, out
-    assert [ln.split()[2] for ln in out.splitlines() if " src/sums.py:" in ln] == ["src/sums.py:8"], out
+    (named,) = [ln for ln in out.splitlines() if " src/sums.py:" in ln]
+    assert " src/sums.py:8 " in named, out
 
 
 # --- every refusal and every limit of the tool itself -----------------------------------------------------------

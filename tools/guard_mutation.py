@@ -4,14 +4,15 @@ Run from the repo root: uv run python -m tools.guard_mutation [--base origin/mai
      [--max-mutants 10] [--max-seconds 600]
 
 For each guard line the branch adds under src/ (committed, uncommitted or untracked), the guard is removed in a scratch
-copy and the related tests run. A guard no test fails without is listed and makes the check fail.
+copy and the related tests run. A guard no test fails without is listed and makes the check fail. Added lines are found
+by comparing each file with its content at the merge base (under its old name when it was moved).
 
 What counts as a guard (an explicit, small rule; a line must be added by the branch, or inside an added statement):
 - a `raise` statement;
 - an `assert` statement;
 - an `if` with no `else` whose body is one `raise` or one `return` statement.
-It misses: a guard in a longer if-body, `x or raise`-style expressions, `try/except` and `match` guards, a guard
-only re-indented or moved (it is not an added line), and everything that is not Python (SQL, YAML, shell, ui/).
+It misses: a guard in a longer if-body, `x or raise`-style expressions, `try/except` and `match` guards, and
+everything that is not Python (SQL, YAML, shell, ui/).
 
 How a guard is removed: the `raise` or `assert` statement, or the body statement of the `if`, becomes `pass`. The
 `if` condition still runs. The result is parsed again; if the removal does not parse, the guard is reported as
@@ -22,17 +23,18 @@ No test selected: the guard is reported as NO TEST. Every mutant runs on its own
 the file is restored between mutants. Before a file's first mutant its tests run once on the unchanged copy: if they
 fail there, the guards of that file are "cannot mutate" (a test that fails without the change would "catch" everything).
 
-The scratch copy holds src, tests, tools, scripts, pyproject.toml and conftest.py (symlinks stay symlinks, nothing is
-followed), plus a ui/dist link. It has no .venv and no .git. The tests run with the caller's virtualenv and
+The scratch copy holds every tracked file and every untracked file git does not ignore (symlinks stay symlinks, nothing
+is followed), plus a ui/dist link. It has no .venv and no .git. The tests run with the caller's virtualenv and
 PYTHONPATH=<copy>/src first, and nothing is installed. If a guard's module does not import from inside the copy, the
 guard is "cannot mutate: environment" (a skip, never a pass).
 
 Caps: --max-mutants (env PREPUSH_MUTANT_MAX, default 10) and --max-seconds (env PREPUSH_MUTANT_SECONDS, default 600).
-Guards beyond a cap are listed as "not checked", and the run is INCOMPLETE, not a pass.
+Guards beyond a cap are listed as "not checked", and the run is INCOMPLETE, not a pass. SIGTERM, SIGINT and SIGHUP
+kill the running tests and remove the copy.
 
 Exemption: a PR body line `guard-mutation exempt: src/x.py: <guard text>: <reason>`. The guard text is the guard
 statement with its whitespace collapsed to single spaces, cut at 100 characters, as the report shows it. A line
-without a reason, or for another file or text, does not count.
+without a reason, or for another file or text, does not count. One line covers every guard with that text in that file.
 
 Report lines start with `guard-mutation: `. Exit 0: every guard caught or exempt, or none added. Exit 1: a guard
 survived or has no test. Exit 2: the tool could not run. Exit 3: nothing survived, but some guards were not checked.
@@ -40,6 +42,7 @@ survived or has no test. Exit 2: the tool could not run. Exit 3: nothing survive
 
 import argparse
 import ast
+import difflib
 import os
 import re
 import shutil
@@ -48,7 +51,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,8 +61,6 @@ from tools import select_tests
 DEFAULT_MAX_MUTANTS = 10
 DEFAULT_MAX_SECONDS = 600
 TEXT_LIMIT = 100
-COPIED_DIRS = ("src", "tests", "tools", "scripts")
-COPIED_FILES = ("pyproject.toml", "conftest.py")
 NEWLINE = re.compile(r"\r\n|\r|\n")
 EXEMPT_PREFIX = "guard-mutation exempt: "
 
@@ -136,31 +138,67 @@ def mutate(source: str, guard: Guard) -> str | None:
     return result
 
 
-def git(repo: Path, *args: str) -> str:
-    done = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], cwd=repo,
-                          capture_output=True, check=False)
+def git(repo: Path, *args: str) -> bytes:
+    done = subprocess.run(["git", "--literal-pathspecs", *args], cwd=repo, capture_output=True, check=False)
     if done.returncode != 0:
         raise ToolError(f"git {args[0]} failed (is the base ref there? run git fetch)")
-    return done.stdout.decode("utf-8", errors="replace")  # a file name or line that is not UTF-8 must not stop the run
+    return done.stdout
+
+
+def nul_fields(out: bytes) -> list[str]:
+    """The fields of `git ... -z` output. A name that is not UTF-8 keeps its bytes, so it still opens."""
+    return [os.fsdecode(f) for f in out.split(b"\0") if f]
+
+
+def work_files(repo: Path, *paths: str) -> list[str]:
+    """Every tracked file and every untracked file git does not ignore."""
+    out = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths)
+    return sorted(set(nul_fields(out)))
+
+
+def _lines(data: bytes) -> list[str]:
+    return NEWLINE.split(data.decode("utf-8", errors="replace"))
 
 
 def added_lines(repo: Path, base: str) -> dict[str, set[int]]:
-    """src/*.py files changed against the merge base, in the working tree, with their added line numbers."""
-    mb = git(repo, "merge-base", base, "HEAD").strip()
-    names = [n for n in git(repo, "diff", "--name-only", "-z", "--diff-filter=AMR", mb, "--", "src").split("\0") if n]
-    untracked = {n for n in git(repo, "ls-files", "--others", "--exclude-standard", "-z", "--", "src").split("\0") if n}
+    """src/*.py files that differ from the merge base, in the working tree, with their added line numbers.
+
+    The two contents are compared here: no `git diff` output is read, so no diff setting of the user can hide a line.
+    """
+    mb = git(repo, "merge-base", base, "HEAD").decode().strip()
+    before: dict[str, tuple[str, str]] = {}  # path at the merge base -> (mode, blob)
+    for entry in nul_fields(git(repo, "ls-tree", "-r", "-z", mb, "--", "src")):
+        meta, name = entry.split("\t", 1)
+        mode, _, blob = meta.split()
+        before[name] = (mode, blob)
+    # plumbing with explicit flags: diff.renames and the rename limit of the user do not apply
+    moved = nul_fields(git(repo, "diff-index", "-z", "-M", "-l0", "--name-status", "--diff-filter=R", mb, "--", "src"))
+    old_name = {new: old for old, new in zip(moved[1::3], moved[2::3], strict=True)}
+
     out: dict[str, set[int]] = {}
-    for name in sorted(set(names) | untracked):
-        if not name.endswith(".py"):
+    for name in work_files(repo, "src"):
+        file = repo / name
+        if not name.endswith(".py") or (not os.path.lexists(file)):  # not Python, or deleted
             continue
-        if name in untracked:
-            out[name] = set(range(1, 10**7))
-            continue
-        lines: set[int] = set()
-        for hunk in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git(repo, "diff", "-U0", mb, "--", name), re.MULTILINE):
-            first, count = int(hunk.group(1)), int(hunk.group(2) or 1)
-            lines.update(range(first, first + count))
-        out[name] = lines
+        known = before.get(old_name.get(name, name))
+        old = git(repo, "cat-file", "blob", known[1]) if known else None
+        try:
+            if file.is_symlink():
+                if known and known[0] == "120000" and os.fsencode(os.readlink(file)) == old:
+                    continue
+                new = None
+            else:
+                new = file.read_bytes() if file.is_file() else None
+        except OSError:
+            new = None
+        if new is None:  # cannot be read as a file: check() names it
+            out[name] = set()
+        elif old is None:
+            out[name] = set(range(1, len(_lines(new)) + 1))
+        elif new != old:
+            matcher = difflib.SequenceMatcher(a=_lines(old), b=_lines(new), autojunk=False)
+            out[name] = {n + 1 for tag, _, _, j1, j2 in matcher.get_opcodes() if tag in ("insert", "replace")
+                         for n in range(j1, j2)}
     return out
 
 
@@ -195,12 +233,32 @@ def run(cmd: list[str], cwd: Path, env: dict[str, str], seconds: float) -> int |
     try:
         return proc.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
         return None
+    finally:  # still running: the time ran out, or the tool is being stopped
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+
+
+@contextmanager
+def stoppable() -> Iterator[None]:
+    """A signal that stops the tool becomes SystemExit, so the test run is killed and the scratch copy removed."""
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def stop(signum: int, _frame: object) -> None:
+        for other in signals:
+            signal.signal(other, signal.SIG_IGN)  # a second signal must not cut the cleanup short
+        raise SystemExit(128 + signum)
+
+    previous = {s: signal.signal(s, stop) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 class Scratch:
@@ -208,15 +266,10 @@ class Scratch:
 
     def __init__(self, repo: Path, root: Path) -> None:
         self.root = root
-        for name in COPIED_DIRS:
-            if (repo / name).is_dir():
-                shutil.copytree(repo / name, root / name, symlinks=True,
-                                ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.pyc"))
-        for name in COPIED_FILES:
-            if (repo / name).is_file():
-                shutil.copy2(repo / name, root / name)
-        if (repo / "ui" / "dist").is_dir():
-            (root / "ui").mkdir()
+        for name in work_files(repo):
+            self._copy(repo / name, root / name)
+        if (repo / "ui" / "dist").is_dir():  # built, so ignored by git; the UI tests read it
+            (root / "ui").mkdir(exist_ok=True)
             (root / "ui" / "dist").symlink_to(repo / "ui" / "dist")
         if not (root / "scripts" / "test.sh").is_file():
             raise ToolError("scripts/test.sh not found")
@@ -225,13 +278,27 @@ class Scratch:
         self.env.update(PYTHONPATH=str(root / "src"), PYTHONDONTWRITEBYTECODE="1", UV_NO_SYNC="1", UV_OFFLINE="1",
                         UV_PROJECT_ENVIRONMENT=sys.prefix)
 
-    def resolves_inside(self, module: str, seconds: float) -> bool:
+    def _copy(self, source: Path, target: Path) -> None:
+        """One file or symlink. Nothing is followed, and nothing is written outside the copy."""
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.parent.resolve().is_relative_to(self.root.resolve()):
+                return  # a folder that became a symlink: its old files are not written through it
+            if source.is_symlink():
+                target.symlink_to(os.readlink(source))
+            elif source.is_file():
+                shutil.copy2(source, target)
+        except OSError:
+            pass  # unreadable: a test that needs it fails before any change, which is reported
+
+    def resolves_inside(self, module: str, seconds: float) -> bool | None:
+        """Does `module` import from the copy? None when the time ran out first."""
         code = "import importlib, sys; print(getattr(importlib.import_module(sys.argv[1]), '__file__', None) or '')"
         try:
             done = subprocess.run([sys.executable, "-c", code, module], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, check=False, timeout=max(seconds, 1))
         except subprocess.TimeoutExpired:
-            return False
+            return None
         where = done.stdout.strip()
         if done.returncode != 0 or not where:
             return False
@@ -258,13 +325,14 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
     incomplete = 0
 
     def say(word: str, where: str, text: str = "", why: str = "") -> None:
-        out.append(f"guard-mutation: {word} {where}" + (f" `{text}`" if text else "") + (f": {why}" if why else ""))
+        line = f"guard-mutation: {word} {where}" + (f" `{text}`" if text else "") + (f": {why}" if why else "")
+        out.append(line.encode("utf-8", errors="replace").decode("utf-8"))  # a name that is not UTF-8 still prints
         print(out[-1])
 
     print(f"guard-mutation: base {base}")
     for path, lines in added_lines(repo, base).items():
         file = repo / path
-        if file.is_symlink() or not file.is_file():
+        if file.resolve() != file or not file.is_file():  # itself or a folder above it is a symlink
             say("cannot mutate", path, why="not a regular file")
             incomplete += 1
             continue
@@ -301,7 +369,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
         scratch = Scratch(repo, Path(tmp)) if guards else None
         selected: dict[str, list[str]] = {}
         baseline: dict[str, str | None] = {}  # path -> why the unchanged copy is unusable, or None when it is fine
-        environment: dict[str, bool] = {}
+        environment: dict[str, bool | None] = {}
 
         def survived(guard: Guard, word: str, why: str) -> None:
             nonlocal survivors, exempt
@@ -319,6 +387,10 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
             module = module_of(guard.path)
             if module not in environment:
                 environment[module] = scratch.resolves_inside(module, max(remaining(), 1))
+            if environment[module] is None:
+                say("not checked (time cap)", where, guard.text)
+                incomplete += 1
+                continue
             if not environment[module]:
                 say("cannot mutate", where, guard.text, "environment")
                 incomplete += 1
@@ -339,6 +411,10 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 continue
             if guard.path not in baseline:
                 code = scratch.tests(tests, remaining())
+                if code is None:
+                    say("not checked (time cap)", where, guard.text, "the tests did not finish before any change")
+                    incomplete += 1
+                    continue
                 baseline[guard.path] = None if code == 0 else "tests fail in the copy before any change"
             if baseline[guard.path] is not None:
                 say("cannot mutate", where, guard.text, baseline[guard.path] or "")
@@ -403,7 +479,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         max_mutants = args.max_mutants if args.max_mutants is not None else _int_env("PREPUSH_MUTANT_MAX", DEFAULT_MAX_MUTANTS)
         max_seconds = args.max_seconds if args.max_seconds is not None else _int_env("PREPUSH_MUTANT_SECONDS", DEFAULT_MAX_SECONDS)
-        return check(Path(args.repo).resolve(), args.base, read_body(args), max_mutants, max_seconds)
+        with stoppable():
+            return check(Path(args.repo).resolve(), args.base, read_body(args), max_mutants, max_seconds)
     except ToolError as err:
         print(f"guard-mutation: {err}", file=sys.stderr)
         return 2
