@@ -1,5 +1,6 @@
 """The Discovery writers under two writers at once, and with a link planted after their check."""
 
+import json
 import threading
 
 import pytest
@@ -135,3 +136,26 @@ def test_an_attachment_takes_the_next_name_when_a_link_holds_the_first(flow, tmp
     (folder / "note.txt").symlink_to(tmp_path / "nowhere")
     assert save(f, b"one")["name"] == "note-2.txt"
     assert (folder / "note-2.txt").read_bytes() == b"one" and not (tmp_path / "nowhere").exists()
+
+
+def test_two_verdict_writers_leave_the_file_and_the_row_agreeing(flow, monkeypatch):
+    f = flow
+
+    def write(summary):
+        return lambda c, b, p: discovery.write_verdict(c, b, p, True, summary, [], actor_id="a1")
+
+    second = threading.Thread(target=lambda: call(f, Bus(), write("Second")))
+    set_state = discovery.set_state
+
+    def second_writer_first(*args, **kwargs):  # runs between the first writer's file and its database row
+        monkeypatch.setattr(discovery, "set_state", set_state)
+        second.start()
+        second.join(timeout=1)  # without one step for both, it is done long before this
+        set_state(*args, **kwargs)
+
+    monkeypatch.setattr(discovery, "set_state", second_writer_first)
+    call(f, Bus(), write("First"))
+    second.join(timeout=30)
+    assert not second.is_alive()
+    row = json.loads(f.sql("SELECT verdict FROM discovery")[0]["verdict"])
+    assert f"yes: {row['summary']}\n" in (f.repo / ".moshpit" / "discovery" / "verdict.md").read_text()
