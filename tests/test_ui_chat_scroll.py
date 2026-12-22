@@ -14,6 +14,7 @@ import pytest
 from moshpit import db
 from moshpit.events import append_run_event
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import pump
 from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -103,7 +104,7 @@ def open_chat_before_the_roles_arrive(browser, base_url):
     page.route(ROLES, held.append)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
-    until(lambda: held, "the roles request was held", observe=lambda: len(held))
+    until(lambda: held, "the roles request was held", observe=lambda: len(held), pump=pump(page))
     assert page.locator(f"{LOG} .rl").count() == 0, "the rows must still be without role tags"
 
     def release():

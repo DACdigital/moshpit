@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -99,10 +99,10 @@ def test_ctrl_enter_twice_while_a_send_is_in_flight_sends_once_then_sends_again_
         page.route(SEND, hold)
         box.fill("One message, twice")
         box.press("Control+Enter")
-        until(lambda: posts, "the first send is on its way")
+        until(lambda: posts, "the first send is on its way", pump=pump(page))
         box.press("Control+Enter")  # the second press, while the first send is still in flight
         try:
-            until(lambda: len(posts) >= 2, "a second POST from the second press", wait_s=SECOND_S)
+            until(lambda: len(posts) >= 2, "a second POST from the second press", wait_s=SECOND_S, pump=pump(page))
         except AssertionError:
             pass  # no second POST: that is what the first act wants
         answer_everything()
@@ -110,7 +110,8 @@ def test_ctrl_enter_twice_while_a_send_is_in_flight_sends_once_then_sends_again_
         assert len(posts) == 1, f"two quick Ctrl+Enter presses sent {len(posts)} messages; only one may go out"
         box.fill("A message for after the send is over")  # the send is over: the guard must have released
         box.press("Control+Enter")
-        until(lambda: len(posts) >= 2, "the next send once the previous one is over", wait_s=SECOND_S)
+        until(lambda: len(posts) >= 2, "the next send once the previous one is over", wait_s=SECOND_S,
+              pump=pump(page))
         answer_everything()
         page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")
         assert len(posts) == 2, f"the composer sent {len(posts)} messages in total; each send must go out exactly once"
@@ -146,10 +147,11 @@ def test_two_keydowns_in_one_tick_send_once(browser, base_url):
         send.wait_for()
         until(lambda: send.is_enabled(), "React has the typed text: the Send button is enabled")
         typed = page.evaluate(TWO_KEYDOWNS)  # what the composer held at dispatch time, for a red run to report
-        until(lambda: posts, "the first send is on its way",
+        until(lambda: posts, "the first send is on its way", pump=pump(page),
               observe=lambda: {"typed": typed, "alerts": page.get_by_role("alert").all_inner_texts()})
         try:
-            until(lambda: len(posts) >= 2, "a second POST from the second keydown", wait_s=SECOND_S)
+            until(lambda: len(posts) >= 2, "a second POST from the second keydown", wait_s=SECOND_S,
+                  pump=pump(page))
         except AssertionError:
             pass  # no second POST: that is what the guard wants
         while held:
@@ -182,14 +184,14 @@ def test_a_failed_send_can_be_sent_again(browser, base_url):
         page.route(SEND, hold)
         box.fill("The first try fails")
         box.press("Control+Enter")
-        until(lambda: posts, "the first send is on its way")
+        until(lambda: posts, "the first send is on its way", pump=pump(page))
         held.pop(0).fulfill(status=500, content_type="application/json",
                             body=json.dumps({"detail": "the crew did not answer"}))
         alert = page.get_by_role("alert")  # shown once the failed send is over: the retry needs that moment
         alert.wait_for()
         assert "the crew did not answer" in alert.inner_text(), f"the failed send showed no reason: {alert.inner_text()!r}"
         box.press("Control+Enter")  # the same message again, while the text is still in the composer
-        until(lambda: len(posts) >= 2, "the send after the failure", wait_s=SECOND_S)
+        until(lambda: len(posts) >= 2, "the send after the failure", wait_s=SECOND_S, pump=pump(page))
         held.pop(0).fulfill(status=202, content_type="application/json",
                             body=json.dumps({"started": [], "run_ids": {}}))
         page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")

@@ -15,7 +15,7 @@ from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -213,7 +213,7 @@ def s_double_submit(page, path, made):
     card.get_by_role("textbox").fill("SQLite")
     button = card.get_by_role("button", name="Answer")
     button.click()
-    until(lambda: held, "the answer request is on its way")
+    until(lambda: held, "the answer request is on its way", pump=pump(page))
     assert button.is_disabled() and card.get_by_role("button", name="Reject").is_disabled()
     button.click(force=True)  # a second click on a disabled button sends nothing
     held[0].continue_()
