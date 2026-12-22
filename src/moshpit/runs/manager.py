@@ -943,7 +943,7 @@ class RunManager:
         entry = self._entry(project_id, agent_id, f"{agent_id}.{n}", prompt or "Continue.", task,
                             project["lead_role"] == role["id"], agent)
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
-        entry.manual = manual or stops.asked()  # only the screens' routes say a person asked
+        entry.manual = manual  # only the screens' route says a person asked
         if not entry.manual:
             if why := self._resume_refusal(project_id, task, agent_id, entry.lead):
                 raise RunError(409, stops.STOPPED, why)

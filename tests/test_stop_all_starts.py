@@ -459,3 +459,33 @@ def test_the_review_a_person_retries_during_a_kill_really_starts(env):  # noqa: 
 
     asyncio.run(go())
     assert env.q("SELECT agent_id FROM run ORDER BY rowid")[1]["agent_id"] != "A-05"
+
+
+def test_the_leads_review_retry_of_a_stopped_task_leaves_it_stuck_not_waiting(env):  # noqa: F811
+    hang(env)
+    tid = env.task("stopped one", "ready")
+    env.conn.execute("UPDATE project SET test_command = 'true' WHERE id = 'demo'")
+    env.conn.commit()
+
+    first_run = "A-05.1"
+
+    async def go():
+        flow = flow_of(env)
+        first = await env.mgr.start_run("demo", "A-05", tid)
+        assert first["id"] == first_run
+        await env.settle()
+        worktree = Path(task(env, tid)["worktree_path"])
+        (worktree / "work.txt").write_text("done\n")
+        for args in (("add", "."), ("commit", "-qm", "work")):
+            subprocess.run(["git", *args], cwd=worktree, check=True)
+        await env.mgr.stop("demo", first["id"])  # the person stops this work
+        await env.until(lambda: env.run(first["id"])["status"] == "interrupted")
+        env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        env.conn.commit()
+        await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
+        await flow.retry_review("demo", tid, by="lead", actor_id="A-01")
+        await env.until(lambda: task(env, tid)["status"] == "stuck", 30)
+        await env.settle()
+
+    asyncio.run(go())
+    assert [r for r in runs(env) if r != LEAD_RUN] == [first_run] and env.q("SELECT * FROM start_queue") == []
