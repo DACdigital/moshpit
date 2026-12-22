@@ -31,7 +31,7 @@ function AdvisorReportView({ r }: { r: AdvisorReport }) {
   )
 }
 
-const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc' }
+const ICON: Record<string, string> = { unblock: 'flame', sign: 'pen', send_back: 'undo', answer: 'mic', approve: 'ticket', start: 'msg', start_design: 'image', review_design: 'image', plan: 'map', dispatch: 'send', wait: 'hourglass', idle: 'disc', stuck: 'alert' }
 
 function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.advisor(pid), [pid], tick)
@@ -102,6 +102,7 @@ export default function ProjectHome() {
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
+  const target = act?.screen  // a card shown on this screen has no button to it
 
   return (
     <>
@@ -125,10 +126,11 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, act.screen))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
         <section className="card" aria-label="Stalled" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Stalled: no change for over 15 min, no agent working</div>
@@ -167,6 +169,23 @@ export default function ProjectHome() {
   )
 }
 
+
+/** A task whose review step failed goes through the step again. The server refuses anything else and says why. */
+function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone: () => void }) {
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setErr(null)
+    try { await api.retryReview(pid, task); onDone() } catch (e) { setErr(String((e as Error).message || e)) }
+    setBusy(false)
+  }
+  return (
+    <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
+      {err && <p className="detail">{err}</p>}
+      <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
 
 /** A person marks a human_done item done, with the measured result or the written waiver. */
 function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {

@@ -49,12 +49,33 @@ class Spy:
             assert VAR not in env and SECRET not in "".join(env.values())
 
 
+class SandboxSpy:
+    """Records (argv, env) of every process the sandbox runner starts (project commands run through it, not through
+    subprocess.run at the site), then runs the real call. The runner's env is built from scratch and the child sees
+    only what bwrap sets, so a clean run shows the token in neither the host env nor the bwrap argv."""
+
+    def __init__(self, monkeypatch):
+        from moshpit import sandbox
+        self.calls: list[tuple[list[str], dict | None]] = []
+        real = sandbox._run_group
+
+        def call(argv, **kw):
+            self.calls.append((list(argv), kw.get("env")))
+            return real(argv, **kw)
+
+        monkeypatch.setattr(sandbox, "_run_group", call)
+
+    def assert_clean(self, word):
+        envs = [(a, e) for a, e in self.calls if word in " ".join(a)]
+        assert envs, "the site was not reached"
+        for argv, env in envs:
+            assert env is not None, "no env= given: the child inherits the process env"
+            assert VAR not in env and SECRET not in "".join(env.values())
+            assert VAR not in " ".join(argv) and SECRET not in " ".join(argv)
+
+
 def is_git(argv):
     return isinstance(argv, list) and argv[:1] == ["git"]
-
-
-def shell_with(word):
-    return lambda argv: isinstance(argv, str) and word in argv
 
 
 def test_git_env_drops_forge_variables_and_identity_ones():
@@ -101,52 +122,54 @@ def test_the_merge_check_test_command_gets_a_clean_env(repo, tmp_path, monkeypat
     wt.mkdir(parents=True)
     project = {"repo_path": str(repo), "main_branch": "main", "test_command": "echo MARK-merge-tests"}
     task = {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}
-    spy = Spy(monkeypatch)
+    spy = SandboxSpy(monkeypatch)
     out = checks.merged_with_main(project, task, timeout=30)
     assert out["ok"], out
-    spy.assert_clean(shell_with("MARK-merge-tests"))
+    spy.assert_clean("MARK-merge-tests")
 
 
 def test_the_acceptance_command_gets_a_clean_env(tmp_path, monkeypatch):
     wt = tmp_path / "wt"
     wt.mkdir()
     spec = {"item": "a", "command": "echo MARK-acceptance {item}", "pid": "demo", "scenarios": [{"id": "S1"}]}
-    spy = Spy(monkeypatch)
+    spy = SandboxSpy(monkeypatch)
     acceptance.run({}, spec, wt, tmp_path / "data", task_id="T-1", commit=None, timeout=20)
-    spy.assert_clean(shell_with("MARK-acceptance"))
+    spy.assert_clean("MARK-acceptance")
 
 
 def test_the_mobile_start_command_gets_a_clean_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     spec = {"config": {"start_command": "echo MARK-start; exit 1", "url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"]}
-    spy = Spy(monkeypatch)
+    spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path)
-    spy.assert_clean(shell_with("MARK-start"))
+    spy.assert_clean("MARK-start")
 
 
 def test_the_mobile_checker_gets_a_clean_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     spec = {"config": {"start_command": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1 # MARK-serve",
                        "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
-    spy = Spy(monkeypatch)
+    spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path, timeout=30)
-    spy.assert_clean(shell_with("MARK-serve"))
-    spy.assert_clean(lambda a: isinstance(a, list) and "moshpit.flow.mobilecheck" in a)
+    spy.assert_clean("moshpit.flow.mobilecheck")  # the checker; it starts the app (MARK-serve) from inside the sandbox
 
 
 def test_the_dependency_install_gets_a_clean_env(tmp_path, monkeypatch):
-    seen: list[dict | None] = []
-    real = asyncio.create_subprocess_exec
+    """The install goes through the sandbox runner, which builds the env from scratch. The site passes no extras, and
+    nothing in the command line carries the token. (Spied at the runner call: a user-mode network may be missing here.)"""
+    from moshpit import sandbox
+    seen: list[tuple] = []
 
-    async def spy(*cmd, **kw):
-        seen.append(kw.get("env"))
-        return await real("true", cwd=kw.get("cwd"), stdout=kw.get("stdout"), stderr=kw.get("stderr"), env=kw.get("env"))
+    def spy(cmd, **kw):
+        seen.append((cmd, kw.get("env")))
+        return sandbox.RunResult(0, "ok")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    monkeypatch.setattr(sandbox, "run_project_command", spy)
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
     asyncio.run(deps.install(str(tmp_path), "pkg", "1.0"))
     assert seen
-    for env in seen:
-        assert env is not None and VAR not in env
+    for cmd, env in seen:
+        assert not env and SECRET not in " ".join(cmd)
 
 

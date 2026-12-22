@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import sqlite3
 import sys
 import threading
@@ -20,10 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models, seats
+from moshpit import audit, db, models, sandbox, seats
 from moshpit import seat as seat_rule
 from moshpit.digest import lead_prompt
 from moshpit.events import EventBus, append_run_event
+from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
@@ -86,6 +88,7 @@ IDLE_PROMPT = ("You ended your turn without calling moshpit_done. If the task is
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
+STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision, and call moshpit_done with a summary when the task is finished."
@@ -226,11 +229,16 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     src = Path(moshpit.__file__).resolve().parents[2]
     # Keys and tokens on this machine (deploy keys, the gh login) are never for agents: moshpit's own push
     # step uses them, not the run.
-    cands = [Path(data_dir).resolve(), Path(db.default_db_path()).resolve().parent,
+    # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
+    cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
+             Path(db.default_db_path()).resolve().parent,
              Path.home() / ".ssh", Path.home() / ".config" / "gh", Path.home() / ".claude.json"]
-    # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login are unreadable, so a script
+    # The private entries of every Claude config dir: transcripts, the login file, history and caches (the notes,
+    # settings and skills stay readable).
+    cands += sandbox.hidden_config_paths([r[0] for r in c.execute("SELECT claude_config_dir FROM user")])
+    # No nested Claude sessions from agent Bash (D-27): the CLI binary and its login (above) are unreadable, so a script
     # cannot start it either (seen live: a PoC script started claude through a subprocess).
-    cands += [Path.home() / ".claude" / ".credentials.json"] + _claude_binaries()
+    cands += _claude_binaries()
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
@@ -289,6 +297,22 @@ def _env_stale_s() -> float:
     except ValueError:
         return 900.0
     return v if v >= 0 else 900.0
+
+
+_GIB = 1024 ** 3
+
+
+def _env_min_free_bytes() -> int:
+    """MOSHPIT_MIN_FREE_GB: GiB of free disk a new run waits for (the name keeps GB; the value counts GiB);
+    0 turns the disk check off, default 20. A negative, unparsable or not-a-number value falls back to the
+    default, like the other limits."""
+    try:
+        v = float(os.environ.get("MOSHPIT_MIN_FREE_GB", "20"))
+    except ValueError:
+        return 20 * _GIB
+    if not 0 <= v <= 1 << 20:  # nan and inf fail both comparisons: they are garbage, so the default
+        return 20 * _GIB
+    return int(v * _GIB)
 
 
 def _env_cap() -> int | None:
@@ -420,7 +444,8 @@ class RunManager:
                  jitter: Callable[[float, float], float] = random.uniform,
                  ask_wait_s: float = 240.0, auth_check: bool = True, jitter_max_s: float = 30.0,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, poll_min_s: float = 60.0,
-                 poll_on_start: bool = False, idle_nudge: bool = True, global_cap: int | None = None):
+                 poll_on_start: bool = False, idle_nudge: bool = True, global_cap: int | None = None,
+                 disk_free: Callable[[Path], int] | None = None):
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
@@ -437,12 +462,21 @@ class RunManager:
         self.pause_at = _env_share("MOSHPIT_PAUSE_AT", 0.9)
         # A seat reading older than this is unknown: nothing new starts on it (MOSHPIT_METER_STALE_S).
         self.stale_s = _env_stale_s()  # 0: the stale rule is off
+        # New runs wait while the data disk keeps less than this many free bytes (MOSHPIT_MIN_FREE_GB, 0: off).
+        # A reading that fails never blocks a start: the check is skipped, not guessed.
+        self.min_free_bytes = _env_min_free_bytes()
+        self.disk_free: Callable[[Path], int] = disk_free or (lambda p: shutil.disk_usage(p).free)
+        self._disk_low = False  # the last observed state: ok until a reading says low
+        self._disk_read_error = False  # a failing reading is logged once per run of errors
+        self._disk_lock = threading.Lock()  # guards the state above: the overview route reconciles on a worker thread
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
+        self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
+        # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
@@ -451,11 +485,19 @@ class RunManager:
         # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
         self._launching_tasks: dict[tuple[str, str], int] = {}
         self.flow: Any = None  # FlowService, set by the app (flow/service.py); tools and hooks call it
+        self._boot_stuck: list[tuple[str, str, str]] = []  # tasks `recover` marked stuck: the flow tells the lead
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
+
+    def active_task_ids(self, pid: str) -> set[str]:
+        """Tasks of the project with a live run, a queued run or a launch in flight."""
+        ids = {v.task_id for (p, _), v in self.live.items() if p == pid and v.task_id}
+        ids |= {e.task_id for e in self.queue if e.project_id == pid and e.task_id}
+        ids |= {t for (p, t) in self._launching_tasks if p == pid}
+        return ids
 
     # database --------------------------------------------------------------------------------
 
@@ -521,7 +563,11 @@ class RunManager:
             c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (agent_id, project_id, task_id))
             c.commit()
         decisions = decisions_block(project["repo_path"])
-        text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
+        if task["status"] in ("ready", "building"):  # a builder start: the one prompt, with the findings from the db
+            with self._db() as c:
+                text = builder_prompt(c, task, prompt, decisions)
+        else:  # the reviewer's start, with the text its caller made
+            text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
         entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
@@ -545,6 +591,17 @@ class RunManager:
             return None
         return gate_tasks.apply_transition(c, e_pid, task_id, "stuck", actor_type="moshpit", actor_id="moshpit",
                                            note=f"start failed: {_short_reason(reason)}", via="moshpit")
+
+    def _tell_lead_stuck(self, pid: str, task: dict | None, reason: str) -> None:
+        """A start failure marked `task` stuck: the flow writes the audit row and tells the lead once. `task` is None
+        when nothing moved (the task had moved on), and then nobody is told."""
+        if task and self.flow is not None:
+            self.flow._later(self.flow.build_start_failed, pid, task["id"], _short_reason(reason))
+
+    def take_boot_stuck(self) -> list[tuple[str, str, str]]:
+        """The tasks `recover` marked stuck at start, once: (project, task, reason). The flow tells the lead."""
+        out, self._boot_stuck = self._boot_stuck, []
+        return out
 
     def _has_run_row(self, pid: str, run_id: str) -> bool:
         with self._db() as c:
@@ -934,7 +991,7 @@ class RunManager:
         c.execute("UPDATE task SET worktree_path = ?, base_commit = ? WHERE project_id = ? AND id = ?",
                   (str(wt.path), wt.head, project["id"], task["id"]))
         audit.record(c, project["id"], "created worktree", "task", task["id"],
-                     {"path": str(wt.path), "branch": wt.branch}, actor_id=actor_id)
+                     {"path": str(wt.path), "branch": wt.branch}, actor_type="moshpit", actor_id=actor_id)
         c.commit()
         return {**task, "worktree_path": str(wt.path), "base_commit": wt.head}
 
@@ -1057,6 +1114,9 @@ class RunManager:
         return e.predecessor is not None and (e.project_id, e.predecessor) in self.live
 
     def _can_start(self, e: _Entry) -> bool:
+        if self.disk_block():  # the disk is nearly full: the run waits in the queue, the recheck timer drains it
+            self._schedule_disk_recheck()
+            return False
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
@@ -1117,6 +1177,71 @@ class RunManager:
             await self._drain()
 
         self._timers["drain"] = asyncio.create_task(wake())
+
+    # the disk guard ----------------------------------------------------------------------
+
+    def _disk_check(self) -> tuple[bool | None, int | None]:
+        """One reading of the disk, reconciled with the state: (low, free). low: True when the good reading is
+        below the floor, False when it is at or above it, None when the check is off or the reading failed.
+        free: the bytes the reading saw, None when it failed. A change of state is said on the bus once; a
+        failed reading is logged once per run of errors and changes nothing. The lock makes the compare, the
+        store and the publish one step: the start paths and the recheck loop reconcile on the event loop, the
+        overview route reconciles on a worker thread, and both must see a change once."""
+        if self.min_free_bytes <= 0:
+            return None, None  # the check is off: the disk is never read, nothing is said
+        try:
+            free = self.disk_free(self.data_dir)  # the read is the slow part: it stays outside the lock
+        except OSError:
+            with self._disk_lock:
+                if not self._disk_read_error:
+                    self._disk_read_error = True
+                    log.warning("free disk space could not be read; the disk check is skipped")
+            return None, None
+        with self._disk_lock:
+            self._disk_read_error = False  # a good reading ends the run of errors
+            low = free < self.min_free_bytes
+            if low != self._disk_low:
+                self._disk_low = low
+                if self.bus:
+                    self.bus.publish({"project_id": None, "run_id": None, "kind": "disk",
+                                      "level": "low" if low else "ok", "free_bytes": free,
+                                      "min_free_bytes": self.min_free_bytes, "at": db.now()})
+        return low, free
+
+    def disk_block(self) -> str | None:
+        """Why new runs wait because the disk is nearly full, else None. A reading that fails never blocks.
+        A change of state is said on the bus once (ok -> low, low -> ok): the event feeds a future global
+        stream; the human sees the disk state through the overview's "disk" key."""
+        low, free = self._disk_check()
+        if low is not True or free is None:
+            return None
+        return (f"disk space low: {free // _GIB} GiB free, new runs wait until {self.min_free_bytes // _GIB} GiB "
+                "are free (MOSHPIT_MIN_FREE_GB=0 turns this check off)")
+
+    def disk_status(self) -> dict:
+        """The disk guard state for the status API: what is free, the floor, and whether new runs wait. A look
+        that reconciles like disk_block(): a good reading that differs from the last state is said on the bus
+        once; a failed reading changes nothing."""
+        low, free = self._disk_check()
+        return {"free_bytes": free, "min_free_bytes": self.min_free_bytes, "low": low is True}
+
+    def _schedule_disk_recheck(self) -> None:
+        """While runs wait on the disk, recheck every 60 s (one timer, key "disk"): queued runs start by
+        themselves once space is back. The timer stops when the queue empties or a reading that succeeded says
+        the disk is ok again; a failed reading says nothing, so it keeps the timer going."""
+        if "disk" in self._timers and not self._timers["disk"].done():
+            return
+
+        async def recheck() -> None:
+            while self.queue:
+                await self._sleep(60)
+                await self._drain()
+                low, _ = self._disk_check()
+                if low is False or self.min_free_bytes <= 0:  # space is back, or the check is off: the drain launched what it could
+                    break
+            self._timers.pop("disk", None)
+
+        self._timers["disk"] = asyncio.create_task(recheck())
 
     def queued(self, pid: str | None = None) -> list[dict]:
         """Queued runs in start order. With `pid`, only that project (positions stay global)."""
@@ -1251,6 +1376,7 @@ class RunManager:
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         self._publish_task(e.project_id, stuck)
+        self._tell_lead_stuck(e.project_id, stuck, message)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
             self._start_error[(e.project_id, e.run_id)] = message
         else:
@@ -1711,12 +1837,31 @@ class RunManager:
             await self.adapter.stop(live.run_handle, "stopped")
 
     async def _finish(self, live: _Live) -> None:
+        try:
+            await self._finish_steps(live)
+        finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
+            if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
+                try:  # a reviewer that ended without a report: the task must not sit in review unseen
+                    self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
+                                                  live.exit_reason or "completed")
+                except Exception:  # noqa: BLE001
+                    log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
+            on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
+            if on_end:
+                try:
+                    on_end()
+                except Exception:  # the run has ended; a failing hook must not undo that
+                    log.exception("run end hook failed after %s", live.run_id)
+
+    async def _finish_steps(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
         status = {"completed": "finished", "handoff": "finished", "stopped": "interrupted",
                   "interrupted": "interrupted"}.get(reason, "failed")
         for t in list(live.gate_tasks):
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
+        self._finishing.add((live.project_id, live.run_id))  # until the retry loop below writes the row
         self.live.pop((live.project_id, live.run_id), None)
         live.handed = []
         old = self._predecessor_to_keep(live, status)
@@ -1778,6 +1923,7 @@ class RunManager:
                     stuck = self._stick_task(c, live.project_id, live.task_id, live.agent_id, why)
                     c.commit()
                 self._publish_task(live.project_id, stuck)
+                self._tell_lead_stuck(live.project_id, stuck, why)
                 return
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
@@ -1962,7 +2108,11 @@ class RunManager:
         if task:
             with self._db() as c:
                 repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (live.project_id,)).fetchone()[0]
-            prompt = build_prompt(task, note, decisions_block(repo))
+            if task["status"] in ("ready", "building"):  # a builder: the one prompt, with the findings from the db
+                with self._db() as c:
+                    prompt = builder_prompt(c, task, None, decisions_block(repo), handoff=note)
+            else:  # a reviewer
+                prompt = build_prompt(task, note, decisions_block(repo))
         elif live.lead:  # the lead: a fresh digest plus its own note
             with self._db() as c:
                 prompt = lead_prompt(c, live.project_id, note)
@@ -2100,7 +2250,13 @@ class RunManager:
         return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str) -> None:
-        """A human stop. During a lead switch it ends both runs, the old one and the fresh one."""
+        """A human stop. During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
+        shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
+        a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
+        if (pid, run_id) not in self.live:
+            if self._end_untracked_run(pid, run_id) is None:
+                raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
+            return
         lv = self._live(pid, run_id)
         lv.exit_reason = "stopped"
         if self.switching.get(pid) == run_id:
@@ -2121,8 +2277,9 @@ class RunManager:
             t.cancel()
 
     async def kill_all(self) -> dict:
-        """The global stop ("kill the amps"): drop every queued run (its agent is paused) and stop every live run
-        in every project. The UI button stops the same runs one by one."""
+        """The global stop ("kill the amps"): drop every queued run (its agent is paused), stop every live run
+        in every project, and end every run the DB still shows as running while no process is behind it. The UI
+        button stops the same runs one by one."""
         queued = list(self.queue)
         self.queue.clear()
         for e in queued:
@@ -2134,21 +2291,74 @@ class RunManager:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
                     stopped.append({"project_id": pid, "run_id": rid})
+        with self._db() as c:
+            dead = c.execute("SELECT project_id, id FROM run WHERE status = 'running'").fetchall()
+        for r in dead:
+            if self._end_untracked_run(r["project_id"], r["id"]) is not None:
+                stopped.append({"project_id": r["project_id"], "run_id": r["id"]})
         return {"stopped": stopped, "dropped_from_queue": [{"project_id": e.project_id, "run_id": e.run_id}
                                                            for e in queued]}
+
+    def _end_row(self, c: sqlite3.Connection, pid: str, run_id: str, exit_reason: str) -> None:
+        """The run row goes interrupted with this exit reason, inside an open write transaction: the two end paths
+        of a dead run write it the same way."""
+        c.execute("UPDATE run SET status = 'interrupted', exit_reason = ?, ended_at = ?"
+                  " WHERE project_id = ? AND id = ?", (exit_reason, db.now(), pid, run_id))
+
+    def _end_run_row(self, c: sqlite3.Connection, pid: str, run_id: str, agent_id: str,
+                     exit_reason: str, why: str) -> str:
+        """End one running row inside an open write transaction — recover's step, shared with a stop of a run that
+        has no process behind it: the row goes interrupted with `exit_reason`, the agent pauses saying `why`. A task
+        still building on that agent is named in the step but left as it is: the lead decides what happens to it.
+        Returns the new step."""
+        self._end_row(c, pid, run_id, exit_reason)
+        building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
+                             " ORDER BY id LIMIT 1", (pid, agent_id)).fetchone()
+        step = why + (f" (task {building['id']} is still building)" if building else "")
+        c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
+                  (step, pid, agent_id))
+        return step
+
+    def _end_untracked_run(self, pid: str, run_id: str) -> str | None:
+        """End a DB-running run the manager holds no entry for, that is not queued, not starting and not finishing:
+        its process died without settling the row. A queued run has no row, so it needs no id list of its own: the
+        row lookup below is scoped to (project, id), so a queued id in one project never blocks a dead run in
+        another. A finishing run counts as live: it leaves self.live before its row is written and the finish
+        writes that row itself. An agent that has another live or queued run keeps its state: only the dead row
+        ends. Returns the new agent step — or STOPPED_NO_PROCESS when the row ended but the agent was left as it
+        is — or None when there is nothing to end (live, finishing, queued, unknown or already ended): then the
+        caller keeps today's error."""
+        if (pid, run_id) in self.live or (pid, run_id) in self._finishing:
+            return None
+        with self._db() as c:
+            db.begin_write(c)  # the write lock first: the check below and the writes are one step
+            row = c.execute("SELECT status, agent_id FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
+            if not row or row["status"] != "running":
+                return None
+            agent_id = row["agent_id"]
+            if any(lv.project_id == pid and lv.agent_id == agent_id for lv in self.live.values()) or \
+                    any(e.project_id == pid and e.agent_id == agent_id for e in self.queue):
+                # the agent has another run of its own: end the dead row, leave the agent as it is
+                self._end_row(c, pid, run_id, "stopped")
+                c.commit()
+                return STOPPED_NO_PROCESS
+            step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
+            c.commit()
+        self._announce_paused(pid, agent_id, step)
+        return step
+
+    def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
+        """Say the agent pause on the bus, as the end of a normal stop says it."""
+        if self.bus:
+            self.bus.publish({"project_id": pid, "run_id": None, "kind": "agent", "agent_id": agent_id,
+                              "fields": {"status": "paused", "step": step}})
 
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
-                c.execute("UPDATE run SET status = 'interrupted', exit_reason = 'interrupted', ended_at = ?"
-                          " WHERE project_id = ? AND id = ?", (db.now(), r["project_id"], r["id"]))
-                building = c.execute("SELECT id FROM task WHERE project_id = ? AND agent_id = ? AND status = 'building'"
-                                     " ORDER BY id LIMIT 1", (r["project_id"], r["agent_id"])).fetchone()
-                step = "interrupted by restart" + (f" (task {building['id']} is still building)" if building else "")
-                c.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND id = ?",
-                          (step, r["project_id"], r["agent_id"]))
+                self._end_run_row(c, r["project_id"], r["id"], r["agent_id"], "interrupted", "interrupted by restart")
             # A start that was queued when the process died is lost with the queue: its task would stay building with
             # no run behind it. Only the queue sets step 'queued', and the loop above has already moved every agent
             # that had a running row.
@@ -2158,6 +2368,7 @@ class RunManager:
                 t = self._stick_task(c, a["project_id"], a["task_id"], a["id"], "the queued start was lost in a restart")
                 if t:
                     stuck.append((a["project_id"], t))
+                    self._boot_stuck.append((a["project_id"], t["id"], "the queued start was lost in a restart"))
             # No run is live now: no agent may stay starting, running or waiting (a queued start is lost too).
             # Its latest run says where it goes back to. Tasks are left as they are.
             back = {"interrupted": "paused", "failed": "failed"}
@@ -2281,7 +2492,7 @@ class _Tools:
         self.m._event(self.lv, None, "system", {"event": "status", "text": text})
         return "ok"
 
-    async def ask(self, question: str, options: list[str], recommendation: str | None) -> str:
+    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None) -> str:
         lv = self.lv
         late = getattr(self, "late_answers", {})
         if question in late:  # answered after a timeout (and sent as a message too): no second gate
@@ -2295,7 +2506,7 @@ class _Tools:
         if task is None:
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
-                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation}))
+                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
             lv.asks[question] = task
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:
@@ -2328,12 +2539,12 @@ class _Tools:
         asyncio.get_running_loop().create_task(self.m.deliver(lv.project_id, lv.run_id, text))
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool) -> str:
+                     blocking: bool, kind: str | None = None) -> str:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
-                                 context, options, recommendation, blocking) if self.m.flow else None
+                                 context, options, recommendation, blocking, kind) if self.m.flow else None
         if out is None:
             raise RuntimeError("the project flow is not available")
         if "known" in out:
@@ -2419,6 +2630,11 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def retry_review(self, task_id: str) -> str:
+        self._lead_only()
+        await self._flow().retry_review(self.lv.project_id, task_id, by="lead", actor_id=self.lv.agent_id)
+        return f"ok. {task_id} is back in review: the checks and the reviewer run again."
 
     async def proposal_applied(self, proposal_id: str, note: str) -> str:
         self._lead_only()

@@ -461,6 +461,28 @@ def test_status_ask_handoff_validation_and_decide(env):
     assert env.gate.calls[0][2]["question"] == "how big?"
 
 
+def test_moshpit_ask_sends_its_kind_to_the_gate(env):
+    results = []
+
+    async def behavior(client, text):
+        yield init_msg()
+        t = tools_of(client)
+        results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    env.gate.decisions = {"stuck": Decision(True, updated_input={"answer": "small"})}
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: len(results) == 2)
+
+    run(go())
+    assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
+
+
 def test_ask_times_out_then_returns_the_answer(env):
     env.mgr.ask_wait_s = 0.05
     results = []
@@ -803,6 +825,26 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     assert r2["context_used"] == pytest.approx(0.25)  # uses maxTokens of that reading (400... fraction of 100/400)
     assert any(e.get("event") == "handoff" for e in env.events("A-05.1", "system"))
     assert env.agent("A-05")["status"] == "done"
+
+
+def test_a_handoff_of_a_builder_carries_the_review_findings_and_the_note(env):
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    tid = env.task(status="building")
+    env.conn.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
+                     " VALUES ('demo', 'r1', ?, NULL, 'changes', 'sum', ?, '2026-01-01T00:00:00Z')",
+                     (tid, json.dumps([{"severity": "blocking", "file": "add.py", "line": 1, "text": "handle zero"}])))
+    env.conn.commit()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id='A-05.2' AND status='finished'"))
+
+    run(go())
+    fresh = env.client(1).prompts[0]
+    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge origin/main" in fresh
 
 
 def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):
@@ -1552,6 +1594,56 @@ def test_broadcast_skips_the_asking_run(env):
         await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
         assert await env.mgr.broadcast("demo", "New decision D-2: y.", set(), {"A-05.1"}) == []
         await env.mgr.stop("demo", "A-05.1")
+    run(go())
+
+
+def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
+    """Every end path ends with the flow's hook (it drains the start queue), also when a step before it raises."""
+    class FakeFlow:
+        ends = 0
+
+        def on_run_end(self):
+            self.ends += 1
+
+    flow = env.mgr.flow = FakeFlow()
+
+    def boom(*a, **k):
+        raise RuntimeError("the end handling failed")
+
+    async def go():
+        await start_hanging(env)()
+        env.mgr._keep_or_report = boom
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: ("demo", "A-05.1") not in env.mgr.live)
+        await env.until(lambda: flow.ends == 1)
+    run(go())
+
+
+def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
+    """The reviewer hook and the queue hook are each guarded and each in `finally`: one raising does not skip the
+    other, and neither is skipped by a step before them."""
+    class FakeFlow:
+        reviews, ends = 0, 0
+
+        def on_review_run_ended(self, pid, tid, run_id, reason):
+            self.reviews += 1
+            raise RuntimeError("the review hook failed")
+
+        def on_run_end(self):
+            self.ends += 1
+
+    flow = env.mgr.flow = FakeFlow()
+
+    def boom(*a, **k):
+        raise RuntimeError("the end handling failed")
+
+    async def go():
+        await start_hanging(env)()
+        live = env.mgr.live[("demo", "A-05.1")]
+        live.role_id, live.task_id, live.shadow = "reviewer", "T-1", False
+        env.mgr._keep_or_report = boom
+        await env.mgr.stop("demo", "A-05.1")
+        await env.until(lambda: flow.reviews == 1 and flow.ends == 1)
     run(go())
 
 

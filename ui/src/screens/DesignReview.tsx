@@ -76,15 +76,15 @@ export default function DesignReview() {
             {v.screens.length === 0 ? <Empty icon="image" title="No screens in this version">Screenshots appear when the designer saves screens.</Empty> : (
               <div className="shots">
                 {v.screens.map((s) => {
-                  const key = String(s.name ?? s.title ?? s.png_url)
+                  const key = s.id
                   return (
                     <figure key={key} className="shot" style={{ margin: 0 }}>
                       <div style={{ position: 'relative' }}>
-                        <img src={s.png_url} alt={`Mockup ${key}. Click to pin a note.`} onClick={(e) => place(key, e)} />
+                        <img src={s.png_url} alt={`Mockup ${s.title}. Click to pin a note.`} onClick={(e) => place(key, e)} />
                         {comments.filter((c) => c.screen === key).map((c, i) => <span key={c.uid} className={`pinmark ${c.status !== 'open' ? 'done' : ''}`} style={{ left: `${c.x}%`, top: `${c.y}%` }} title={c.text}><span>{i + 1}</span></span>)}
                         {draft?.screen === key && <span className="pinmark" style={{ left: `${draft.x}%`, top: `${draft.y}%` }}><span>+</span></span>}
                       </div>
-                      <figcaption className="cap">{String(s.title ?? s.name ?? key)} {s.html_url && <a href={s.html_url} target="_blank" rel="noreferrer" style={{ float: 'right' }}>open mockup</a>}</figcaption>
+                      <figcaption className="cap">{s.title} {s.html_url && <a href={s.html_url} target="_blank" rel="noreferrer" style={{ float: 'right' }}>open mockup</a>}</figcaption>
                     </figure>
                   )
                 })}

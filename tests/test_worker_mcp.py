@@ -11,12 +11,12 @@ class Recorder:
         self.calls.append(("status", text))
         return "ok"
 
-    async def ask(self, question, options, recommendation):
-        self.calls.append(("ask", question, options, recommendation))
+    async def ask(self, question, options, recommendation, kind=None):
+        self.calls.append(("ask", question, options, recommendation, kind))
         return "answer"
 
-    async def ask_po(self, question, context, options, recommendation, blocking):
-        self.calls.append(("ask_po", question, context, options, recommendation, blocking))
+    async def ask_po(self, question, context, options, recommendation, blocking, kind=None):
+        self.calls.append(("ask_po", question, context, options, recommendation, blocking, kind))
         return "recorded"
 
     async def answer(self, approval_id, answer, reason):
@@ -95,7 +95,7 @@ def test_tools_call_the_run_and_return_text():
     out = asyncio.run(go())
     assert [o["content"][0]["text"] for o in out] == ["ok", "answer", "answer", "done", "done", "decided",
                                                       "escalated", "proposed", "saved"]
-    assert rec.calls[1] == ("ask", "q?", [], None) and rec.calls[2] == ("ask", "q?", ["a"], "a")
+    assert rec.calls[1] == ("ask", "q?", [], None, None) and rec.calls[2] == ("ask", "q?", ["a"], "a", None)
     assert rec.calls[4] == ("done", "s", ["c1"])
 
 
@@ -138,4 +138,17 @@ def test_ask_po_and_answer_reach_the_run_tools():
     tools = by_name(build_tools(rec, True, "lead"))
     asyncio.run(tools["moshpit_ask_po"].handler({"question": "Q?", "blocking": True}))
     asyncio.run(tools["moshpit_answer"].handler({"approval_id": "AP-1", "answer": "yes", "reason": "fits the goal"}))
-    assert rec.calls == [("ask_po", "Q?", "", [], None, True), ("answer", "AP-1", "yes", "fits the goal")]
+    assert rec.calls == [("ask_po", "Q?", "", [], None, True, None), ("answer", "AP-1", "yes", "fits the goal")]
+
+
+def test_the_kind_of_a_question_reaches_the_run_tools_and_is_in_the_tool_schema():
+    rec = Recorder()
+    tools = by_name(build_tools(rec, False, "backend-dev"))
+    asyncio.run(tools["moshpit_ask_po"].handler({"question": "Which lib?", "kind": "how"}))
+    assert rec.calls[-1][-1] == "how"
+    asyncio.run(tools["moshpit_ask"].handler({"question": "Which index?", "kind": "why"}))
+    assert rec.calls[-1] == ("ask", "Which index?", [], None, "why")
+    assert "kind" in tools["moshpit_ask_po"].input_schema["properties"]
+    assert "kind" in tools["moshpit_ask"].input_schema["properties"]
+    batch = tools["moshpit_ask_batch"].input_schema["properties"]["questions"]["items"]["properties"]
+    assert "kind" in batch

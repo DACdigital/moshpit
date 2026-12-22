@@ -24,6 +24,7 @@
 .nav a .fun { display: none; }
 .side .grow { flex: 1; }
 .side .foot { font: 600 11px/1.3 var(--cond); letter-spacing: .08em; color: var(--text-2); text-transform: uppercase; padding: 0 4px; }
+.side .foot .ver { text-transform: none; letter-spacing: .02em; font-weight: 500; opacity: .8; }
 
 .top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 14px; padding: 10px 24px; background: var(--rail); border-bottom: 2px solid var(--ink-hard); flex-wrap: wrap; }
 [data-theme="neon"] .top { border-bottom: 1px solid #332C3F; }
@@ -72,7 +73,7 @@
 .page-h { display: flex; align-items: baseline; gap: 14px; margin: 0 0 16px; flex-wrap: wrap; }
 .page-h h1 { margin: 0; font: 400 38px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
 [data-theme="neon"] .page-h h1 { text-shadow: 0 0 18px rgba(255,46,154,.35); }
-.page-h .sub { font: 600 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.page-h .sub { font: 600 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .page-h .grow { flex: 1; }
 h2.sec { margin: 24px 0 10px; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); display: flex; align-items: baseline; gap: 10px; }
 h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }

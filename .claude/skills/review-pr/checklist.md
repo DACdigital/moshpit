@@ -22,6 +22,8 @@ The reviewer checks those answers against the diff; a wrong or missing answer is
 - Odd filenames are handled (spaces, quotes, newlines, leading dash, unicode).
 - Anything that reads user or repository files: symlinks (chains and loops) and resource
   exhaustion (size, depth, time).
+- No part of the goal is missing, and no changed line can be removed with the goal still met (if one can, name the lines).
+- An "Evidence" part shows the change run for real and covers the goal ("no runtime change" for text only); the reviewer reruns one scenario.
 
 ## S. Subprocess spawning
 
@@ -190,7 +192,7 @@ settings from a startup snapshot, and the guard-removal check for every lock.
 |---|---|---|
 | T1 | Is CI green on the head before the review starts? | `gh pr checks` |
 | T2 | Does each new test fail on main, and is each exemption reason true? | script: `scripts/fail-to-pass.sh` |
-| T3 | Does removing each guard line that the PR adds make at least one test fail? | guard removal, by hand |
+| T3 | Does removing each guard line that the PR adds make at least one test fail? | self-check guard table; re-run picked rows by hand |
 | T4 | Does the test assert the exact reason or class, not only "refused", which another guard also gives? | read |
 | T5 | Does the test go through the public entry point (hook, route, adapter) and not patch private names (`Path.open`, `module.subprocess`)? | read |
 | T6 | No wall clock: counted work, `tests/waiting.py` helpers, no SIGALRM, no busy loop? | script: ruff `TID251` |
@@ -213,7 +215,9 @@ No script exists for these. Do them by hand and quote the result in the review.
   so every mutation looks like it survived: run `uv sync` inside the copy and check that
   `python -c "import moshpit; print(moshpit.__file__)"` points into the copy. Delete one added
   guard line at a time with an editor tool, not `sed -i`, run the touched tests, and list every
-  guard whose removal leaves all tests green. Delete the copy afterwards.
+  guard whose removal leaves all tests green. Which lines: the rows of the builder's guard table
+  you picked (see "Mutation checks" in the skill) and any added guard line with no row. Delete
+  the copy afterwards.
 - **Foreign Host and Origin over every route (R1).** List the routes from the app object. Send
   each one a foreign `Host` and a foreign `Origin`. Each side-effect route must refuse. Add a
   route in the scratch copy and check that it is covered without a new test row.

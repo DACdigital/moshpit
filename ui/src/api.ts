@@ -62,7 +62,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string; count?: number; primary: string; item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -75,9 +75,9 @@ export interface OverviewProject {
 }
 export interface MeterWindow { utilization?: number; resets_at?: number | string | null; [k: string]: unknown }
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
-export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; message: string | null }
+export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
-  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus
+  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -187,7 +187,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
-  stage: string; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
+  stage: string; next: { actor: string; text: string; can_act: boolean }; signed?: { by?: string | null; kind?: string | null; at?: string | null } | null; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
@@ -197,7 +197,7 @@ export interface DiscoveryMessage {
   questions?: { text: string; options?: unknown[] }[]; ts?: string; attachment?: { name: string }
 }
 export interface Check { id: string; ok: boolean; detail?: string; warning?: boolean }
-export interface DesignScreen { name?: string; title?: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
+export interface DesignScreen { id: string; title: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
 export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
   feasibility?: { verdict: string; notes: string } | null
@@ -230,13 +230,14 @@ export const api = {
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
+  retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
   queue: () => get<{ cap: number | null; running: number; default_max_agents?: number }>('/v1/queue'),
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
-    get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
+    get<{ items: Approval[]; crew_answered?: number }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
   decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>

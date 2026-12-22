@@ -72,6 +72,15 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
+      - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+        # The sandbox tests must never skip in CI: a missing tool fails them. Ubuntu 24.04 limits unprivileged user
+        # namespaces by default, and bubblewrap needs them.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pasta --version
+          bwrap --version
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
@@ -81,6 +90,33 @@ jobs:
         env:
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
         run: scripts/test.sh -rs -p no:cacheprovider
+      - name: Only the sandbox runner imports what starts a process (import-linter)
+        run: uv run lint-imports
+
+  release-tag:
+    # After a green push to main, tag the tested commit with the next patch version (README, "Versions"). It needs every
+    # job that runs on a push, so a red job means no tag. It never runs for a pull request or a fork: the write token
+    # exists only here, and the job runs no pull request code. It pushes no branch.
+    needs: [pytest, git-matrix]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: python3 tools/release_tag.py
 
   git-matrix:
     # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
@@ -92,7 +128,10 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ubuntu:24.04
-      options: --init  # an init process reaps zombies; the process-group tests wait for a killed child to vanish
+      # --init: an init process reaps zombies; the process-group tests wait for a killed child to vanish.
+      # --privileged: project commands run in bubblewrap, which needs namespaces that Docker's default profile
+      # blocks. The runner is ephemeral; the pytest job above stays the non-root, unprivileged sandbox reference.
+      options: --init --privileged
     defaults:
       run:
         shell: bash  # the container's default shell is sh, which has no pipefail
@@ -108,7 +147,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1  # libatomic1: Playwright's node
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq  # libatomic1: Playwright's node; jq: the agent-review workflow tests
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
             apt-get update
@@ -159,10 +198,11 @@ jobs:
         # Playwright browser under ~/.cache. The runner image has Chrome on PATH; this container has not.
         run: |
           chrome="$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | tail -n 1)"
-          # Chrome refuses to start as root without --no-sandbox, and the screenshot test does not pass it.
-          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$chrome" > /usr/local/bin/chrome-no-sandbox
-          chmod +x /usr/local/bin/chrome-no-sandbox
-          echo "MOSHPIT_CHROME=/usr/local/bin/chrome-no-sandbox" >> "$GITHUB_ENV"
+          # Chrome refuses to start as root without --no-sandbox, and the screenshot test does not pass it. The wrapper
+          # sits next to Chrome: the render sandbox binds the dir of MOSHPIT_CHROME, and Chrome must be inside it.
+          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$chrome" > "${chrome}-no-sandbox"
+          chmod +x "${chrome}-no-sandbox"
+          echo "MOSHPIT_CHROME=${chrome}-no-sandbox" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
           uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
       - name: Git identity for tests that commit

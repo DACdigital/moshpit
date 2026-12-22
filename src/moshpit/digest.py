@@ -51,8 +51,9 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
 def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str) -> str:
     """The short message sent to a running lead when an approval is set to be decided by the lead."""
     a = conn.execute("SELECT * FROM approval WHERE project_id = ? AND id = ?", (project_id, approval_id)).fetchone()
-    if a["gate"] == "question":
-        return (f"PO question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
+    payload = json.loads(a["payload"] or "{}")
+    if a["gate"] == "question" or (a["gate"] == "stuck" and payload.get("question")):
+        return (f"Crew question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
                 f"Answer with moshpit_answer({approval_id}, answer, reason), or moshpit_escalate({approval_id}, "
                 "recommendation) to leave it to the PO.")
     return (f"Approval waiting for you: {_approval_line(conn, a)}\n"
