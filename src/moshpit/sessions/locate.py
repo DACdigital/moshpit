@@ -42,7 +42,7 @@ def _resolved(path: Path) -> Path:
     the path, and one unresolvable path must not kill the whole listing."""
     try:
         return path.resolve()
-    except (RuntimeError, OSError):
+    except RuntimeError:  # a symlink loop; resolve() in non-strict mode swallows every OSError, so none escapes
         return path
 
 
