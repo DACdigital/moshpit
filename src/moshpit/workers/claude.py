@@ -849,7 +849,8 @@ class ClaudeAdapter:
                 self._emit(sess, "error", kind="rate_limited", message="rate limit")
             for b in msg.content:
                 if isinstance(b, TextBlock) and b.text:
-                    self._emit(sess, "assistant_text", text=b.text)
+                    failed = {"error": True} if getattr(msg, "error", None) else {}  # the API's error, not a reply
+                    self._emit(sess, "assistant_text", text=b.text, **failed)
                 elif isinstance(b, ToolUseBlock):
                     self._emit(sess, "tool_call", id=b.id, name=b.name, input=b.input)
         elif isinstance(msg, UserMessage) and isinstance(msg.content, list):

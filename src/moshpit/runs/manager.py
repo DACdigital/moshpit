@@ -328,6 +328,13 @@ def _env_cap() -> int | None:
         return None
 
 
+ANSWERED = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read what it was given
+
+
+def _refs(messages: list[dict]) -> list[str]:
+    return [r for m in messages for r in m.get("refs", ())]
+
+
 @dataclass
 class _Entry:
     """A run that waits in the queue, or is about to start."""
@@ -346,6 +353,7 @@ class _Entry:
     seq: int = 0
     task_id: str | None = None  # the task the run was started for; a failed start moves it out of building
     seat_key: str = "default"  # a local model has its own key, "local:<endpoint>": no seat window applies to it
+    refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -475,6 +483,8 @@ class RunManager:
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
+        self._handing: dict[tuple[str, str], _Live] = {}  # ended for a handoff, the fresh run is not there yet
+        self._starting: dict[int, _Entry] = {}  # by id(entry); in _launch: neither queued nor live
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
@@ -491,6 +501,10 @@ class RunManager:
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
+        # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
+        self.lead_gone_hook: Callable = lambda project_id, **how: None
+        self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
+        self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
     def active_task_ids(self, pid: str) -> set[str]:
         """Tasks of the project with a live run, a queued run or a launch in flight."""
@@ -660,7 +674,8 @@ class RunManager:
                 self.lead_orphans[project_id] = orphans + self.lead_orphans.get(project_id, [])
             raise
 
-    async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit") -> dict:
+    async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit",
+                              refs: list[str] | None = None) -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
         with self._db() as c:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
@@ -671,7 +686,29 @@ class RunManager:
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.commit()
         entry = self._entry(project_id, agent_id, run_id, prompt, None, False, agent)
+        entry.refs = list(refs or ())
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
+
+    def held_refs(self) -> set[str]:
+        """Chat refs of the messages still on their way: queued, or given to a worker that has not answered yet.
+        A ref that is neither here nor in a `chat_delivered` event was not delivered."""
+        out = {r for e in [*list(self.queue), *list(self._starting.values())] for r in e.refs}
+        for lv in [*list(self.live.values()), *list(self._handing.values())]:
+            out.update(lv.entry.refs, _refs(list(lv.outbox)))
+        return out
+
+    def _note_answer(self, live: _Live, ev: WorkerEvent) -> None:
+        """An accepted send is not yet a delivery: a chat message counts once the worker answers it. A turn that
+        fails with no answer loses it; a turn cut by the seat pause goes on after the reset."""
+        refs = live.entry.refs
+        if not refs:
+            return
+        turn_end = ev.kind == "turn_end"
+        if turn_end and ev.data.get("is_error") and not live.paused:
+            live.entry.refs = []
+        elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
+            live.entry.refs = []
+            self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
@@ -1268,6 +1305,7 @@ class RunManager:
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
+        self._starting[id(e)] = e  # out of the queue, not live yet: its chat refs stay held
         key = (e.project_id, e.task_id) if e.task_id else None
         if key:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
@@ -1275,6 +1313,7 @@ class RunManager:
             await self._launch_inner(e)
         finally:
             self._launching -= 1
+            del self._starting[id(e)]
             if key:
                 if self._launching_tasks[key] <= 1:
                     del self._launching_tasks[key]
@@ -1375,6 +1414,8 @@ class RunManager:
                      db.now()))
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
+        if e.lead:
+            self._lead_gone(e.project_id)
         self._publish_task(e.project_id, stuck)
         self._tell_lead_stuck(e.project_id, stuck, message)
         if self._overlaps(e):  # a failed switch: the old lead reports it once, with the real reason
@@ -1477,6 +1518,7 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
@@ -1734,12 +1776,15 @@ class RunManager:
             elif lv.cut:
                 lv.cut = False
                 queued, lv.outbox = lv.outbox, []
+                given = _refs(queued)
+                lv.entry.refs = lv.entry.refs + given
                 try:
                     await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
                     if queued:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
                 except Exception as ex:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
+                    lv.entry.refs = [r for r in lv.entry.refs if r not in given]
                     self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
         await self._drain()
 
@@ -1841,6 +1886,7 @@ class RunManager:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
             self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
+            self._handing.pop((live.project_id, live.run_id), None)
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
                 try:  # a reviewer that ended without a report: the task must not sit in review unseen
                     self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
@@ -1862,6 +1908,8 @@ class RunManager:
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
         self._finishing.add((live.project_id, live.run_id))  # until the retry loop below writes the row
+        if reason == "handoff":
+            self._handing[(live.project_id, live.run_id)] = live
         self.live.pop((live.project_id, live.run_id), None)
         live.handed = []
         old = self._predecessor_to_keep(live, status)
@@ -1904,6 +1952,8 @@ class RunManager:
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
+        if live.lead:
+            self._lead_gone(live.project_id, stopped=reason == "stopped")
         await self._drain()
 
     async def _stick_failed_start(self, live: _Live) -> None:
@@ -1945,6 +1995,7 @@ class RunManager:
         key = "lead-exit:" + run_id
         if not self.lead_exit_hook or key in self._timers:
             return
+        self._restarting[key] = live.project_id
         self._timers[key] = asyncio.create_task(self._run_exit_hook(live, run_id, reason))
 
     async def _run_exit_hook(self, live: _Live, run_id: str, reason: str) -> None:
@@ -1963,6 +2014,19 @@ class RunManager:
             if left:
                 self._event(live, None, "system", {"event": "messages_undelivered",
                                                    "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
+            self._restarting.pop("lead-exit:" + run_id, None)
+            self._lead_gone(live.project_id)
+
+    def _lead_gone(self, pid: str, *, stopped: bool = False, dropped: bool = False) -> None:
+        """Tell the hook that the project has no lead, live or queued, after a lead run ended or was dropped from
+        the queue. `stopped`: a human ended it. `dropped`: it never ran."""
+        if self._closing or self.lead_runs(pid) or pid in self._restarting.values() \
+                or any(e.lead and e.project_id == pid for e in self.queue):
+            return
+        try:
+            self.lead_gone_hook(pid, stopped=stopped, dropped=dropped)
+        except Exception:  # the run has ended; a failing hook must not undo that
+            log.exception("moshpit: the lead-gone hook for project %s failed", pid)
 
     async def _hand_over(self, live: _Live) -> None:
         """The old run ended in a handoff: the messages still in its queue go to the fresh run, in order, with their
@@ -1974,7 +2038,7 @@ class RunManager:
             return
         items, live.outbox = live.outbox, []
         for m in items:
-            self._queue(nl, m["text"])
+            self._queue(nl, m["text"], m.get("refs"))
         self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"] for m in items]})
         self._flush_in_background(nl)
 
@@ -2118,6 +2182,8 @@ class RunManager:
                 prompt = lead_prompt(c, live.project_id, note)
         else:  # analyst, designer, planner: the first prompt again plus the note
             prompt = live.entry.prompt + "\n\nYou continue earlier work of another session. Its handoff note:\n\n" + note
+        refs = live.entry.refs + _refs(live.outbox)
+        live.entry.refs = refs  # held on the ended run while the fresh one is being queued
         if live.outbox:  # messages that came during the handoff go to the new session
             prompt += "\n\nMessages sent to the earlier session that it did not see:\n\n" + \
                 "\n\n".join(m["text"] for m in live.outbox)
@@ -2128,6 +2194,7 @@ class RunManager:
                 live.outbox = []
         e = self._entry(live.project_id, live.agent_id, f"{live.agent_id}.{n}", prompt, task, live.lead, agent)
         e.handoff_from, e.handoff_note_ref, e.resuming = live.run_id, live.note_path, True
+        e.refs = refs
         if overlap:
             e.predecessor = live.run_id
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
@@ -2138,10 +2205,13 @@ class RunManager:
         """Send the queued messages as one user message, in the order they came."""
         items, live.outbox = live.outbox, []
         self._set_agent(live.project_id, live.agent_id, status="running", step=None)
+        given = _refs(items)
+        live.entry.refs = live.entry.refs + given
         try:
             await self._send(live, "\n\n".join(m["text"] for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
+            live.entry.refs = [r for r in live.entry.refs if r not in given]
             self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
             return
         except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
@@ -2156,10 +2226,10 @@ class RunManager:
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
             live.outbox = []
 
-    def _queue(self, live: _Live, text: str) -> dict:
+    def _queue(self, live: _Live, text: str, refs: list[str] | None = None) -> dict:
         key = (live.project_id, live.agent_id)
         self._msg_seq[key] = self._msg_seq.get(key, 0) + 1
-        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now()}
+        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now(), **({"refs": refs} if refs else {})}
         live.outbox.append(m)
         self._event(live, None, "system", {"event": "message_queued", "id": m["id"], "text": text,
                                            "position": len(live.outbox)})
@@ -2195,19 +2265,27 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
-    async def send_message(self, pid: str, run_id: str, text: str) -> dict | None:
-        """Send at once, or queue (and return the queue entry) while a turn runs."""
+    async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None) -> dict | None:
+        """Send at once, or queue (and return the queue entry) while a turn runs. A chat message (`ref`) is also
+        queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
+        refs = [ref] if ref else []
         if lv.paused or self.seat_paused(lv.seat_key):
+            if refs:
+                return self._queue(lv, text, refs)
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if lv.outbox and not lv.turn_active and self.switching.get(pid) != run_id:
             await self._flush_outbox(lv)  # an older queue goes out first: order is kept
         if lv.turn_active or lv.outbox or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
-            return self._queue(lv, text)
+            return self._queue(lv, text, refs)
+        lv.entry.refs = lv.entry.refs + refs
         try:
             await self._send(lv, text)
-        except RuntimeError:
-            return self._queue(lv, text)
+        except BaseException as ex:  # not sent: its refs must not count with a later answer
+            lv.entry.refs = [r for r in lv.entry.refs if r not in refs]
+            if isinstance(ex, RuntimeError):
+                return self._queue(lv, text, refs)
+            raise
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
 
@@ -2268,6 +2346,7 @@ class RunManager:
         await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_all(self) -> None:
+        self._closing = True
         for lv in list(self.live.values()):
             lv.exit_reason = "stopped"
             if lv.handle:
@@ -2284,6 +2363,8 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+        for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
+            self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
         for (pid, rid), lv in list(self.live.items()):
             lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
@@ -2345,6 +2426,7 @@ class RunManager:
             step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
             c.commit()
         self._announce_paused(pid, agent_id, step)
+        self._lead_gone(pid, stopped=True)
         return step
 
     def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
@@ -2357,6 +2439,10 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
+            # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.
+            lost_leads = [r["project_id"] for r in c.execute(
+                "SELECT DISTINCT a.project_id FROM agent a JOIN project p ON p.id = a.project_id"
+                " WHERE a.step = 'queued' AND a.role_id = p.lead_role").fetchall()]  # only the queue sets that step
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 self._end_run_row(c, r["project_id"], r["id"], r["agent_id"], "interrupted", "interrupted by restart")
             # A start that was queued when the process died is lost with the queue: its task would stay building with
@@ -2379,6 +2465,8 @@ class RunManager:
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
+            for pid in lost_leads:
+                self._lead_gone(pid, dropped=True)
             for pid, t in stuck:
                 self._publish_task(pid, t)
             try:
@@ -2707,6 +2795,10 @@ class _Tools:
     async def estimate_write(self, estimate: dict) -> str:
         self._architect_only()
         return await self._flow().estimate_write(self.lv.project_id, self.lv.agent_id, estimate)
+
+    async def roadmap_draft_write(self, draft: Any) -> str:
+        self._architect_only()
+        return await self._flow().roadmap_draft_write(self.lv.project_id, self.lv.agent_id, draft)
 
     async def discovery_ready(self, note: str) -> str:
         return await self._flow().discovery_ready(self.lv.project_id, self.lv.agent_id, self.lv.role_id, note)

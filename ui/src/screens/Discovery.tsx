@@ -13,6 +13,51 @@ import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAc
 type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
 
+/** Copy with a fallback: navigator.clipboard is missing when the app is served over plain HTTP. */
+async function copy(text: string) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => true)
+  const box = document.body.appendChild(document.createElement('textarea'))
+  box.value = text
+  box.select()
+  const ok = document.execCommand('copy')
+  box.remove()
+  if (!ok) throw new Error('The browser did not copy the text. Select it and copy it by hand.')
+  return true
+}
+
+/** Under a message an agent has not taken: who, and for a lost one, copy and resend. Nothing is resent by itself. */
+function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: string; closed: boolean; onSent: () => void }) {
+  const act = useAction()
+  const sending = useRef(false)
+  const [copied, setCopied] = useState(false)
+  const roles = Object.entries(msg.delivery ?? {}) as ['analyst' | 'architect', string][]
+  if (roles.length === 0) return null
+  const queued = roles.filter(([, s]) => s === 'queued').map(([r]) => r)
+  const lost = roles.filter(([, s]) => s === 'not_delivered').map(([r]) => r)
+  const resend = async () => {
+    if (sending.current) return  // two presses in one tick can beat act.busy
+    sending.current = true
+    if (await act.run(() => api.discoverySend(pid, msg.text, lost.length === 1 ? lost[0] : 'both', msg.id))) onSent()
+    sending.current = false
+  }
+  return (
+    <div className="delivery">
+      {queued.length > 0 && <div className="muted">Queued for the {queued.join(' and the ')}: not delivered yet.</div>}
+      {lost.length > 0 && <>
+        <div className="lost"><Icon name="alert" />Not delivered to the {lost.join(' or the ')}.</div>
+        {!msg.attachment && <>
+          <div className="muted">The agent may already have it.</div>
+          <div className="row wrap">
+            <button className="btn btn-line btn-sm" onClick={() => act.run(() => copy(msg.text)).then((done) => setCopied(!!done))}>{copied ? 'Copied' : 'Copy text'}</button>
+            {!closed && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={resend}>Send again</button>}
+          </div>
+        </>}
+      </>}
+      {act.error && <ErrorBox error={act.error} />}
+    </div>
+  )
+}
+
 function Tick({ ok }: { ok: boolean }) { return <span className={`tick ${ok ? 'ok' : 'no'}`} title={ok ? 'complete' : 'open'}><Icon name={ok ? 'check' : 'clock'} /></span> }
 
 function SectionView({ s, pid, onSaved }: { s: Section; pid: string; onSaved: () => void }) {
@@ -185,6 +230,7 @@ export default function Discovery() {
                     <div>
                       <div className="who">{me ? 'You' : <>{ag?.stage_name ?? msg.role ?? 'Agent'}{role && <RoleTag role={role} />}</>}<span className="when"><Time ts={msg.ts} /></span></div>
                       <div className="bub">{msg.type === 'question' && msg.questions?.length ? msg.questions.map((q, i) => <div key={i}>{q.text}</div>) : <Md text={msg.text} />}{msg.attachment && <div className="plain" style={{ marginTop: 4 }}>Attached: {msg.attachment.name}</div>}</div>
+                      {me && <Delivery msg={msg} pid={pid} closed={closed} onSent={reload} />}
                     </div>
                   </div>
                 )

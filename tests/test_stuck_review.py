@@ -423,6 +423,27 @@ def test_a_second_failure_report_for_a_stuck_task_adds_no_notice_and_no_audit_ro
     assert rows[0]["n"] == 1 and len(_notices(f, tid)) == 1
 
 
+def test_a_failure_report_for_a_task_that_moved_on_tells_the_lead_nothing(build_flow, monkeypatch):
+    f = build_flow
+    flow = f.c.app.state.flow
+    mgr = flow.get_mgr()
+    started = []
+
+    async def record_start(pid, prompt):
+        started.append(prompt)
+
+    monkeypatch.setattr(mgr, "start_lead", record_start)
+    with flow.conn() as c:
+        tid = tasks.create_task(c, "demo", "Fix the thing", actor_id="t")
+        c.execute("UPDATE task SET status = 'done' WHERE id = ?", (tid,))
+        c.commit()
+    f.c.portal.call(flow.review_step_failed, "demo", tid, "REVIEW_GONE", "the reviewer seat is gone")
+    assert f.task(tid)["status"] == "done"  # the task kept its state: nothing moved to stuck
+    assert started == []  # so the lead hears nothing: only a real change to stuck earns a notice
+    rows = f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'review step failed' AND object_id = ?", tid)
+    assert rows[0]["n"] == 1  # the audit row still records the failure, whatever the task's state is
+
+
 def test_a_silent_lead_on_a_failed_review_step_leaves_the_discovery_stage_alone(build_flow, monkeypatch):
     f = build_flow
     _clear_test_command(f)

@@ -100,18 +100,25 @@ def _screen_names_ok(s: Any) -> bool:
     return (s.get("file"), s.get("png"), s.get("phone_png")) == (f"{sid}.html", f"{sid}.png", f"{sid}.phone.png")
 
 
+def _first_per_id(screens: list) -> list:
+    """One entry per screen id: the first well-formed entry of each id, entries with bad names kept where they are.
+    The rule of the reader and of rerender: rerender reports an entry with bad names, the reader leaves it out."""
+    kept, seen = [], set()
+    for s in screens:
+        if _screen_names_ok(s):
+            if s["id"] in seen:
+                continue
+            seen.add(s["id"])
+        kept.append(s)
+    return kept
+
+
 def read_screens_strict(repo: Path | str, version: int) -> list[dict]:
     """The well-formed screens, in file order, the first entry of each id. An entry that is not (agent-written
     screens.yaml) or repeats an id already kept is left out, so no caller meets a missing key, a name that points
     out of the folder, or two screens with one id whose pins merge. A screens.yaml that cannot be read (a link, a
     FIFO, not UTF-8, not YAML) raises ReadError: the writers refuse on it."""
-    out, seen = [], set()
-    for s in _read_screens_raw(repo, version):
-        if not _screen_names_ok(s) or s["id"] in seen:
-            continue
-        seen.add(s["id"])
-        out.append(_clean(s))
-    return out
+    return [_clean(s) for s in _first_per_id(_read_screens_raw(repo, version)) if _screen_names_ok(s)]
 
 
 MAX_TITLE = 200
@@ -387,6 +394,7 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
         raise GateError(422, "UNSAFE_DESIGN_PATH", "screens.yaml is a link, not a plain file, or not valid") from None
     if not screens:
         raise GateError(404, "VERSION_NOT_FOUND", f"design version v{version} has no screens")
+    screens = _first_per_id(screens)  # one entry per screen id: the first of each id
     for s in screens:  # the same gate as write_mockup, for every screen, before any render
         if not _screen_names_ok(s):  # the render loop below reports an entry like this
             continue

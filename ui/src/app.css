@@ -250,6 +250,11 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .msg .who .when { font-weight: 400; white-space: nowrap; overflow-wrap: normal; }
 .msg .who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; overflow-wrap: anywhere; margin-bottom: 4px; font: 700 12px/1.1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
 .msg.me .who { justify-content: flex-end; }
+.delivery { margin-top: 4px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-align: right; }
+.delivery .muted, .delivery .lost { font-size: 13px; }
+.delivery .lost { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.delivery .lost .i { color: var(--danger); flex: none; }
+.delivery .row { justify-content: flex-end; }
 .qcard { background: var(--card); color: var(--card-text); border: 2px solid var(--gold); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .qcard textarea { color: var(--card-text); background: var(--card-2); border-color: var(--ink-hard); min-height: 60px; }
 .compose { border-top: 1.5px dashed var(--seam-soft); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }

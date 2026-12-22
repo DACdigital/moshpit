@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Fail on a bare `.read_text(` or `.read_bytes().decode(` in src/ outside safe_read.py and the files in scripts/safe-reads-allowlist.txt
 # (one `path: reason` per line, `#` starts a comment). Use read_text_safe from moshpit.safe_read instead.
+# Also runs the write rule and the serve rule (scripts/check_safe_writes.py, allow list scripts/safe-writes-allowlist.txt).
 # Usage: scripts/check-safe-reads.sh [root]   (root defaults to the repo)
 set -u
-root="${1:-$(dirname "$0")/..}"
+here="$(cd "$(dirname "$0")" && pwd)"
+root="${1:-$here/..}"
 cd "$root" || exit 2
 list=scripts/safe-reads-allowlist.txt
 allowed=()
@@ -47,8 +49,14 @@ while IFS= read -r hit; do
   for a in "${allowed[@]+"${allowed[@]}"}"; do [ "$f" = "$a" ] && skip=1; done
   [ "$skip" -eq 0 ] && bad+="$hit"$'\n'
 done <<< "$hits"
+fail=0
 if [ -n "$bad" ]; then
   printf '%s' "$bad"
   echo "bare read in src/: use read_text_safe from moshpit.safe_read, or add the file to $list with a reason"
-  exit 1
+  fail=1
 fi
+# The write rule and the serve rule (scripts/check_safe_writes.py; its allow list is scripts/safe-writes-allowlist.txt).
+python3 -I "$here/check_safe_writes.py" .; wrc=$?
+if [ "$wrc" -eq 2 ]; then echo "safe-writes check could not run"; exit 2; fi
+[ "$wrc" -ne 0 ] && fail=1
+exit "$fail"

@@ -1,8 +1,8 @@
 """Lead agent driver: starts the lead run, tells it about approvals set to `lead`, hands it over daily.
 
-The lead decides through the moshpit_decide and moshpit_escalate tools of its own session
-(runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
-lead never answered to the human once the project's `lead.answer_timeout_min` has passed.
+The lead settles approvals through the moshpit_decide, moshpit_answer and moshpit_escalate tools of its own
+session (runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
+lead never answered to the human once the project's `lead.answer_timeout_min` has passed, or when the lead run ends.
 """
 
 import asyncio
@@ -24,6 +24,7 @@ from moshpit.safe_read import read_text_safe
 
 DAY_S = 24 * 3600
 RETRY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE")
+RUN_ENDED_REASON = "the lead run ended"
 
 
 @dataclass
@@ -112,6 +113,8 @@ class LeadAgent:
         """Listen for approvals, give the questions the lead never answered to the human and run the daily check.
         Call from the app's event loop. The start-up scan is what a restart needs: no timer survives it."""
         with contextlib.suppress(Exception):  # a database that cannot be read must not keep the app from starting
+            self.escalate_run_ended()  # first: it names the cause better than the timeout does
+        with contextlib.suppress(Exception):  # apart: a failure above must not cost the overdue questions their scan
             self.escalate_unanswered()
         q = self.bus.subscribe()
         self._tasks = [asyncio.create_task(self._listen(q)), asyncio.create_task(self._ticker())]
@@ -389,6 +392,42 @@ class LeadAgent:
                 if self._escalate_one(project_id, approval_id, reason):
                     done.append(approval_id)
         return done
+
+    def escalate_run_ended(self, project_id: str | None = None, *, stopped: bool = False,
+                           dropped: bool = False) -> list[str]:
+        """Give the human every question the lead held when its last run ended. Returns the ids.
+
+        Call only when the project has no lead run. A question that became the lead's after that run ended, or in a
+        project that never had one, stays: the timeout covers it. `dropped`: the queued lead is gone (Kill the amps or
+        a server restart), so every question it would have answered goes, whenever it came. `stopped`: a human ended
+        the lead, so the messages still waiting for it are dropped and start no other one."""
+        if stopped and project_id:
+            self._pending.pop(project_id, None)
+        done: list[str] = []
+        for pid, waiting in self._unanswered().items():
+            if project_id not in (None, pid):
+                continue
+            ended = float("inf") if dropped else self._lead_ended_at(pid)
+            if ended is None:
+                continue
+            for approval_id, raised_at in waiting:
+                if raised_at <= ended and self._escalate_one(pid, approval_id, RUN_ENDED_REASON):
+                    done.append(approval_id)
+        return done
+
+    def _lead_ended_at(self, project_id: str) -> float | None:
+        conn = db.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT MAX(r.ended_at) FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND a.role_id = p.lead_role",
+                (project_id,)).fetchone()
+        finally:
+            conn.close()
+        try:
+            return datetime.fromisoformat(row[0]).timestamp()
+        except (TypeError, ValueError):  # never ran, or a time that cannot be read: the timeout covers the project
+            return None
 
     def _unanswered(self) -> dict[str, list[tuple[str, float]]]:
         """The open questions that wait for the lead, per project: (id, when its wait started). Rows are read again on
