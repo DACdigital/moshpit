@@ -83,7 +83,14 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
   const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside a closed drawer
     if (inDrawer(el)) return true;
     const abs = getComputedStyle(el).position === 'absolute';
-    const op = abs ? el.offsetParent : null;  // the browser names the containing block; null or body: nothing below clips it
+    let op = abs ? el.offsetParent : null;  // the browser names the containing block; null or body: nothing below clips it
+    if (op === undefined) {  // SVG and MathML have no offsetParent: ask an HTML probe next to the element
+      const p = document.createElement('i');
+      p.style.position = 'absolute';
+      el.before(p);
+      op = p.offsetParent;
+      p.remove();
+    }
     for (let a = el; a && a !== document.body; a = a.parentElement) {
       const cs = getComputedStyle(a);
       if (a !== el && clipX(cs) && (!abs || a === op || a.contains(op))) return true;
