@@ -36,6 +36,7 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
   asked for a cap, now you call the cap extra) unless you have new evidence. Name the evidence
   in the finding.
 - **Judge against the spec.** A rule the spec lacks goes under **requirement, not a finding**.
+- **Both ways.** Check both ways: is any part of the goal missing, and can any changed line be removed with the goal still met? If one can, that is a finding that names the lines.
 - **Merge commits:** only the other side may come in; anything else in a merge is a finding.
   Check with `git show --remerge-diff <merge>`.
 - **Mutation checks:** start from the self-check guard table. Re-run the rows you doubt (at
@@ -109,6 +110,9 @@ exemption reason, a "yes" for an untested guard) is a finding about that gap, no
 
 **Origin:** new in this PR, made by a fix (a later round caused it), missed earlier (you should
 have caught it before; say so), or pre-existing.
+
+From round 2, label each new finding "missed before" (the code was already there; name the round) or "not possible earlier" (say why, e.g. the last fix added it, or main changed), checked with the diff between the reviewed heads.
+A finding still open from an earlier round is "still open", not new. End the review with the counts.
 
 Each blocking finding names the test that should have caught it. For a rule violation with no
 possible test, name the rule and the check that should enforce it. Where possible, give a minimal
