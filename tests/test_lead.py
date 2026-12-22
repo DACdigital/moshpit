@@ -9,7 +9,7 @@ import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from moshpit import db
-from moshpit.digest import build_digest
+from moshpit.digest import approval_message, build_digest, cut_words
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.client import EngineGate
@@ -94,6 +94,65 @@ def test_digest_with_nothing_open_and_unknown_project(env):
     assert "- none" in d and "no tasks" in d and "- nothing" in d
     with pytest.raises(KeyError):
         build_digest(env.conn, "nope")
+
+
+# cut_words: the word-boundary cut of decision and answer text sent to agents ---------------------
+
+def test_cut_words_cuts_at_a_word_and_marks_it():
+    text = " ".join(f"word{i}" for i in range(60))  # 409 chars: over the 300 limit
+    out = cut_words(text, 300)
+    assert out.endswith(" (cut)") and len(out) <= 300
+    part = out[:-len(" (cut)")]
+    assert text.startswith(part) and text[len(part)] == " "  # the cut lands on a word boundary
+    assert part != text
+
+
+def test_cut_words_marks_the_decision_when_a_reference_is_given():
+    text = " ".join(["word"] * 60)  # 299 chars: over the 200 limit
+    out = cut_words(text, 200, "D-5")
+    assert out.endswith(" (cut, see D-5)") and len(out) <= 200
+    part = out[:-len(" (cut, see D-5)")]
+    assert text.startswith(part) and text[len(part)] == " "
+
+
+def test_cut_words_keeps_a_text_that_fits_whole():
+    assert cut_words("which db?", 300) == "which db?"
+    assert cut_words("sqlite", 300) == "sqlite"
+
+
+def test_a_single_very_long_word_is_kept_whole_and_not_cut_mid_word():
+    text = "x" * 500
+    assert cut_words(text, 300) == text
+
+
+def test_a_long_decision_note_is_cut_at_a_word_in_the_digest(env):
+    note = " ".join(f"reason{i}" for i in range(40))  # 349 chars: over the digest's 120
+    r = approvals.raise_gate(env.conn, env.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id="A-05",
+                             role="backend-dev", action="Bash(npm publish)")
+    approvals.decide(env.conn, env.bus, "demo", r.approval["id"], "reject", decider_kind="human",
+                     decider_id="human", note=note)
+    d = build_digest(env.conn, "demo")
+    line = next(ln for ln in d.splitlines() if "rejected by human human:" in ln)
+    field = line.split("human: ", 1)[1]
+    assert field.endswith(" (cut)") and len(field) <= 120
+    part = field[:-len(" (cut)")]
+    norm = " ".join(note.split())
+    assert norm.startswith(part) and norm[len(part)] == " "  # a whole word, never a half one
+    assert note not in d
+
+
+def test_a_long_question_payload_in_the_approval_message_is_cut_at_a_word(env):
+    payload = {"question": " ".join(f"word{i}" for i in range(80)), "options": ["Alpha", "Beta"]}
+    r = approvals.raise_gate(env.conn, env.bus, "demo", "question", "PO: which store?", role="backend-dev",
+                             agent_id="A-05", payload=payload)
+    msg = approval_message(env.conn, "demo", r.approval["id"])
+    assert msg.startswith("Crew question waiting for you")
+    ctx = msg.splitlines()[0].split("context: ", 1)[1]
+    norm = " ".join(json.dumps(payload, default=str).split())
+    assert ctx.endswith(" (cut)") and len(ctx) <= 400
+    part = ctx[:-len(" (cut)")]
+    assert norm.startswith(part) and norm[len(part)] == " "  # the cut lands on a word boundary
+    assert norm not in msg
 
 
 # exit check: autonomous -> lead decides with a reason, supervised -> human decides ------------------
