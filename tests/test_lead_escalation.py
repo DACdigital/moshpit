@@ -366,11 +366,14 @@ def test_a_restart_gives_the_overdue_questions_to_the_human_and_leaves_the_fresh
 
 # a scan that meets a row it cannot use ---------------------------------------------------------
 
-def test_a_row_whose_time_cannot_be_read_is_left_alone(world):
-    """A time moshpit cannot read is not a question it may age: the row stays with the lead, the others still go."""
+@pytest.mark.parametrize("column", ["created_at", "lead_at"], ids=["the day it was asked", "when it became the lead's"])
+def test_a_row_whose_time_cannot_be_read_is_left_alone(world, column):
+    """A time moshpit cannot read is not a question it may age: the row stays with the lead, the others still go. Both
+    times the scan reads are rows of this table: the day the question was asked, and the moment the flip gave it to the
+    lead."""
     unreadable = world.ask()
     other = world.ask()
-    world.conn.execute("UPDATE approval SET created_at = ? WHERE id = ?", ("not a time", unreadable["id"]))
+    world.conn.execute(f"UPDATE approval SET {column} = 'not a time' WHERE id = ?", (unreadable["id"],))
     world.conn.commit()
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN * 2)
     assert world.lead.escalate_unanswered() == [other["id"]]
