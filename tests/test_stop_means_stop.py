@@ -1,0 +1,384 @@
+"""A stop (Kill the amps, or stopping the lead run) holds until a person starts the lead again: no lead restart, no
+approval starts one, a queued start is dropped, and it survives a server restart. Real gate engine and run manager,
+fake SDK."""
+
+import asyncio
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from moshpit import db
+from moshpit.api import create_app
+from moshpit.flow.service import FlowService
+from moshpit.gates import approvals
+from moshpit.runs.manager import HANDOFF_PROMPT, RunError, RunManager
+from moshpit.sync import sync_project
+from moshpit.template import write_template
+from moshpit.workers.base import AuthStatus
+from tests.fakes import init_msg, result_msg
+from tests.run_env import Env
+from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
+from tests.test_lead_run_ended import WITH_HUMAN, ask, autonomous, state
+
+LEAD_RUN = "A-01.1"
+
+
+def crash_then_hang(env):
+    """The first lead crashes; any later one stays in its turn. Returns the count of starts seen by the SDK."""
+    seen = {"n": 0}
+
+    async def behavior(client, text):
+        seen["n"] += 1
+        yield init_msg()
+        if seen["n"] == 1:
+            raise RuntimeError("boom")
+        await asyncio.Event().wait()
+
+    env.sdk.behavior = behavior
+    return seen
+
+
+def hang(env):
+    async def behavior(client, text):
+        yield init_msg()
+        await asyncio.Event().wait()
+
+    env.sdk.behavior = behavior
+
+
+def wire(env, backoff: float = 0.0, **kw):
+    lead = lead_agent(env, auto_start=True, **kw)
+    lead.restart_base_s = backoff
+    env.mgr.lead_exit_hook = lead.on_lead_exit
+    return lead
+
+
+def lead_runs_in_db(env) -> list:
+    return [r["id"] for r in env.q("SELECT id FROM run WHERE agent_id = 'A-01' ORDER BY rowid")]
+
+
+def audited(env, action: str) -> bool:
+    return bool(env.q("SELECT 1 FROM audit_event WHERE action = ?", action))
+
+
+def test_kill_during_the_restart_backoff_starts_no_lead(env):  # noqa: F811
+    crash_then_hang(env)
+
+    async def go():
+        lead = wire(env, backoff=0.5)
+        await lead.ensure("demo")
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "failed")  # the hook now waits out the backoff
+        await env.mgr.kill_all()
+        await env.until(lambda: audited(env, "did not restart lead"))
+
+    asyncio.run(go())
+    assert lead_runs_in_db(env) == [LEAD_RUN]
+
+
+def test_a_stopped_lead_is_not_restarted_by_an_approval(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        await env.mgr.stop("demo", LEAD_RUN)
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "interrupted")
+        try:
+            await lead.on_lead_approval("demo", "AP-1")
+        except RunError as e:
+            assert e.code == "START_STOPPED"
+
+    asyncio.run(go())
+    assert lead_runs_in_db(env) == [LEAD_RUN]
+
+
+def test_a_human_start_after_a_kill_works_and_lifts_the_stop(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        lead = wire(env)
+        await env.mgr.kill_all()
+        first, started = await lead.ensure("demo", manual=True)
+        assert started
+        await env.settle()
+        assert env.mgr.stopped_line("demo") is None
+        await env.mgr.stop_all()  # server shutdown, not a human stop
+
+    asyncio.run(go())
+    assert lead_runs_in_db(env) == [LEAD_RUN]
+
+
+def test_a_stop_survives_a_server_restart(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        await env.mgr.kill_all()
+        old = env.mgr  # the server went down and came back on the same database
+        env.mgr = RunManager(env.db_path, env.bus, old.adapter, old.gate, old.data_dir)
+        env.mgr.recover()
+        try:
+            await wire(env).ensure("demo")
+        except RunError as e:
+            return e
+        return None
+
+    err = asyncio.run(go())
+    assert err is not None and err.code == "START_STOPPED" and "The lead stays stopped until you start it" in err.message
+    assert lead_runs_in_db(env) == []
+
+
+def test_kill_while_a_lead_start_is_in_flight_starts_nothing(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def check(seat):
+            entered.set()
+            await release.wait()
+            return AuthStatus(True, "ok")
+
+        env.mgr.auth_check = True
+        env.mgr.adapter.check = check
+        start = asyncio.create_task(wire(env).ensure("demo", manual=True))
+        await entered.wait()
+        await env.mgr.kill_all()
+        release.set()
+        try:
+            await start
+        except RunError as e:
+            return e.code
+
+    assert asyncio.run(go()) == "START_STOPPED"
+    assert lead_runs_in_db(env) == []
+
+
+def test_kill_drops_queued_starts_and_parked_ones(env):  # noqa: F811
+    hang(env)
+    t1, t2 = env.task("one", "ready"), env.task("two", "ready")
+    env.conn.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")
+    env.conn.execute("INSERT INTO start_queue (project_id, task_id, kind, role, queued_at)"
+                     " VALUES ('demo', ?, 'review', 'reviewer', '2026-01-01T00:00:00+00:00')", (t2,))
+    env.conn.commit()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", t1)
+        await env.mgr.start_run("demo", "A-06", t2)  # over the limit: queued
+        assert env.mgr.queued("demo")
+        await env.mgr.kill_all()
+        await env.settle()
+
+    asyncio.run(go())
+    assert env.mgr.queued("demo") == []
+    assert env.q("SELECT * FROM start_queue") == []
+    assert audited(env, "dropped queued start")
+
+
+def test_the_api_says_the_project_is_stopped_until_the_human_starts_the_lead(tmp_path, repo, monkeypatch):
+    e = Env(tmp_path, repo, monkeypatch)
+    hang(e)
+    app = create_app(e.db_path)
+    app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, False  # no real Claude behind the app
+    try:
+        with TestClient(app) as http:
+            def stopped() -> list:
+                row = next(p for p in http.get("/v1/overview").json()["projects"] if p["id"] == "demo")
+                return [row["stopped"], http.get("/v1/projects/demo").json()["stopped"]]
+
+            assert stopped() == [None, None]
+            http.post("/v1/stop-all")
+            assert all(stopped())
+            assert http.post("/v1/projects/demo/lead").status_code == 201
+            assert stopped() == [None, None]
+    finally:
+        e.close()
+
+
+def test_a_kill_during_a_lead_hand_off_starts_no_fresh_lead(env):  # noqa: F811
+    async def behavior(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await tools_of(client).handoff("note")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def check(seat):
+            entered.set()
+            await release.wait()
+            return AuthStatus(True, "ok")
+
+        env.mgr.auth_check, env.mgr.adapter.check = True, check
+        await env.mgr.request_handoff("demo", LEAD_RUN)
+        await entered.wait()  # the old lead ended and the fresh one waits for its login check
+        await env.mgr.kill_all()
+        release.set()
+        await env.until(lambda: env.agent("A-01")["status"] == "stopped")
+
+    asyncio.run(go())
+    assert lead_runs_in_db(env) == [LEAD_RUN]
+
+
+def test_the_stalled_pass_restarts_nothing_in_a_killed_project(env):  # noqa: F811
+    hang(env)
+    env.task("left without a run", "building")
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        await env.mgr.kill_all()
+        await flow.stalled_pass()
+        await env.settle()
+
+    asyncio.run(go())
+    assert env.q("SELECT * FROM run") == [] and env.q("SELECT * FROM start_queue") == []
+
+
+def test_stopping_a_lead_run_with_no_process_holds_too(env):  # noqa: F811
+    env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
+                     " VALUES ('demo', ?, 'u1', 'A-01', 'build', 'running', '2026-01-01T00:00:00+00:00',"
+                     " '2026-01-01T00:00:00+00:00')", (LEAD_RUN,))
+    env.conn.commit()
+    asyncio.run(env.mgr.stop("demo", LEAD_RUN))
+    assert env.mgr.stopped_line("demo")
+
+
+def test_a_person_can_resume_the_stopped_lead(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        await wire(env).ensure("demo")
+        await env.settle()
+        await env.mgr.stop("demo", LEAD_RUN)
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "interrupted")
+        await env.mgr.resume_run("demo", LEAD_RUN)
+        await env.settle()
+        assert env.mgr.stopped_line("demo") is None
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert len(lead_runs_in_db(env)) == 2
+
+
+def test_an_approval_saved_during_a_stop_says_so(tmp_path, repo):
+    app = create_app(tmp_path / "db" / "app.db")
+    conn = db.connect(app.state.db_path)
+    try:
+        write_template(repo, "Demo", "demo")
+        sync_project(conn, repo)
+
+        def raised(title) -> str:
+            return approvals.raise_gate(conn, app.state.bus, "demo", "risky", title, agent_id="A-05",
+                                        role="backend-dev", action="Bash(npm publish)").approval["id"]
+
+        with TestClient(app) as http:
+            def approve(aid) -> dict:
+                return http.post(f"/v1/projects/demo/approvals/{aid}/decide", json={"outcome": "approve"}).json()
+
+            assert "stopped" not in approve(raised("one"))
+            http.post("/v1/stop-all")
+            assert "The lead stays stopped until you start it" in approve(raised("two"))["stopped"]
+    finally:
+        conn.close()
+
+
+def test_a_stopped_project_queues_no_lead_start_either(env):  # noqa: F811
+    env.conn.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot: it would wait
+    env.conn.commit()
+
+    async def go():
+        await env.mgr.kill_all()
+        try:
+            await wire(env).ensure("demo")
+        except RunError as e:
+            return e.code
+
+    assert asyncio.run(go()) == "START_STOPPED"
+    assert env.mgr.queued("demo") == []
+
+
+@pytest.mark.parametrize("how", ["kill_all", "stop"])
+def test_a_stop_that_cannot_be_saved_still_stops_the_run(env, how):  # noqa: F811
+    hang(env)
+    env.conn.execute("CREATE TRIGGER broken BEFORE INSERT ON start_stop BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    env.conn.commit()
+
+    async def go():
+        await wire(env).ensure("demo")
+        await env.settle()
+        with pytest.raises(sqlite3.Error):  # the caller hears that the stop was not saved
+            await (env.mgr.kill_all() if how == "kill_all" else env.mgr.stop("demo", LEAD_RUN))
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "interrupted")
+
+    asyncio.run(go())
+
+
+def test_an_unasked_lead_start_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        lead = wire(env)
+        await env.mgr.kill_all()
+        await lead.on_lead_approval("demo", "AP-1")  # stopped: nothing happens, nobody gets an error
+        assert lead_runs_in_db(env) == []
+        env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND id = 'A-01'")
+        env.conn.commit()
+        with pytest.raises(RunError) as e:
+            await lead.on_lead_approval("demo", "AP-2")
+        return e.value.code
+
+    assert asyncio.run(go()) == "NO_LEAD_AGENT"
+
+
+@pytest.mark.parametrize("lead_is", ["live", "queued", "waiting to restart", "still starting"])
+def test_kill_gives_the_leads_question_to_the_human_once_and_starts_nothing(env, lead_is):  # noqa: F811
+    autonomous(env.conn)
+    asked = ask(env.conn, env.bus)
+    if lead_is == "waiting to restart":
+        crash_then_hang(env)
+    else:
+        hang(env)
+    if lead_is == "queued":
+        env.conn.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot
+        env.conn.commit()
+
+    async def go():
+        lead = wire(env, backoff=0.3)
+        env.mgr.lead_gone_hook = lead.escalate_run_ended
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def check(seat):
+            entered.set()
+            await release.wait()
+            return AuthStatus(True, "ok")
+
+        if lead_is == "still starting":
+            env.mgr.auth_check, env.mgr.adapter.check = True, check
+        start = asyncio.create_task(lead.ensure("demo"))
+        if lead_is == "still starting":
+            await entered.wait()
+        else:
+            await start
+        if lead_is == "waiting to restart":
+            await env.until(lambda: env.run(LEAD_RUN)["status"] == "failed")
+        await env.mgr.kill_all()
+        release.set()
+        if lead_is == "still starting":
+            with pytest.raises(RunError):
+                await start
+        if lead_is == "waiting to restart":
+            await env.until(lambda: audited(env, "did not restart lead"))
+        await env.until(lambda: state(env.conn, asked) == WITH_HUMAN)
+        await env.settle()
+
+    asyncio.run(go())
+    assert len(env.q("SELECT 1 FROM audit_event WHERE object_id = ? AND action LIKE '%escalat%'", asked)) == 1
+    assert lead_runs_in_db(env) == ([LEAD_RUN] if lead_is in ("live", "waiting to restart") else [])
+    assert env.mgr.queued("demo") == []

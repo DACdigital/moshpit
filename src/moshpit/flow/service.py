@@ -16,7 +16,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, db
+from moshpit import audit, db, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
@@ -1379,6 +1379,8 @@ class FlowService:
                 found = []
                 for p in c.execute("SELECT DISTINCT project_id FROM task WHERE status IN ('building', 'review')").fetchall():
                     pid = p["project_id"]
+                    if stops.killed(c, pid):  # the person stopped this work: it is not stalled
+                        continue
                     found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)]
             for pid, s in found:
                 try:

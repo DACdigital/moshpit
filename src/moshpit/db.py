@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -139,7 +139,7 @@ def init_db(path: Path | str) -> None:
             conn.executescript(schema)
             _add_columns(conn)
             migrate_project_types(conn)
-            if current < 28:
+            if current < 29:
                 migrate_command_proposals(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
@@ -159,7 +159,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types).
     v25 adds discovery.lead_silent. v26 adds start_queue (a new table only).
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
-    v28 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals)."""
+    v28 adds start_stop (a new table only).
+    v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -222,7 +223,7 @@ MIGRATED_REASON = "migrated: not approved"
 
 
 def migrate_command_proposals(conn: sqlite3.Connection) -> None:
-    """v28: project.setup_command, project.test_command and role.eval_command become proposals, never store rows.
+    """v29: project.setup_command, project.test_command and role.eval_command become proposals, never store rows.
     An agent merge may have written them, and the database does not say who did, so the operator adopts each one.
     The old columns stay. A command that already has a proposal or a store row is skipped, so a second run adds nothing.
     A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""

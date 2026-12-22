@@ -45,15 +45,15 @@ def store(conn):
     return conn
 
 
-def make_v24(path: Path, fill) -> None:
-    """A real file database as v24 left it: no store tables, the old command columns filled in by `fill`."""
+def make_old(path: Path, fill, version: int = 28) -> None:
+    """A real file database from before the store (28: the last such version): no store tables, `fill` writes the rows."""
     db.init_db(path)
     c = db.connect(path)
     for t in NEW_TABLES:
         c.execute(f"DROP TABLE {t}")
     fill(c)
     c.execute("DELETE FROM schema_version")
-    c.execute("INSERT INTO schema_version VALUES (24)")
+    c.execute("INSERT INTO schema_version VALUES (?)", (version,))
     c.commit()
     c.close()
 
@@ -66,8 +66,8 @@ def proposals(conn, pid="p"):
 
 # --- migration ---------------------------------------------------------------------------------------------------
 
-def test_v24_to_v25_turns_old_commands_into_proposals_not_store_rows(tmp_path):
-    path = tmp_path / "db" / "v24.db"
+def test_an_old_database_turns_old_commands_into_proposals_not_store_rows(tmp_path):
+    path = tmp_path / "db" / "old.db"
 
     def fill(c):
         add_project(c, setup="uv sync", test="pytest -q | tee out.txt")
@@ -75,7 +75,7 @@ def test_v24_to_v25_turns_old_commands_into_proposals_not_store_rows(tmp_path):
         add_role(c, "builder", None)
         add_role(c, "reviewer", "")
         add_project(c, pid="bare")
-    make_v24(path, fill)
+    make_old(path, fill)
     db.init_db(path)
     c = db.connect(path)
     assert commands.get(c, "p", "setup") is None and commands.get(c, "p", "test") is None
@@ -97,9 +97,25 @@ def test_v24_to_v25_turns_old_commands_into_proposals_not_store_rows(tmp_path):
     c.close()
 
 
+@pytest.mark.parametrize("version", [24, 27, 28])
+def test_every_version_before_the_store_is_migrated_and_keeps_a_persons_stop(tmp_path, version):
+    path = tmp_path / "db" / "old.db"
+
+    def fill(c):
+        add_project(c, setup="make setup")
+        c.execute("INSERT INTO start_stop (project_id, scope, stopped_at) VALUES ('p', 'project', 't')")
+    make_old(path, fill, version)
+    db.init_db(path)
+    c = db.connect(path)
+    assert [r["text"] for r in commands.pending(c, "p")] == ["make setup"]
+    assert c.execute("SELECT scope FROM start_stop WHERE project_id = 'p'").fetchone()["scope"] == "project"
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
+    c.close()
+
+
 def test_a_project_with_no_commands_gets_no_proposals(tmp_path):
-    path = tmp_path / "db" / "v24.db"
-    make_v24(path, lambda c: add_project(c, setup=None, test="   "))
+    path = tmp_path / "db" / "old.db"
+    make_old(path, lambda c: add_project(c, setup=None, test="   "))
     db.init_db(path)
     c = db.connect(path)
     assert commands.pending(c, "p") == []
@@ -108,8 +124,8 @@ def test_a_project_with_no_commands_gets_no_proposals(tmp_path):
 
 
 def test_a_value_that_cannot_be_a_command_is_skipped_and_the_rest_migrate(tmp_path):
-    path = tmp_path / "db" / "v24.db"
-    make_v24(path, lambda c: (add_project(c, setup="x" * (commands.MAX_LINE + 1), test="pytest"),
+    path = tmp_path / "db" / "old.db"
+    make_old(path, lambda c: (add_project(c, setup="x" * (commands.MAX_LINE + 1), test="pytest"),
                               add_project(c, pid="q", setup="make setup")))
     db.init_db(path)
     c = db.connect(path)
@@ -118,9 +134,9 @@ def test_a_value_that_cannot_be_a_command_is_skipped_and_the_rest_migrate(tmp_pa
     c.close()
 
 
-def test_opening_a_v25_database_again_copies_nothing(tmp_path):
-    path = tmp_path / "db" / "v24.db"
-    make_v24(path, lambda c: add_project(c, setup="make setup", test="make test"))
+def test_opening_the_migrated_database_again_copies_nothing(tmp_path):
+    path = tmp_path / "db" / "old.db"
+    make_old(path, lambda c: add_project(c, setup="make setup", test="make test"))
     db.init_db(path)
     c = db.connect(path)
     commands.adopt(c, "p", "setup", sha("make setup"), by="local")
@@ -134,8 +150,8 @@ def test_opening_a_v25_database_again_copies_nothing(tmp_path):
 
 
 def test_running_the_migration_twice_copies_nothing_more(tmp_path):
-    path = tmp_path / "db" / "v24.db"
-    make_v24(path, lambda c: (add_project(c, setup="make setup", test="make test"), add_role(c, "builder", "make eval")))
+    path = tmp_path / "db" / "old.db"
+    make_old(path, lambda c: (add_project(c, setup="make setup", test="make test"), add_role(c, "builder", "make eval")))
     db.init_db(path)
     c = db.connect(path)
     commands.adopt(c, "p", "test", sha("make test"), by="local")
@@ -151,7 +167,7 @@ def test_migrated_and_fresh_databases_have_the_same_store_tables(tmp_path):
     fresh = tmp_path / "db" / "fresh.db"
     db.init_db(fresh)
     old = tmp_path / "db" / "old.db"
-    make_v24(old, lambda c: None)
+    make_old(old, lambda c: None)
     db.init_db(old)
 
     def shape(p):

@@ -455,6 +455,14 @@ CREATE TABLE IF NOT EXISTS start_queue (
   PRIMARY KEY (project_id, task_id, kind)
 );
 
+-- A person's stop (schema 28, moshpit/stops.py): scope 'project' is Kill the amps, 'lead' a stopped lead run.
+CREATE TABLE IF NOT EXISTS start_stop (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  scope TEXT NOT NULL CHECK (scope IN ('project','lead')),
+  stopped_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, scope)
+);
+
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),
@@ -472,7 +480,7 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   PRIMARY KEY (project_id, item_id)
 );
 
--- Operator command store (schema 25). Only the operator writes it (commands.py); agent text from the repo becomes a
+-- Operator command store (schema 29). Only the operator writes it (commands.py); agent text from the repo becomes a
 -- command_proposal and is never run. Names: setup, test, acceptance, mobile_start, eval:<role>.
 CREATE TABLE IF NOT EXISTS project_command (
   project_id TEXT NOT NULL REFERENCES project(id),
@@ -500,7 +508,7 @@ CREATE TABLE IF NOT EXISTS command_proposal (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS command_proposal_one_pending ON command_proposal (project_id, name) WHERE state = 'pending';
 
--- Operator policy settings such as sandbox_hosts and seat_owner (schema 25), written only by the operator.
+-- Operator policy settings such as sandbox_hosts and seat_owner (schema 29), written only by the operator.
 CREATE TABLE IF NOT EXISTS project_setting (
   project_id TEXT NOT NULL REFERENCES project(id),
   key TEXT NOT NULL,

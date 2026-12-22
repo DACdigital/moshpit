@@ -1,0 +1,116 @@
+"""Kill the amps in the browser: with one live run, one queued run and a lead restart waiting out its backoff, the
+button leaves nothing to start, and the project says it is stopped until a person starts the lead. A real server, fake
+SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import asyncio
+import socket
+import threading
+
+import pytest
+
+from moshpit import db
+from moshpit.gates import approvals
+from tests.fakes import init_msg
+from tests.run_env import Env
+from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
+from tests.ui_routes import close_page
+from tests.waiting import until
+
+BACKOFF_S = 3.0  # longer than it takes to press the button
+STOPPED = "The lead stays stopped until you start it. Other agents can still start; check Runs."
+
+
+@pytest.fixture
+def server(tmp_path, repo, monkeypatch):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    e = Env(tmp_path, repo, monkeypatch)
+    crash = threading.Event()  # set: the lead run fails
+
+    async def behavior(client, text):
+        yield init_msg()
+        if text.startswith("You are the lead agent"):
+            while not crash.is_set():
+                await asyncio.sleep(0.02)
+            raise RuntimeError("boom")
+        await asyncio.Event().wait()
+
+    e.sdk.behavior = behavior
+    app = create_app(e.db_path, lead_auto=True, ui_dist=DIST)
+    app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, False  # no real Claude behind the app
+    app.state.lead.restart_base_s = BACKOFF_S
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
+    yield f"http://127.0.0.1:{port}", e, crash
+    crash.set()
+    srv.should_exit = True
+    t.join(timeout=5)
+    e.close()
+
+
+def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # noqa: F811
+    base, e, crash = server
+    one, two = e.task("one"), e.task("two")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    banner = page.locator("[role=status].note", has_text=STOPPED)  # the project line, not the message on a save
+
+    def statuses() -> list[str]:
+        return sorted(r["status"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"])
+
+    def audited() -> bool:
+        conn = db.connect(e.db_path)
+        try:
+            return bool(conn.execute("SELECT 1 FROM audit_event WHERE action = 'did not restart lead'").fetchone())
+        finally:
+            conn.close()
+
+    def limit(n: int) -> None:
+        e.conn.execute("UPDATE project SET max_parallel_agents = ? WHERE id = 'demo'", (n,))
+        e.conn.commit()
+
+    try:
+        limit(2)
+        assert page.request.post(f"{base}/v1/projects/demo/lead").status == 201
+        for agent, task in (("A-05", one), ("A-06", two)):
+            assert page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": agent, "task_id": task}).ok
+        limit(1)  # the crashed lead frees no slot: the second run stays queued
+        crash.set()
+        until(lambda: statuses() == ["failed", "queued", "running"], "a failed lead, a live and a queued run",
+              observe=statuses)
+        page.goto(f"{base}/#/p/demo")
+        page.get_by_role("button", name="Kill the amps").click()
+        page.get_by_role("button", name="Stop all runs").click()
+        banner.wait_for()
+        page.screenshot(path=str(tmp_path / "stopped.png"))
+        stopped = ["failed", "interrupted"]  # the lead crashed, the worker was stopped, the queued run is gone
+        until(lambda: statuses() == stopped, "the live run ended", observe=statuses)
+        until(audited, "the lead restart gave up after its backoff", wait_s=BACKOFF_S + 10)
+        assert statuses() == stopped  # nothing new came after the backoff
+        assert [r["status"] for r in e.q("SELECT status FROM agent WHERE project_id = 'demo' AND id = 'A-05'")] == ["stopped"]
+        page.screenshot(path=str(tmp_path / "after-backoff.png"))
+        page.reload()
+        banner.wait_for()
+        page.screenshot(path=str(tmp_path / "reloaded.png"))
+        page.set_viewport_size({"width": 390, "height": 844})  # the line shows on a phone too
+        page.reload()
+        banner.wait_for()
+        page.screenshot(path=str(tmp_path / "phone.png"))
+        page.set_viewport_size({"width": 1440, "height": 900})
+        approvals.raise_gate(e.conn, e.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id="A-05",
+                             role="backend-dev", action="Bash(npm publish)")
+        page.goto(f"{base}/#/p/demo/approvals")
+        page.get_by_role("button", name="Approve").click()
+        page.get_by_text("Saved. Stopped by you").wait_for()
+        assert page.request.post(f"{base}/v1/projects/demo/lead").status == 201
+        banner.wait_for(state="detached")
+    finally:
+        close_page(page)
