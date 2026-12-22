@@ -22,6 +22,7 @@ from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_control_mcp import Mcp, mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
+from tests.test_runs import hang_behavior
 from tests.test_lead_run_ended import WITH_HUMAN, ask, autonomous, state
 
 LEAD_RUN = "A-01.1"
@@ -803,7 +804,7 @@ def test_a_persons_start_of_a_worker_leaves_the_kill_in_place(env):  # noqa: F81
 
 
 def test_a_start_while_the_kill_is_still_stopping_workers_gets_a_new_lead(env):  # noqa: F811
-    hang(env)
+    env.sdk.behavior = hang_behavior()  # turns end on the interrupt: no stop waits out its grace and races the start
     tid = env.task("one", "ready")
 
     async def go():
