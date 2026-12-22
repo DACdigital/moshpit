@@ -582,10 +582,12 @@ def test_after_a_cd_attempt_reads_stay_in_the_root_and_run_with_the_prefix(tmp_p
     assert out["cd"] is False and out["up"] is False
     assert isinstance(out["x"], PermissionResultAllow)
     prefix = f"builtin cd -- {shlex.quote(os.path.realpath(root))} || exit 1\n"
+    prefix += "[[ ${MOSHPIT_CLEAN_SHELL-} == 1 ]] || builtin exit 1\n"  # read-only: only in the clean shell
     updated = out["x"].updated_input["command"]
     assert updated == prefix + "cat x | head -1 && ls"
     import subprocess
-    run = subprocess.run(["bash", "-c", "cd a\n" + prefix + "cat x"], cwd=root, capture_output=True, text=True)
+    run = subprocess.run(["bash", "-c", "cd a\n" + prefix + "cat x"], cwd=root, capture_output=True, text=True,
+                         env={"MOSHPIT_CLEAN_SHELL": "1", "PATH": os.environ["PATH"]})
     assert run.stdout == "ROOT\n"
     run = subprocess.run(["bash", "-c", "cd a && cat x"], cwd=root, capture_output=True, text=True)
     assert run.stdout == "OUT\n"  # the same command without the prefix reads outside: this is what the prefix stops
@@ -669,7 +671,7 @@ def test_a_command_a_human_approves_once_in_a_read_only_role_runs_with_the_prefi
 
     edited, plain = asyncio.run(go())
     assert edited.updated_input["command"].startswith("builtin cd -- ")
-    assert edited.updated_input["command"].endswith(" || exit 1\ngit -C dir show")
+    assert edited.updated_input["command"].endswith(" builtin exit 1\ngit -C dir show")
     assert plain.updated_input["command"].startswith("builtin cd -- ") and plain.updated_input["command"].endswith("\ngit -C dir log")
 
 
