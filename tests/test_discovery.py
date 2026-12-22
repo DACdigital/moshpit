@@ -346,6 +346,58 @@ def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
         assert line in c["detail"]
 
 
+@pytest.mark.parametrize("line,owner", [
+    # an @handle is an owner: at the start, after a space or after "(" — with a date the line passes
+    ("- OD-01 Pick the vendor. @sam, 2026-02-04", True),
+    ("- OD-02 Pick the vendor. (@sam) 2026-02-05", True),
+    ("- OD-03 Pick the vendor. owner: Sam Example, 2026-02-06", True),
+    ("- OD-04 Pick the vendor. owners: Sam Example, 2026-02-07", True),
+    # an email or a package name is not: the @ sits inside a word, or the name is followed by "/" or "." + a letter
+    ("- OD-05 Contact support@example.com, 2026-02-08", False),
+    ("- OD-06 Use @types/node, 2026-02-09", False),
+    ("- OD-07 Ping @example.com, 2026-02-10", False),
+])
+def test_owners_dates_at_owner_is_a_handle_not_an_email_or_a_package(flow, line, owner):
+    """An "@name" counts as an owner only at the start, after a space or after "(", and the name is not
+    followed by "/" or "." + a letter; "owners:" counts like "owner:"."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": True}).status_code == 200
+
+    put("prework", "- Done line. CLOSED")
+    put("open_decisions", line)
+    c = checks(f)["owners_dates"]
+    assert c["ok"] is owner
+    if not owner:
+        assert line[:40] in c["detail"]
+
+
+@pytest.mark.parametrize("line", [
+    "- OD-01 Pick a name. owner: TBD, 2026-02-04",
+    "- OD-02 Pick a name. owner: TBC, 2026-02-05",
+    "- OD-03 Pick a name. owner: ?, 2026-02-06",
+    "- OD-04 Pick a name. owner: none, 2026-02-07",
+    "- OD-05 Pick a name. owner: n/a, 2026-02-08",
+    "- OD-06 Pick a name. owner: to be decided, 2026-02-09",
+    "- OD-07 Pick a name. owner:, 2026-02-10",
+])
+def test_owners_dates_placeholder_owners_do_not_count(flow, line):
+    """A placeholder — TBD, TBC, ?, none, n/a, "to be decided" or an empty value — is no owner: even with
+    a date the line stays flagged."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": True}).status_code == 200
+
+    put("prework", "- Done line. CLOSED")
+    put("open_decisions", line)
+    c = checks(f)["owners_dates"]
+    assert c["ok"] is False and line[:40] in c["detail"]
+
+
 def test_owners_dates_reads_the_usual_owner_forms_and_flags_open_lines_without_one(flow):
     f = flow
     scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
