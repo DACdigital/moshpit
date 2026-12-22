@@ -133,7 +133,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     if r.returncode != 0:
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)
-        lines = (r.stderr or r.stdout).splitlines()  # the cause is the line that says why: a conflict marker, an error or a
+        lines = (r.stderr or r.stdout).splitlines()  # the cause is the line that says why: a CONFLICT marker, an error: or a fatal: line, else the first line
         marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
         cause = short_reason(marker)  # the audit row and the reply carry this cleaned cause, never the raw output
         out = tasks.apply_transition(conn, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
