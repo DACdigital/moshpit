@@ -70,8 +70,9 @@ def rel(*parts: str) -> str:
 @contextmanager
 def _saving(repo: Path, name: str) -> Iterator[None]:
     """Write one Discovery file and commit it, as one step under the repo lock. When the step fails, the earlier file
-    comes back (a new one is removed) and the error holds no path. Take no database write lock inside: the lock order
-    is the database first, then the repo."""
+    comes back (a new one is removed), unless git cannot say what HEAD holds: then the new file stays, uncommitted.
+    The error holds no path. Take no database write lock inside: the lock order is the database first, then the
+    repo."""
     path = rel(name)
     with REPO_LOCK:
         try:

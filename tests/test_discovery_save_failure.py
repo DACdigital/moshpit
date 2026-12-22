@@ -1,6 +1,7 @@
 """A Discovery writer whose commit fails leaves no trace: the old file back (a new one removed), nothing staged,
 no audit row, no event, and an error without the repository path. Then the same checks for a draft that is saved."""
 
+import json
 import threading
 
 import pytest
@@ -100,7 +101,8 @@ def test_a_saved_draft_is_audited_and_announced(flow):
     head = str(f.git("rev-parse", "HEAD")).strip()
     assert (row["actor_type"], row["actor_id"], row["action"], row["object_id"]) == (
         "agent", "a1", "wrote roadmap draft", "roadmap_draft")
-    assert f'"commit":"{head}"' in row["detail"].replace(" ", "")
+    detail = json.loads(row["detail"])
+    assert detail == {"phases": 2, "items": 2, "commit": head}
     [event] = bus.events
     assert (event["kind"], event["doc"]) == ("discovery", "roadmap_draft")
 
