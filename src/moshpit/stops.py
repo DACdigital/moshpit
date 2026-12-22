@@ -1,7 +1,8 @@
 """What holds an automatic start, and what lifts it. Checked and lifted here, and only here.
 
-Two things hold a start. A person's stop: Kill the amps (every start in the project) or a stopped lead run (the lead
-only); it is stored, so it survives a server restart. And a paused dispatcher. A person's own start passes both.
+Two things hold a start. A person's stop: Kill the amps (every start in the project), a stopped lead run (the lead
+only) or a stopped builder run (its task only); it is stored, so it survives a server restart. And a paused
+dispatcher. A person's own start passes both.
 """
 
 import sqlite3
@@ -60,8 +61,20 @@ def lift(c: sqlite3.Connection, pid: str) -> None:
     c.execute("DELETE FROM stop_lift WHERE project_id = ?", (pid,))
 
 
+def stop_work(c: sqlite3.Connection, pid: str, task_id: str) -> None:
+    """A person stopped the run working on a task: nothing starts on that task until a person does."""
+    c.execute("INSERT OR REPLACE INTO stop_task (project_id, task_id, stopped_at) VALUES (?,?,?)",
+              (pid, task_id, db.now()))
+
+
+def work_stopped_at(c: sqlite3.Connection, pid: str, task_id: str | None) -> str | None:
+    row = c.execute("SELECT stopped_at FROM stop_task WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
+    return row[0] if row else None
+
+
 def lift_work(c: sqlite3.Connection, pid: str, task_id: str) -> None:
-    """A person started work on one task during a Kill: the Kill no longer holds that task, and only that."""
+    """A person started work on one task: no stop holds that task now, and only that one."""
+    c.execute("DELETE FROM stop_task WHERE project_id = ? AND task_id = ?", (pid, task_id))
     if killed(c, pid):
         c.execute("INSERT OR IGNORE INTO stop_lift (project_id, task_id) VALUES (?,?)", (pid, task_id))
 
@@ -98,6 +111,8 @@ def blocked(c: sqlite3.Connection, pid: str, *, task_id: str | None, lead: bool,
                                       (pid, task_id)).fetchone()
     if at and ((everything and not lifted) or lead):
         return STOPPED, message(at, everything)
+    if own := work_stopped_at(c, pid, task_id):
+        return STOPPED, f"{note(own)}: {task_id} waits until a person starts it"
     if not handoff and c.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
                                  (pid,)).fetchone():
         return HELD, "dispatch is paused: nothing starts on its own until a person resumes it"

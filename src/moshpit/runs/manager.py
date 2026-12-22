@@ -1108,28 +1108,28 @@ class RunManager:
         await self._drain()
 
     def _note_stop(self, pid: str, run_id: str) -> None:
-        """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A builder's: its
-        task is set aside, so nothing picks it up again by itself."""
+        """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A builder's:
+        nothing starts on its task until a person does; the task stays as it is."""
         with self._db() as c:
             db.begin_write(c)
             row = c.execute("SELECT a.role_id = p.lead_role AS lead FROM run r JOIN agent a ON"
                             " a.project_id = r.project_id AND a.id = r.agent_id JOIN project p ON p.id = r.project_id"
                             " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
-            aside = []
             if row and row["lead"]:
                 stops.stop(c, pid, stops.LEAD)
-            elif row and (lv := self.live.get((pid, run_id))):  # no process: its task is left as it is
-                aside = self._set_aside(c, pid, {lv.entry.task_id}, ("building",))
+            elif row and (lv := self.live.get((pid, run_id))) and lv.entry.task_id:
+                task = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?",
+                                 (pid, lv.entry.task_id)).fetchone()
+                if task and task["status"] == "building":  # a stopped review is stuck by the review step itself
+                    stops.stop_work(c, pid, lv.entry.task_id)
             c.commit()
-        for t in aside:
-            self._publish_task(pid, t)
 
-    def _set_aside(self, c, pid: str, task_ids: set, statuses: tuple = ("building", "review")) -> list[dict]:
-        """Move the tasks a person stopped to stuck, with why. Branch and worktree stay. No commit."""
+    def _set_aside(self, c, pid: str, task_ids: set) -> list[dict]:
+        """Move the tasks a Kill the amps stopped to stuck, with why. Branch and worktree stay. No commit."""
         out = []
         for tid in sorted(t for t in task_ids if t):
             row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
-            if row and row["status"] in statuses:
+            if row and row["status"] in ("building", "review"):
                 out.append(gate_tasks.apply_transition(c, pid, tid, "stuck", actor_type="human", actor_id="human",
                                                        note=stops.note(db.now()), via=stops.VIA))
         return out

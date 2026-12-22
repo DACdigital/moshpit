@@ -235,22 +235,43 @@ def test_a_live_run_still_hands_off_under_a_pause(env):  # noqa: F811
     asyncio.run(go())
 
 
-def test_stopping_one_builder_sets_its_task_aside_and_resume_takes_it_back(env):  # noqa: F811
-    async def behavior(client, text):
-        yield init_msg()
-        await asyncio.Event().wait()
+def test_stopping_one_builder_holds_its_task_until_a_person_starts_it(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
 
-    env.sdk.behavior = behavior
+    async def go():
+        flow = flow_of(env)
+        run = await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        await env.mgr.stop("demo", run["id"])
+        await env.until(lambda: env.run(run["id"])["status"] == "interrupted")
+        await flow.stalled_pass()
+        await env.settle()
+        assert task(env, tid)["status"] == "building" and runs(env) == [run["id"]]
+        assert env.q("SELECT * FROM start_queue") == []
+        with pytest.raises(RunError) as e:
+            await env.mgr.start_run("demo", "A-05", tid)
+        assert e.value.code == "START_STOPPED" and tid in e.value.message
+        await env.mgr.resume_run("demo", run["id"])
+        await env.settle()
+        with env.mgr._db() as c:
+            assert stops.work_stopped_at(c, "demo", tid) is None
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert len(runs(env)) == 2
+
+
+def test_a_person_can_resume_the_run_of_a_task_a_kill_set_aside(env):  # noqa: F811
+    hang(env)
     tid = env.task("one", "ready")
 
     async def go():
         run = await env.mgr.start_run("demo", "A-05", tid)
         await env.settle()
-        await env.mgr.stop("demo", run["id"])
+        await env.mgr.kill_all()
         await env.until(lambda: env.run(run["id"])["status"] == "interrupted")
-        await flow_of(env).stalled_pass()
-        await env.settle()
-        assert task(env, tid)["status"] == "stuck" and runs(env) == [run["id"]]
+        assert task(env, tid)["status"] == "stuck"
         await env.mgr.resume_run("demo", run["id"])
         assert task(env, tid)["status"] == "building"
         await env.mgr.stop_all()

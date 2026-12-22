@@ -1405,7 +1405,8 @@ class FlowService:
                     pid = p["project_id"]
                     if stops.killed(c, pid):  # the person stopped this work: it is not stalled
                         continue
-                    found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)]
+                    found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)
+                              if not stops.work_stopped_at(c, pid, s["id"])]
             for pid, s in found:
                 try:
                     await self._restart_stalled(pid, s)

@@ -158,7 +158,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v25 adds discovery.lead_silent. v26 adds start_queue (a new table only).
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
     v28 adds start_stop (a new table only).
-    v29 adds stop_lift (a new table only)."""
+    v29 adds stop_task and stop_lift (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
