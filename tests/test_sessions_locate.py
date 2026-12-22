@@ -227,6 +227,15 @@ def test_non_uuid_stem_is_skipped(repo, tmp_path):
     assert [s.id for s in out] == [ID_A]
 
 
+def test_uuid_named_file_that_is_not_jsonl_is_skipped(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    one_session(store, str(repo), ID_A)
+    write_session(folder / f"{ID_B}.txt", [json.dumps({"timestamp": "2026-01-01T10:00:00Z"})])  # UUID stem, wrong extension
+    out = list_sessions(repo, store=store, now=NOW)
+    assert [s.id for s in out] == [ID_A]
+
+
 # --- list_sessions: fields from the file
 
 
