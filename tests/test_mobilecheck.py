@@ -67,6 +67,12 @@ PAGES = {
         "<a href='#' class='rc' style='display:block;width:60px;height:20px'>Lost</a></div><p>"),
     "/drawer-translate": GOOD.replace("<p>", "<nav style='position:static;width:300px;translate:100vw'>"
                                       "<a href='#' style='display:block;width:300px;height:20px'>Menu</a></nav><p>"),
+    "/drawer-abs-plain": GOOD.replace("<p>", "<nav style='position:absolute;top:0;left:100vw;width:300px;height:100%'>"
+                              "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/drawer-relative-transform": GOOD.replace("<p>", "<nav style='position:relative;width:300px;transform:translateX(100vw)'>"
+                                                "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/drawer-relative-translate": GOOD.replace("<p>", "<nav style='position:relative;width:300px;translate:100vw'>"
+                                               "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
     "/abs-in-positioned": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'><div style='position:relative'>"
                                        "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div></div><p>"),
     "/abs-in-transformed": GOOD.replace("<p>", "<div style='transform:translateX(0);overflow:hidden;width:200px;height:50px'>"
@@ -87,6 +93,18 @@ PAGES = {
                     "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
     "/abs-in-rotate": GOOD.replace("<p>", "<div style='rotate:0.5deg;overflow:hidden;width:200px;height:50px'>"
                     "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-preserve-3d": GOOD.replace("<p>", "<div style='transform-style:preserve-3d;overflow:hidden;width:200px;height:50px'>"
+                                "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-content-visibility": GOOD.replace("<p>", "<div style='content-visibility:auto;width:200px;height:50px'>"
+                                   "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change-contain": GOOD.replace("<p>", "<div style='will-change:contain;overflow:hidden;width:200px;height:50px'>"
+                                       "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change-position": GOOD.replace("<p>", "<div style='will-change:position;overflow:hidden;width:200px;height:50px'>"
+                                      "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change-opacity": GOOD.replace("<p>", "<div style='will-change:opacity;overflow:hidden;width:200px;height:50px'>"
+                                     "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-container-type": GOOD.replace("<p>", "<div style='container-type:inline-size;overflow:hidden;width:200px;height:50px'>"
+                             "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
     "/nav-row-div": GOOD.replace("<p>", "<div><a href='#'>Home</a> | <a href='#'>About</a> | <a href='#'>Contact</a></div><p>"),
     "/nav-prose": GOOD.replace("<p>", "<nav><p>Read our <a href='#'>guide</a> before you start.</p></nav><p>"),
 }
@@ -131,12 +149,15 @@ def test_a_bad_page_is_found(site, name, kind):
                                   "abs-clipped", "nav-big",
                                   "abs-in-positioned", "abs-in-transformed", "abs-in-paint", "nav-prose",
                                   "abs-in-filter", "abs-in-backdrop", "abs-in-contain-layout",
-                                  "abs-in-will-change", "abs-in-perspective", "abs-in-scale", "abs-in-rotate"])
+                                  "abs-in-will-change", "abs-in-perspective", "abs-in-scale", "abs-in-rotate",
+                                  "abs-in-preserve-3d", "abs-in-content-visibility",
+                                  "abs-in-will-change-contain", "abs-in-will-change-position"])
 def test_good_patterns_do_not_fail(site, name):
     assert check(site, name)["findings"] == []
 
 
-@pytest.mark.parametrize("name", ["drawer-abs", "drawer-translate"])
+@pytest.mark.parametrize("name", ["drawer-abs", "drawer-abs-plain", "drawer-translate",
+                                  "drawer-relative-transform", "drawer-relative-translate"])
 def test_a_closed_drawer_parked_off_the_screen_is_not_content_past_the_edge(site, name):
     """A drawer closed by transform is parked outside the screen: its links are not findings. The page can still
     scroll sideways into it, and that horizontal-scroll finding stays: it is a true defect of the page."""
@@ -148,9 +169,11 @@ def test_an_open_drawer_past_the_edge_is_still_found(site):
     assert "past-right-edge" in kinds(check(site, "drawer-open"))
 
 
-def test_an_absolute_child_that_escapes_a_static_box_is_found(site):
-    """overflow:hidden on a static box does not clip an absolute child whose containing block is outside it."""
-    assert "past-right-edge" in kinds(check(site, "abs-escape"))
+@pytest.mark.parametrize("name", ["abs-escape", "abs-in-will-change-opacity", "abs-in-container-type"])
+def test_an_absolute_child_that_escapes_a_static_box_is_found(site, name):
+    """overflow:hidden on a static box does not clip an absolute child whose containing block is outside it.
+    will-change:opacity and container-type:inline-size do not make the box the containing block."""
+    assert "past-right-edge" in kinds(check(site, name))
 
 
 @pytest.mark.parametrize("name", ["nav-inline", "nav-row-div"])
