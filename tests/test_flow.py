@@ -1509,7 +1509,7 @@ def test_plan_counts_two_spellings_of_one_path_as_an_overlap(plan_db):
 
 def test_plan_stores_owns_normalised_like_the_task_api(plan_db):
     """Owns are stored in the one cleaning the task API uses: ./app//store.py/ and src/x/../docs/y.md
-    become app/store.py and docs/y.md, the spellings later overlap checks compare."""
+    become app/store.py and src/docs/y.md, the spellings later overlap checks compare."""
     from moshpit.events import EventBus
     from moshpit.flow import plan
     conn, project = plan_db
@@ -1518,7 +1518,7 @@ def test_plan_stores_owns_normalised_like_the_task_api(plan_db):
          "tasks": [{"title": "Store base", "owns": ["./app//store.py/", "src/x/../docs/y.md"]}]}]}]}
     plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
     stored = conn.execute("SELECT owns FROM task WHERE project_id = 'demo'").fetchone()["owns"]
-    assert json.loads(stored) == ["app/store.py", "docs/y.md"]
+    assert json.loads(stored) == ["app/store.py", "src/docs/y.md"]
 
 
 def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):
