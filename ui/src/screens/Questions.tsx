@@ -4,7 +4,7 @@ import { api, errText, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { Empty, ErrorBox, Guard, NoteDialog, PageHead, ago, useAction } from '../ui'
+import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 /** An agent question that waits for the human: a stuck gate with a question text, decided by a person. */
 export function isOpenQuestion(a: Approval): boolean {
@@ -43,8 +43,9 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
     <article className="pass g-mic" aria-label={`${label}: ${p.question}`}>
       <div className="strip"><span className="hole" /><Icon name="mic" /><span className="vt">{label}</span><span className="hole" /></div>
       <div className="body" style={{ overflowWrap: 'anywhere' }}>
-        <div className="top2"><Who a={a} d={d} /><span className="age">{ago(a.created_at)}</span></div>
+        <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={a.created_at} /></span></div>
         <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
+        {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
         {suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}
         {opts.length > 0 && (
@@ -74,7 +75,7 @@ export default function Questions() {
   const items = (q.data?.items ?? []).filter(isOpenQuestion).sort((x, y) => (Number(x.payload?.number) || 1e9) - (Number(y.payload?.number) || 1e9))
   return (
     <>
-      <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you</span></PageHead>
+      <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you · {q.data?.crew_answered ?? 0} answered by the crew</span></PageHead>
       <Guard loading={q.loading} error={q.error} what="the open questions">
         {failed && <ErrorBox error={failed} />}
         {items.length === 0

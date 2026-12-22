@@ -8,19 +8,22 @@ import os
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import zlib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from moshpit import db
 from moshpit.flow import design, render
 from moshpit.flow.mockup_server import LISTENER_NAME, MOCKUP_CSP, MOCKUP_HOST, ServerError, serve_one
 from moshpit.gates.errors import GateError
-from tests.conftest import init_repo
+from tests.conftest import bind_rw, init_repo
 from tests.waiting import until
 
+pytestmark = pytest.mark.usefixtures("real_toolchain")  # the render runs its python driver in the real sandbox
 NEEDS_CHROME = pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
 FOLDER = (".moshpit", "design", "v1")
 CANARY = (255, 0, 255)  # magenta: no other colour on these pages
@@ -183,6 +186,7 @@ def make_mockup(tmp_path: Path, text: str = "<p>x</p>") -> Path:
 
 
 def test_chrome_maps_one_name_to_the_server_and_everything_else_to_nothing(tmp_path, monkeypatch):
+    bind_rw(monkeypatch, tmp_path)  # the fake writes its argv outside the sandbox's private /tmp
     args = tmp_path / "args.txt"
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f'printf "%s\\n" "$@" > {args}\n')))
     repo = make_mockup(tmp_path)
@@ -212,10 +216,22 @@ def test_the_render_refuses_a_folder_part_that_is_not_a_name(tmp_path, monkeypat
 
 
 def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_path, monkeypatch):
+    """The server starts in the render sandbox, in the driver: a bind cannot be made to fail there, so the driver is
+    run in this process with a broken server, and the host is given the driver's answer."""
+    from moshpit import sandbox
+    from moshpit.flow import render_driver
+
     def broken(name, body):
         raise ServerError("the local render server could not start")
 
-    monkeypatch.setattr(render, "serve_one", broken)  # the socket is the boundary: a bind cannot be made to fail
+    monkeypatch.setattr(render_driver, "serve_one", broken)
+    (tmp_path / render_driver.PAGE).write_bytes(b"<p>x</p>")
+    monkeypatch.chdir(tmp_path)
+    answer = render_driver.drive({"name": "a.html", "chrome": "/bin/true", "size": [400, 300], "timeout": 5,
+                                  "grace": 1, "max_bytes": 1024})
+    assert answer == {"error": "server"}
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda *a, **k: sandbox.RunResult(0, stdout=json.dumps(answer) + "\n"))
     monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
     repo = make_mockup(tmp_path)
     with pytest.raises(render.RenderError) as err:
@@ -223,18 +239,110 @@ def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_pat
     assert str(tmp_path) not in str(err.value) and "could not start" in str(err.value)
 
 
-def test_the_render_stops_the_server_when_chrome_times_out(tmp_path, monkeypatch):
-    seen = tmp_path / "rules.txt"
-    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(
-        tmp_path, f'for a in "$@"; do case "$a" in --host-resolver-rules=*) echo "$a" > {seen};; esac; done\nsleep 30\n')))
+def test_the_render_stops_chrome_and_the_server_when_chrome_times_out(tmp_path, monkeypatch):
+    marker = "31.53"  # a sleep no other test starts: its /proc cmdline finds it
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"sleep {marker}\n")))
     monkeypatch.setattr(render, "TIMEOUT_S", 1)
     repo = make_mockup(tmp_path)
-    with pytest.raises(render.RenderError, match="timed out"):
+    with pytest.raises(render.RenderError, match="timed out after 1s"):
         render.render_png(repo, FOLDER, "a.html", "a.png")
-    port = int(seen.read_text().split("127.0.0.1:")[1].split(",")[0])
-    with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-    assert alive_server_threads() == []
+    assert sleepers(marker) == []
+    assert alive_server_threads() == []  # and none was started on the host
+
+
+def sleepers(marker: str) -> list[int]:
+    out = []
+    for p in Path("/proc").iterdir():
+        try:
+            if p.name.isdigit() and (p / "cmdline").read_bytes() == f"sleep\0{marker}\0".encode():
+                out.append(int(p.name))
+        except OSError:
+            continue
+    return out
+
+
+# The render sandbox: Chrome and the server share a private network namespace -----------------------------------
+
+def python_chrome(tmp_path: Path, body: str) -> Path:
+    """A fake Chrome in python (moshpit's own interpreter, which the render sandbox binds). `rules`: the value of
+    --host-resolver-rules; `shot`: the --screenshot path; `out`: a file in tmp_path (bound writable by the test)."""
+    f = tmp_path / "chrome"
+    f.write_text(f"#!{sys.executable} -I\n"
+                 "import json, socket, sys\n"
+                 "args = dict(a.split('=', 1) for a in sys.argv[1:] if a.startswith('--') and '=' in a)\n"
+                 "rules, shot = args.get('--host-resolver-rules', ''), args.get('--screenshot', '')\n"
+                 f"out = {str(tmp_path / 'seen.json')!r}\n" + body)
+    f.chmod(0o755)
+    return f
+
+
+def test_the_sandboxed_chrome_gets_the_page_from_mockup_invalid_with_the_csp(tmp_path, monkeypatch):
+    """What the server in the render sandbox answers to the Chrome there: the mockup bytes at mockup.invalid with the
+    CSP header, and a 404 (with the CSP too) for any other host name."""
+    bind_rw(monkeypatch, tmp_path)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(python_chrome(tmp_path, (
+        "port = int(rules.split('127.0.0.1:')[1].split(',')[0])\n"
+        "def get(host):\n"
+        "    s = socket.create_connection(('127.0.0.1', port), timeout=5)\n"
+        "    s.sendall(f'GET /a.html HTTP/1.0\\r\\nHost: {host}\\r\\n\\r\\n'.encode())\n"
+        "    data = b''\n"
+        "    while chunk := s.recv(65536):\n"
+        "        data += chunk\n"
+        "    head, _, body = data.partition(b'\\r\\n\\r\\n')\n"
+        "    lines = head.decode('latin-1').split('\\r\\n')\n"
+        "    csp = [x.split(':', 1)[1].strip() for x in lines if x.lower().startswith('content-security-policy:')]\n"
+        "    return {'status': int(lines[0].split()[1]), 'csp': csp, 'body': body.decode('latin-1')}\n"
+        "json.dump({'ok': get('mockup.invalid'), 'other': get(f'127.0.0.1:{port}')}, open(out, 'w'))\n"
+        "open(shot, 'wb').write(b'PNGDATA')\n"))))
+    repo = make_mockup(tmp_path, "<p>THE-MOCKUP</p>")
+    render.render_png(repo, FOLDER, "a.html", "a.png")
+    seen = json.loads((tmp_path / "seen.json").read_text())
+    assert seen["ok"] == {"status": 200, "csp": [MOCKUP_CSP], "body": "<p>THE-MOCKUP</p>"}
+    assert seen["other"]["status"] == 404 and seen["other"]["csp"] == [MOCKUP_CSP]
+    assert (repo.joinpath(*FOLDER) / "a.png").read_bytes() == b"PNGDATA"
+
+
+def test_chrome_runs_in_a_network_namespace_of_its_own(tmp_path, monkeypatch):
+    bind_rw(monkeypatch, tmp_path)
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"readlink /proc/self/ns/net > {tmp_path}/netns\n")))
+    repo = make_mockup(tmp_path)
+    with pytest.raises(render.RenderError, match="no screenshot"):
+        render.render_png(repo, FOLDER, "a.html", "a.png")
+    assert (tmp_path / "netns").read_text().strip() not in ("", os.readlink("/proc/self/ns/net"))
+
+
+def own_address() -> str | None:
+    """The address of the host's default route (no packet is sent: a UDP connect only picks the source address)."""
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 9))
+        return s.getsockname()[0]
+    return None
+
+
+@pytest.mark.parametrize("which", ["loopback", "own address"])
+def test_chrome_in_the_render_sandbox_cannot_connect_to_a_host_address(tmp_path, monkeypatch, which):
+    """A listener on the host, at its loopback and at its own network address: an outbound connect from the render
+    sandbox fails, and the listener is never reached."""
+    address = "127.0.0.1" if which == "loopback" else own_address()
+    if address is None:
+        pytest.skip("the host has no network address")
+    bind_rw(monkeypatch, tmp_path)
+    with socket.create_server((address, 0)) as srv:
+        srv.settimeout(0.5)
+        port = srv.getsockname()[1]
+        monkeypatch.setenv("MOSHPIT_CHROME", str(python_chrome(tmp_path, (
+            "try:\n"
+            f"    socket.create_connection(({address!r}, {port}), timeout=3).close()\n"
+            "    seen = 'connected'\n"
+            "except OSError as e:\n"
+            "    seen = type(e).__name__\n"
+            "json.dump(seen, open(out, 'w'))\n"))))
+        repo = make_mockup(tmp_path)
+        with pytest.raises(render.RenderError, match="no screenshot"):
+            render.render_png(repo, FOLDER, "a.html", "a.png")
+        with pytest.raises(OSError):  # timeout: nothing came in
+            srv.accept()[0].close()
+    assert json.loads((tmp_path / "seen.json").read_text()) != "connected"
 
 
 # The real Chrome ----------------------------------------------------------------------------
@@ -286,6 +394,17 @@ def test_the_picture_check_sees_magenta_on_a_plain_mockup(tmp_path):
     """The positive control for every table below: the detector finds the colour, the render path draws it."""
     assert CANARY in pixels(png_of(tmp_path, MAGENTA_PAGE))
     assert (0, 255, 0) in pixels(png_of(tmp_path, '<body style="margin:0;background:#00ff00">'))
+
+
+@NEEDS_CHROME
+def test_the_real_chrome_loads_the_page_from_mockup_invalid_under_the_csp(tmp_path):
+    """The page turns magenta only when its own script sees it at http://mockup.invalid with an opaque origin (the
+    CSP's `sandbox` without allow-same-origin), so the header reached the Chrome in the render sandbox. Served from
+    anywhere Chrome cannot reach, there is no magenta."""
+    page = ('<body style="margin:0;background:#00ff00"><script>'
+            'if (location.href === "http://mockup.invalid/a.html" && window.origin === "null")'
+            ' document.body.style.background = "#ff00ff";</script>')
+    assert CANARY in pixels(png_of(tmp_path, page))
 
 
 class Victim:
@@ -546,6 +665,59 @@ def test_a_plain_screen_renders_through_rerender(layout, conn_of):
     assert CANARY in pixels(repo / ".moshpit" / "design" / "v1" / "a.png")
 
 
+def cap_page(char: str) -> bytes:
+    """A page of exactly MAX_HTML characters, mostly one many-byte character."""
+    head, tail = "<p>", "</p>"
+    return (head + char * (design.MAX_HTML - len(head) - len(tail)) + tail).encode()
+
+
+UNREADABLE_PAGES = {
+    "latin-1 byte": b"<p>caf\xe9</p>",
+    "lone continuation byte": b"<p>\x80</p>",
+    "utf-16 with a byte order mark": "<p>hi</p>".encode("utf-16"),
+}
+PAGES_AT_THE_CAP = {
+    "3-byte characters": cap_page("\u20ac"),
+    "4-byte characters": cap_page("\U0001f600"),
+}
+
+
+@pytest.mark.parametrize("name", list(UNREADABLE_PAGES))
+def test_rerender_answers_422_for_a_stored_mockup_that_is_not_utf8(layout, conn_of, name):
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    (repo / ".moshpit" / "design" / "v1" / "a.html").write_bytes(UNREADABLE_PAGES[name])
+    with pytest.raises(GateError) as err:
+        design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")
+    assert err.value.status == 422 and err.value.code == "MOCKUP_UNREADABLE"
+
+
+@pytest.mark.parametrize("name", list(PAGES_AT_THE_CAP))
+def test_rerender_accepts_a_stored_mockup_of_max_html_many_byte_characters(layout, conn_of, monkeypatch, name):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")  # the gate is under test, not the picture
+    repo, outside = layout
+    link_layout(repo, outside, "plain")
+    screens_yaml(repo, "a.html")
+    page = PAGES_AT_THE_CAP[name]
+    (repo / ".moshpit" / "design" / "v1" / "a.html").write_bytes(page)
+    assert len(page.decode()) == design.MAX_HTML and len(page) > design.MAX_HTML  # more bytes than characters
+    design.rerender(conn_of, None, {"id": "p1", "repo_path": str(repo)}, 1, actor_id="t")  # no GateError
+
+
+@pytest.mark.parametrize("prefix", ["/home/someone", "/Users/someone"])
+def test_write_mockup_scrubs_the_home_prefix_from_the_saved_page(layout, conn_of, monkeypatch, prefix):
+    monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
+    monkeypatch.setattr("moshpit.privacy.os_user", lambda: "someone")
+    monkeypatch.setenv("HOME", "/home/someone")
+    repo, _ = layout
+    project = {"id": "p1", "repo_path": str(repo)}
+    design.write_mockup(conn_of, None, project, "a", f'<p>{prefix}/notes/x.txt</p><img src="{prefix}/logo.png">',
+                        actor_type="agent", actor_id="t")
+    saved = (repo / ".moshpit" / "design" / "v1" / "a.html").read_text()
+    assert prefix not in saved and saved == "<p>~/notes/x.txt</p><img src=\"~/logo.png\">"
+
+
 @pytest.mark.parametrize("kind", [*LINKS, "plain"])
 def test_write_mockup_never_writes_through_a_link(layout, tmp_path, conn_of, monkeypatch, kind):
     monkeypatch.setenv("MOSHPIT_CHROME", "/bin/true")
@@ -659,9 +831,33 @@ def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced
     assert victims_kept(victims)
 
 
+@pytest.mark.parametrize("accepted", [None, b"0\n"])
+def test_a_failed_accept_never_puts_its_file_back_through_a_folder_swapped_for_a_link(raced, conn_of, monkeypatch,
+                                                                                    accepted):
+    """The accepted file is written, then the commit fails, and in between the design folder became a link to a
+    folder of victims. Putting the old bytes back (or removing a new file) must not reach through that link."""
+    repo, victims, project = raced
+    design_root = repo / ".moshpit" / "design"
+    if accepted is not None:
+        (design_root / "accepted").write_bytes(accepted)
+
+    def swap_then_fail(*_a, **_k):
+        os.rename(design_root, design_root.with_name("design.real"))
+        os.symlink(victims, design_root)
+        raise RuntimeError("git add failed")
+
+    monkeypatch.setattr(design, "commit_paths", swap_then_fail)
+    with pytest.raises(Exception):  # noqa: B017  (the write fails: which error is not the point)
+        design.write_accepted(conn_of, project)
+    assert (victims / "accepted").read_bytes() == b"KEEP"
+    assert victims_kept(victims)
+    assert (repo / ".moshpit" / "design.real" / "accepted").read_bytes() == b"1\n"  # the new bytes stay, uncommitted
+
+
 @pytest.mark.parametrize("name", ["a.png", "a.phone.png"])
 def test_a_picture_is_never_made_at_the_path_chrome_was_given(tmp_path, monkeypatch, name):
     """Chrome draws into a private folder: the path it gets is not under the design folder."""
+    bind_rw(monkeypatch, tmp_path)  # the fake writes its argv outside the sandbox's private /tmp
     args = tmp_path / "args.txt"
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f'printf "%s\\n" "$@" > {args}\n' + PNG_CHROME)))
     repo = make_mockup(tmp_path)
@@ -716,6 +912,39 @@ def test_a_screen_written_after_a_bad_entry_drops_the_entry_and_the_other_reader
     assert [s["id"] for s in design.read_screens(repo, 1)] == ["a"]
     design.write_mockup(conn_of, None, project, "b", "<p>b</p>", actor_type="agent", actor_id="t")
     assert [s["id"] for s in design.read_screens(repo, 1)] == ["a", "b"]
+
+
+# a hand-edited screens.yaml repeats an id: only the first entry of it is kept ------------------------------------------------------------
+
+def entry_of(sid: str, title: str) -> str:
+    return (f"- {{id: {sid}, title: {title}, file: {sid}.html, png: {sid}.png, phone_png: {sid}.phone.png}}\n")
+
+
+def test_two_entries_of_one_id_give_one_screen_and_its_pin_once(raced, conn_of):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second"))
+    screens = design.read_screens(repo, 1)
+    assert [s["id"] for s in screens] == ["a"] and screens[0]["title"] == "first"  # the first entry wins
+    design.add_comment(conn_of, None, project, screen="a", x=50.0, y=50.0, text="pin", author="h", version=1)
+    shown = design.get_design(conn_of, project)["versions"][0]
+    assert [s["id"] for s in shown["screens"]] == ["a"]  # one screen, so its pin shows once and not merged twice
+
+
+def test_three_entries_two_ids_keep_the_first_of_each_in_file_order(raced):
+    repo, _, _ = raced
+    yaml_with(repo, "screens:\n" + entry_of("b", "b1") + entry_of("a", "a1") + entry_of("b", "b2"))
+    screens = design.read_screens(repo, 1)
+    assert [s["id"] for s in screens] == ["b", "a"]
+    assert [s["title"] for s in screens] == ["b1", "a1"]
+
+
+def test_write_mockup_after_a_repeated_id_writes_unique_ids(raced, conn_of):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second") + entry_of("b", "b1"))
+    design.write_mockup(conn_of, None, project, "c", "<p>c</p>", actor_type="agent", actor_id="t")
+    written = yaml.safe_load((repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_text())
+    ids = [s["id"] for s in written["screens"]]
+    assert ids == ["a", "b", "c"]  # no id twice: the writer replaces by id and the reader kept the first of each
 
 
 @pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])

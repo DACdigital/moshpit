@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api, type SourceDraft, type SourceInfo, type SourceKind, type SourceKindInfo } from '../api'
 import { Icon } from '../lib/avatar'
-import { ErrorBox, Modal, ago, useAction } from '../ui'
+import { ErrorBox, Modal, Time, useAction } from '../ui'
 
 /** Where a source can come from: the project's kinds (.moshpit/discovery/sources.yaml) from the API, plus
  *  upload and text. Linked kinds are read by the source fetcher (Crate Diggers) with read tools only. */
@@ -146,7 +146,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
                   <code>{s.id}</code>
                   <span className="pill">{kindName(kinds, s.kind)}</span>
                   <span className="t" title={s.ref || ''}>{s.title || s.note || s.ref}</span>
-                  <span className="muted" style={{ fontSize: 12 }}>{s.status === 'failed' ? s.error : s.status === 'fetched' ? `${s.chars} chars, ${ago(s.fetched_at)}` : st.plain}</span>
+                  <span className="muted" style={{ fontSize: 12 }}>{s.status === 'failed' ? s.error : s.status === 'fetched' ? <>{s.chars} chars, <Time ts={s.fetched_at} /></> : st.plain}</span>
                   {s.status === 'fetched' && <button className="btn btn-line btn-sm" onClick={() => show(s)}>View</button>}
                   {s.status === 'failed' && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { await act.run(() => api.sourceRetry(pid, s.id)); onChange() }}>Retry</button>}
                 </div>

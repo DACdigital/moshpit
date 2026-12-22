@@ -30,6 +30,14 @@ jobs:
         run: uv python install
       - name: Install dependencies
         run: uv sync --locked
+      - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+        # The tests run with CI=true: a missing tool fails them. Same step as in tests.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pasta --version
+          bwrap --version
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"

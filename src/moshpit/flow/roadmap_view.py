@@ -20,7 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from moshpit import audit
-from moshpit.flow import acceptance, discovery, plan, po
+from moshpit.flow import acceptance, discovery, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
@@ -131,7 +131,9 @@ def draft(repo: Path | str) -> dict | None:
 def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
     project = _proj(request, c, pid)
     view = build(c, request.app.state.runs.data_dir, pid)
-    return {**view, "draft": None if view["phases"] else draft(project["repo_path"])}
+    if view["phases"]:
+        return {**view, "draft": None, "draft_structured": None}
+    return {**view, "draft": draft(project["repo_path"]), "draft_structured": roadmap_draft.read(project)}
 
 
 # Reorder -------------------------------------------------------------------------------

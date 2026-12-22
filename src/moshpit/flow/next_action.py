@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit.flow import design, discovery, plan
+from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -49,11 +49,23 @@ def _progress(c: sqlite3.Connection, project: dict, phase: str) -> dict:
     return {"done": done, "total": len(tasks), "label": f"{done} of {len(tasks)} tasks"}
 
 
-def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
+def _stuck_cause(c: sqlite3.Connection, pid: str, tid: str) -> str:
+    """The note of the transition that made the task stuck, or "stuck" when it has none."""
+    for r in c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                       " AND action = 'changed task status' ORDER BY rowid DESC", (pid, tid)):
+        d = json.loads(r["detail"] or "{}")
+        if d.get("to") == "stuck":
+            return d.get("note") or "stuck"
+    return "stuck"
+
+
+def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | None = None) -> list[dict]:
     """Tasks in building, review or stuck with no change for STALL_S while no agent works and no gate waits for
-    them. Two approved tasks once waited 35 minutes for a merge request that nobody made, and nothing showed it."""
-    if busy:
-        return []
+    them. Two approved tasks once waited 35 minutes for a merge request that nobody made, and nothing showed it.
+    A stuck task is listed at once, busy crew or not: its hint is the cause moshpit wrote when it got stuck.
+    The Your move card reads this list too, so the card and the panel cannot disagree.
+    `invariant`: ids of tasks that break the stalled invariant (see stall.find): listed at once, whatever the idle time."""
+    invariant = invariant or set()
     gated = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND "
                                      "task_id IS NOT NULL", (pid,))}
     out = []
@@ -64,7 +76,7 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
         last = c.execute("SELECT MAX(created_at) FROM audit_event WHERE project_id = ? AND object_type = 'task' AND "
                          "object_id = ?", (pid, t["id"])).fetchone()[0] or t["created_at"]
         idle_s = _now() - _ts(last)
-        if idle_s <= STALL_S:
+        if t["status"] != "stuck" and t["id"] not in invariant and (busy or idle_s <= STALL_S):
             continue
         if t["status"] == "review":
             rev = c.execute("SELECT verdict FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
@@ -74,9 +86,10 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int) -> list[dict]:
         elif t["status"] == "building":
             hint = "no builder is running"
         else:
-            hint = "stuck"
+            hint = _stuck_cause(c, pid, t["id"])
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "minutes": int(idle_s // 60),
                     "hint": hint})
+    out.sort(key=lambda x: x["status"] != "stuck")  # stuck first, then creation order (the sort is stable)
     return out
 
 
@@ -104,7 +117,15 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     st = discovery.state(conn, p)
     versions = design.current_version(conn, pid)
 
+    invariant = ({s["id"] for s in stall.find(conn, pid, stall.covered(conn, pid, mgr, flow),
+                                              review=bool(getattr(flow, "auto_review", True)))}
+                 if mgr is not None else set())
+    stuck_or_stalled = stalled(conn, pid, busy, invariant)
+    drafts = stall.draft_specs(conn, pid)
+
     def act(kind, title, detail, screen, primary, count=None, waiting_on="you"):
+        if screen == "home":  # the card is shown on home: a button to it goes nowhere, so the card has none
+            screen = primary = None
         a = {"kind": kind, "title": title, "detail": detail, "screen": screen, "primary": primary}
         if count is not None:
             a["count"] = count
@@ -153,10 +174,21 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if design.read_screens(p["repo_path"], versions):
                 return act("review_design", f"Review design v{versions}", "Pin comments, ask for changes or approve.",
                            "design", "Review")
+        setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
+        if setup and not stuck_or_stalled:
+            return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not conn.execute(
                 "SELECT 1 FROM roadmap_item WHERE project_id = ? LIMIT 1", (pid,)).fetchone() and not conn.execute(
                 "SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
+        if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
+            d = max(drafts, key=lambda x: x["blocked"])
+            a, w = act("draft_spec", f"Spec {d['item']} is a draft and blocks {_plural(d['blocked'], 'task', 'tasks')}",
+                       f"{d['title']}. No approval is open for it. Read it, then approve it or send it back."
+                       + (f" {len(drafts) - 1} more draft spec(s) block tasks." if len(drafts) > 1 else ""),
+                       "spec-review", "Review spec", d["blocked"])
+            a["item"] = d["item"]
+            return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'ready'",
                                                     (pid,))]
         ready = sum(1 for t in ready_rows if not plan.task_hold(conn, pid, t))
@@ -170,6 +202,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        f"{h['title']}. Do it, then mark it done with the result or a written waiver.", "home", "Mark done")
             a["item"] = h["id"]
             return a, w
+        if stuck_or_stalled:  # never "nothing for you" while the Stalled panel lists a task
+            s = stuck_or_stalled[0]
+            more = f" {len(stuck_or_stalled) - 1} more task(s) are stalled." if len(stuck_or_stalled) > 1 else ""
+            a, w = act("stuck", f"{s['id']} {s['title']} is {'stuck' if s['status'] == 'stuck' else 'stalled'}",
+                       f"{s['hint']}{more}", "runs", "Look", len(stuck_or_stalled))
+            if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
+                a["retry_task"] = s["id"]
+            return a, w
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
@@ -177,11 +217,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
-            return act("idle", "Reply in the Discovery chat", "The analyst and the architect are waiting for you.",
-                       "discovery", "Open")
+            n = discovery_next.for_project(conn, p, mgr)
+            if n["actor"] == "human":
+                return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
+            return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
+                       waiting_on="agents")
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 
     action, waiting_on = pick()
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,
-            "stalled": stalled(conn, pid, busy)}
+            "stalled": stuck_or_stalled}

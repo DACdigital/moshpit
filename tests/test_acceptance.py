@@ -640,3 +640,101 @@ def test_evidence_viewport_comes_from_the_file_and_its_folder_and_unlabelled_fil
     v = acceptance.scenario_view(tmp_path, "p", "R-1", {"id": "S1"})
     assert sorted(v["by_viewport"]) == ["other", "phone"]
     assert acceptance.viewport_of("tests-x-chromium-phone/video.webm") == "phone"
+
+
+# the scenario writer's starts go through the start queue ---------------------------------------------------------
+
+def queued(f):
+    return f.sql("SELECT task_id, kind, failures, payload FROM start_queue")
+
+
+def po_run_ids(f):
+    return [r["id"] for r in f.sql("SELECT id FROM run WHERE status = 'running' AND agent_id IN"
+                                   " (SELECT id FROM agent WHERE role_id = 'po-agent')")]
+
+
+def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the_note(acc):
+    import threading
+
+    from tests.waiting import hold_open
+    f, release, runs = acc, threading.Event(), []
+
+    async def po(client, text, tools):
+        runs.append(text)
+        await tools.scenarios_write("R-1", f.scenarios, None)
+        if len(runs) == 1:
+            await hold_open(release)  # the only po-agent stays busy while the PO rejects
+
+    f.script.on["po-agent"] = po
+    gate = to_scenario_gate(f)
+    f.ok(f.decide(gate["id"], "reject", note="S2 should use a negative sum"))
+    f.until(lambda: [(q["task_id"], q["kind"], q["failures"]) for q in queued(f)] == [("item:R-1", "scenarios", 0)],
+            "the restart is queued, not lost, and not counted")
+    assert len(runs) == 1 and "S2 should use a negative sum" in queued(f)[0]["payload"]
+    release.set()
+    for rid in po_run_ids(f):  # a fake run may wait for more messages when its turn is over; its end drains the queue
+        r = f.post(f"/runs/{rid}/stop")
+        assert r.status_code == 202 or r.json()["error"]["code"] == "RUN_NOT_ACTIVE", r.text  # it may have ended itself
+    f.until(lambda: len(runs) == 2, "the scenario writer started when the run ended")
+    assert "S2 should use a negative sum" in runs[1]
+    f.until(lambda: queued(f) == [], "queue empty")
+
+
+def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_row(acc, monkeypatch):
+    from moshpit.flow import acceptance as acc_mod, start_queue
+    from moshpit.runs.manager import RunError
+    f = acc
+    flow = f.c.app.state.flow
+    repo = f.sql("SELECT repo_path FROM project WHERE id = 'demo'")[0]["repo_path"]
+
+    async def refuse(*a, **k):  # refused, not busy, and the message names the repo
+        raise RunError(500, "BROKEN", f"cannot start in {repo}/worktree")
+
+    monkeypatch.setattr(flow, "_start", refuse)
+    with flow.conn() as c:
+        acc_mod.claim(c, "demo", "R-1")  # writing
+        start_queue.enqueue(c, "demo", start_queue.item_key("R-1"), "scenarios", "po-agent", {"item": "R-1", "note": ""})
+        c.commit()
+    for strike in (1, 2):
+        f.c.portal.call(flow.drain_start_queue)
+        assert [q["failures"] for q in queued(f)] == [strike]
+        assert repo not in f.sql("SELECT last_error FROM start_queue")[0]["last_error"]
+    f.c.portal.call(flow.drain_start_queue)
+    assert queued(f) == []
+    skipped = f.sql("SELECT status, note FROM scenario_set WHERE item_id = 'R-1'")[0]
+    assert skipped["status"] == "skipped" and repo not in skipped["note"] and "<repo>/worktree" in skipped["note"]
+    rows_ = f.sql("SELECT detail FROM audit_event WHERE action = 'acceptance flow skipped' AND object_id = 'R-1'")
+    assert len(rows_) == 1 and repo not in rows_[0]["detail"]
+    assert f.po_calls == []
+
+
+def test_a_queued_scenario_start_for_an_item_no_longer_written_is_dropped(acc):
+    from moshpit.flow import start_queue
+    f = acc
+    with f.c.app.state.flow.conn() as c:  # no scenario set at all for R-7
+        start_queue.enqueue(c, "demo", start_queue.item_key("R-7"), "scenarios", "po-agent", {"item": "R-7", "note": ""})
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert queued(f) == [] and f.po_calls == []
+    assert "dropped queued start" in [a["action"] for a in f.get("/audit", params={"limit": 200}).json()["items"]]
+
+
+def test_two_drains_at_once_start_one_scenario_writer_for_one_item_even_with_two_free_agents(acc):
+    import asyncio
+
+    from moshpit.flow import acceptance as acc_mod, start_queue
+    f = acc
+    flow = f.c.app.state.flow
+    f.ok(f.post("/agents", {"role": "po-agent", "stage_name": "Second PO"}), 201)
+    with flow.conn() as c:
+        acc_mod.claim(c, "demo", "R-1")
+        start_queue.enqueue(c, "demo", start_queue.item_key("R-1"), "scenarios", "po-agent", {"item": "R-1", "note": ""})
+        c.commit()
+
+    async def both():
+        await asyncio.gather(flow.drain_start_queue(), flow.drain_start_queue())
+
+    f.c.portal.call(both)
+    f.until(lambda: f.po_calls, "a scenario writer ran")
+    f.c.portal.call(flow.drain_start_queue)  # an event round trip: a second writer would have started by now
+    assert len(f.po_calls) == 1 and queued(f) == []

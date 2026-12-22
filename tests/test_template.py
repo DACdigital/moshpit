@@ -124,6 +124,33 @@ def test_discovery_phase_architect_and_question_bank(repo):
             g["group"] for g in t["architect"]}
 
 
+def test_process_rule_names_the_recorded_main_branch(repo):
+    write_template(repo, "Demo", main_branch="trunk")
+    process = (repo / ".moshpit" / "rules" / "process.md").read_text()
+    assert "git rebase trunk" in process and "git rebase main" not in process
+    assert load_definition(repo).project.main_branch == "trunk"
+
+
+def test_process_rule_defaults_to_main(repo):
+    write_template(repo, "Demo")
+    assert "git rebase main" in (repo / ".moshpit" / "rules" / "process.md").read_text()
+
+
+@pytest.mark.parametrize("branch", ["-x", "", "a b", 'a"b', "a\\b", "a`b", "a#b", "a:b", "a\nb"])
+def test_write_template_refuses_a_main_branch_it_cannot_use(repo, branch):
+    with pytest.raises(TemplateError, match="main branch"):
+        write_template(repo, "Demo", main_branch=branch)
+    assert not (repo / ".moshpit").exists()
+
+
+@pytest.mark.parametrize("branch", ["release/1.0", "v2_x", "trunk"])
+def test_write_template_accepts_good_main_branches(repo, branch):
+    write_template(repo, "Demo", main_branch=branch)
+    process = (repo / ".moshpit" / "rules" / "process.md").read_text()
+    assert f"git rebase {branch}" in process
+    assert load_definition(repo).project.main_branch == branch
+
+
 def test_discovery_block_is_validated(repo):
     import pytest
     from moshpit.loader import LoadError

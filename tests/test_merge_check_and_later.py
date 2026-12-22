@@ -9,7 +9,7 @@ import time
 import anyio
 import pytest
 
-from moshpit import db
+from moshpit import db, gitsafe
 from moshpit.flow import checks
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
@@ -85,7 +85,10 @@ def test_a_request_with_an_open_merge_gate_returns_that_gate(manual, monkeypatch
     assert len(f.approvals("merge")) == 1
 
 
-def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path):
+def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path, monkeypatch):
+    from moshpit import sandbox  # the sandbox's private /tmp hides the gate file: a test-only wrapper binds it
+    real = sandbox.run_project_command
+    monkeypatch.setattr(sandbox, "run_project_command", lambda *a, **k: real(*a, **{**k, "ro": [tmp_path]}))
     run_git(repo, "checkout", "-q", "-b", "task-x")
     (repo / "x.txt").write_text("x\n")
     run_git(repo, "add", ".")
@@ -123,6 +126,63 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path)
     assert not stale.exists() and not any(wts.iterdir())
 
 
+def _task_branch(repo):
+    run_git(repo, "checkout", "-q", "-b", "task-x")
+    (repo / "x.txt").write_text("x\n")
+    (repo / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+    (repo / "tests" / "acceptance" / "R-1" / "keep").write_text("")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "x")
+    run_git(repo, "checkout", "-q", "main")
+
+
+def test_a_stale_test_scratch_worktree_is_cleaned_and_a_young_one_stays(repo, tmp_path):
+    """A crash during the checks leaves `_test-<id>-<hex>` registered. The next check of the task removes it."""
+    import os
+    _task_branch(repo)
+    wts = tmp_path / "wts"
+    wts.mkdir()
+    stale, young = wts / "_test-T-1-dead", wts / "_test-T-1-live"
+    for p in (stale, young):
+        run_git(repo, "worktree", "add", "-q", "--detach", str(p), "main")
+    old = stale.stat().st_mtime - 10_000  # the directory's own clock, no wall-clock read
+    os.utime(stale, (old, old))
+    task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
+    res = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, timeout=30)
+    assert res["ok"], res
+    listed = run_git(repo, "worktree", "list")
+    assert not stale.exists() and "_test-T-1-dead" not in listed
+    assert young.exists() and "_test-T-1-live" in listed
+
+
+def test_the_acceptance_commit_is_the_merge_recorded_before_any_project_command(repo, tmp_path, monkeypatch):
+    """The merge sha is read right after the merge, not from HEAD after the tests ran in the scratch worktree."""
+    from moshpit import sandbox
+    from moshpit.flow import acceptance
+    _task_branch(repo)
+    wts = tmp_path / "wts"
+    wts.mkdir()
+    task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
+    heads, seen = [], []
+
+    def tests_that_move_head(cmd, *, cwd, **k):
+        heads.append(run_git(cwd, "rev-parse", "HEAD").strip())
+        run_git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "moved")
+        return sandbox.RunResult(0, "ok")
+
+    def fake_acceptance(project, spec, wt, data_dir, *, task_id, commit, timeout):
+        seen.append(commit)
+        return {"ok": True, "scenarios": [], "log_tail": ""}
+
+    monkeypatch.setattr(sandbox, "run_project_command", tests_that_move_head)
+    monkeypatch.setattr(acceptance, "run", fake_acceptance)
+    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "true"}
+    res = checks.merged_with_main(project, task, timeout=30, acceptance_spec={"item": "R-1", "pid": "p"},
+                                  data_dir=tmp_path / "data")
+    assert res["ok"], res
+    assert seen == heads and len(heads) == 1
+
+
 def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch):
     """Two checks on one repo: git's add, remove and prune of the worktree list take turns.
     Every worktree command is slowed down, so without the per-repo lock the two checks overlap at once."""
@@ -153,7 +213,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
             with guard:
                 state["in_flight"] -= 1
 
-    monkeypatch.setattr(checks.subprocess, "run", slow_run)
+    monkeypatch.setattr(gitsafe.subprocess, "run", slow_run)
     res = []
     ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
     for t in ts:

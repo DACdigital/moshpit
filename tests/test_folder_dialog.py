@@ -229,7 +229,7 @@ def test_portal_cancel(api, home, monkeypatch):
 
 
 def test_portal_uri_with_an_apostrophe_is_double_quoted_and_decoded(api, home, monkeypatch):
-    d = home / "work" / "Marek's proj ł"
+    d = home / "work" / "Alex's proj ł"
     d.mkdir()
     w = use(monkeypatch, World(portal="apostrophe", path=str(d)))
     r = choose(api)

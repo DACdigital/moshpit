@@ -7,11 +7,12 @@ description: Use when you are the fix worker answering a review round on a pull 
 
 You got a review round. Your job: fix the **class** of each finding, prove it with tests,
 and answer every finding by number. Do not widen the scope.
+Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need). Here the goal is the findings.
+**Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
 
-Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before the
-`[done]` of the round, do the checklist step in
-[the brief template](../../../docs/worker-brief-template.md). Update the PR body last: every claim
-in it must be true for the head you push.
+Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before you
+push, run [finish-task](../finish-task/SKILL.md) (section 7). Before the `[done]` of the round,
+do the checklist step in [the brief template](../../../docs/worker-brief-template.md).
 
 ## 1. Read first
 
@@ -50,16 +51,10 @@ One-line commit messages. No tracker ids in code, tests or docs.
 
 ## 5. Mutation check, per fix
 
-Prove that the test fails when the fix is removed.
-
-1. Copy the worktree to a scratch folder outside the repo.
-2. Run `uv sync` **inside the copy**. A copied `.venv` still imports the original source
-   through the editable install, and every mutation then looks like it survived.
-3. Confirm the module path: `python -c "import moshpit; print(moshpit.__file__)"` must
-   point into the copy.
-4. Remove or break the fixed line in the copy (use an editor tool, not `sed -i`).
-5. Run the new test in the copy. It must fail. If it passes, the test is too weak: fix the test.
-6. Delete the scratch copy when done.
+Prove that the test fails when the fix is removed. Every line your fix adds that refuses,
+limits, escapes, catches or filters is a row of the guard table (finish-task item a), with the
+steps in [write-tests](../write-tests/SKILL.md). If the test passes with the line removed, the
+test is too weak: fix the test.
 
 ## 6. Git rules
 
@@ -68,12 +63,14 @@ Prove that the test fails when the fix is removed.
 
 ## 7. Before you push
 
-Run all of these and read the output:
-
-- `scripts/test.sh` with the touched tests only. CI runs the full suite and is the final gate.
-- the linters: `uv run ruff check`, `uv run mypy src`
-- `scripts/check-tracker-ids.sh` and `scripts/check-safe-reads.sh`
-- `scripts/fail-to-pass.sh --base origin/main --pr-body-file <body file>`
+1. Run `PR_BODY_FILE=<body file> scripts/prepush.sh`. It runs the linters, the tracker-id
+   and safe-read checks, the tests related to your diff, and fail-to-pass. Push only on
+   `prepush: PASS`. CI runs the full suite and is the final gate.
+2. Run [finish-task](../finish-task/SKILL.md) on this round's diff and put its answers under
+   your "Round N" section. Item e is the one fix rounds miss most: list what your fix adds
+   (state, flag, lock, cap, branch) with a failure-injection test for each, and map every hunk
+   to a finding number.
+3. Update the PR body last, so the claims check (item d) reads the head you push.
 
 ## 8. Answer in the PR body
 
@@ -91,6 +88,6 @@ Also update the class ledger. Do not leave a finding without an answer.
 
 ## 9. Do not
 
-- Do not add rules, checks or refactors the review did not ask for.
+- Do not add rules, checks or refactors the review did not ask for (finish-task item e).
 - Do not skip or xfail a test to get green.
 - Do not comment on or merge the PR. Report to the lead.
