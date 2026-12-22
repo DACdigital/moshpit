@@ -291,6 +291,20 @@ def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
     assert checks(f)["extras_listed"]["ok"]
 
 
+def test_no_check_detail_shows_a_section_id(flow):
+    """A check detail names sections in plain words — no detail shows an internal section id."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    # the default state fails both section checks: out of scope is empty, and the current state does
+    # not mention the existing system
+    c = checks(f)
+    assert not c["out_of_scope"]["ok"] and not c["existing_system"]["ok"]
+    assert c["out_of_scope"]["detail"] == "out of scope is empty"
+    assert c["existing_system"]["detail"] == "current state does not mention the existing-system check"
+    assert all("_" not in x["detail"] for x in c.values())
+
+
 def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
     """A line that is no longer open — closed, decided, or pointing at a recorded D-n decision — needs no owner or date."""
     f = flow
