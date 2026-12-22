@@ -22,7 +22,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths
+from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -230,7 +230,8 @@ class FlowService:
                 raise
             except Exception as e:
                 with self.conn() as c:
-                    audit.record(c, pid, f"{what} failed", "discovery", what, {"error": f"{type(e).__name__}: {e}"},
+                    audit.record(c, pid, f"{what} failed", "discovery", what,
+                                 {"error": short_reason(f"{type(e).__name__}: {e}")},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
         self._spawn(run())
@@ -1190,8 +1191,9 @@ class FlowService:
     async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
-        log has the row, and the lead is told. Safe to call twice: a task that is already stuck is left alone, so
-        there is no second notice. A message is scrubbed of home paths here, whoever calls."""
+        log has the row, and the lead is told only when the task really moved to stuck — a task that moved on is not
+        interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
+        message is scrubbed of home paths here, whoever calls."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
@@ -1215,7 +1217,8 @@ class FlowService:
         if out:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
-        await self._tell_lead_stuck(pid, tid, what, cause, code)
+        if out:  # the lead is told only when the state really changed: a task that moved on earns no notice
+            await self._tell_lead_stuck(pid, tid, what, cause, code)
 
     async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
         """The one notice to the lead that a task is stuck. The caller has already marked the task."""
