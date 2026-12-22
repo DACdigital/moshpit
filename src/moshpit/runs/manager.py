@@ -2464,8 +2464,10 @@ class RunManager:
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
             self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
-        for (pid, rid), lv in list(self.live.items()):
+        runs = list(self.live.items())
+        for _, lv in runs:  # all before the first await: a lead whose turn comes later is not up for a person either
             lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
+        for (pid, rid), lv in runs:
             if lv.handle:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
