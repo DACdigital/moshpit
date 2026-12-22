@@ -220,16 +220,23 @@ def test_the_wait_starts_when_the_question_becomes_the_lead_s(world, inbox_min):
 
 def test_a_question_that_was_escalated_and_came_back_to_the_lead_escalates_again(world):
     """A row that was escalated and then moved back to the lead by the autonomy flip is the lead's again: the flip
-    clears its escalated flag, so the timeout can give it to the human a second time instead of never."""
+    clears its escalated flag, so the timeout can give it to the human a second time instead of never, and drops the
+    reason of the first one, so no screen tells the human the lead missed a timeout it has not missed yet."""
     a = world.ask()
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
     assert world.lead.escalate_unanswered() == [a["id"]]
     assert (world.row(a["id"])["mode"], world.row(a["id"])["escalated"]) == ("human", 1)
+    reason = f"the lead did not answer in {DEFAULT_ANSWER_TIMEOUT_MIN} min"
+    assert world.row(a["id"])["payload"]["human_reason"] == reason  # the control: the reason is there before the flip
     world.autonomy("supervised")  # the human is in charge: the row stays with the human
     assert world.row(a["id"])["mode"] == "human"
     world.autonomy("autonomous")  # and the lead has it again
     row = world.row(a["id"])
     assert row["mode"] == "lead" and row["escalated"] == 0
+    assert not row["payload"].get("human_reason")  # the reason of the first escalation went back with the human
+    world.autonomy("supervised")  # and back to the human inbox: still no reason, and not a false one
+    assert not world.row(a["id"])["payload"].get("human_reason")
+    world.autonomy("autonomous")  # the lead has it again for the second timeout
     world.at_lead_time(a["id"])  # however old the question is, the lead has just got it
     assert world.lead.escalate_unanswered() == []
     world.advance(DEFAULT_ANSWER_TIMEOUT_MIN)
