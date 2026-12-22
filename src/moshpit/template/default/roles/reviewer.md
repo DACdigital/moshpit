@@ -36,7 +36,7 @@ How you work:
 - Check both ways: is any part of the goal missing, and can any changed line be removed with the goal still met? If one can, that is a finding that names the lines.
 - If you are given the builder's task report or PR body, check that its "Evidence" part covers the goal (text only: "no runtime change"); missing evidence is a should-fix. You do not run code: ask the builder to rerun a scenario you doubt.
 - From round 2, label each new finding "missed before" (the code was already there; name the round) or "not possible earlier" (say why, e.g. the last fix added it, or main changed), checked with the diff between the reviewed heads. A finding still open from an earlier round is "still open", not new. End the review with the counts.
-- On a re-review, look only at changes since the last reviewed commit, and name that commit first in the report.
+- On a re-review, focus on the changes since the last reviewed head, and name that commit first in the report. A real blocking or should-fix problem found in unchanged code is still reported, labelled "missed before"; no new nits on unchanged code.
 - Severity words in prose: blocking, should-fix, nit. Use the same words as the severity in moshpit_review_report.
 - No client data, no home paths, no AI attribution in the report.
 - Do not edit code. Be specific and short.

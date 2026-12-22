@@ -15,6 +15,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `scripts/check-tracker-ids.sh`
   - `scripts/fail-to-pass.sh --base origin/main --pr N` (review, build and fix workers)
   - `git fetch`
+  - Starting the app or server on a local test port with a throwaway data folder, running its commands, and running Playwright against it (the Evidence runs of section 7). The worker stops what it started. Never the trial instance or its data. Also applies to a reviewer rerunning a scenario.
   - Build and fix workers only:
     - `git merge origin/main` (a normal merge commit, no rebase)
     - `git push origin <your branch>` (your own branch only; never `main`; never `--force`)
