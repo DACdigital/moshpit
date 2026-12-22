@@ -146,9 +146,10 @@ def show_verdict(conn, project_id: str, approval_id: str, verdict: dict, overrid
     _update(conn, project_id, approval_id, payload=db.dumps(payload), **({"mode": "human"} if override else {}))
 
 
-def _ready_to_sign(conn, project_id: str) -> bool:
-    return conn.execute("SELECT 1 FROM discovery WHERE project_id = ? AND stage = 'ready' AND"
-                        " json_extract(verdict, '$.best') = 1", (project_id,)).fetchone() is not None
+def _not_ready_to_sign(conn, project_id: str) -> bool:
+    """Discovery ran and has no ready verdict. A project with no Discovery row has no verdict to wait for."""
+    return conn.execute("SELECT 1 FROM discovery WHERE project_id = ? AND (stage != 'ready' OR"
+                        " json_extract(verdict, '$.best') IS NOT 1)", (project_id,)).fetchone() is not None
 
 
 def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, raised_by_role: str, actor_type: str,
@@ -466,7 +467,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             if over.configured_mode == "lead" and over.mode == "human":
                 raise GateError(403, "OVER_CAP", "the raise is above the budget cap; a human must decide")
     if (decider_kind != "human" and outcome == "approve" and a["gate"] == "phase"
-            and a["payload"].get("phase_id") == "discovery" and not _ready_to_sign(conn, project_id)):
+            and a["payload"].get("phase_id") == "discovery" and _not_ready_to_sign(conn, project_id)):
         raise GateError(403, "NOT_READY", "Discovery has no ready verdict; only a human can sign it")
     status = OUTCOMES[outcome]
     _update(conn, project_id, approval_id, status=status, decided_by=decider_id, decider_kind=decider_kind,
