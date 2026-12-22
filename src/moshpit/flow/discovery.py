@@ -446,7 +446,7 @@ def _is_settled(ln: str) -> bool:
     if m and _word_before(ln, m.start()) != "not":
         return True
     m = SETTLED_END_RE.search(ln)
-    return bool(m) and _word_before(ln, m.start()) not in ("not", "be", "yet")
+    return m is not None and _word_before(ln, m.start()) not in ("not", "be", "yet")
 
 
 def _has_owner(ln: str) -> bool:
