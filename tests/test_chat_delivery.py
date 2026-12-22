@@ -168,13 +168,106 @@ def test_a_held_message_goes_with_the_handoff(env):
                            {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
     tid = env.task()
 
+    seen, publish = [], env.bus.publish
+
+    def watch(event):
+        if event.get("payload", {}).get("event") == "handoff":
+            seen.append(env.mgr.held_refs())  # the old run has ended, the fresh one is not queued yet
+        publish(event)
+
+    env.bus.publish = watch
+
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
         await env.mgr.request_handoff("demo", "A-05.1")  # the turn still runs: the queue waits for the fresh session
         await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
         await env.until(lambda: env.q("SELECT 1 FROM run WHERE id = 'A-05.2' AND status = 'finished'"))
         assert (taken(env, "A-05.1"), taken(env, "A-05.2")) == ([], ["r1"])
-        assert env.mgr.held_refs() == set()
+        assert env.mgr.held_refs() == set() and seen == [{"r1"}]
+
+    run(go())
+
+
+# a send that fails leaves no trace of a delivery ----------------------------------------------------
+
+def fail_once(adapter, error):
+    """The worker boundary refuses the next send."""
+    real = adapter.send
+
+    async def send(handle, text):
+        adapter.send = real
+        raise error
+
+    adapter.send = send
+
+
+def test_a_send_the_worker_refuses_outright_is_not_delivered(flow):
+    f = flow
+    send(f, "first")
+    shows(f, "first", {})
+    fail_once(f.c.app.state.runs.adapter, OSError("broken pipe"))
+    send(f, "refused")
+    shows(f, "refused", {"analyst": "not_delivered"})
+    send(f, "next")  # its answer must not count for the refused one
+    shows(f, "next", {})
+    assert mine(f, "refused")["delivery"] == {"analyst": "not_delivered"}
+
+
+@pytest.mark.parametrize("state", ["sent at once", "from the queue", "at the seat resume"])
+def test_a_message_whose_send_failed_stays_held_and_counts_once(env, state):
+    async def behavior(client, text):
+        yield init_msg()
+        if len(client.prompts) == 1:
+            await client._gate.wait()
+        yield text_msg("ok")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.sdk.clients)
+        if state == "sent at once":
+            env.sdk.clients[0]._gate.set()
+            await env.until(lambda: env.events("A-05.1", "turn_end"))
+        fail_once(env.mgr.adapter, RuntimeError("busy"))
+        if state == "at the seat resume":
+            await env.mgr._pause_seat("default", env.now + 10)
+            await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
+        else:
+            await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
+            env.sdk.clients[0]._gate.set()
+        if state != "sent at once":  # a direct send queues without an error event
+            await env.until(lambda: env.events("A-05.1", "error"))
+        await env.settle()
+        assert taken(env, "A-05.1") == [] and env.mgr.held_refs() == {"r1"}
+        await env.mgr.stop_all()
+
+    run(go())
+
+
+def test_a_turn_cut_by_the_seat_pause_keeps_its_message(env):
+    async def behavior(client, text):
+        yield init_msg()
+        if text == "held":  # the pause cuts this turn: no answer, a failed turn end
+            await client._gate.wait()
+            yield result_msg(subtype="error_during_execution", is_error=True)
+            return
+        yield text_msg("ok")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.events("A-05.1", "turn_end"))
+        await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
+        await env.mgr._pause_seat("default", env.now + 10)
+        await env.until(lambda: taken(env, "A-05.1") == ["r1"])
+        assert len([e for e in env.events("A-05.1", "system") if e["event"] == "chat_delivered"]) == 1
+        await env.mgr.stop_all()
 
     run(go())
 

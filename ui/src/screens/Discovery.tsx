@@ -42,7 +42,7 @@ function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: st
   }
   return (
     <div className="delivery">
-      {queued.length > 0 && <div className="plain">Queued for the {queued.join(' and the ')}: not delivered yet.</div>}
+      {queued.length > 0 && <div className="muted">Queued for the {queued.join(' and the ')}: not delivered yet.</div>}
       {lost.length > 0 && <>
         <div className="lost"><Icon name="alert" />Not delivered to the {lost.join(' or the ')}.</div>
         {!msg.attachment && <div className="row wrap">

@@ -44,6 +44,9 @@ def base_url(tmp_path):
     for mid, text in (("a", "This one arrived"), ("b", "This one was lost")):
         append_run_event(conn, None, DEMO_ID, "R-chat", "system",
                          {"event": "human_message", "id": mid, "roles": ["analyst"], "to": "analyst", "text": text})
+    append_run_event(conn, None, DEMO_ID, "R-chat", "system",
+                     {"event": "human_message", "id": "c", "roles": ["analyst"], "text": "attached notes.txt",
+                      "attachment": "notes.txt"})
     append_run_event(conn, None, DEMO_ID, "R-chat", "system", {"event": "chat_delivered", "chat": ["a/analyst"]})
     conn.close()
     app = create_app(path, ui_dist=DIST)
@@ -109,6 +112,41 @@ def test_only_the_lost_message_is_marked_and_one_click_sends_it_once(browser, ba
         until(lambda: sent, "the resend", pump=pump(page))
         page.wait_for_timeout(500)  # the window for a second POST from the second click
         assert sent == [{"text": "This one was lost", "to": "analyst"}]
+    finally:
+        close_page(page)
+
+
+def test_a_lost_attachment_notice_has_no_buttons_and_a_closed_chat_no_resend(browser, base_url):
+    page, _ = open_page(browser, base_url)
+    try:
+        notice = page.locator(".msg", has_text="attached notes.txt")
+        assert "Not delivered to the analyst." in notice.inner_text()
+        assert notice.get_by_role("button").count() == 0
+        page.route(f"**/v1/projects/{DEMO_ID}/discovery", closed)
+        page.reload()
+        page.get_by_text("Discovery is closed").wait_for()
+        lost = page.locator(".msg", has_text="This one was lost")
+        assert lost.get_by_role("button", name="Copy text").count() == 1
+        assert lost.get_by_role("button", name="Send again").count() == 0
+    finally:
+        close_page(page)
+
+
+def closed(route):
+    response = route.fetch()
+    body = response.json()
+    body["next"] = {**body["next"], "actor": "nobody"}
+    route.fulfill(response=response, json=body)
+
+
+def test_a_copy_the_browser_refuses_says_so(browser, base_url):
+    page, _ = open_page(browser, base_url)
+    try:
+        page.evaluate("() => { Object.defineProperty(navigator, 'clipboard', { value: undefined });"
+                      " document.execCommand = () => false }")
+        page.get_by_role("button", name="Copy text").click()
+        page.get_by_text("The browser did not copy the text.").wait_for()
+        assert page.get_by_role("button", name="Copied").count() == 0
     finally:
         close_page(page)
 

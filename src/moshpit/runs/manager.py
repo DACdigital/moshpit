@@ -2158,6 +2158,7 @@ class RunManager:
         else:  # analyst, designer, planner: the first prompt again plus the note
             prompt = live.entry.prompt + "\n\nYou continue earlier work of another session. Its handoff note:\n\n" + note
         refs = live.entry.refs + _refs(live.outbox)
+        live.entry.refs = refs  # held on the ended run while the fresh one is being queued
         if live.outbox:  # messages that came during the handoff go to the new session
             prompt += "\n\nMessages sent to the earlier session that it did not see:\n\n" + \
                 "\n\n".join(m["text"] for m in live.outbox)
@@ -2256,9 +2257,11 @@ class RunManager:
         lv.entry.refs = lv.entry.refs + refs
         try:
             await self._send(lv, text)
-        except RuntimeError:
+        except BaseException as ex:  # not sent: its refs must not count with a later answer
             lv.entry.refs = [r for r in lv.entry.refs if r not in refs]
-            return self._queue(lv, text, refs)
+            if isinstance(ex, RuntimeError):
+                return self._queue(lv, text, refs)
+            raise
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
 
