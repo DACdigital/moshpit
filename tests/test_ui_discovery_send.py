@@ -19,11 +19,13 @@ SEND = "**/discovery/messages"
 SECOND_S = 5.0  # the window the driver gets to see a second POST, if the page sends one (see the test)
 # Two Ctrl+Enter keydowns on the composer, dispatched one after the other inside a single task: React has not
 # re-rendered between them, so anything the guard reads from state is still what it was before the first press.
+# It returns the text the composer held at dispatch time, so a run where no POST comes can say what the page had.
 TWO_KEYDOWNS = """() => {
   const box = document.querySelector("textarea[aria-label='Message']")
   const press = { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }
   box.dispatchEvent(new KeyboardEvent('keydown', press))
   box.dispatchEvent(new KeyboardEvent('keydown', press))
+  return box.value
 }"""
 
 
@@ -136,8 +138,16 @@ def test_two_keydowns_in_one_tick_send_once(browser, base_url):
 
         page.route(SEND, hold)
         box.fill("Two keydowns, one tick")
-        page.evaluate(TWO_KEYDOWNS)
-        until(lambda: posts, "the first send is on its way")
+        # Wait for React to have the text before the keydowns land: the Send button is enabled only while the
+        # composer is not empty (Discovery.tsx:205), so this waits for the state update, not for the DOM. Dispatching
+        # before it commits makes the guard's `if (!t) return` right — no POST comes and the test waits out its
+        # window for a message that was never sent.
+        send = page.get_by_role("button", name="Send")
+        send.wait_for()
+        until(lambda: send.is_enabled(), "React has the typed text: the Send button is enabled")
+        typed = page.evaluate(TWO_KEYDOWNS)  # what the composer held at dispatch time, for a red run to report
+        until(lambda: posts, "the first send is on its way",
+              observe=lambda: {"typed": typed, "alerts": page.get_by_role("alert").all_inner_texts()})
         try:
             until(lambda: len(posts) >= 2, "a second POST from the second keydown", wait_s=SECOND_S)
         except AssertionError:
