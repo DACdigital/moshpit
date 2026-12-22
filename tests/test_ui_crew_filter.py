@@ -40,9 +40,13 @@ BUCKET = {"running": "Running", "starting": "Running", "waiting": "Waiting", "pa
           "done": "Done", "failed": "Failed", "stuck": "Failed"}
 
 
-def _serve(tmp_path, live):
-    """Seed the demo project, put the agents of LIVE in their states when live, and serve the built UI. Yields
-    (base_url, expected): expected maps a filter state to the stage names the cards of that state show."""
+def _serve(tmp_path, states):
+    """Seed the demo project and serve the built UI. Yields (base_url, expected): expected maps a filter state to the
+    stage names the cards of that state show.
+
+    Every agent of the crew gets the state of `states`, or idle when it is not in it. That is written after the server
+    started, because at start the run manager puts every agent that is starting, running or waiting back to done or
+    paused: no run of a previous process is alive any more."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     import uvicorn
@@ -51,23 +55,15 @@ def _serve(tmp_path, live):
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
+    # A task left in building or review is work the server takes up again at boot: it starts a run for it, and the run
+    # then writes the state of its agent. Nothing on the crew page shows a task, so here they are all done and the
+    # server leaves the crew alone.
     conn = db.connect(path)
     try:
-        stage = {r["id"]: r["stage_name"] for r in
-                 conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
-                              (DEMO_ID,))}
-        if live:
-            for aid, (status, step) in LIVE.items():
-                conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
-                             (status, step, db.now(), DEMO_ID, aid))
-            conn.commit()
+        conn.execute("UPDATE task SET status = 'done' WHERE project_id = ?", (DEMO_ID,))
+        conn.commit()
     finally:
         conn.close()
-    expected = {state: [] for state in STATES}
-    expected["All"] = sorted(stage.values())
-    expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in LIVE)
-    for aid, (status, _step) in LIVE.items() if live else ():
-        expected[BUCKET[status]].append(stage[aid])
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -76,6 +72,23 @@ def _serve(tmp_path, live):
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    conn = db.connect(path)
+    try:
+        stage = {r["id"]: r["stage_name"] for r in
+                 conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
+                              (DEMO_ID,))}
+        for aid in stage:
+            status, step = states.get(aid, ("done", None))
+            conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
+                         (status, step, db.now() if aid in states else None, DEMO_ID, aid))
+        conn.commit()
+    finally:
+        conn.close()
+    expected = {state: [] for state in STATES}
+    expected["All"] = sorted(stage.values())
+    expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
+    for aid, (status, _step) in states.items():
+        expected[BUCKET[status]].append(stage[aid])
     yield f"http://127.0.0.1:{port}", expected
     server.should_exit = True
     t.join(timeout=5)
@@ -83,14 +96,14 @@ def _serve(tmp_path, live):
 
 @pytest.fixture
 def crew_url(tmp_path):
-    """The demo crew in the states of LIVE."""
-    yield from _serve(tmp_path, True)
+    """The demo crew with agents in every state the filter offers."""
+    yield from _serve(tmp_path, LIVE)
 
 
 @pytest.fixture
 def idle_url(tmp_path):
     """The demo crew as it is seeded: every agent idle, no run yet."""
-    yield from _serve(tmp_path, False)
+    yield from _serve(tmp_path, {})
 
 
 @pytest.fixture(scope="module")
@@ -125,15 +138,24 @@ def pick(page, state, count):
 
 
 def names(page):
-    return sorted(page.locator(f"{CARDS} .nm").all_inner_texts())
+    """The stage names of the cards on the page, lower-cased: the card prints a name upper case, and what the filter
+    decides is which agent is shown, not the case of its name."""
+    return sorted(t.casefold() for t in page.locator(f"{CARDS} .nm").all_inner_texts())
+
+
+def shown(of_them):
+    """The stage names a state is expected to show, in the lower case `names` returns."""
+    return sorted(n.casefold() for n in of_them)
 
 
 def test_every_state_has_a_button_with_the_number_of_agents_in_it(browser, crew_url):
     base_url, expected = crew_url
     page = open_crew(browser, base_url)
     try:
+        tabs = page.get_by_role("tab")
+        labels = [tabs.nth(i).inner_text() for i in range(tabs.count())]
         for state in STATES:
-            assert page.get_by_role("tab", name=re.compile(rf"^{state}\s+{len(expected[state])}$")).count() == 1, state
+            assert page.get_by_role("tab", name=re.compile(rf"^{state}\s+{len(expected[state])}$")).count() == 1, (state, labels)
     finally:
         page.close()
 
@@ -144,7 +166,7 @@ def test_a_state_shows_only_the_agents_of_that_state(browser, crew_url, state):
     page = open_crew(browser, base_url)
     try:
         pick(page, state, len(expected[state]))
-        assert names(page) == sorted(expected[state]), state
+        assert names(page) == shown(expected[state]), state
     finally:
         page.close()
 
@@ -156,7 +178,7 @@ def test_all_brings_the_whole_crew_back(browser, crew_url):
         pick(page, "Running", len(expected["Running"]))
         assert len(names(page)) == len(expected["Running"])
         pick(page, "All", len(expected["All"]))
-        assert names(page) == sorted(expected["All"])
+        assert names(page) == shown(expected["All"])
     finally:
         page.close()
 
@@ -173,7 +195,7 @@ def test_the_filter_works_at_phone_and_desktop_width(browser, crew_url, viewport
         last.scroll_into_view_if_needed()  # on a phone the row of states scrolls sideways inside itself
         last.click()
         page.locator("[role=tab][aria-selected='true']", has_text="Idle").wait_for()
-        assert names(page) == sorted(expected["Idle"])
+        assert names(page) == shown(expected["Idle"])
         if viewport["width"] < 500:  # a thumb has to reach it
             box = last.bounding_box()
             assert box["height"] >= 44 and box["width"] >= 44, box
