@@ -15,6 +15,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
   - `scripts/check-tracker-ids.sh`
   - `scripts/fail-to-pass.sh --base origin/main --pr N` (review, build and fix workers)
   - `git fetch`
+  - Starting the app or server on a local test port with a throwaway data folder, running its commands, and running Playwright against it (the Evidence runs of section 7). The worker stops what it started. Never the trial instance or its data. Also applies to a reviewer rerunning a scenario.
   - Build and fix workers only:
     - `git merge origin/main` (a normal merge commit, no rebase)
     - `git push origin <your branch>` (your own branch only; never `main`; never `--force`)
@@ -97,6 +98,8 @@ Then list every open decision (anything this brief leaves open). Send the list t
 - **Policy code** (code that decides what is allowed): send the design note and trust table in the first `[question]`; the lead (or one Opus pass) approves it before any code. The rules are in [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#design-note-before-security-sensitive-code).
 - **Review rounds:** no spec change (see [plan-and-split](../.claude/skills/plan-and-split/SKILL.md#during-review)); update the PR body last and check it with item d of [finish-task](../.claude/skills/finish-task/SKILL.md).
 - Tests assert what the user sees: UI text, API response, audit row. Do not assert internals.
+- **Minimal and complete:** Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).
+- **Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
 - **Fail-to-pass:** every new test must fail on `main`; say so in the PR body and paste the failing output (a Qwen worker has no PR body: it puts the failing output in `[done]`). Exemptions: see Fail-to-pass in [the review-pr skill](../.claude/skills/review-pr/SKILL.md).
 - Check every caller of a function you change, every failing call you add, and every guard line you add: items a to c of [finish-task](../.claude/skills/finish-task/SKILL.md).
 - Fix the class of the bug, not only the instance. "Fix each hit" means each hit of the check script that is inside the files your task already changes; a hit elsewhere is listed in the report, not fixed.

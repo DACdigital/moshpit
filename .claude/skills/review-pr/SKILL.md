@@ -31,11 +31,15 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
   only the new lines. Deltas miss what fixes did to the rest.
 - **Later rounds are deltas:** review what changed since the last reviewed commit (named first),
   and check that the round changed nothing outside the review's items. Check the ledger for
-  repeats. Do not repeat fixed findings or raise new points on unchanged code.
+  repeats. Do not repeat fixed findings. From round 2, focus on the changes since the last
+  reviewed head; a real blocking or should-fix problem found in unchanged code is still
+  reported, labelled "missed before"; no new nits on unchanged code.
 - **Keep earlier rulings.** Do not reverse a ruling from an earlier round on the same item (you
   asked for a cap, now you call the cap extra) unless you have new evidence. Name the evidence
   in the finding.
 - **Judge against the spec.** A rule the spec lacks goes under **requirement, not a finding**.
+- **Both ways.** Check both ways: is any part of the goal missing, and can any changed line be removed with the goal still met? If one can, that is a finding that names the lines.
+- **Evidence.** The PR body or task report has an "Evidence" part that covers the goal (text only: "no runtime change"); rerun one of its scenarios. Missing evidence is a should-fix.
 - **Merge commits:** only the other side may come in; anything else in a merge is a finding.
   Check with `git show --remerge-diff <merge>`.
 - **Mutation checks:** start from the self-check guard table. Re-run the rows you doubt (at
@@ -77,7 +81,7 @@ Number findings 1, 2, 3 for a later "Round N". One clear sentence each, with fil
 
 ```
 3. should-fix | CLASS: <kind of mistake>
-   origin: <new in this PR | made by a fix | missed earlier | pre-existing>
+   origin: <new in this PR | made by a fix | missed before | pre-existing>
    Where: path/to/file.py:123
    Instances: <all of them, and how you found them>
    Repro: <minimal failing test or command, and the expected failure>
@@ -107,8 +111,11 @@ not change the verdict. The lead applies it (a body edit, or one commit that cha
 lines) and no review round follows. A false claim that hides a code or test gap (a wrong
 exemption reason, a "yes" for an untested guard) is a finding about that gap, not a body fix.
 
-**Origin:** new in this PR, made by a fix (a later round caused it), missed earlier (you should
+**Origin:** new in this PR, made by a fix (a later round caused it), missed before (you should
 have caught it before; say so), or pre-existing.
+
+From round 2, label each new finding "missed before" (the code was already there; name the round) or "not possible earlier" (say why, e.g. the last fix added it, or main changed), checked with the diff between the reviewed heads.
+A finding still open from an earlier round is "still open", not new. End the review with the counts.
 
 Each blocking finding names the test that should have caught it. For a rule violation with no
 possible test, name the rule and the check that should enforce it. Where possible, give a minimal
