@@ -2,6 +2,8 @@
 The read-only gate, the Read deny rules and the sandbox refuse the private entries of each (the session store, the
 login file, the history and caches) and leave the notes, settings and skills readable. FAKE dirs only."""
 
+import asyncio
+import json
 import shutil
 from pathlib import Path
 
@@ -11,11 +13,14 @@ from moshpit import db, sandbox
 from moshpit.api import create_app
 from moshpit.runs.manager import deny_read
 from moshpit.workers.claude import bash_reads_denied, read_deny_rules
+from tests.run_env import Env
+from tests.test_runs import finish_behavior
+from tests.test_seat_runs import add_user, set_owner
 from tests.test_sandbox_isolation import SECRET, World
 
 # Spelled out, not read from the code: a list taken from the code would lose an entry with the entry.
-DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug"]
-FILES = ["history.jsonl", ".credentials.json"]
+DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug", "backups"]
+FILES = ["history.jsonl", ".credentials.json", ".claude.json"]
 OPEN = ["CLAUDE.md", "settings.json", "skills/s/SKILL.md"]
 SOURCES = ["default", "seat", "second-seat", "env"]
 TABLE = [(s, n) for s in SOURCES for n in DIRS + FILES]
@@ -172,3 +177,27 @@ def test_a_bad_seat_value_does_not_break_the_hidden_list(world, value):
 def test_a_home_relative_seat_value_is_read_from_home_and_an_empty_one_is_left_out(world):
     assert world.home / "other" in sandbox.claude_config_dirs(["~/other"])
     assert Path.cwd() not in sandbox.claude_config_dirs([""])
+
+
+def test_a_run_with_its_own_config_dir_starts_and_is_refused_that_dirs_claude_json(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    cfg = tmp_path / "seat-cfg"
+    cfg.mkdir()
+    (cfg / ".claude.json").write_text(SECRET)
+    add_user(env, "u1", "seat one", str(cfg))
+    set_owner(env, "u1")
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-01", tid)
+        await env.until(lambda: env.run("A-01.1")["status"] != "running")
+
+    try:
+        asyncio.run(go())
+        options = env.client().options
+        assert env.run("A-01.1")["status"] != "failed"
+        assert options.env["CLAUDE_CONFIG_DIR"] == str(cfg)
+        assert f"Read(/{cfg}/.claude.json)" in json.loads(options.settings)["permissions"]["deny"]
+    finally:
+        env.close()
