@@ -93,11 +93,11 @@ def blocked(c: sqlite3.Connection, pid: str, *, task_id: str | None, lead: bool,
     so a pause lets it through; a stop does not."""
     if person:
         return None
-    if killed(c, pid) and not c.execute("SELECT 1 FROM stop_lift WHERE project_id = ? AND task_id = ?",
-                                        (pid, task_id)).fetchone():
-        return STOPPED, line(c, pid)
-    if lead and stopped_at(c, pid):
-        return STOPPED, line(c, pid)
+    at, everything = stopped_at(c, pid), killed(c, pid)
+    lifted = everything and c.execute("SELECT 1 FROM stop_lift WHERE project_id = ? AND task_id = ?",
+                                      (pid, task_id)).fetchone()
+    if at and ((everything and not lifted) or lead):
+        return STOPPED, message(at, everything)
     if not handoff and c.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
                                  (pid,)).fetchone():
         return HELD, "dispatch is paused: nothing starts on its own until a person resumes it"
