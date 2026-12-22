@@ -95,10 +95,10 @@ def host_key_fingerprint(line: str) -> str:
 
 def _known_hosts_dir(data: Path, *, make: bool) -> Path:
     d = data / "known_hosts"
-    if make and not os.path.lexists(d):
-        os.mkdir(d, 0o700)
-        os.chmod(d, 0o700)
     try:
+        if make and not os.path.lexists(d):
+            os.mkdir(d, 0o700)
+            os.chmod(d, 0o700)
         st = os.lstat(d)
     except OSError:
         raise RemoteUnavailable("host_key") from None
@@ -166,8 +166,8 @@ def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, kno
         raise RemoteUnavailable("host_key") from None
     except gitsafe.MirrorRefused as e:
         raise mirror.MirrorUnavailable(e.category if e.category in mirror.MESSAGES else "unreadable") from None
-    except gitsafe.ArgRefused:
-        raise RemoteUnavailable("bad_ref") from None
+    except gitsafe.ArgRefused:  # the ref is checked above and the pattern is fixed: it is the URL that was refused
+        raise RemoteUnavailable("bad_remote") from None
     except (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge):  # a limit of the runner: fixed text, no argv in it
         log.warning("mirror remote call hit a runner limit")
         raise RemoteFailed(None, "00000000") from None
