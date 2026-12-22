@@ -46,7 +46,13 @@ MAX_SECTION_CHARS = 20_000
 GATE_TITLE = "Sign the brief and architecture"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 OWNER_RE = re.compile(r"@[\w.-]+|\b(?:owner|owned by|owns)\b\s*[:=-]?\s*\S+", re.I)
-SETTLED_RE = re.compile(r"\b(?:closed|decided)\b", re.I)  # a closed or decided line is no longer open
+# A line is settled only by a status marker: CLOSED/DECIDED at the start (after the bullet and an
+# optional id), a "Decided:"/"Closed:" label, or the word at the end — with or without brackets.
+# The word anywhere else never settles a line, and "not", "be" or "yet" before the end word (or
+# "not" before a label) keep it open.
+SETTLED_START_RE = re.compile(r"^(?:[-*+]|\d+[.)])?\s*(?:[A-Z]{1,3}-\d+[:.-]?\s*)?(?:closed|decided)\b(?:[:.,;!?]|\s*$)", re.I)
+SETTLED_LABEL_RE = re.compile(r"(?<![\w-])(?:closed|decided):", re.I)
+SETTLED_END_RE = re.compile(r"(?<![\w-])\(?(?:closed|decided)\)?\s*\.?\s*$", re.I)
 D_REF_RE = re.compile(r"\bD-\d+\b")  # points at a recorded decision (D-n); its owner and date live there
 EXISTING_RE = re.compile(r"existing[ -]systems?|greenfield|from scratch|nothing (?:exists|to reuse)|no (?:legacy|current) system", re.I)
 TASK_ID_RE = re.compile(r"\b[A-Za-z]+\d*-T\d+\b")
@@ -421,6 +427,23 @@ def _lines(text: str) -> list[str]:
             if re.match(r"^\s*(?:[-*+]|\d+[.)]|OD-\d+|[A-Z]{1,3}-\d+)", ln)]
 
 
+def _word_before(text: str, idx: int) -> str:
+    """The last word before text[idx]: brackets and punctuation removed, lowercased."""
+    head = text[:idx].replace("(", " ").replace(")", " ").rstrip(".,;:!? \t-")
+    return head.rsplit(None, 1)[-1].lower() if head.strip() else ""
+
+
+def _is_settled(ln: str) -> bool:
+    """True only for a status marker (see the SETTLED_* regexes); the word anywhere else keeps the line open."""
+    if SETTLED_START_RE.match(ln):
+        return True
+    m = SETTLED_LABEL_RE.search(ln)
+    if m and _word_before(ln, m.start()) != "not":
+        return True
+    m = SETTLED_END_RE.search(ln)
+    return bool(m) and _word_before(ln, m.start()) not in ("not", "be", "yet")
+
+
 def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     """The check list of the spec (4.1). Failing checks do not block signing; extras_listed is a warning only."""
     repo = Path(project["repo_path"])
@@ -464,8 +487,8 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
         warning=True)
 
     lines = _lines(sec["open_decisions"]["text"]) + _lines(sec["prework"]["text"])
-    # a line that is closed or decided, or that points at a recorded D-n decision, is no longer open: skip it
-    open_lines = [ln for ln in lines if not (SETTLED_RE.search(ln) or D_REF_RE.search(ln))]
+    # a line that carries a status marker, or that points at a recorded D-n decision, is no longer open: skip it
+    open_lines = [ln for ln in lines if not (_is_settled(ln) or D_REF_RE.search(ln))]
     bad = [ln[:40] for ln in open_lines if not (OWNER_RE.search(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
         else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}")
