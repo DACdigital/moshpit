@@ -1,8 +1,34 @@
 import { Link } from 'react-router-dom'
-import type { Agent, ProjectDetail } from '../api'
+import { api, type Agent, type ProjectDetail } from '../api'
 import { Avatar, RoleTag, STATE_INFO, specFor, stateOf } from '../lib/avatar'
+import { useAction } from '../ui'
 
 const localModel = (m?: string | null) => (m ?? '').replace(/^local:[^/]*\//, '')
+
+/** The step the run manager writes when a restart interrupted a run. Only this pause offers Resume — but the step
+ *  alone does not say what the newest run was: a restart that lost a queued start leaves it behind a stopped run, so
+ *  the run's own exit_reason is checked before resuming. */
+const RESTART_STEP = 'interrupted by restart'
+
+/** The Resume button of a restart pause: it resumes this agent's newest interrupted run on the run manager, the run
+ *  the restart cut short (exit_reason "interrupted", what recovery writes) — never a finished run, never another
+ *  agent's run, and never one the user stopped (exit_reason "stopped"). One with nothing to resume, or one the run
+ *  manager refuses, shows its error on the card; the button stays, so it can be tried again. */
+function ResumeButton({ a, pid }: { a: Agent; pid: string }) {
+  const act = useAction()
+  const resume = () => act.run(async () => {
+    const runs = await api.runs(pid, 'interrupted')
+    const run = runs.items.find((r) => r.agent_id === a.id)
+    if (!run || run.exit_reason !== 'interrupted') throw new Error('This agent has no run to resume')
+    return api.runResume(pid, run.id)
+  })
+  return (
+    <div style={{ marginTop: 8 }}>
+      <button className="btn btn-line btn-sm" disabled={act.busy} onClick={resume}>Resume</button>
+      {act.error && <div style={{ marginTop: 6, fontSize: 12, color: 'var(--danger)' }}>{act.error}</div>}
+    </div>
+  )
+}
 
 export function CrewCard({ a, d }: { a: Agent; d: ProjectDetail }) {
   const role = d.roles.find((r) => r.id === a.role_id)
@@ -26,6 +52,7 @@ export function CrewCard({ a, d }: { a: Agent; d: ProjectDetail }) {
           <span>{a.runs_on?.startsWith('local:') ? `local: ${a.runs_on.slice(6)}/${localModel(a.model ?? role?.model)}` : 'Claude seat'}</span>
         </div>
         {a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
+        {a.status === 'paused' && (a.step ?? '').startsWith(RESTART_STEP) && <ResumeButton a={a} pid={d.id} />}
       </div>
     </div>
   )
