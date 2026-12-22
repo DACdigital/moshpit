@@ -947,6 +947,23 @@ def test_write_mockup_after_a_repeated_id_writes_unique_ids(raced, conn_of):
     assert ids == ["a", "b", "c"]  # no id twice: the writer replaces by id and the reader kept the first of each
 
 
+def test_a_repeated_id_is_drawn_counted_and_saved_once_in_the_new_version(raced, conn_of, monkeypatch, tmp_path):
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second"))
+    bind_rw(monkeypatch, tmp_path)  # the fake logs its --screenshot targets outside the sandbox's private /tmp
+    log = tmp_path / "shots.txt"
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path,
+        f'for a in "$@"; do case "$a" in --screenshot=*) printf PNGDATA > "${{a#--screenshot=}}"; '
+        f'echo "${{a#--screenshot=}}" >> {log};; esac; done\n')))
+    out = design.rerender(conn_of, None, project, 1, actor_id="t")
+    assert out["rendered"] == 1 and out["errors"] == []  # counted once, nothing to report
+    assert len(log.read_text().splitlines()) == 2  # drawn once: the desktop and phone shot of the one screen
+    new = design.next_version(conn_of, None, project, actor_id="t")
+    written = yaml.safe_load((repo / ".moshpit" / "design" / f"v{new}" / "screens.yaml").read_text())
+    assert [s["id"] for s in written["screens"]] == ["a"]  # saved once in the new version
+    assert written["screens"][0]["title"] == "first"  # the first entry wins, as read_screens_strict keeps it
+
+
 @pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])
 def test_write_mockup_answers_422_when_screens_yaml_is_not_a_plain_file(raced, conn_of, tmp_path, shape):
     repo, victims, project = raced
