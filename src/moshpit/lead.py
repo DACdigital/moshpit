@@ -134,7 +134,6 @@ class LeadAgent:
         Call from the app's event loop. The start-up scan is what a restart needs: no timer survives it."""
         with contextlib.suppress(Exception):  # a database that cannot be read must not keep the app from starting
             self.escalate_run_ended()  # first: it names the cause better than the timeout does
-        with contextlib.suppress(Exception):  # apart: a failure above must not cost the overdue questions their scan
             self.escalate_unanswered()
         q = self.bus.subscribe()
         self._tasks = [asyncio.create_task(self._listen(q)), asyncio.create_task(self._ticker())]
@@ -413,16 +412,22 @@ class LeadAgent:
                     done.append(approval_id)
         return done
 
-    def escalate_run_ended(self, project_id: str | None = None) -> list[str]:
+    def escalate_run_ended(self, project_id: str | None = None, *, stopped: bool = False,
+                           dropped: bool = False) -> list[str]:
         """Give the human every question the lead held when its last run ended. Returns the ids.
 
         Call only when the project has no lead run. A question that became the lead's after that run ended, or in a
-        project that never had one, stays: the timeout covers it."""
-        if project_id:  # a message still waiting for the gone lead must not start another one
+        project that never had one, stays: the timeout covers it. `dropped`: a human dropped the queued lead, so
+        every question it would have answered goes, whenever it came. `stopped`: a human ended the lead, so the
+        messages still waiting for it are dropped and start no other one."""
+        if stopped and project_id:
             self._pending.pop(project_id, None)
         done: list[str] = []
         for pid, waiting in self._unanswered().items():
-            if project_id not in (None, pid) or (ended := self._lead_ended_at(pid)) is None:
+            if project_id not in (None, pid):
+                continue
+            ended = float("inf") if dropped else self._lead_ended_at(pid)
+            if ended is None:
                 continue
             for approval_id, raised_at in waiting:
                 if raised_at <= ended and self._escalate_one(pid, approval_id, RUN_ENDED_REASON):
@@ -438,7 +443,10 @@ class LeadAgent:
                 (project_id,)).fetchone()
         finally:
             conn.close()
-        return datetime.fromisoformat(row[0]).timestamp() if row[0] else None
+        try:
+            return datetime.fromisoformat(row[0]).timestamp()
+        except (TypeError, ValueError):  # never ran, or a time that cannot be read: the timeout covers the project
+            return None
 
     def _unanswered(self) -> dict[str, list[tuple[str, float]]]:
         """The open questions that wait for the lead, per project: (id, when its wait started). Rows are read again on

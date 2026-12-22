@@ -495,7 +495,8 @@ class RunManager:
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
-        self.lead_gone_hook: Callable = lambda project_id: None  # (project): a lead run ended and no lead is left or on its way
+        # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
+        self.lead_gone_hook: Callable = lambda project_id, **how: None
         self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
         self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
@@ -1963,7 +1964,7 @@ class RunManager:
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
-            self._lead_gone(live.project_id)
+            self._lead_gone(live.project_id, stopped=reason == "stopped")
         await self._drain()
 
     async def _stick_failed_start(self, live: _Live) -> None:
@@ -2027,13 +2028,14 @@ class RunManager:
             self._restarting.pop("lead-exit:" + run_id, None)
             self._lead_gone(live.project_id)
 
-    def _lead_gone(self, pid: str) -> None:
-        """Tell the hook that the project has no lead, live or queued, after a lead run ended."""
+    def _lead_gone(self, pid: str, *, stopped: bool = False, dropped: bool = False) -> None:
+        """Tell the hook that the project has no lead, live or queued, after a lead run ended or was dropped from
+        the queue. `stopped`: a human ended it. `dropped`: it never ran."""
         if self._closing or self.lead_runs(pid) or pid in self._restarting.values() \
                 or any(e.lead and e.project_id == pid for e in self.queue):
             return
         try:
-            self.lead_gone_hook(pid)
+            self.lead_gone_hook(pid, stopped=stopped, dropped=dropped)
         except Exception:  # the run has ended; a failing hook must not undo that
             log.exception("moshpit: the lead-gone hook for project %s failed", pid)
 
@@ -2372,6 +2374,8 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+        for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
+            self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
         for (pid, rid), lv in list(self.live.items()):
             lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
@@ -2433,7 +2437,7 @@ class RunManager:
             step = self._end_run_row(c, pid, run_id, agent_id, "stopped", STOPPED_NO_PROCESS)
             c.commit()
         self._announce_paused(pid, agent_id, step)
-        self._lead_gone(pid)
+        self._lead_gone(pid, stopped=True)
         return step
 
     def _announce_paused(self, pid: str, agent_id: str, step: str) -> None:
