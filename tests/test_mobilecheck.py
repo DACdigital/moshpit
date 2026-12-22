@@ -59,6 +59,18 @@ PAGES = {
     "/nav-inline": GOOD.replace("<p>", "<nav><a href='#'>Home</a> <a href='#'>About</a> <a href='#'>Contact</a></nav><p>"),
     "/nav-big": GOOD.replace("<p>", "<nav><a href='#' style='display:inline-block;min-width:48px;min-height:48px'>Home</a>"
                              " <a href='#' style='display:inline-block;min-width:48px;min-height:48px'>About</a></nav><p>"),
+    "/pushed-off": GOOD.replace("</head>", "<style>html,body{overflow-x:hidden}</style></head>").replace(
+        "<p>", "<a href='#' style='display:block;margin-left:500px;width:60px;height:20px'>Lost</a><p>"),
+    "/drawer-translate": GOOD.replace("<p>", "<nav style='position:static;width:300px;translate:100vw'>"
+                                      "<a href='#' style='display:block;width:300px;height:20px'>Menu</a></nav><p>"),
+    "/abs-in-positioned": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'><div style='position:relative'>"
+                                       "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div></div><p>"),
+    "/abs-in-transformed": GOOD.replace("<p>", "<div style='transform:translateX(0);overflow:hidden;width:200px;height:50px'>"
+                                        "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-paint": GOOD.replace("<p>", "<div style='contain:paint;width:200px;height:50px'>"
+                                  "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/nav-row-div": GOOD.replace("<p>", "<div><a href='#'>Home</a> | <a href='#'>About</a> | <a href='#'>Contact</a></div><p>"),
+    "/nav-prose": GOOD.replace("<p>", "<nav><p>Read our <a href='#'>guide</a> before you start.</p></nav><p>"),
 }
 
 
@@ -98,15 +110,17 @@ def test_a_bad_page_is_found(site, name, kind):
 
 
 @pytest.mark.parametrize("name", ["drawer", "table", "carousel", "inline", "footer", "checkbox", "hidden",
-                                  "abs-clipped", "nav-big"])
+                                  "abs-clipped", "nav-big",
+                                  "abs-in-positioned", "abs-in-transformed", "abs-in-paint", "nav-prose"])
 def test_good_patterns_do_not_fail(site, name):
     assert check(site, name)["findings"] == []
 
 
-def test_a_closed_drawer_parked_off_the_screen_is_not_content_past_the_edge(site):
+@pytest.mark.parametrize("name", ["drawer-abs", "drawer-translate"])
+def test_a_closed_drawer_parked_off_the_screen_is_not_content_past_the_edge(site, name):
     """A drawer closed by transform is parked outside the screen: its links are not findings. The page can still
     scroll sideways into it, and that horizontal-scroll finding stays: it is a true defect of the page."""
-    res = check(site, "drawer-abs")
+    res = check(site, name)
     assert [f for f in res["findings"] if f["where"] != "html"] == []
 
 
@@ -119,10 +133,17 @@ def test_an_absolute_child_that_escapes_a_static_box_is_found(site):
     assert "past-right-edge" in kinds(check(site, "abs-escape"))
 
 
-def test_inline_nav_rows_are_checked(site):
-    """A row of nav links is a row of targets, not prose with an inline link: the WCAG inline exception does not
+@pytest.mark.parametrize("name", ["nav-inline", "nav-row-div"])
+def test_inline_nav_rows_are_checked(site, name):
+    """A row of links is a row of targets, not prose with an inline link: the WCAG inline exception does not
     cover it."""
-    assert "small-touch-target" in kinds(check(site, "nav-inline"))
+    assert "small-touch-target" in kinds(check(site, name))
+
+
+def test_content_pushed_off_the_screen_is_not_taken_for_a_drawer(site):
+    """Only a positioned or transformed box outside the screen is a parked drawer."""
+    found = kinds(check(site, "pushed-off"))
+    assert {"past-right-edge", "small-touch-target"} <= found
 
 
 def test_a_lone_small_icon_button_still_fails(site):
@@ -332,12 +353,16 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     until(group_gone, "the process group is gone")
 
 
-def test_a_start_failure_is_a_skipped_warning_that_keeps_the_app_output(monkeypatch, tmp_path, real_home):
+def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
+    f = build_flow
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"},
-            "viewports": ["phone"]}
-    r = mobilecheck.run_project(spec, tmp_path)
-    assert r["status"] == "skipped" and r["start_failed"] and "no node_modules here" in r["message"]
+    settings(f, mobile_check={"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"})
+    tid = to_review(f, "frontend-dev")
+    r = f.post(f"/tasks/{tid}/merge-request")
+    err = r.json()["error"]
+    assert r.status_code == 409 and err["code"] == "MERGE_CHECK"
+    assert "could not start the app" in err["message"] and "no node_modules here" in err["message"]
+    assert not f.approvals("merge")
 
 
 def test_a_runner_failure_keeps_its_own_hint(monkeypatch, tmp_path, real_home):
