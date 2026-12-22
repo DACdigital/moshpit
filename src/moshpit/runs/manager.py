@@ -472,6 +472,8 @@ class RunManager:
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
+        self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
+        # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
@@ -1835,6 +1837,7 @@ class RunManager:
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
                 try:  # a reviewer that ended without a report: the task must not sit in review unseen
                     self.flow.on_review_run_ended(live.project_id, live.task_id, live.run_id,
@@ -1855,6 +1858,7 @@ class RunManager:
         for t in list(live.gate_tasks):
             t.cancel()
         agent_status = {"completed": "done", "handoff": "starting", "stopped": "stopped"}.get(reason, "failed")
+        self._finishing.add((live.project_id, live.run_id))  # until the retry loop below writes the row
         self.live.pop((live.project_id, live.run_id), None)
         live.handed = []
         old = self._predecessor_to_keep(live, status)
@@ -2308,13 +2312,15 @@ class RunManager:
         return step
 
     def _end_untracked_run(self, pid: str, run_id: str) -> str | None:
-        """End a DB-running run the manager holds no entry for, that is not queued and that is not starting: its
-        process died without settling the row. A queued run has no row, so it needs no id list of its own: the row
-        lookup below is scoped to (project, id), so a queued id in one project never blocks a dead run in another.
-        An agent that has another live or queued run keeps its state: only the dead row ends. Returns the new agent
-        step — or STOPPED_NO_PROCESS when the row ended but the agent was left as it is — or None when there is
-        nothing to end (live, queued, unknown or already ended): then the caller keeps today's error."""
-        if (pid, run_id) in self.live:
+        """End a DB-running run the manager holds no entry for, that is not queued, not starting and not finishing:
+        its process died without settling the row. A queued run has no row, so it needs no id list of its own: the
+        row lookup below is scoped to (project, id), so a queued id in one project never blocks a dead run in
+        another. A finishing run counts as live: it leaves self.live before its row is written and the finish
+        writes that row itself. An agent that has another live or queued run keeps its state: only the dead row
+        ends. Returns the new agent step — or STOPPED_NO_PROCESS when the row ended but the agent was left as it
+        is — or None when there is nothing to end (live, finishing, queued, unknown or already ended): then the
+        caller keeps today's error."""
+        if (pid, run_id) in self.live or (pid, run_id) in self._finishing:
             return None
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the check below and the writes are one step
