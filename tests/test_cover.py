@@ -135,6 +135,27 @@ def test_a_covered_gate_is_approved_and_cites_the_decision(conn, proj):
     assert other.outcome == "pending"
 
 
+def test_a_covered_note_keeps_the_answer_whole_and_cuts_only_a_long_question(conn, proj):
+    bus = EventBus()
+    question = " ".join(f"word{i}" for i in range(62))            # 423 characters: long but a valid question
+    answer = "Yes. " + "Details that the hotel must keep. " * 49  # 1671 characters: fits the decisions file whole
+    _recorded(conn, po.add(conn, dict(proj), question, answer, kind="gate", by="human",
+                           covers="risky Bash(npm install*)"))
+    res = approvals.raise_gate(conn, bus, "demo", "risky", "Allow npm install", role="frontend-dev",
+                               action="Bash(npm install left-pad)")
+    a = res.approval
+    assert res.outcome == "approved" and a["payload"]["covered_by"] == "D-1"
+    note = a["decision_note"]
+    qpart, ans = note.split(" -> ", 1)
+    assert ans == answer                                          # the answer reaches the lead whole, never cut
+    title = qpart.split("): ", 1)[1]
+    assert title.endswith("(cut, see D-1)")
+    assert len(title) <= 300
+    kept = title[:-len(" (cut, see D-1)")]
+    assert question.startswith(kept) and question[len(kept)] == " "
+    assert question not in note
+
+
 def test_a_covered_merge_gate_is_approved_and_cites_the_decision(conn, proj):
     bus = EventBus()
     _recorded(conn, po.add(conn, dict(proj), "Merge T-2?", "Yes", kind="gate", by="human", covers="merge T-2"))
