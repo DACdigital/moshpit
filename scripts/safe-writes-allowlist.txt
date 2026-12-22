@@ -72,3 +72,5 @@ src/moshpit/mirror.py:locks:write: not agent-writable: the lock file in the mirr
 src/moshpit/mirror.py:_ensure_mirrors_dir:write: not agent-writable: the mirrors folder in that data folder, refused unless it is a real 0700 folder of this user
 src/moshpit/mirror.py:_write_new:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW) in a build folder under that mirrors folder
 src/moshpit/mirror.py:create:write: not agent-writable: builds, renames and cleans up one mirror under that mirrors folder, under the lock
+src/moshpit/mirror_remote.py:_known_hosts_dir:write: not agent-writable: the known_hosts folder in the operator's data folder, which the sandbox hides from project commands; refused unless it is a real 0700 folder of this user
+src/moshpit/mirror_remote.py:trust_host:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW, random name) in that folder, renamed over the project's pinned file, or removed

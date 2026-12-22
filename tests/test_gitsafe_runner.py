@@ -312,7 +312,8 @@ def _real_ssh(cmd: str, *extra: str) -> str:
 
 
 def _identity_files(cmd: str) -> list[str]:
-    """The key files ssh takes, each as `<path> type <n>` (-1: not loaded). The proxy command ends the connection at
+    """The key files ssh takes, each as `<path> type <n>` (-1: not loaded; any other number names the key type and
+    differs between ssh versions). The proxy command ends the connection at
     once: no network. ssh's log doubles a backslash."""
     out = _real_ssh(cmd, "-v", "-o", "ProxyCommand=/bin/false")
     return [line.split("identity file ", 1)[1].replace("\\\\", "\\") for line in out.splitlines()
@@ -327,7 +328,9 @@ def test_the_real_ssh_takes_both_paths_unchanged(name, tmp_path):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
     cmd = gitsafe.ssh_command(key, kh)
     assert f"userknownhostsfile {kh}" in _real_ssh(cmd, "-G").splitlines()
-    assert _identity_files(cmd) == [f"{key} type 3"]  # 3: the ed25519 key was read
+    [taken] = _identity_files(cmd)
+    path, kind = taken.rsplit(" type ", 1)
+    assert path == str(key) and kind != "-1"  # -1: the key was not read
 
 
 def test_a_missing_deploy_key_never_falls_back_to_the_users_own_keys(tmp_path):
