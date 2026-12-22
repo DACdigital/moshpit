@@ -169,9 +169,10 @@ def test_a_held_message_goes_with_the_handoff(env):
 
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
+        await env.mgr.request_handoff("demo", "A-05.1")  # the turn still runs: the queue waits for the fresh session
         await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
         await env.until(lambda: env.q("SELECT 1 FROM run WHERE id = 'A-05.2' AND status = 'finished'"))
-        assert taken(env, "A-05.1") + taken(env, "A-05.2") == ["r1"]
+        assert (taken(env, "A-05.1"), taken(env, "A-05.2")) == ([], ["r1"])
         assert env.mgr.held_refs() == set()
 
     run(go())
