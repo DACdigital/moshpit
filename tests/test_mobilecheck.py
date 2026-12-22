@@ -105,6 +105,14 @@ PAGES = {
                                      "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
     "/abs-in-container-type": GOOD.replace("<p>", "<div style='container-type:inline-size;overflow:hidden;width:200px;height:50px'>"
                              "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-svg-clipped": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                            "<svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div><p>"),
+    "/abs-svg-static-wrapper": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                                   "<div><svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div></div><p>"),
+    "/abs-math-clipped": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                         "<math style='position:absolute;left:150px;width:300px;height:20px'><mn>7</mn></math></div><p>"),
+    "/abs-escape-svg": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'>"
+                        "<svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div><p>"),
     "/nav-row-div": GOOD.replace("<p>", "<div><a href='#'>Home</a> | <a href='#'>About</a> | <a href='#'>Contact</a></div><p>"),
     "/nav-prose": GOOD.replace("<p>", "<nav><p>Read our <a href='#'>guide</a> before you start.</p></nav><p>"),
 }
@@ -151,7 +159,8 @@ def test_a_bad_page_is_found(site, name, kind):
                                   "abs-in-filter", "abs-in-backdrop", "abs-in-contain-layout",
                                   "abs-in-will-change", "abs-in-perspective", "abs-in-scale", "abs-in-rotate",
                                   "abs-in-preserve-3d", "abs-in-content-visibility",
-                                  "abs-in-will-change-contain", "abs-in-will-change-position"])
+                                  "abs-in-will-change-contain", "abs-in-will-change-position",
+                                  "abs-svg-clipped", "abs-svg-static-wrapper", "abs-math-clipped"])
 def test_good_patterns_do_not_fail(site, name):
     assert check(site, name)["findings"] == []
 
@@ -169,10 +178,12 @@ def test_an_open_drawer_past_the_edge_is_still_found(site):
     assert "past-right-edge" in kinds(check(site, "drawer-open"))
 
 
-@pytest.mark.parametrize("name", ["abs-escape", "abs-in-will-change-opacity", "abs-in-container-type"])
+@pytest.mark.parametrize("name", ["abs-escape", "abs-in-will-change-opacity", "abs-in-container-type",
+                                  "abs-escape-svg"])
 def test_an_absolute_child_that_escapes_a_static_box_is_found(site, name):
     """overflow:hidden on a static box does not clip an absolute child whose containing block is outside it.
-    will-change:opacity and container-type:inline-size do not make the box the containing block."""
+    will-change:opacity and container-type:inline-size do not make the box the containing block.
+    An absolute svg escaping a static clipping box is flagged the same way."""
     assert "past-right-edge" in kinds(check(site, name))
 
 
