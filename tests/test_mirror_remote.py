@@ -269,6 +269,27 @@ def test_a_remote_url_outside_the_allow_list_is_refused_before_anything_runs(bad
     assert e.value.category == "bad_remote"
 
 
+# URLs the module's own patterns let through: the runner's stricter allow list is what refuses them
+RUNNER_REFUSED_REMOTES = ["-oX@fake.invalid:p", "ssh://-x@fake.invalid/p", "git@fake.invalid:x/-y",
+                          "git@fake.invalid:x/.git", "ssh://git@fake.invalid//x", "ssh://git@fake.invalid/" + "a" * 500]
+
+
+@pytest.mark.parametrize("bad", RUNNER_REFUSED_REMOTES, ids=["dash-scp-user", "dash-ssh-user", "dash-segment",
+                                                             "dot-segment", "empty-segment", "too-long"])
+def test_a_remote_url_the_runner_refuses_is_a_bad_remote_and_no_ssh_runs(bad, made, data, key, remote, tmp_path,
+                                                                        monkeypatch):
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    put_task_branch(made, remote)
+    for call in (lambda: mirror_remote.ls_remote(data, PID, MAIN, remote=bad, key=key),
+                 lambda: mirror_remote.push_ref(data, PID, MAIN, remote=bad, key=key, ref="refs/heads/task/a")):
+        with pytest.raises(mirror.MirrorUnavailable) as e:
+            call()
+        assert e.value.category == "bad_remote"
+    assert not log.exists()
+
+
 def test_a_file_remote_is_refused_by_default_even_with_git_env_asking_for_it(made, data, key, remote, monkeypatch):
     """The `file` protocol is a test seam: nothing in the environment can turn it on."""
     assert gitsafe.EXTRA_PROTOCOLS == ()
@@ -434,6 +455,19 @@ def test_a_failure_while_writing_the_known_hosts_file_leaves_no_tmp_and_no_path_
         mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     assert e.value.category == "host_key" and str(tmp_path) not in str(e.value)
     assert [p.name for p in (data / "known_hosts").iterdir()] == [PID]
+
+
+def test_a_known_hosts_dir_that_cannot_be_made_leaks_no_path(tmp_path):
+    """A data dir so deep that `<data>/known_hosts` is over the path limit: the mkdir fails for every user, root
+    too."""
+    deep = tmp_path
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX") - 1  # the NUL byte
+    while limit - len(os.fsencode(deep)) > 5:
+        deep = deep / ("d" * min(200, limit - len(os.fsencode(deep)) - 5))
+    deep.mkdir(parents=True)
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.trust_host(deep, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    assert e.value.category == "host_key" and str(tmp_path) not in str(e.value)
 
 
 def test_ls_remote_uses_the_projects_pinned_known_hosts_and_the_deploy_key_only(made, data, key, tmp_path,
