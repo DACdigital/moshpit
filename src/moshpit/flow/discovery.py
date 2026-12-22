@@ -48,7 +48,35 @@ MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_SECTION_CHARS = 20_000
 GATE_TITLE = "Sign the brief and architecture"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-OWNER_RE = re.compile(r"\bowner\b\s*[:=-]?\s*\S+", re.I)
+# An @owner is a handle: at the start of the line, after a space, "(" or "[" — dots may sit inside the
+# name ("@jan.nowak"); not an email (the @ sits inside a word) and not a package name ("@types/node").
+# The word forms carry their value so a placeholder ("owner: TBD") does not count as an owner.
+OWNER_RE = re.compile(r"(?:^|[\s(\[])@([\w-]+(?:\.[\w-]+)*)(?![\w/-])"
+                      r"|\b(?:owners?|owned by|owns)\b\s*[:=-]?\s*([^,\n]+)", re.I)
+# A value is an owner only under a positive rule: it starts with "-", "–", "—" or "?" and is no owner;
+# leading wrapping characters (space, brackets, quotes, markup) are dropped; what remains must start
+# with a letter or "@" (a date is no owner) and must not start with a placeholder word — the word ends
+# there or is followed by a non-letter, so "Tbdowski" and "Nonet team" are owners.
+NOT_AN_OWNER_START = ("-", "–", "—", "?")
+OWNER_LEAD_DROP = " [(<{'\"'*_`;"
+PLACEHOLDER_OWNERS = ("tbd", "tbc", "none", "n/a", "to be decided", "no owner yet", "@tbd")
+# A line is settled only by a status marker — no list of excluded words:
+#   start: after the bullet/number and an optional id, "[CLOSED]"/"[decided]" — then end of line, a
+#          space or one of ". : ( – —"; or CLOSED/DECIDED followed by end of line or one of ": . ( – —"
+#          with no space, or ". - – — (" after a space (a bare hyphen needs the space: "closed-source"
+#          is a compound); "Decided on YYYY-MM-DD" likewise (":" "." or end). "," "!" "?" do not settle.
+#   label: "Closed:"/"Decided:" right after ". ", "; " or " - ".
+#   end:   the word CLOSED/DECIDED (optional date, optional final ".") after ". ; - – —" and a space,
+#          or a trailing bracket holding only that word and an optional date.
+SETTLED_START_RE = re.compile(
+    r"^(?:[-*+]|\d+[.)])?\s*(?:[A-Z]{1,3}-\d+[:.-]?\s*)?"
+    r"(?:\[(?:closed|decided)\](?=$|[\s.(:–—])"
+    r"|(?:closed|decided)\b(?=$|[.(:–—]|\s+[.:\-–—(])"
+    r"|\bdecided\s+on\s+\d{4}-\d{2}-\d{2}(?=$|[.:]))", re.I)
+SETTLED_LABEL_RE = re.compile(r"(?:\.\s|;\s|\s-\s)(?:closed|decided):", re.I)
+SETTLED_END_RE = re.compile(r"[.;\-–—]\s+(?:closed|decided)(?:\s+\(?\d{4}-\d{2}-\d{2}\)?)?\s*\.?\s*$", re.I)
+SETTLED_END_BRACKET_RE = re.compile(r"[\[(](?:closed|decided)(?:\s+\d{4}-\d{2}-\d{2})?[\])]\s*\.?\s*$", re.I)
+D_REF_RE = re.compile(r"\bD-\d+\b")  # points at a recorded decision (D-n); its owner and date live there
 EXISTING_RE = re.compile(r"existing[ -]systems?|greenfield|from scratch|nothing (?:exists|to reuse)|no (?:legacy|current) system", re.I)
 TASK_ID_RE = re.compile(r"\b[A-Za-z]+\d*-T\d+\b")
 
@@ -477,6 +505,56 @@ def _lines(text: str) -> list[str]:
             if re.match(r"^\s*(?:[-*+]|\d+[.)]|OD-\d+|[A-Z]{1,3}-\d+)", ln)]
 
 
+def _word_before(text: str, idx: int) -> str:
+    """The last word before text[idx]: brackets and punctuation removed, lowercased."""
+    head = text[:idx].replace("(", " ").replace(")", " ").rstrip(".,;:!? \t-")
+    return head.rsplit(None, 1)[-1].lower() if head.strip() else ""
+
+
+def _strip_markup(ln: str) -> str:
+    """Markdown emphasis and code markup removed before matching: "**", "__" and backticks."""
+    return ln.replace("**", "").replace("__", "").replace("`", "")
+
+
+def _is_owner_value(val: str) -> bool:
+    """True when the value names a real owner — the positive rule: a value starting with "-", "–", "—"
+    or "?" is no owner; leading wrapping characters are dropped; what remains must start with a letter
+    or "@" (a date is no owner) and must not start with a placeholder word unless a letter follows it."""
+    v = val.strip()
+    if v[:1] in NOT_AN_OWNER_START:
+        return False
+    v = v.lstrip(OWNER_LEAD_DROP)
+    if not v or not (v[0].isalpha() or v[0] == "@"):
+        return False
+    low = v.lower()
+    return not any(low.startswith(p) and (len(low) == len(p) or not low[len(p)].isalpha()) for p in PLACEHOLDER_OWNERS)
+
+
+def _is_settled(ln: str) -> bool:
+    """True only for a status marker (see the SETTLED_* regexes); the word anywhere else keeps the line open."""
+    ln = _strip_markup(ln)
+    if SETTLED_START_RE.match(ln):
+        return True
+    if SETTLED_LABEL_RE.search(ln):
+        return True
+    return SETTLED_END_RE.search(ln) is not None or SETTLED_END_BRACKET_RE.search(ln) is not None
+
+
+def _has_owner(ln: str) -> bool:
+    """True when the line names a real owner: an @handle, or a word form whose value is not a placeholder.
+    "no owner yet" is a negation and names nobody."""
+    ln = _strip_markup(ln)
+    for m in OWNER_RE.finditer(ln):
+        if m.lastindex == 2 and _word_before(ln, m.start()) == "no":
+            continue
+        # A bare handle arrives without its "@": put it back, so a digit-first handle ("@4dam") is an
+        # owner just like "owner: @4dam" is, and "@tbd" stays a refused placeholder.
+        val = f"@{m.group(1)}" if m.lastindex == 1 else m.group(2)
+        if _is_owner_value(val):
+            return True
+    return False
+
+
 def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     """The check list of the spec (4.1). Failing checks do not block signing; extras_listed is a warning only."""
     repo = Path(project["repo_path"])
@@ -515,18 +593,22 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
                f"blocker tasks do not exist: {', '.join(missing_blockers)}"))
     add("unknowns_handled", ok, detail)
 
-    add("out_of_scope", bool(sec["out_of_scope"]["text"]), "out of scope is listed" if sec["out_of_scope"]["text"] else "out_of_scope is empty")
+    add("out_of_scope", bool(sec["out_of_scope"]["text"]), "out of scope is listed" if sec["out_of_scope"]["text"] else "out of scope is empty")
     add("extras_listed", bool(sec["extras"]["text"]), "extras are listed" if sec["extras"]["text"] else "no optional extras listed",
         warning=True)
 
     lines = _lines(sec["open_decisions"]["text"]) + _lines(sec["prework"]["text"])
-    bad = [ln[:40] for ln in lines if not (OWNER_RE.search(ln) and DATE_RE.search(ln))]
+    # a line that carries a status marker, or that points at a recorded D-n decision, is no longer open: skip it
+    open_lines = [ln for ln in lines if not (_is_settled(ln) or D_REF_RE.search(ln))]
+    bad = [ln[:40] for ln in open_lines if not (_has_owner(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
-        else f"{len(bad)} line(s) without owner or date, first: {bad[0]}")
+        else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}"
+             " | a line counts as settled when it starts with CLOSED: or Decided: or ends with . CLOSED "
+             "or (CLOSED); write the owner as owner: <name> or @name")
 
     cs = sec["current_state"]["text"]
     add("existing_system", bool(EXISTING_RE.search(cs)),
-        "the existing-system check is written" if EXISTING_RE.search(cs) else "current_state does not mention the existing-system check")
+        "the existing-system check is written" if EXISTING_RE.search(cs) else "current state does not mention the existing-system check")
 
     from moshpit.flow import sources  # sources imports this module
     srcs = sources.list_sources(repo)
