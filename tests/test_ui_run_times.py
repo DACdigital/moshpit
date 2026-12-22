@@ -27,7 +27,7 @@ DUR = re.compile(r"^(\d+s|\d+m( \d+s)?|\dh \dm)$")  # the duration format: "45s"
 
 def _ts(seconds_ago: int) -> str:
     """An ISO timestamp `seconds_ago` before now, in the same format the database writes."""
-    stamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds_ago)
+    stamp = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=seconds_ago)
     return stamp.isoformat(timespec="seconds")
 
 
@@ -75,14 +75,6 @@ def run_server(tmp_path):
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
-    conn = db.connect(path)
-    try:
-        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
-                             (DEMO_ID,)).fetchone()["id"]
-        _seed_runs(conn, agent)
-        conn.commit()
-    finally:
-        conn.close()
     app = create_app(path, ui_dist=DIST)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -91,6 +83,15 @@ def run_server(tmp_path):
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
+    conn = db.connect(path)
+    try:
+        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
+                             (DEMO_ID,)).fetchone()["id"]
+        _seed_runs(conn, agent)
+        conn.commit()
+    finally:
+        conn.close()
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     t.join(timeout=5)

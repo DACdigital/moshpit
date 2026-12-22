@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
-import { useAsync, useProjectEvents } from '../hooks'
+import { useAsync, useInterval, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, Time, useAction } from '../ui'
@@ -86,6 +86,42 @@ const ctxPct = (u: number) => Math.round(u <= 1 ? u * 100 : u)
 // a reading of a run that is not live is a past value: say how old it is
 const lastSeen = (s: number) => (s < 90 ? 'last seen just now' : s < 5400 ? `last seen ${Math.round(s / 60)} min ago` : `last seen ${Math.round(s / 3600)} h ago`)
 
+// a step that takes longer than this is warned about: it may be stuck
+const OVER_S = 300
+
+/** The time of a step ("14:32:05", local). Text that is not a date gives ''. */
+function clockOf(ts?: string | null): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/** A duration in seconds as a short label: "45s", "5m", "5m 5s", "1h 2m". */
+function durLabel(total: number): string {
+  const s = Math.max(0, Math.round(total))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (s < 3600) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
+  return `${Math.floor(m / 60)}h ${m % 60}m`
+}
+
+/** How long step i took: until the next step began; the last step of a live run counts up; the last step of a
+ * finished run ends with the run. null when the timestamps do not say. */
+function stepSeconds(events: RunEvent[], i: number, live: boolean, nowMs: number, endedAt?: string | null): number | null {
+  const start = Date.parse(events[i].ts)
+  if (Number.isNaN(start)) return null
+  let end: number | null = null
+  if (i + 1 < events.length) end = Date.parse(events[i + 1].ts)
+  else if (live) end = nowMs
+  else if (endedAt) end = Date.parse(endedAt)
+  return end == null || Number.isNaN(end) ? null : (end - start) / 1000
+}
+
+/** A step's text for the one-line "doing now" strip: short enough that a phone sees the whole strip. */
+const truncate = (s: string) => (s.length > 90 ? `${s.slice(0, 90)}…` : s)
+
 function line(e: RunEvent): string {
   const p = e.payload || {}
   switch (e.kind) {
@@ -144,6 +180,9 @@ export function RunView() {
     return open.size
   }, [events])
   const live = run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting'
+  // while the run is live the pinned "doing now" line and the current step count up every second
+  const [now, setNow] = useState(() => Date.now())
+  useInterval(() => { if (live) setNow(Date.now()) }, 1000)
   const ctx = useMemo(() => {
     const u = run?.context_used ?? [...events].reverse().find((e) => e.kind === 'usage' && e.payload?.context_used != null)?.payload.context_used
     return u == null ? null : ctxPct(Number(u))
@@ -151,6 +190,10 @@ export function RunView() {
   if (!pid || !rid) return <Navigate to="/" replace />
   const send = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runMessage(pid, rid, t)) !== undefined) setMsg('') }
   const redirect = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runRedirect(pid, rid, t)) !== undefined) setMsg('') }
+  // what the agent does now: the last event it sent; the elapsed time counts from when it arrived
+  const last = events[events.length - 1]
+  const since = last?.ts ?? run?.started_at
+  const nowSecs = live && since && !Number.isNaN(Date.parse(since)) ? (now - Date.parse(since)) / 1000 : null
   return (
     <>
       <PageHead title={`Run ${rid}`} sub={run ? `${run.state ?? run.status}` : ''}>
@@ -160,9 +203,28 @@ export function RunView() {
         {run && (
           <div className="disc" style={{ gridTemplateColumns: 'minmax(0,8fr) minmax(260px,3fr)' }}>
             <div className="stack">
+              {live && (
+                <div className={`nowline${nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label="Doing now">
+                  <span className="lbl">Doing now</span>
+                  <span className="act">{last ? `${last.kind} · ${truncate(line(last))}` : 'No output yet. The log fills as the agent works.'}</span>
+                  {nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
+                </div>
+              )}
               <div className="runlog" ref={log} tabIndex={0} aria-label="Run log" aria-live="polite" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollTop + t.clientHeight >= t.scrollHeight - 30) }}>
                 {events.length === 0 && <div className="muted">No output yet. The log fills as the agent works.</div>}
-                {events.map((e) => <div key={e.seq} className={`ev ${e.kind}`}><span className="k">{e.kind}</span><pre>{line(e)}</pre></div>)}
+                {events.map((e, i) => {
+                  const secs = stepSeconds(events, i, live, now, run?.ended_at)
+                  return (
+                    <div key={e.seq} className={`ev ${e.kind}`}>
+                      <span className="k">{e.kind}</span>
+                      <pre>{line(e)}</pre>
+                      <span className="t">
+                        <span className="clock">{clockOf(e.ts)}</span>
+                        {secs != null && <span className={`d${secs > OVER_S ? ' over' : ''}`}>{durLabel(secs)}</span>}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
               {!follow && <button className="btn btn-line btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setFollow(true)}>Jump to latest</button>}
               <div className="card">

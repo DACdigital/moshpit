@@ -277,10 +277,21 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 
 /* run view */
 .runlog { background: var(--well); border-radius: 6px; border: 1.5px solid var(--ink-hard); padding: 10px 12px; font: 13px/1.45 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; max-height: 62vh; overflow: auto; }
-.runlog .ev { display: grid; grid-template-columns: 70px 1fr; gap: 8px; padding: 2px 0; border-bottom: 1px dashed rgba(128,128,150,.15); }
+.runlog .ev { display: grid; grid-template-columns: 70px minmax(0,1fr) auto; gap: 8px; padding: 2px 0; border-bottom: 1px dashed rgba(128,128,150,.15); }
 .runlog .k { color: var(--text-2); text-transform: uppercase; font-size: 11px; letter-spacing: .06em; padding-top: 2px; }
 .runlog .ev.assistant .k { color: var(--cyan); } .runlog .ev.tool_call .k { color: var(--gold); } .runlog .ev.error .k, .runlog .ev.question .k { color: var(--danger); }
 .runlog pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
+/* the time of a step and how long it took, right of the text; a step over five minutes is amber */
+.runlog .t { text-align: right; font-size: 11px; line-height: 1.35; color: var(--text-2); white-space: nowrap; }
+.runlog .t .clock, .runlog .t .d { display: block; }
+.runlog .t .d.over { color: var(--amber); }
+/* the pinned "doing now" strip: what the agent works on and for how long, above the scrolling log */
+.nowline { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; padding: 8px 12px; border: 1.5px solid var(--seam-soft); border-radius: 6px; background: var(--well); }
+.nowline .lbl { flex: none; }
+.nowline .act { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.nowline .el { flex: none; font-variant-numeric: tabular-nums; }
+.nowline.warn { border-color: var(--amber); }
+.nowline.warn .act, .nowline.warn .el { color: var(--amber); }
 .ctxmeter { height: 12px; border-radius: 6px; background: var(--well); border: 1.5px solid var(--ink-hard); overflow: hidden; }
 .ctxmeter i { display: block; height: 100%; background: var(--cyan); }
 .ctxmeter i.hot { background: var(--danger); }
@@ -397,7 +408,7 @@ a.chip { text-decoration: none; }
   .tabs { overflow-x: auto; flex-wrap: nowrap; }
   .tabs button { white-space: nowrap; }
   .row.wrap, .acts { gap: 8px; }
-  .runlog .ev { grid-template-columns: 54px 1fr; }
+  .runlog .ev { grid-template-columns: 54px minmax(0,1fr) auto; }
   .kv { grid-template-columns: 1fr; gap: 0 }
   .kv dd { margin-bottom: 8px; }
 
