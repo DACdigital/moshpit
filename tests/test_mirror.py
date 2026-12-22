@@ -265,7 +265,27 @@ def _data_dir_is_a_symlink(data):
     return PID, {"data_dir": link}
 
 
+def _mirrors_is_a_symlink(data):
+    (data / "elsewhere").mkdir(mode=0o700)
+    mirrors_of(data).symlink_to(data / "elsewhere")
+    return PID, {}
+
+
+def _mirrors_has_a_wide_mode(data):
+    mirrors_of(data).mkdir()
+    mirrors_of(data).chmod(0o755)
+    return PID, {}
+
+
+def _mirrors_is_a_file(data):
+    mirrors_of(data).write_text("")
+    return PID, {}
+
+
 CREATE_ROWS = [
+    ("mirrors-symlink", "symlink", _mirrors_is_a_symlink),
+    ("mirrors-wide-mode", "owner_or_mode", _mirrors_has_a_wide_mode),
+    ("mirrors-is-a-file", "unreadable", _mirrors_is_a_file),
     ("data-dir-symlink", "symlink", _data_dir_is_a_symlink),
     ("exists", "exists", _exists),
     ("leftover-tmp", "leftover_tmp", _leftover),
@@ -302,6 +322,18 @@ def test_a_failure_while_building_cleans_up_and_leaks_no_path(data, tmp_path):
     assert not (mirrors_of(data) / f"{PID}.git.tmp").exists() and not (mirrors_of(data) / f"{PID}.git").exists()
     (mirrors_of(data) / f"{PID}.check.tmp").rmdir()
     assert mirror.create(data, PID, MAIN).is_dir()
+
+
+def test_a_mirrors_dir_that_cannot_be_made_leaks_no_path(tmp_path):
+    """A data dir so deep that `<data>/mirrors` is over the path limit: the mkdir fails for every user, root too."""
+    deep = tmp_path
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX") - 1  # the NUL byte
+    while limit - len(os.fsencode(deep)) > 5:
+        deep = deep / ("d" * min(200, limit - len(os.fsencode(deep)) - 5))
+    deep.mkdir(parents=True)
+    err = _refusal(lambda: mirror.create(deep, PID, MAIN))
+    assert err.category == "unreadable"
+    _no_host_path(err, tmp_path)
 
 
 def test_a_check_file_over_the_size_cap_is_unreadable_even_when_it_is_valid_json(made, data):
