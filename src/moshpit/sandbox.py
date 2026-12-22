@@ -194,8 +194,11 @@ PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
 HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
-# The folders of a Claude config dir that hold the session store: full transcripts, with secrets and client data.
-SESSION_STORE = ("projects", "todos", "sessions")
+# What no agent may see in any Claude config dir: the session store (full transcripts), the login file, and the prompt
+# history, pastes, file copies and debug logs, which all hold secrets and client data. The one list, for the sandbox and
+# the read-only gate. The notes, settings and skills of a config dir are not on it.
+HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
+                        "file-history", "debug")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -225,11 +228,12 @@ def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
     return out
 
 
-def session_store_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
-    """The session store folders of every config dir, each as named and, when a symlink leads elsewhere, resolved."""
+def hidden_config_paths(seat_dirs: Sequence[object] = ()) -> list[Path]:
+    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, each as named and, when a symlink leads elsewhere,
+    resolved."""
     out: list[Path] = []
     for cfg in claude_config_dirs(seat_dirs):
-        for name in SESSION_STORE:
+        for name in HIDDEN_IN_CONFIG_DIR:
             for p in (cfg / name, Path(os.path.realpath(cfg / name))):
                 if p not in out:
                     out.append(p)
@@ -395,10 +399,10 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
-    read-programs.json), every project's push key named in integrations.yaml, and the operator's ssh, gh and glab
-    config."""
+    read-programs.json), every project's push key named in integrations.yaml, the operator's ssh, gh and glab
+    config, and the private entries of every Claude config dir."""
     home = Path.home()
-    out = [home / h for h in HIDDEN_IN_HOME] + session_store_dirs(_seat_config_dirs())
+    out = [home / h for h in HIDDEN_IN_HOME] + hidden_config_paths(_seat_config_dirs())
     dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
     for d in dirs:
         out.append(d)
@@ -486,7 +490,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     exe = shutil.which("bwrap") or "bwrap"
     home = Path.home()
     secrets = secret_paths(data_dir, hide)
-    hidden_home = [home / h for h in HIDDEN_IN_HOME] + session_store_dirs(_seat_config_dirs())
+    hidden_home = [home / h for h in HIDDEN_IN_HOME] + hidden_config_paths(_seat_config_dirs())
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv",
