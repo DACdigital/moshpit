@@ -48,6 +48,27 @@ def _short(value, limit: int) -> str:
     return cut_words(" ".join(text.split()), limit)
 
 
+def _context(payload: dict) -> str:
+    """The approval context for the lead. An open question keeps every option and the suggested answer whole;
+    only the question text is cut. Any other payload keeps the plain cut at a word."""
+    if isinstance(payload.get("question"), str):
+        shown = {**payload, "question": cut_words(payload["question"], PAYLOAD_LIMIT)}
+        return " ".join(json.dumps(shown, default=str).split())
+    return _short(payload, PAYLOAD_LIMIT)
+
+
+def _decision_note(note: str, limit: int) -> str:
+    """A decision line for the digest. A human's or the lead's reason reaches whole; the covered note
+    'question -> answer' keeps the answer whole and cuts only its question part at a word."""
+    if not note.startswith("covered by "):
+        return note
+    head, sep, rest = note.partition("): ")
+    question, arrow, answer = rest.partition(" -> ")
+    if not sep or not arrow:  # not the covered shape we write: leave it whole
+        return note
+    return head + sep + cut_words(question, limit) + arrow + answer
+
+
 def _who(conn, pid: str, agent_id: str | None) -> str:
     if not agent_id:
         return "moshpit"
@@ -65,7 +86,7 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
     parts.append(f"raised {a['created_at']}")
     payload = json.loads(a["payload"] or "{}")
     if payload:
-        parts.append("context: " + _short(payload, PAYLOAD_LIMIT))
+        parts.append("context: " + _context(payload))
     return " | ".join(parts)
 
 
@@ -136,7 +157,7 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
     if decided:
         out += ["", "## Recent decisions"]
         out += [f"- {a['id']} {a['status']} by {a['decider_kind']} {a['decided_by']}: "
-                f"{_short(a['decision_note'] or 'no reason', 120)}" for a in decided]
+                f"{_decision_note(a['decision_note'] or 'no reason', 120)}" for a in decided]
 
     from moshpit.flow import po  # the PO decisions file of the project repo
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
