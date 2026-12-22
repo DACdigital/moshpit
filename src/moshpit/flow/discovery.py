@@ -45,7 +45,9 @@ MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_SECTION_CHARS = 20_000
 GATE_TITLE = "Sign the brief and architecture"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-OWNER_RE = re.compile(r"\bowner\b\s*[:=-]?\s*\S+", re.I)
+OWNER_RE = re.compile(r"@[\w.-]+|\b(?:owner|owned by|owns)\b\s*[:=-]?\s*\S+", re.I)
+SETTLED_RE = re.compile(r"\b(?:closed|decided)\b", re.I)  # a closed or decided line is no longer open
+D_REF_RE = re.compile(r"\bD-\d+\b")  # points at a recorded decision (D-n); its owner and date live there
 EXISTING_RE = re.compile(r"existing[ -]systems?|greenfield|from scratch|nothing (?:exists|to reuse)|no (?:legacy|current) system", re.I)
 TASK_ID_RE = re.compile(r"\b[A-Za-z]+\d*-T\d+\b")
 
@@ -462,9 +464,11 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
         warning=True)
 
     lines = _lines(sec["open_decisions"]["text"]) + _lines(sec["prework"]["text"])
-    bad = [ln[:40] for ln in lines if not (OWNER_RE.search(ln) and DATE_RE.search(ln))]
+    # a line that is closed or decided, or that points at a recorded D-n decision, is no longer open: skip it
+    open_lines = [ln for ln in lines if not (SETTLED_RE.search(ln) or D_REF_RE.search(ln))]
+    bad = [ln[:40] for ln in open_lines if not (OWNER_RE.search(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
-        else f"{len(bad)} line(s) without owner or date, first: {bad[0]}")
+        else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}")
 
     cs = sec["current_state"]["text"]
     add("existing_system", bool(EXISTING_RE.search(cs)),
