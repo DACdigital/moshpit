@@ -391,19 +391,21 @@ class LeadAgent:
         return done
 
     def _unanswered(self) -> dict[str, list[tuple[str, float]]]:
-        """The open questions that wait for the lead, per project: (id, raised at). Rows are read again on every scan,
-        never cached: an answer or an autonomy flip changes them between two scans. A row whose time cannot be read is
-        left alone: moshpit does not guess how long a question has waited."""
+        """The open questions that wait for the lead, per project: (id, when its wait started). Rows are read again on
+        every scan, never cached: an answer or an autonomy flip changes them between two scans. The wait starts when the
+        question became the lead's, not when it was asked: a question that waited in the human inbox gets the project's
+        whole timeout from the flip. A row whose time cannot be read is left alone: moshpit does not guess how long a
+        question has waited."""
         conn = db.connect(self.db_path)
         try:
-            rows = conn.execute("SELECT project_id, id, created_at FROM approval WHERE status = 'open'"
+            rows = conn.execute("SELECT project_id, id, lead_at, created_at FROM approval WHERE status = 'open'"
                                 " AND mode = 'lead' AND gate IN ('stuck', 'question')").fetchall()
         finally:
             conn.close()
         waiting: dict[str, list[tuple[str, float]]] = {}
         for r in rows:
-            try:
-                raised = datetime.fromisoformat(r["created_at"]).timestamp()
+            try:  # the stamp of the flip, or the day it was raised for the lead
+                raised = datetime.fromisoformat(r["lead_at"] or r["created_at"]).timestamp()
             except (TypeError, ValueError):
                 continue
             waiting.setdefault(r["project_id"], []).append((r["id"], raised))

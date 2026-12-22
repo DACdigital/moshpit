@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from moshpit import audit
+from moshpit import audit, db
 from moshpit.gates import approvals
 from moshpit.flow.gitio import REPO_LOCK, identity_args
 from moshpit.gates.errors import GateError
@@ -158,7 +158,10 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
         moved = [r["id"] for r in rows
                  if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]))]
         for aid in moved:
-            conn.execute("UPDATE approval SET mode = 'lead' WHERE project_id = ? AND id = ?", (project_id, aid))
+            # The wait for the lead's answer starts now, and the row is not escalated already: a question that went to
+            # the human and comes back to the lead is the lead's again, and can be escalated again.
+            conn.execute("UPDATE approval SET mode = 'lead', lead_at = ?, escalated = 0"
+                         " WHERE project_id = ? AND id = ?", (db.now(), project_id, aid))
             audit.record(conn, project_id, "moved approval to lead", "approval", aid,
                          {"reason": "autonomy set to autonomous"}, actor_type="moshpit", actor_id="moshpit")
     audit.record(conn, project_id, "changed autonomy", "project", project_id,
