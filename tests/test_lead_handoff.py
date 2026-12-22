@@ -2018,7 +2018,7 @@ def test_a_start_that_fails_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
 
 def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypatch):
     crew = Crew(env)
-    home, reason = long_home_reason()
+    reason = long_path_reason()
 
     async def send(live, text):
         raise RuntimeError(reason)
@@ -2038,7 +2038,7 @@ def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypat
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    assert message.startswith("broke at <path>: xxx") and len(message) == 300
 
 
 def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, monkeypatch):

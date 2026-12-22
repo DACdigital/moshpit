@@ -51,6 +51,19 @@ def hide_paths(text: str) -> str:
     return _BARE_PATH.sub("<path>", _QUOTED_PATH.sub(r"\1<path>\1", text))
 
 
+def cut_file_quotes(text: str) -> str:
+    """Without the lines of the file that a YAML error quotes."""
+    return _YAML_QUOTE.sub("", text)
+
+
+def error_block(text: str) -> str:
+    """What a failed installer says went wrong: from its first `error:` or `×` line on, on one line, paths hidden.
+    With no such line, the last line."""
+    lines = [line.strip() for line in text.strip().splitlines()] or [""]
+    start = next((i for i, line in enumerate(lines) if line.startswith(("error:", "×"))), len(lines) - 1)
+    return " ".join(hide_paths("\n".join(lines[start:])).split("\n"))
+
+
 def _cut_output(text: str) -> str:
     """A failed git or setup command keeps its name, not what it printed."""
     return _SETUP_OUTPUT.sub(r"\1", _GIT_OUTPUT.sub(r"git \1\2 failed", text))
@@ -59,7 +72,7 @@ def _cut_output(text: str) -> str:
 def agent_text(text: str) -> str:
     """Error text that an agent may read: no git or setup output, no quoted file lines, no absolute or home path.
     Relative paths and the other lines stay: the agent needs them to act."""
-    return hide_paths(_YAML_QUOTE.sub("", _cut_output(text)))
+    return hide_paths(cut_file_quotes(_cut_output(text)))
 
 
 def agent_error(e: BaseException) -> str:

@@ -22,7 +22,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -2461,16 +2461,16 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
         ok, out = await deps.install(p["repo_path"], a["payload"]["package"], a["payload"]["version"])
-        last = short_reason((out.strip().splitlines() or [""])[-1])  # the installer's error line, never its whole output
+        reason = forge.safe_reason(error_block(out))  # no token, at most 300 characters
         with self.conn() as c:
             audit.record(c, pid, "installed dependency" if ok else "dependency install failed", "approval", a["id"],
-                         {"package": a["payload"]["package"], "version": a["payload"]["version"], "output": last},
+                         {"package": a["payload"]["package"], "version": a["payload"]["version"], "output": reason},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
         spec = f"{a['payload']['package']}=={a['payload']['version']}"
         text = (f"{a['id']}: {spec} is installed in the project's .venv (../../.venv/bin/python from your worktree). "
                 "Add it to pyproject.toml." if ok else
-                f"{a['id']}: the PO approved {spec}, but the install failed: {last}. Tell the PO with moshpit_ask.")
+                f"{a['id']}: the PO approved {spec}, but the install failed: {reason.rstrip('. ')}. Tell the PO with moshpit_ask.")
         if a.get("run_id"):
             await self.get_mgr().deliver(pid, a["run_id"], text)
 

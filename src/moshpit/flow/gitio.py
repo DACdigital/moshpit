@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.privacy import agent_text, git_env, git_identity_args, hide_paths, scrub_paths
+from moshpit.privacy import agent_text, cut_file_quotes, git_env, git_identity_args, hide_paths, scrub_paths
 from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
@@ -77,7 +77,7 @@ def clean_error(e: Exception, repo: Path | str) -> str:
         msg = f"{type(e).__name__}: {e.strerror or 'failed'}"
     else:
         msg = type(e).__name__
-    return hide_paths(scrub_paths(msg.replace(str(repo), "<repo>")))
+    return hide_paths(scrub_paths(cut_file_quotes(msg).replace(str(repo), "<repo>")))
 
 
 class FileKept(Exception):
