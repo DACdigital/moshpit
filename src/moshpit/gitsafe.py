@@ -162,6 +162,14 @@ class MirrorRefused(RunnerError):
         self.category = category
 
 
+class SshPathRefused(RunnerError):
+    """The known_hosts path or the key path holds a character that ssh cannot take."""
+    TEXT = 'the data folder or deploy key path holds a double quote, a line break or "${", which ssh cannot take'
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
 class HostKeyNotTrusted(RunnerError):
     """No pinned known_hosts file for this remote: no network call runs."""
 
@@ -435,11 +443,24 @@ def _build(prog: str, mode: str, args: Sequence[str], refs: Sequence[str], paths
     return argv
 
 
+def _ssh_path(path: Path | str) -> str:
+    """`path` as an ssh option value that ssh reads back unchanged. ssh parses the value again after the shell: it splits
+    at spaces, reads backslash escapes, and expands `%` tokens and `${VAR}`. Raises SshPathRefused for what no escape
+    covers."""
+    text = str(path)
+    if '"' in text or "\n" in text or "${" in text:
+        raise SshPathRefused()
+    return '"' + text.replace("\\", "\\\\").replace("%", "%%") + '"'
+
+
 def ssh_command(key: Path | str, known_hosts: Path | str) -> str:
     """The value of GIT_SSH_COMMAND: ssh without a config file, with the deploy key only, no agent, no prompt, and the
-    host key checked against one pinned known_hosts file. moshpit never reads the key."""
-    words = [SSH, "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+    host key checked against one pinned known_hosts file. moshpit never reads the key.
+
+    The key is `-o IdentityFile`, not `-i`: `-i` looks for the file before it reads `%%`, drops an option whose file it
+    does not find, and ssh then offers the user's own keys."""
+    words = [SSH, "-F", "/dev/null", "-o", f"IdentityFile={_ssh_path(key)}", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={_ssh_path(known_hosts)}",
              "-o", "GlobalKnownHostsFile=/dev/null"]
     return " ".join(shlex.quote(w) for w in words)
 

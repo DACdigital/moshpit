@@ -273,9 +273,9 @@ def _ssh_words(cmd: str) -> list[str]:
 def test_the_ssh_argv_is_pinned(tmp_path):
     key, kh = tmp_path / "push.key", tmp_path / "known_hosts" / "p"
     words = _ssh_words(gitsafe.ssh_command(key, kh))
-    assert words == [gitsafe.SSH, "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes",
+    assert words == [gitsafe.SSH, "-F", "/dev/null", "-o", f'IdentityFile="{key}"', "-o", "IdentitiesOnly=yes",
                      "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                     "-o", f"UserKnownHostsFile={kh}", "-o", "GlobalKnownHostsFile=/dev/null"]
+                     "-o", f'UserKnownHostsFile="{kh}"', "-o", "GlobalKnownHostsFile=/dev/null"]
 
 
 def test_the_ssh_argv_trusts_one_known_hosts_file_and_checks_it_strictly(tmp_path):
@@ -284,7 +284,7 @@ def test_the_ssh_argv_trusts_one_known_hosts_file_and_checks_it_strictly(tmp_pat
     kh = tmp_path / "known_hosts" / "p"
     words = _ssh_words(gitsafe.ssh_command(tmp_path / "push.key", kh))
     opts = [words[i + 1] for i, w in enumerate(words) if w == "-o"]
-    assert f"UserKnownHostsFile={kh}" in opts
+    assert f'UserKnownHostsFile="{kh}"' in opts
     assert "StrictHostKeyChecking=yes" in opts
     assert "GlobalKnownHostsFile=/dev/null" in opts
     assert sum(o.startswith(("UserKnownHostsFile=", "GlobalKnownHostsFile=")) for o in opts) == 2
@@ -294,8 +294,8 @@ def test_the_ssh_command_survives_a_path_with_spaces_and_quotes(tmp_path):
     key = tmp_path / "a key's dir" / "push.key"
     kh = tmp_path / "known hosts"
     words = _ssh_words(gitsafe.ssh_command(key, kh))
-    assert words[words.index("-i") + 1] == str(key)
-    assert f"UserKnownHostsFile={kh}" in words
+    assert f'IdentityFile="{key}"' in words
+    assert f'UserKnownHostsFile="{kh}"' in words
 
 
 # What ssh does to a path after the shell: it splits an option value at spaces, expands `%` tokens and `${VAR}`, and
@@ -312,9 +312,10 @@ def _real_ssh(cmd: str, *extra: str) -> str:
 
 
 def _identity_files(cmd: str) -> list[str]:
-    """The key files ssh loads. The proxy command ends the connection at once: no network."""
+    """The key files ssh takes, each as `<path> type <n>` (-1: not loaded). The proxy command ends the connection at
+    once: no network. ssh's log doubles a backslash."""
     out = _real_ssh(cmd, "-v", "-o", "ProxyCommand=/bin/false")
-    return [line.split("identity file ", 1)[1].rsplit(" type ", 1)[0] for line in out.splitlines()
+    return [line.split("identity file ", 1)[1].replace("\\\\", "\\") for line in out.splitlines()
             if "identity file " in line and "-cert type " not in line]
 
 
@@ -326,12 +327,12 @@ def test_the_real_ssh_takes_both_paths_unchanged(name, tmp_path):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
     cmd = gitsafe.ssh_command(key, kh)
     assert f"userknownhostsfile {kh}" in _real_ssh(cmd, "-G").splitlines()
-    assert _identity_files(cmd) == [str(key)]
+    assert _identity_files(cmd) == [f"{key} type 3"]  # 3: the ed25519 key was read
 
 
 def test_a_missing_deploy_key_never_falls_back_to_the_users_own_keys(tmp_path):
     key = tmp_path / "none" / "push.key"
-    assert _identity_files(gitsafe.ssh_command(key, tmp_path / "known_hosts")) == [str(key)]
+    assert _identity_files(gitsafe.ssh_command(key, tmp_path / "known_hosts")) == [f"{key} type -1"]
 
 
 @pytest.mark.parametrize("bad", ['a"b', "a\nb", "a${HOME}b"], ids=["double-quote", "newline", "variable"])
@@ -376,9 +377,9 @@ def test_remote_mode_runs_the_pinned_ssh_through_the_seam(mirror, scratch, tmp_p
     assert r.returncode != 0
     lines = log.read_text().splitlines()
     args = [ln[4:] for ln in lines if ln.startswith("ARG:")]
-    assert args[:12] == ["-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+    assert args[:12] == ["-F", "/dev/null", "-o", f'IdentityFile="{key}"', "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
                          "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
-    assert f"UserKnownHostsFile={kh}" in args and "GlobalKnownHostsFile=/dev/null" in args
+    assert f'UserKnownHostsFile="{kh}"' in args and "GlobalKnownHostsFile=/dev/null" in args
     env = "\n".join(ln for ln in lines if not ln.startswith("ARG:"))
     assert "SSH_AUTH_SOCK" not in env and "fake.invalid:3128" not in env and "/fake/agent.sock" not in env
     assert "GITHUB_TOKEN" not in env and "LD_PRELOAD" not in env

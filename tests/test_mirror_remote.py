@@ -530,8 +530,8 @@ def test_ls_remote_uses_the_projects_pinned_known_hosts_and_the_deploy_key_only(
         mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key)
     args = [line[4:] for line in log.read_text().splitlines() if line.startswith("ARG:")]
     assert args[args.index("-F") + 1] == "/dev/null"
-    assert args[args.index("-i") + 1] == str(key)
-    assert f"UserKnownHostsFile={data / 'known_hosts' / PID}" in args
+    assert f'IdentityFile="{key}"' in args
+    assert f"UserKnownHostsFile=\"{data / 'known_hosts' / PID}\"" in args
     assert "IdentitiesOnly=yes" in args and "StrictHostKeyChecking=yes" in args and "BatchMode=yes" in args
 
 
