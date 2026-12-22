@@ -47,6 +47,81 @@ PAGES = {
     "/hidden": GOOD.replace("<p>", "<a href='#' style='position:absolute;left:-9999px'>skip</a>"
                             "<button style='opacity:0;width:10px;height:10px'>x</button><p>"),
     "/clipped": GOOD.replace("<p>", "<div style='width:50px;overflow:hidden;white-space:nowrap'>a very long clipped line</div><p>"),
+    "/drawer-abs": GOOD.replace("<p>", "<nav style='position:absolute;top:0;left:0;width:300px;height:100%;"
+                                "transform:translateX(100vw)'><a href='#' style='display:block;width:300px;height:50px'>Menu</a>"
+                                "</nav><p>"),
+    "/drawer-open": GOOD.replace("<p>", "<nav style='position:fixed;top:0;left:0;width:120vw;height:100%'>"
+                                 "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/abs-escape": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'>"
+                                "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-clipped": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                                 "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/nav-inline": GOOD.replace("<p>", "<nav><a href='#'>Home</a> <a href='#'>About</a> <a href='#'>Contact</a></nav><p>"),
+    "/nav-big": GOOD.replace("<p>", "<nav><a href='#' style='display:inline-block;min-width:48px;min-height:48px'>Home</a>"
+                             " <a href='#' style='display:inline-block;min-width:48px;min-height:48px'>About</a></nav><p>"),
+    "/pushed-off": GOOD.replace("</head>", "<style>html,body{overflow-x:hidden}</style></head>").replace(
+        "<p>", "<a href='#' class='s' style='display:block;margin-left:500px;width:60px;height:20px'>Lost</a>"
+        "<a href='#' class='rm' style='display:block;position:relative;margin-left:500px;width:60px;height:20px'>Lost</a>"
+        "<a href='#' class='rl' style='display:block;position:relative;left:500px;width:60px;height:20px'>Lost</a>"
+        "<div class='rw' style='position:relative;margin-left:500px'>"
+        "<a href='#' class='rc' style='display:block;width:60px;height:20px'>Lost</a></div><p>"),
+    "/drawer-translate": GOOD.replace("<p>", "<nav style='position:static;width:300px;translate:100vw'>"
+                                      "<a href='#' style='display:block;width:300px;height:20px'>Menu</a></nav><p>"),
+    "/drawer-abs-plain": GOOD.replace("<p>", "<nav style='position:absolute;top:0;left:100vw;width:300px;height:100%'>"
+                              "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/drawer-relative-transform": GOOD.replace("<p>", "<nav style='position:relative;width:300px;transform:translateX(100vw)'>"
+                                                "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/drawer-relative-translate": GOOD.replace("<p>", "<nav style='position:relative;width:300px;translate:100vw'>"
+                                               "<a href='#' style='display:block;width:300px;height:50px'>Menu</a></nav><p>"),
+    "/abs-in-positioned": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'><div style='position:relative'>"
+                                       "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div></div><p>"),
+    "/abs-in-transformed": GOOD.replace("<p>", "<div style='transform:translateX(0);overflow:hidden;width:200px;height:50px'>"
+                                        "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-paint": GOOD.replace("<p>", "<div style='contain:paint;width:200px;height:50px'>"
+                                  "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-filter": GOOD.replace("<p>", "<div style='filter:blur(0);overflow:hidden;width:200px;height:50px'>"
+                             "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-backdrop": GOOD.replace("<p>", "<div style='backdrop-filter:blur(0);overflow:hidden;width:200px;height:50px'>"
+                              "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-contain-layout": GOOD.replace("<p>", "<div style='contain:layout;overflow:hidden;width:200px;height:50px'>"
+                               "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change": GOOD.replace("<p>", "<div style='will-change:transform;overflow:hidden;width:200px;height:50px'>"
+                            "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-perspective": GOOD.replace("<p>", "<div style='perspective:1px;overflow:hidden;width:200px;height:50px'>"
+                             "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-scale": GOOD.replace("<p>", "<div style='scale:1.01;overflow:hidden;width:200px;height:50px'>"
+                    "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-rotate": GOOD.replace("<p>", "<div style='rotate:0.5deg;overflow:hidden;width:200px;height:50px'>"
+                    "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-preserve-3d": GOOD.replace("<p>", "<div style='transform-style:preserve-3d;overflow:hidden;width:200px;height:50px'>"
+                                "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-content-visibility": GOOD.replace("<p>", "<div style='content-visibility:auto;width:200px;height:50px'>"
+                                   "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change-contain": GOOD.replace("<p>", "<div style='will-change:contain;overflow:hidden;width:200px;height:50px'>"
+                                       "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change-position": GOOD.replace("<p>", "<div style='will-change:position;overflow:hidden;width:200px;height:50px'>"
+                                      "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-will-change-opacity": GOOD.replace("<p>", "<div style='will-change:opacity;overflow:hidden;width:200px;height:50px'>"
+                                     "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-in-container-type": GOOD.replace("<p>", "<div style='container-type:inline-size;overflow:hidden;width:200px;height:50px'>"
+                             "<div style='position:absolute;left:150px;width:300px;height:20px'>x</div></div><p>"),
+    "/abs-svg-clipped": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                            "<svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div><p>"),
+    "/abs-svg-static-wrapper": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                                   "<div><svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div></div><p>"),
+    "/abs-math-clipped": GOOD.replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                         "<math style='position:absolute;left:150px;width:300px;height:20px'><mn>7</mn></math></div><p>"),
+    "/abs-escape-svg": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'>"
+                        "<svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div><p>"),
+    # the svg carries a rect child: *:empty{display:none} would hide an empty svg and the page would pass
+    # without probing; the rules hide any empty element, a style-proof probe must stay visible
+    "/abs-svg-empty-rules": GOOD.replace("<style>", "<style>i:empty{display:none}"
+                                         "*:empty{display:none !important}")
+                               .replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                                "<svg style='position:absolute;left:150px;width:300px;height:20px'>"
+                                "<rect width='300' height='20'></rect></svg></div><p>"),
+    "/nav-row-div": GOOD.replace("<p>", "<div><a href='#'>Home</a> | <a href='#'>About</a> | <a href='#'>Contact</a></div><p>"),
+    "/nav-prose": GOOD.replace("<p>", "<nav><p>Read our <a href='#'>guide</a> before you start.</p></nav><p>"),
 }
 
 
@@ -85,9 +160,56 @@ def test_a_bad_page_is_found(site, name, kind):
     assert kind in kinds(check(site, name))
 
 
-@pytest.mark.parametrize("name", ["drawer", "table", "carousel", "inline", "footer", "checkbox", "hidden"])
+@pytest.mark.parametrize("name", ["drawer", "table", "carousel", "inline", "footer", "checkbox", "hidden",
+                                  "abs-clipped", "nav-big",
+                                  "abs-in-positioned", "abs-in-transformed", "abs-in-paint", "nav-prose",
+                                  "abs-in-filter", "abs-in-backdrop", "abs-in-contain-layout",
+                                  "abs-in-will-change", "abs-in-perspective", "abs-in-scale", "abs-in-rotate",
+                                  "abs-in-preserve-3d", "abs-in-content-visibility",
+                                  "abs-in-will-change-contain", "abs-in-will-change-position",
+                                  "abs-svg-clipped", "abs-svg-static-wrapper", "abs-math-clipped",
+                                  "abs-svg-empty-rules"])
 def test_good_patterns_do_not_fail(site, name):
     assert check(site, name)["findings"] == []
+
+
+@pytest.mark.parametrize("name", ["drawer-abs", "drawer-abs-plain", "drawer-translate",
+                                  "drawer-relative-transform", "drawer-relative-translate"])
+def test_a_closed_drawer_parked_off_the_screen_is_not_content_past_the_edge(site, name):
+    """A drawer closed by transform is parked outside the screen: its links are not findings. The page can still
+    scroll sideways into it, and that horizontal-scroll finding stays: it is a true defect of the page."""
+    res = check(site, name)
+    assert [f for f in res["findings"] if f["where"] != "html"] == []
+
+
+def test_an_open_drawer_past_the_edge_is_still_found(site):
+    assert "past-right-edge" in kinds(check(site, "drawer-open"))
+
+
+@pytest.mark.parametrize("name", ["abs-escape", "abs-in-will-change-opacity", "abs-in-container-type",
+                                  "abs-escape-svg"])
+def test_an_absolute_child_that_escapes_a_static_box_is_found(site, name):
+    """overflow:hidden on a static box does not clip an absolute child whose containing block is outside it.
+    will-change:opacity and container-type:inline-size do not make the box the containing block.
+    An absolute svg escaping a static clipping box is flagged the same way."""
+    assert "past-right-edge" in kinds(check(site, name))
+
+
+@pytest.mark.parametrize("name", ["nav-inline", "nav-row-div"])
+def test_inline_nav_rows_are_checked(site, name):
+    """A row of links is a row of targets, not prose with an inline link: the WCAG inline exception does not
+    cover it."""
+    assert "small-touch-target" in kinds(check(site, name))
+
+
+def test_content_pushed_off_the_screen_is_not_taken_for_a_drawer(site):
+    """Only a fixed, absolute or sticky box, or one with transform or translate, parked off the screen is a drawer.
+    An in-flow box, static or relative, pushed off screen is lost content and is flagged."""
+    res = check(site, "pushed-off")
+    edges = {f["where"] for f in res["findings"] if f["kind"] == "past-right-edge"}
+    touches = {f["where"] for f in res["findings"] if f["kind"] == "small-touch-target"}
+    assert {"a.s", "a.rm", "a.rl", "a.rc"} <= edges
+    assert {"a.s", "a.rm", "a.rl", "a.rc"} <= touches
 
 
 def test_a_lone_small_icon_button_still_fails(site):
@@ -297,15 +419,46 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     until(group_gone, "the process group is gone")
 
 
-def test_the_start_failure_keeps_the_app_output_and_has_its_own_hint(monkeypatch, tmp_path, real_home):
+def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
+    f = build_flow
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"},
-            "viewports": ["phone"]}
-    r = mobilecheck.run_project(spec, tmp_path)
-    assert r["status"] == "fail" and r["start_failed"] and "no node_modules here" in r["message"]
+    settings(f, mobile_check={"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"})
+    tid = to_review(f, "frontend-dev")
+    r = f.post(f"/tasks/{tid}/merge-request")
+    err = r.json()["error"]
+    assert r.status_code == 409 and err["code"] == "MERGE_CHECK"
+    assert "could not start the app" in err["message"] and "no node_modules here" in err["message"]
+    assert not f.approvals("merge")
+
+
+def test_a_runner_failure_keeps_its_own_hint(monkeypatch, tmp_path, real_home):
+    from moshpit.sandbox import RunResult
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command",
+                        lambda cmd, **kw: RunResult(0, "", limit="output", reason="the output limit"))
+    r = mobilecheck.run_project({"config": {"start_command": "true", "url": "http://127.0.0.1:{port}/"},
+                                 "viewports": ["phone"]}, tmp_path)
+    assert r["status"] == "fail" and r["start_failed"] and "the output limit" in r["message"]
     from moshpit.flow.service import merge_check_message
     msg = merge_check_message({"reason": "mobile_fail", "start_failed": True, "message": r["message"]}, "main")
     assert "could not start the app" in msg and "fix the layout" not in msg.lower()
+
+
+def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, monkeypatch, real_home):
+    """The check phase gets one timeout for all viewports together, not one per viewport."""
+    from moshpit.sandbox import RunResult
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw["timeout"])
+        return RunResult(0, '{"status": "pass", "message": "", "findings": []}')
+
+    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", fake_run)
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    cfg = {"start_command": "true", "url": "http://127.0.0.1:{port}/", "paths": ["/"]}
+    for vps in (["phone"], ["phone", "tablet", "desktop"]):
+        mobilecheck.run_project({"config": cfg, "viewports": vps}, tmp_path, timeout=10)
+    assert seen == [mobilecheck.START_WAIT_S + 10 + mobilecheck.STOP_GRACE_S + 10] * 2
 
 
 def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
