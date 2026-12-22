@@ -268,7 +268,9 @@ def test_the_scan_reports_every_mutation_form(label, source, expected):
 
 @pytest.mark.parametrize("method", sorted(_MUTATING_METHODS))
 def test_every_listed_mutating_method_is_a_form(method):
-    """Each method of the list is fed its own row: removing one from _MUTATING_METHODS reddens its row."""
+    """Each method of the list is fed its own row: the row reddens when the scan stops matching method calls
+    (its Call branch). The rows are generated from the list, so dropping a method drops its row; the table
+    rows and allow-list entries that use it redden instead."""
     source = f"items = []\n\n\ndef f(value):\n    items.{method}(value)\n"
     assert {name for name, _ in mutable_module_state(source)} == {"items"}
 
