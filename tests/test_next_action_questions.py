@@ -58,3 +58,22 @@ def test_an_agent_gate_that_blocks_still_comes_before_the_questions(conn, pid):
     approvals.raise_gate(conn, EventBus(), pid, "risky", "Allow Bash(rm x)", agent_id=agent_of(conn, "backend-dev"),
                          payload={"command": "rm x"})
     assert next_action.compute(conn, pid)["action"]["kind"] == "unblock"
+
+
+def test_a_stuck_gate_with_a_questions_list_gets_the_answer_card(conn, pid):
+    """The AskUserQuestion path files one stuck gate carrying a list of questions and no single `question` key.
+    The card must still say Answer and point at the questions screen, not Decide on the approvals screen."""
+    approvals.raise_gate(conn, EventBus(), pid, "stuck", "PO: which database?", agent_id=agent_of(conn, "analyst"),
+                         payload={"questions": [{"text": "which database?", "options": ["sqlite", "postgres"]}],
+                                  "kind": "how"})
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "answer" and act["screen"] == "questions" and act["count"] == 1
+    assert act["primary"] == "Answer" and "1" in act["title"]
+
+
+def test_a_stuck_gate_with_neither_question_key_still_gives_unblock(conn, pid):
+    """A stuck gate that carries no question at all is not a crew question: it keeps the unblock card."""
+    approvals.raise_gate(conn, EventBus(), pid, "stuck", "PO: gave up", agent_id=agent_of(conn, "backend-dev"),
+                         payload={"reason": "task too big"})
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "unblock" and act["screen"] == "approvals" and act["primary"] == "Decide"
