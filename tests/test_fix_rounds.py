@@ -191,6 +191,9 @@ def test_the_lead_cannot_approve_a_gate_left_from_before_a_send_back(flow):
         asyncio.run(engine.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
     assert e.value.code == "NOT_READY"
     assert f.phase()["discovery"] != "done" and f.approvals("phase")
+    set_verdict_stage(f)
+    verdict(f)  # a "not yet" while that gate is still open hands it to the person
+    assert f.approvals("phase")[0]["mode"] == "human"
 
 
 def test_a_rejection_by_the_lead_does_not_restart_the_round_count(flow):

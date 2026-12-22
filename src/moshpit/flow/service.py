@@ -784,12 +784,10 @@ class FlowService:
         db.begin_write(c)  # a verdict and this gate cannot pass each other
         missing = {d: m for d in discovery.DOCS if (m := discovery.missing_required(c, p, d))}
         if missing:
-            c.rollback()
             raise GateError(409, "DISCOVERY_INCOMPLETE", "required sections are not complete: " + "; ".join(
                 f"{d}: {', '.join(m)}" for d, m in missing.items()))
         if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
                      " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
-            c.rollback()
             raise GateError(409, "GATE_OPEN", "the gate to sign Discovery is already open")
         st = discovery.state(c, p)
         skipped = [s for s, done in (("challenge", st["ba_challenged"] and st["architect_challenged"]),
