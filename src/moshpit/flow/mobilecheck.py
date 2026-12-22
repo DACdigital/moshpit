@@ -64,14 +64,19 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
   const paints = (cs) => /paint|strict|content/.test(cs.contain);  // clips and holds absolute children
   const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX) || paints(cs);
   const moved = (cs) => cs.position !== 'static' || cs.transform !== 'none' || cs.translate !== 'none';
-  const holds = (cs) => moved(cs) || paints(cs);  // is this box the containing block of its absolute children
+  // filter, backdrop-filter, perspective, scale, rotate, contain:layout and will-change of them also make a box the
+  // containing block of its absolute children; paint keeps being the only one that clips.
+  const holds = (cs) => moved(cs) || paints(cs) || /layout/.test(cs.contain) || cs.filter !== 'none'
+    || cs.backdropFilter !== 'none' || cs.perspective !== 'none' || cs.scale !== 'none' || cs.rotate !== 'none'
+    || /transform|translate|perspective|filter|scale|rotate/.test(cs.willChange);  // is this box the containing block of its absolute children
   const offCanvas = (el) => {
     const r = el.getBoundingClientRect();
     return r.left >= vw || r.right <= 0;
   };
-  const inDrawer = (el) => {  // in a closed drawer: a positioned or transformed box parked outside the screen
+  const parked = (cs) => moved(cs) && cs.position !== 'relative';  // an in-flow box, static or relative, is not parked
+  const inDrawer = (el) => {  // in a closed drawer: a fixed, absolute or sticky box, or one transformed or translated, parked off screen
     for (let a = el; a && a !== document.body; a = a.parentElement)
-      if (offCanvas(a) && moved(getComputedStyle(a))) return true;
+      if (offCanvas(a) && parked(getComputedStyle(a))) return true;
     return false;
   };
   const hiddenTree = (el) => {
