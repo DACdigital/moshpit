@@ -6,6 +6,7 @@ import subprocess
 from importlib import resources
 from pathlib import Path
 
+from moshpit import branchname
 from moshpit.privacy import git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe
@@ -69,10 +70,16 @@ def init_branch(repo: Path) -> str:
 
 
 def check_branch_name(repo: Path, name: str) -> None:
-    """Raise NoBranch unless `name` is a branch name moshpit accepts: characters of [A-Za-z0-9._/-], no leading
-    dash, and one that `git check-ref-format --branch` accepts (that check runs last)."""
-    if (not name or not _BRANCH_CHARS.fullmatch(name) or name.startswith("-")
-            or git(repo, "check-ref-format", "--branch", name, check=False).returncode != 0):
+    """Raise NoBranch unless `name` can be a main branch (`branchname.refusal`) and `git check-ref-format --branch`
+    accepts it (that check runs last)."""
+    why = branchname.refusal(name)
+    if why == "long":
+        raise NoBranch(f"moshpit init cannot use a branch name longer than {branchname.MAX_LENGTH} characters; "
+                       "switch to another branch")
+    if why == "task":
+        raise NoBranch("moshpit init cannot use a main branch named task or under task/: those names are for task "
+                       "branches; switch to another branch")
+    if why or git(repo, "check-ref-format", "--branch", name, check=False).returncode != 0:
         raise NoBranch("moshpit init cannot use this branch name; use a branch named with letters, digits, . _ - /")
 
 
