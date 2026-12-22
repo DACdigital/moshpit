@@ -3,6 +3,7 @@ All names are invented."""
 
 import asyncio
 import json
+import subprocess
 
 import pytest
 
@@ -13,6 +14,7 @@ from moshpit.integrations import forge, review_post
 from moshpit.privacy import agent_text, short_reason
 from moshpit.runs.manager import RunError, _short_reason
 from moshpit.sandbox import RunResult
+from moshpit.template import write_template
 from tests.flow_env import GOOD_ADD, builder, make_api
 from tests.test_control_mcp import Mcp
 from tests.test_flow import manual  # noqa: F401  (fixture)
@@ -105,6 +107,19 @@ def test_control_create_project_gives_clean_source_and_first_message_errors(flow
     assert out["first_message_error"]["message"] == "setup command failed (2)", out
 
 
+def test_control_create_project_gives_no_line_of_a_sources_file_that_does_not_parse(flow, tmp_path):
+    (tmp_path / "three").mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path / "three")], check=True)
+    write_template(tmp_path / "three", "Three")  # a repo that already has its .moshpit files
+    kinds = tmp_path / "three" / ".moshpit" / "discovery" / "sources.yaml"
+    kinds.parent.mkdir(parents=True, exist_ok=True)
+    kinds.write_text("kinds:\n  private secret line: [")  # no newline: the parser quotes this line
+    out = Mcp(flow).ok("create_project", name="Three", repo_path=str(tmp_path / "three"),
+                       sources=[{"kind": "text", "ref": "n", "text": "x"}])
+    message = out["sources"]["failed"][0]["message"]
+    assert message.startswith("sources.yaml does not parse") and clean(message), out
+
+
 def test_a_failed_dependency_install_tells_the_agent_and_the_audit_one_clean_line(flow, monkeypatch):
     service = flow.c.app.state.flow
     told = []
@@ -122,6 +137,42 @@ def test_a_failed_dependency_install_tells_the_agent_and_the_audit_one_clean_lin
     row = details(flow, "dependency install failed")
     assert clean(told[0]) and "Permission denied: '<path>'" in told[0], told
     assert clean(row) and json.loads(row)["output"] == "error: Permission denied: '<path>'", row
+
+
+# what `uv pip install -q` prints for a package it cannot find, wrapped as it wraps it
+UV_NOT_FOUND = """  × No solution found when resolving dependencies:
+  ╰─▶ Because nosuch-pkg-xyz was not found in the provided package locations
+      and you require nosuch-pkg-xyz==9.9, we can conclude that your
+      requirements are unsatisfiable.
+"""
+UV_REASON = ("× No solution found when resolving dependencies: ╰─▶ Because nosuch-pkg-xyz was not found in the provided "
+             "package locations and you require nosuch-pkg-xyz==9.9, we can conclude that your requirements are "
+             "unsatisfiable.")
+
+
+@pytest.mark.parametrize("output, expected", [
+    (UV_NOT_FOUND, UV_REASON),
+    (f"warning: secret line\nerror: cannot open {LEAK}\n  caused by: denied", "error: cannot open <path> caused by: denied"),
+    ("secret line\ndid not run: no network", "did not run: no network"),
+    ("error: bad token ghp_" + "a" * 36, "error: bad token ***"),
+    ("error: " + "word " * 200, ("error: " + "word " * 200)[:300]),
+])
+def test_a_failed_install_keeps_the_error_block(flow, monkeypatch, output, expected):
+    service = flow.c.app.state.flow
+    told = []
+
+    async def install(*a):
+        return False, output
+
+    async def deliver(pid, run_id, text):
+        told.append(text)
+
+    monkeypatch.setattr(deps, "install", install)
+    monkeypatch.setattr(service.get_mgr(), "deliver", deliver)
+    asyncio.run(service.install_dependency("demo", {"id": "AP-1", "run_id": "r1",
+                                                    "payload": {"package": "nosuch-pkg-xyz", "version": "9.9"}}))
+    assert json.loads(details(flow, "dependency install failed"))["output"] == expected
+    assert f"the install failed: {expected.rstrip('. ')}. Tell the PO" in told[0], told
 
 
 @pytest.mark.parametrize("result, expected", [
@@ -164,11 +215,11 @@ def test_a_failed_render_gives_no_path_in_the_tool_result_or_the_audit(flow, mon
 def test_the_review_post_audit_has_no_path(proj, tmp_path):  # noqa: F811
     class Boom(FakeForge):
         def post_review(self, pr, review, uid=None, done=None, on_comment=None):
-            raise forge.ForgeError(f"gh api failed: cannot read {LEAK}/x")
+            raise forge.ForgeError(f"gh api failed: cannot read {LEAK}/x with ghp_{'a' * 36}")
 
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", Boom())
     detail = proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'").fetchone()["detail"]
-    assert clean(detail) and "gh api failed" in detail, detail
+    assert clean(detail) and "ghp_" not in detail and "gh api failed" in detail, detail
 
 
 def test_an_unparsable_handoff_setting_is_audited_without_a_line_of_the_file(env):  # noqa: F811
