@@ -10,7 +10,7 @@ from moshpit.flow import hygiene, po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
 from moshpit.gates import approvals, tasks
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import scrub_paths, short_reason
 from moshpit.gates.errors import GateError
 from moshpit.integrations import push
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -54,7 +54,7 @@ def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_
     r = git(repo, "branch", "-d", branch, check=False)
     local = "deleted" if r.returncode == 0 else "failed"
     audit.record(conn, pid, "branch deleted" if local == "deleted" else "branch delete failed", "branch", branch,
-                 {"output": (r.stderr or r.stdout).strip()[-300:]} if local == "failed" else {},
+                 {"output": short_reason(r.stderr or r.stdout)} if local == "failed" else {},
                  actor_type=actor_type, actor_id=actor_id)
     return {"local": local}
 
@@ -133,15 +133,18 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     if r.returncode != 0:
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)
+        lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
+        marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
+        cause = short_reason(marker)  # the audit row and the reply carry this cleaned cause, never the raw output
         out = tasks.apply_transition(conn, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
                                      note=f"merge conflict in {', '.join(files) or 'unknown files'}", via="merge")
-        audit.record(conn, pid, "merge conflict", "task", tid, {"files": files, "output": (r.stdout + r.stderr)[-500:]},
+        audit.record(conn, pid, "merge conflict", "task", tid, {"files": files, "output": cause},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()
         tasks.publish_task(bus, pid, out)
         publish(bus, pid, "merge", task_id=tid, outcome="conflict", files=files)
         if not files:
-            raise GateError(409, "MERGE_FAILED", f"git merge failed: {(r.stderr or r.stdout).strip()[:300]}")
+            raise GateError(409, "MERGE_FAILED", f"git merge failed: {cause}")
         raise MergeConflict(tid, files)
     merge_commit = head(repo)
     assert merge_commit is not None  # the merge just succeeded
@@ -171,7 +174,7 @@ def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_ty
         branches = _delete_branches(conn, bus, project, task, keep=keep, actor_type=actor_type,
                                     actor_id=actor_id) if removed else {"local": "skipped"}
     except Exception as e:
-        branches = {"local": "failed", "error": f"{type(e).__name__}: {e}"[:300]}
+        branches = {"local": "failed", "error": short_reason(f"{type(e).__name__}: {e}")}
     conn.commit()  # the audit row above opened a write transaction; end it before the slow push
     pushed = push.push_after_merge(conn, bus, project, merge_commit, actor_type=actor_type, actor_id=actor_id)
     if branches["local"] == "deleted" and pushed.get("outcome") == "pushed":
@@ -180,7 +183,7 @@ def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_ty
                                                            actor_id=actor_id)["outcome"]
         except Exception as e:
             branches["remote"] = "failed"
-            branches["error"] = f"{type(e).__name__}: {e}"[:300]
+            branches["error"] = short_reason(f"{type(e).__name__}: {e}")
     conn.commit()
     # when merges go through a forge pull request, pass delete-branch there.
     return {"task": tasks.get(conn, pid, tid), "merge_commit": merge_commit, "worktree_removed": removed, "push": pushed,

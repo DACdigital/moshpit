@@ -176,6 +176,8 @@ def _walk(root: Path | str, parts: Sequence[str], *, create: bool = False) -> in
             nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
         except OSError as e:  # ELOOP: a link; ENOTDIR: a file or a link to one; ENOENT: missing
             os.close(fd)
+            if isinstance(e, FileNotFoundError):  # a missing folder: nothing below it exists either
+                raise FileMissing(f"{part} cannot be read: {_reason(e)}") from None
             raise ReadError(f"{part} cannot be read: {_reason(e)}") from None
         os.close(fd)
         fd = nxt

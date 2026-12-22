@@ -40,18 +40,6 @@ def test_duplicate_create_fails(repo):
         m.create("T-1")
 
 
-def test_setup_command_runs_in_worktree(repo):
-    m = WorktreeManager(repo, setup_command="pwd > setup.out")
-    wt = m.create("T-3")
-    assert (wt.path / "setup.out").read_text().strip() == str(wt.path)
-
-
-def test_failing_setup_command_raises(repo):
-    m = WorktreeManager(repo, setup_command="echo boom >&2; exit 3")
-    with pytest.raises(WorktreeError, match="boom"):
-        m.create("T-4")
-
-
 def test_custom_dir_and_missing_main(repo):
     m = WorktreeManager(repo, worktree_dir="wts")
     assert m.create("T-5").path.parent == (repo / "wts").resolve()

@@ -165,8 +165,9 @@ def test_a_gate_rule_that_decides_by_itself_refuses_the_whole_batch(conn, pid):
     conn.execute("INSERT INTO gate_rule (project_id, uid, gate, role_id, action_pattern, mode, level, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?)", (pid, db.new_uid(), "stuck", None, None, "auto", 4, db.now()))
     conn.commit()
+    items = questions.check_batch([item(question=f"Question {i}?", kind="how") for i in range(3)])
     with pytest.raises(questions.QuestionError) as e:
-        raise_batch(conn, pid, 3)
+        questions.raise_batch(conn, EventBus(), pid, items, role="analyst", agent_id=DEV, run_id=None, task_id=None)
     assert "gate rule" in str(e.value)
     assert approvals.list_approvals(conn, pid, None) == []
 
@@ -232,7 +233,7 @@ def start(f, batch=BATCH):
     f.c.app.state.runs.idle_nudge = True
     f.plan_and_approve_specs(PLAN1)
     f.ok(f.post("/build/dispatch"))
-    return f.until(lambda: len(open_qs(f)) == len(batch) and open_qs(f), "questions raised")
+    return f.until(lambda: len(qs := open_qs(f)) == len(batch) and qs, "questions raised")
 
 
 def open_qs(f):
@@ -272,6 +273,53 @@ def test_a_rejected_question_tells_the_agent_and_drops_off(build):
     f.ok(f.decide(q["id"], "reject", note="not needed"))
     f.until(lambda: any("Q-1" in t and "not needed" in t for t in told(f)), "rejection told")
     assert q["id"] not in [a["id"] for a in open_qs(f)]
+
+
+# a long question is cut on a word boundary; the answer, the chosen option and the note stay whole
+
+LONG_Q = ("Should a cancelled booking free the slot for another guest at once, or should the slot stay reserved "
+          "until the original guest's payment window closes, because freeing it lets the hotel double-book the same "
+          "room when the first guest pays late and the room is already sold to someone else who then also cancels, "
+          "which is the chain of events that made the refund policy unclear in the first place?")
+OPT = "Free the slot at once"
+LONG_ANSWER = (OPT + ", because a room held for a guest who may not pay earns nothing; the refund policy should "
+               "say the slot is rebooked immediately and the late payment is refunded, not the booking, so the "
+               "hotel keeps the room sellable and the guest keeps the promise made at confirmation, and the "
+               "loyalty points still stand for the guest who paid late.")
+
+
+BATCH_LONG = [item(question=LONG_Q, options=[OPT, "Keep the slot reserved"], suggested_answer=OPT),
+              item(question="Which port?", suggested_answer="80"), item(question="Which name?", suggested_answer="moshpit")]
+
+
+def test_a_long_question_is_cut_at_a_word_and_the_answer_reaches_the_agent_whole(build):
+    f = build
+    assert 300 < len(LONG_Q) <= 500 and len(LONG_ANSWER) > 300  # the question needs cutting, the answer must not
+    qs = sorted(start(f, batch=BATCH_LONG), key=lambda a: a["payload"]["number"])
+    f.ok(f.decide(qs[0]["id"], "answer", answer=LONG_ANSWER))  # Q-1, the long one
+    f.until(lambda: any("Q-1" in t for t in told(f)), "the answer was told")
+    t = next(t for t in told(f) if "Q-1" in t)
+    did = po.list_decisions(f.repo)[0]["id"]
+    assert f"(cut, see {did})" in t  # marked with the real decision id, so the full text stays findable
+    assert LONG_ANSWER in t and OPT in t  # the full answer and the chosen option reach the agent whole
+    part = t.split("Answer to Q-1 (", 1)[1].split(" (cut, see ", 1)[0]
+    assert LONG_Q.startswith(part) and LONG_Q[len(part)] == " "  # the cut lands on a word boundary
+    assert LONG_Q not in t
+
+
+def test_a_rejected_long_question_is_cut_at_a_word_and_the_note_stays_whole(build):
+    f = build
+    qs = sorted(start(f, batch=BATCH_LONG), key=lambda a: a["payload"]["number"])
+    note = "not needed, go with the suggested answer"
+    f.ok(f.decide(qs[0]["id"], "reject", note=note))
+    f.until(lambda: any("Q-1" in t for t in told(f)), "the rejection was told")
+    t = next(t for t in told(f) if "Q-1" in t)
+    did = po.list_decisions(f.repo)[0]["id"]
+    assert f"(cut, see {did})" in t
+    assert note in t  # the note reaches the agent whole
+    part = t.split("Q-1 (", 1)[1].split(" (cut, see ", 1)[0]
+    assert LONG_Q.startswith(part) and LONG_Q[len(part)] == " "  # the cut lands on a word boundary
+    assert LONG_Q not in t
 
 
 def test_a_withdrawn_question_drops_off(build):

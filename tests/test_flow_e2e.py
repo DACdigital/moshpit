@@ -43,7 +43,7 @@ def test_toy_project_from_intake_to_one_merged_task(tmp_path, repo, monkeypatch)
         f.until(lambda: f.get("/discovery").json()["brief"]["required_complete"] == 1, "first answers")
         f.ok(f.post("/discovery/material", params={"filename": "notes.md"}, content=b"# notes\n"), 201)
         f.ok(f.post("/discovery/messages", {"text": "Python only. Scope is just add().", "to": "analyst"}), 202)
-        d = f.until(lambda: f.get("/discovery").json()["stage"] == "ready" and f.get("/discovery").json(), "discovery ready")
+        d = f.until(lambda: (d := f.get("/discovery").json())["stage"] == "ready" and d, "discovery ready")
         step(f"discovery: brief {d['brief']['required_complete']}/{d['brief']['required_total']}, architecture "
              f"{d['architecture']['required_complete']}/{d['architecture']['required_total']}, material "
              f"{[m['name'] for m in d['material']]}, verdict best={d['verdict']['best']}")

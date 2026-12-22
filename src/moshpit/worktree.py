@@ -2,12 +2,13 @@
 
 import os
 import stat
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit.privacy import git_env, project_env
+from moshpit import gitsafe, sandbox
 from moshpit.safe_read import read_text_safe
+
+SETUP_TIMEOUT_S = 900
 
 
 class WorktreeError(Exception):
@@ -21,8 +22,9 @@ class Worktree:
     head: str
 
 
-def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=git_env())
+def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
+    """git in the repo, or in its worktree `cwd`: pinned to the repo's own git dirs, with fsmonitor and hooks off."""
+    r = gitsafe.run(repo, *args, cwd=cwd)
     if r.returncode != 0:
         raise WorktreeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -82,6 +84,8 @@ class WorktreeManager:
         path = self.path_for(task_id)
         if path.exists():
             raise WorktreeError(f"worktree already exists: {path}")
+        if self.setup_command and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+            raise WorktreeError(f"setup command did not run: {refused}")
         self._exclude_root()
         self.root.mkdir(parents=True, exist_ok=True)
         branch = self.branch_for(task_id)
@@ -93,14 +97,18 @@ class WorktreeManager:
             raise WorktreeError(f"'{self.main_branch[:60]}' does not point at a commit")
         _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
         self.run_setup(path)
-        return Worktree(path, branch, _git(path, "rev-parse", "HEAD"))
+        return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
 
     def run_setup(self, path: Path) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
         if not self.setup_command:
             return
-        r = subprocess.run(self.setup_command, shell=True, cwd=path, capture_output=True, text=True,
-                           env=project_env())
+        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path, repo=self.repo,
+                                        timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
+        if r.limit == "unavailable":
+            raise WorktreeError(f"setup command did not run: {r.reason}")
+        if r.limit:
+            raise WorktreeError(f"setup command stopped: {r.reason}")
         if r.returncode != 0:
             raise WorktreeError(f"setup command failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
 

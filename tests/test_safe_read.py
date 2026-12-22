@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import termios
 import threading
 from pathlib import Path
@@ -98,6 +99,7 @@ def test_a_package_resource_can_be_read():
 # a file an agent replaced with a FIFO, a socket or a device must never block a read ----------------------
 
 CHILD_EXTRA_MEMORY = 256 * 1024 * 1024  # what a child may allocate on top of what it inherits from pytest
+START_TIMEOUT = 10  # how long the parent waits for the child's ready marker: start-up is not part of a call's budget
 
 
 def _child(conn, fn, args, kw):
@@ -106,6 +108,7 @@ def _child(conn, fn, args, kw):
             used = int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
         limit = used + CHILD_EXTRA_MEMORY  # an unbounded read fails with MemoryError here, it never fills the machine
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        conn.send(("ready", None))  # start-up is over: the parent starts the result clock only now
         try:
             out = ("ok", fn(*args, **kw))
         except BaseException as e:  # noqa: BLE001 - the test reports whatever came out
@@ -122,7 +125,8 @@ def _child(conn, fn, args, kw):
 def _call_within(seconds, fn, *args, **kw):
     """Run fn in a forked child process with its own memory limit. Returns ("ok", value) or ("err", exception).
     A call still running after `seconds` is KILLED (a thread cannot be stopped, and a runaway read in one would go on
-    filling memory after the test failed) and the test fails. `_call_within.pid` is the last child's pid."""
+    filling memory after the test failed) and the test fails. The clock starts when the child reports ready, so
+    start-up (fork, the statm read, setrlimit) is not part of the budget. `_call_within.pid` is the last child's pid."""
     ctx = multiprocessing.get_context("fork")
     reader, writer = ctx.Pipe(duplex=False)
     proc = ctx.Process(target=_child, args=(writer, fn, args, kw), daemon=True)
@@ -131,11 +135,16 @@ def _call_within(seconds, fn, *args, **kw):
     _call_within.pid = proc.pid
     name = getattr(fn, "__name__", fn)
     try:
-        if not reader.poll(seconds):
+        if not reader.poll(START_TIMEOUT):
             proc.kill()
             proc.join(5)
-            pytest.fail(f"{name} still running after {seconds}s: the child was killed")
+            pytest.fail(f"{name}: the child did not start within {START_TIMEOUT}s")
         try:
+            reader.recv()  # the ready marker: the result clock starts now
+            if not reader.poll(seconds):
+                proc.kill()
+                proc.join(5)
+                pytest.fail(f"{name} still running after {seconds}s: the child was killed")
             return reader.recv()
         except EOFError:
             proc.join(5)
@@ -510,6 +519,49 @@ def test_the_helper_kills_a_read_that_never_ends():
     with pytest.raises(pytest.fail.Exception, match="the child was killed"):  # `_call_within` has its own deadline
         _call_within(1, _read_zero_for_ever)
     with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps reading in the background
+        os.kill(_call_within.pid, 0)
+
+
+def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
+    """Start-up is not part of the result budget: on a loaded runner a fork, the statm read and setrlimit can take
+    seconds, and the clock must start when the child is ready, not when the parent called proc.start()."""
+    real_child = _child
+
+    def slow_child(conn, fn, args, kw):
+        select.select([], [], [], 2)  # a bounded wait in the child: it stands in for a slow start-up
+        real_child(conn, fn, args, kw)
+
+    monkeypatch.setattr(sys.modules[__name__], "_child", slow_child)
+    assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
+
+
+def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
+    """The start timeout is a bound, not a courtesy: a child alive but silent past it fails the test with the start
+    message instead of hanging the suite, and the child is gone afterwards, reaped and not a zombie."""
+
+    def silent_child(conn, fn, args, kw):
+        select.select([], [], [], 5)  # a bounded wait in the child: it stays alive but never sends the ready marker
+
+    monkeypatch.setattr(sys.modules[__name__], "START_TIMEOUT", 0.5)
+    monkeypatch.setattr(sys.modules[__name__], "_child", silent_child)
+    with pytest.raises(pytest.fail.Exception, match="the child did not start within"):
+        _call_within(1, lambda: "never-starts")
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps running in the background
+        os.kill(_call_within.pid, 0)
+
+
+def test_a_child_that_dies_without_a_result_is_reported(monkeypatch):
+    """A child that closes the pipe without sending anything (a crash in start-up, or a kill from outside) must not
+    leave the helper waiting on recv(): it fails with the child's exit code, and the child is gone afterwards."""
+
+    def dying_child(conn, fn, args, kw):
+        conn.close()  # the pipe ends with nothing sent: the parent's reader sees EOF instead of a result
+        os._exit(0)  # leave the forked child at once, as the real _child does in its finally block
+
+    monkeypatch.setattr(sys.modules[__name__], "_child", dying_child)
+    with pytest.raises(pytest.fail.Exception, match="the child died without a result"):
+        _call_within(1, lambda: "never-answers")
+    with pytest.raises(ProcessLookupError):  # the child is gone and reaped, nothing keeps running in the background
         os.kill(_call_within.pid, 0)
 
 

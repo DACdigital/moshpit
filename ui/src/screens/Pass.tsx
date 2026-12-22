@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
-import { ErrorBox, NoteDialog, ago, useAction } from '../ui'
+import { ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
 /** Gate kinds in band words, with the plain term always shown. */
 export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string; icon: string }> = {
@@ -69,7 +69,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
           {agent && <span>{agent.stage_name}</span>}
           {role && <RoleTag role={role} />}
           <span title={info.plain}>{info.fun}</span>
-          <span className="age">{open ? ago(a.created_at) : `${ago(a.decided_at)}`}</span>
+          <span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span>
         </div>
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}

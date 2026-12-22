@@ -47,7 +47,7 @@ What fills the history (characters added to the transcript, about 4 per token):
 | Source | Old window | Current lead |
 |---|---|---|
 | Shell output (`Bash`) | 163k chars, 161 results | 18k chars, 37 results |
-| Tracker and coordination tool results (`choreo`) | none | 63k chars, 89 results |
+| Tracker and coordination tool results | none | 63k chars, 89 results |
 | Messages typed to the lead (including pasted worker reports) | 87k chars, 35 | 85k chars, 51 |
 | Queued commands and attachments | 74k chars | 48k chars |
 | Lead's own text | 20k chars | 44k chars |
@@ -56,7 +56,7 @@ What fills the history (characters added to the transcript, about 4 per token):
 What this shows:
 
 - The whole window added only about 0.37M characters (about 90k tokens) to a context that was read 208 times. New text is cheap. Keeping old text alive is expensive.
-- Shell output was the largest item for the Opus lead. For the Sonnet lead it is small; the `choreo` tool results and typed messages are now the largest.
+- Shell output was the largest item for the Opus lead. For the Sonnet lead it is small; the coordination tool results and typed messages are now the largest.
 - The fixed prefix is the single biggest block. In the current session it is mostly the tool list, the skill and agent listings (about 28k chars of skills alone), MCP instructions and project instructions. The prefix was 49k tokens at the first call.
 - Worker reports themselves are small. The lead's cost comes from how long it lives, not from any one report.
 

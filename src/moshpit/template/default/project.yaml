@@ -1,6 +1,6 @@
 id: __PROJECT_ID__
 name: __PROJECT_NAME__
-main_branch: main
+main_branch: "__MAIN_BRANCH__"  # quoted: a branch named 1.0 or a date stays text, not a number
 worktree_dir: .worktrees
 # setup_command: uv sync
 template: default

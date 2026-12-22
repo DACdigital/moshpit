@@ -11,7 +11,6 @@ src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadm
 src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/gitio.py:restore_file:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/discovery.py:save_material:write: pending: write part 3 (discovery and agent files)
 src/moshpit/flow/discovery.py:write_challenge:write: pending: write part 3 (discovery and agent files)
 src/moshpit/flow/discovery.py:_write_doc:write: pending: write part 3 (discovery and agent files)
@@ -22,6 +21,7 @@ src/moshpit/flow/po.py:_write:write: pending: write part 3 (discovery and agent 
 src/moshpit/api.py:create_agent:write: pending: write part 3 (discovery and agent files)
 src/moshpit/flow/acceptance.py:write_scenarios:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:_ingest:write: pending: write part 4 (open-PR files)
+src/moshpit/flow/acceptance.py:_copy_regular:write: pending: write part 4 (open-PR files); copies one evidence file, opened with mode x, into the data folder
 src/moshpit/flow/acceptance.py:run:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:prune:write: pending: write part 4 (open-PR files)
 src/moshpit/worktree.py:_exclude_root:write: pending: write part 4 (open-PR files); writes the checkout's .git/info/exclude
@@ -42,9 +42,14 @@ src/moshpit/gates/autonomy.py:_follow_in_working_tree:write: agent-writable, alr
 
 # not agent-writable
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
-src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
-src/moshpit/flow/mobilecheck.py:run_project:write: not agent-writable: a log in a fresh temporary folder
-src/moshpit/flow/render.py:_run_chrome:write: not agent-writable: a log in the private browser profile folder moshpit made
+src/moshpit/flow/mobilecheck.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before the app starts
+src/moshpit/flow/render_driver.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before Chrome starts
+src/moshpit/gitsafe.py:_scratch_dir:write: not agent-writable: a private folder made by mkdtemp as HOME and TMPDIR of one host git call, then removed
+src/moshpit/gitsafe.py:_empty_dir:write: not agent-writable: a scratch folder the calling code names, refused unless an empty 0700 folder of this user; no link is followed when it is emptied
+src/moshpit/sandbox.py:_seat_config_dirs:write: not agent-writable: opens the operator's database read only
+src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .venv in the checkout root; mkdir makes nothing through a link at the last name, and the sandbox refuses a linked folder at its writable bind
+src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR files); removes the scratch checkout under the worktree base
+src/moshpit/flow/checks.py:_run_cmds:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 src/moshpit/integrations/plane.py:stdio_session:write: not agent-writable: opens the null device
 src/moshpit/integrations/forge.py:_private_dir:write: not agent-writable: the operator's private data folder, refused unless it is a real 0700 folder of this user
 src/moshpit/integrations/forge.py:run_tool:write: not agent-writable: a temporary folder inside that private folder

@@ -97,7 +97,7 @@ class Forge(Protocol):
 
 # text ------------------------------------------------------------------------------------------------------------
 
-_HOME = re.compile(r"(?<![\w.~/-])" + HOME.pattern, re.I)  # /home/Marek/ is a home path too
+_HOME = re.compile(r"(?<![\w.~/-])" + HOME.pattern, re.I)  # /home/Alex/ is a home path too
 
 
 def clean(text: str | None) -> str:
