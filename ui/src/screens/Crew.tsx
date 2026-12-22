@@ -4,14 +4,18 @@ import { AddAgent } from './AddAgent'
 import { Avatar, Icon, RoleTag, specFor } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, ErrorBox, Loading, PageHead } from '../ui'
-import { CrewCard, crewSorted } from './CrewCard'
+import { CrewCard, CREW_STATES, crewSorted, crewState, type CrewState } from './CrewCard'
 
 export default function Crew() {
   const { pid, detail, detailError, reload } = useProject()
   const [adding, setAdding] = useState(false)
+  const [state, setState] = useState<CrewState>('All')
   if (!pid) return <Navigate to="/" replace />
   if (detailError) return <ErrorBox error={detailError} what="Could not load the crew." />
   if (!detail) return <Loading />
+  const crew = crewSorted(detail)
+  const shown = state === 'All' ? crew : crew.filter((a) => crewState(a) === state)
+  const countOf = (s: CrewState) => (s === 'All' ? crew.length : crew.filter((a) => crewState(a) === s).length)
   return (
     <>
       <PageHead title="Crew" sub="The band">
@@ -19,9 +23,18 @@ export default function Crew() {
       </PageHead>
       {adding && <AddAgent d={detail} onClose={() => setAdding(false)} onCreated={() => { setAdding(false); reload() }} />}
       <div className="note" style={{ marginBottom: 14 }}>Agents are defined in <code>.moshpit/agents/</code> and roles in <code>.moshpit/roles/</code> in the project repo. Every agent shows its job label (BACKEND, QA...) next to its stage name.</div>
-      {detail.agents.length === 0
+      {crew.length === 0
         ? <Empty icon="users" title="No agents yet">Agents show up here with a stage name, job label and live state. Sync the project and the default crew appears.</Empty>
-        : <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>}
+        : <>
+            <div className="tabs" role="tablist" aria-label="Filter the crew by state">
+              {CREW_STATES.map((s) => (
+                <button key={s} role="tab" aria-selected={state === s} onClick={() => setState(s)}>{s} {countOf(s)}</button>
+              ))}
+            </div>
+            {shown.length === 0
+              ? <Empty icon="users" title="No agents in this state">Pick All to see the whole crew.</Empty>
+              : <div className="crewgrid">{shown.map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>}
+          </>}
       <h2 className="sec">Roles <small>the jobs</small></h2>
       <div className="grid cards">
         {detail.roles.map((r) => (
