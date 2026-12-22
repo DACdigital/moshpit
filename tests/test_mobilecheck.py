@@ -113,6 +113,13 @@ PAGES = {
                          "<math style='position:absolute;left:150px;width:300px;height:20px'><mn>7</mn></math></div><p>"),
     "/abs-escape-svg": GOOD.replace("<p>", "<div style='overflow:hidden;width:200px;height:50px'>"
                         "<svg style='position:absolute;left:150px;width:300px;height:20px'></svg></div><p>"),
+    # the svg carries a rect child: *:empty{display:none} would hide an empty svg and the page would pass
+    # without probing; the rules hide any empty element, a style-proof probe must stay visible
+    "/abs-svg-empty-rules": GOOD.replace("<style>", "<style>i:empty{display:none}"
+                                         "*:empty{display:none !important}")
+                               .replace("<p>", "<div style='position:relative;overflow:hidden;width:200px;height:50px'>"
+                                "<svg style='position:absolute;left:150px;width:300px;height:20px'>"
+                                "<rect width='300' height='20'></rect></svg></div><p>"),
     "/nav-row-div": GOOD.replace("<p>", "<div><a href='#'>Home</a> | <a href='#'>About</a> | <a href='#'>Contact</a></div><p>"),
     "/nav-prose": GOOD.replace("<p>", "<nav><p>Read our <a href='#'>guide</a> before you start.</p></nav><p>"),
 }
@@ -160,7 +167,8 @@ def test_a_bad_page_is_found(site, name, kind):
                                   "abs-in-will-change", "abs-in-perspective", "abs-in-scale", "abs-in-rotate",
                                   "abs-in-preserve-3d", "abs-in-content-visibility",
                                   "abs-in-will-change-contain", "abs-in-will-change-position",
-                                  "abs-svg-clipped", "abs-svg-static-wrapper", "abs-math-clipped"])
+                                  "abs-svg-clipped", "abs-svg-static-wrapper", "abs-math-clipped",
+                                  "abs-svg-empty-rules"])
 def test_good_patterns_do_not_fail(site, name):
     assert check(site, name)["findings"] == []
 
