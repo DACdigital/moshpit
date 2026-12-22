@@ -1,6 +1,6 @@
 [project]
 name = "moshpit"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local control room for Claude Code worker sessions"
 readme = "README.md"
 license = "MIT"
@@ -24,8 +24,25 @@ dependencies = [
 moshpit = "moshpit:main"
 
 [build-system]
-requires = ["uv_build>=0.11.17,<0.12.0"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27.0", "hatch-vcs>=0.5.0"]
+build-backend = "hatchling.build"
+
+# The version is the latest git tag vX.Y.Z (a tag is made after each green merge to main, see README). A checkout
+# without tags builds as 0.0.0.
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/moshpit"]
+
+# The source archive holds the package only (hatchling would take the whole repository: tests, docs, UI sources).
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/LICENSE", "/README.md", "/pyproject.toml"]
+
+# Reinstall the editable package when the commit or the tags change, or `moshpit --version` shows a stale number.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [dependency-groups]
 dev = [
