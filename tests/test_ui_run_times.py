@@ -38,19 +38,22 @@ def _add_run(conn, agent, rid: str, started_s: int, status: str, ended_s: int | 
                   _ts(ended_s) if ended_s is not None else None, _ts(started_s)))
 
 
-def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: int) -> None:
+def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: int, ts: str | None = None) -> None:
+    stamp = ts if ts is not None else _ts(seconds_ago)
     conn.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?)",
-                 (DEMO_ID, rid, seq, db.new_uid(), _ts(seconds_ago), kind, json.dumps(payload), _ts(seconds_ago)))
+                 (DEMO_ID, rid, seq, db.new_uid(), stamp, kind, json.dumps(payload), _ts(seconds_ago)))
 
 
 def _seed_runs(conn, agent) -> None:
-    """Three runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
+    """Five runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
 
     R-times is live: 24 short steps 5 s apart, then a step that took 5 m 5 s (over five minutes, warned about),
     then a tool call, its result and the current step, which started 65 s ago.
     R-slow is live and stuck: its only step started more than five minutes ago.
-    R-done finished a while ago: its steps and the run end are all in the past."""
+    R-done finished a while ago: its steps and the run end are all in the past.
+    R-broken is live with bad data: a timestamp that is not a date and one in the future, and a very long step.
+    R-empty is live and has no events yet."""
     _add_run(conn, agent, "R-times", 600, "running")
     for i in range(1, 25):
         _add_event(conn, "R-times", i, "assistant", {"text": f"Earlier message {i}"}, 540 - 5 * (i - 1))
@@ -62,6 +65,11 @@ def _seed_runs(conn, agent) -> None:
     _add_run(conn, agent, "R-done", 900, "finished", ended_s=650)
     _add_event(conn, "R-done", 1, "assistant", {"text": "Working on it"}, 800)
     _add_event(conn, "R-done", 2, "assistant", {"text": "Done for today"}, 700)
+    _add_run(conn, agent, "R-broken", 300, "running")
+    _add_event(conn, "R-broken", 1, "assistant", {"text": "First step"}, 100)
+    _add_event(conn, "R-broken", 2, "assistant", {"text": "A broken timestamp"}, 0, ts="not-a-date")
+    _add_event(conn, "R-broken", 3, "assistant", {"text": "x" * 195 + "TAIL"}, -60)
+    _add_run(conn, agent, "R-empty", 30, "running")
 
 
 @pytest.fixture
@@ -226,5 +234,40 @@ def test_the_run_page_fits_a_phone_with_times_and_durations(run_server, browser)
         assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"] + 1, "the elapsed time is fully visible"
         last = page.locator(f"{RUNLOG} .ev").nth(26).locator(".t").bounding_box()
         assert last["x"] + last["width"] <= PHONE["width"] + 1, "the time column fits the phone"
+    finally:
+        ctx.close()
+
+
+def test_broken_timestamps_and_long_text_stay_readable(run_server, browser):
+    """Bad data puts no NaN and no negative number on the page, a long step is cut in the pinned line and a live
+    run without events still shows the line."""
+    ctx, page = open_run(browser, run_server, "R-broken", DESKTOP, mobile=False)
+    try:
+        rows = page.locator(f"{RUNLOG} .ev")
+        assert rows.count() == 3
+        # a timestamp that is not a date shows no time and no duration
+        assert rows.nth(1).locator(".clock").text_content() == ""
+        assert rows.nth(0).locator(".d").count() == 0, "a step whose next timestamp is broken has no duration"
+        assert rows.nth(1).locator(".d").count() == 0, "a step with a broken timestamp has no duration"
+        # no broken number anywhere in the time column, and a timestamp in the future counts from zero
+        for i in range(rows.count()):
+            t = rows.nth(i).locator(".t").text_content() or ""
+            assert "NaN" not in t and "-" not in t, f"row {i} shows a broken number: {t!r}"
+        assert rows.nth(2).locator(".d").text_content() == "0s", "a step that started in the future is clamped to zero"
+        # a very long step is cut in the pinned line, so a phone sees the whole strip
+        act = page.locator(NOWLINE).locator(".act").text_content() or ""
+        assert act.endswith("…"), f"the pinned line truncates a long step: {act!r}"
+        assert len(act) <= 110, f"the pinned line stays one short strip: {act!r}"
+        assert "TAIL" not in act, "the cut end of a long step is not shown"
+    finally:
+        ctx.close()
+    # a live run without any event yet: the line is there and says the log fills as the agent works
+    ctx = browser.new_context(viewport=DESKTOP)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-empty")
+        now = page.locator(NOWLINE)
+        now.wait_for(timeout=15000)
+        assert "No output yet" in (now.text_content() or ""), "an empty live run says the log fills as the agent works"
     finally:
         ctx.close()
