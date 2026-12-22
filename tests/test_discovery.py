@@ -323,17 +323,31 @@ def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
 
 
 @pytest.mark.parametrize("line,settled", [
-    # a status marker settles a line: CLOSED/DECIDED at the start (after the bullet and an optional id),
-    # a "Decided:"/"Closed:" label, or the word at the end — with or without brackets
+    # a status marker settles a line, in three shapes: at the start (after the bullet or number, an
+    # optional id and optional brackets), as a "Closed:"/"Decided:" label after ". ", "; " or " - ",
+    # or at the end after ". ; - – —" or inside a trailing bracket. Markup (**, __, backticks) is
+    # removed before matching, and a marker may carry an optional date.
     ("- OD-01: CLOSED", True),
     ("- OD-02 CLOSED. Moving on", True),
     ("- OD-03 Pick X. CLOSED", True),
     ("- Pick Y (decided)", True),
     ("- Decided: use Z", True),
     ("- OD-04 Pick Z. Closed: postpone", True),
-    ("- OD-05 the price is decided", True),
-    # the word anywhere else does not settle a line: "not", "be" or "yet" before it, a compound word,
-    # a metaphor or a negated label keep it open
+    ("- CLOSED - went with Y", True),
+    ("- CLOSED (2026-01-02)", True),
+    ("- Pick Z. CLOSED (2026-01-02)", True),
+    ("- Pick Z. CLOSED 2026-01-02", True),
+    ("- [CLOSED] Pick Z", True),
+    ("- [decided] Pick Z", True),
+    ("- **CLOSED**", True),
+    ("- __CLOSED__", True),
+    ("- `CLOSED` - went with Y", True),
+    ("- Decided on 2026-01-02: use Z", True),
+    ("- Decided on 2026-01-02.", True),
+    ("OD-02 Pick X. CLOSED", True),  # an OD-n line is kept without a bullet
+    # the word anywhere else does not settle a line: only those marker shapes do, with no list of
+    # excluded words — a negation, a compound, a question, a metaphor or a plain sentence keeps it open
+    ("- OD-05 the price is decided", False),
     ("- OD-06 not decided yet", False),
     ("- OD-07 to be decided", False),
     ("- OD-08 closed-source model?", False),
@@ -343,6 +357,17 @@ def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
     ("- OD-10 Undecided: pick later", False),
     ("- OD-11 status undecided", False),
     ("- OD-12 Pick a vendor (not decided)", False),
+    ("- To be decided: the vendor", False),
+    ("- Not yet decided: the vendor", False),
+    ("- Nothing has been decided", False),
+    ("- Vendor isn't decided", False),
+    ("- never decided", False),
+    ("- Start once the old account is closed", False),
+    ("- Waiting until scope is decided", False),
+    ("- Closed? check with finance", False),
+    ("- Pick (not decided)", False),
+    ("- CLOSED, went with Y", False),  # "," "!" "?" do not settle
+    ("- Closed! check", False),
 ])
 def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
     """A line is settled only by a status marker — never by the word "closed" or "decided" anywhere in it."""
@@ -362,20 +387,25 @@ def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
 
 
 @pytest.mark.parametrize("line,owner", [
-    # an @handle is an owner: at the start, after a space or after "(" — with a date the line passes
+    # an @handle is an owner: at the start, after a space, "(" or "[" — with a date the line passes.
+    # Dots may sit inside the name, brackets around it are part of the position, and markup is removed
     ("- OD-01 Pick the vendor. @sam, 2026-02-04", True),
     ("- OD-02 Pick the vendor. (@sam) 2026-02-05", True),
     ("- OD-03 Pick the vendor. owner: Sam Example, 2026-02-06", True),
     ("- OD-04 Pick the vendor. owners: Sam Example, 2026-02-07", True),
-    # an email or a package name is not: the @ sits inside a word, or the name is followed by "/" or "." + a letter
+    ("- OD-09 Pick the vendor. @jan.nowak, 2026-02-12", True),
+    ("- OD-10 Pick the vendor. [@sam] 2026-02-13", True),
+    ("- OD-11 Pick the vendor. **@sam**, 2026-02-14", True),
+    # an email or a package name is not: the @ sits inside a word, or the name is followed by "/"
     ("- OD-05 Contact support@example.com, 2026-02-08", False),
     ("- OD-06 Use @types/node, 2026-02-09", False),
-    ("- OD-07 Ping @example.com, 2026-02-10", False),
+    ("- OD-07 Ping @example.com, 2026-02-10", True),  # a dotted handle is an owner, like "@jan.nowak"
     ("- OD-08 Email sales@team, 2026-02-11", False),
 ])
 def test_owners_dates_at_owner_is_a_handle_not_an_email_or_a_package(flow, line, owner):
-    """An "@name" counts as an owner only at the start, after a space or after "(", and the name is not
-    followed by "/" or "." + a letter; "owners:" counts like "owner:"."""
+    """An "@name" counts as an owner at the start, after a space, "(" or "[" — dots may sit inside the
+    name; an email ("support@example.com") or a package ("@types/node") does not count; "owners:" counts
+    like "owner:"."""
     f = flow
     scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
 
@@ -398,10 +428,22 @@ def test_owners_dates_at_owner_is_a_handle_not_an_email_or_a_package(flow, line,
     "- OD-05 Pick a name. owner: n/a, 2026-02-08",
     "- OD-06 Pick a name. owner: to be decided, 2026-02-09",
     "- OD-07 Pick a name. owner:, 2026-02-10",
+    # a placeholder stays a placeholder when something follows it without a comma, when it is wrapped
+    # in brackets or markup, when it is a bare "-", as "@tbd", or as the negation "no owner yet"
+    "- OD-08 Pick a name. owner: TBD 2026-02-01",
+    "- OD-09 Pick a name. owner: TBD (2026-02-04)",
+    "- OD-10 Pick a name. owner: to be decided by 2026-02-05",
+    "- OD-11 Pick a name. owner: **TBD**, 2026-02-06",
+    "- OD-12 Pick a name. owner: [TBD], 2026-02-07",
+    "- OD-13 Pick a name. owner: -, 2026-02-08",
+    "- OD-14 Pick a name. @tbd, 2026-02-09",
+    "- OD-15 Pick a name. no owner yet, 2026-02-10",
+    "- OD-16 Pick a name. no owner yet",
 ])
 def test_owners_dates_placeholder_owners_do_not_count(flow, line):
-    """A placeholder — TBD, TBC, ?, none, n/a, "to be decided" or an empty value — is no owner: even with
-    a date the line stays flagged."""
+    """A placeholder — empty, "-", TBD, TBC, ?, none, n/a, "to be decided" — is no owner, even when a
+    date follows or the value is wrapped in brackets or markup; "no owner yet" names nobody: with or
+    without a date the line stays flagged."""
     f = flow
     scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
 
@@ -434,6 +476,34 @@ def test_owners_dates_reads_the_usual_owner_forms_and_flags_open_lines_without_o
     put("open_decisions", "- OD-08 Pick a name\n- OD-09 Pick the vendor")
     c = checks(f)["owners_dates"]
     assert c["ok"] is False and "OD-08" in c["detail"] and "OD-09" in c["detail"]
+
+
+def test_owners_dates_warning_names_the_markers_and_the_owner_form(flow):
+    """The failing detail tells the writer which markers settle a line and which owner form to use."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": True}).status_code == 200
+
+    put("prework", "- Done line. CLOSED")
+    put("open_decisions", "- OD-01 Pick a name")
+    detail = checks(f)["owners_dates"]["detail"]
+    assert "CLOSED:" in detail and "Decided:" in detail
+    assert "owner: <name>" in detail and "@name" in detail
+    assert "_" not in detail  # the detail stays plain words, like every other one
+
+
+def test_analyst_template_uses_the_same_markers_and_owner_form():
+    """The prompt that tells agents how to write the pre-work and open-decision lines names the settled
+    markers and the owner form the check looks for."""
+    from importlib import resources
+
+    from moshpit.safe_read import read_text_safe
+    text = read_text_safe(resources.files("moshpit").joinpath("template", "default", "roles", "analyst.md"),
+                          follow_symlinks=True)
+    assert "CLOSED:" in text and "Decided:" in text
+    assert "owner: <name>" in text
 
 
 # acceptance 4: feasibility -------------------------------------------------------------------
