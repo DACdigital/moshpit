@@ -447,10 +447,9 @@ def test_two_concurrent_looks_at_one_change_of_state_say_it_once(env):
 
         def both_have_read(path):
             free = real_free(path)
-            try:
-                gate.wait()  # both callers have read the disk; neither has reconciled yet
-            except threading.BrokenBarrierError:
-                pass
+            gate.wait()  # both callers have read the disk; neither has reconciled yet.
+            # A broken barrier means the overlap never happened and the test proves nothing: the error
+            # must surface, it is not swallowed
             return free
 
         e.mgr.disk_free = both_have_read
