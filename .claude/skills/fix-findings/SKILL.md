@@ -8,6 +8,7 @@ description: Use when you are the fix worker answering a review round on a pull 
 You got a review round. Your job: fix the **class** of each finding, prove it with tests,
 and answer every finding by number. Do not widen the scope.
 Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need). Here the goal is the findings.
+**Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
 
 Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before you
 push, run [finish-task](../finish-task/SKILL.md) (section 7). Before the `[done]` of the round,

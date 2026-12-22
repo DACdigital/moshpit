@@ -37,6 +37,7 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
   in the finding.
 - **Judge against the spec.** A rule the spec lacks goes under **requirement, not a finding**.
 - **Both ways.** Check both ways: is any part of the goal missing, and can any changed line be removed with the goal still met? If one can, that is a finding that names the lines.
+- **Evidence.** The PR body or task report has an "Evidence" part that covers the goal (text only: "no runtime change"); rerun one of its scenarios. Missing evidence is a should-fix.
 - **Merge commits:** only the other side may come in; anything else in a merge is a finding.
   Check with `git show --remerge-diff <merge>`.
 - **Mutation checks:** start from the self-check guard table. Re-run the rows you doubt (at

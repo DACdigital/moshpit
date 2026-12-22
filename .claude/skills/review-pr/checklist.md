@@ -23,6 +23,7 @@ The reviewer checks those answers against the diff; a wrong or missing answer is
 - Anything that reads user or repository files: symlinks (chains and loops) and resource
   exhaustion (size, depth, time).
 - No part of the goal is missing, and no changed line can be removed with the goal still met (if one can, name the lines).
+- An "Evidence" part shows the change run for real and covers the goal ("no runtime change" for text only); the reviewer reruns one scenario.
 
 ## S. Subprocess spawning
 
