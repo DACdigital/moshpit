@@ -277,11 +277,14 @@ def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
     or this raises. It lives beside the data dir, not in it, because the sandbox denies the data dir to a run."""
     data = Path(cli_wrapper()).parent.parent.resolve()
     d = data.parent / f"{data.name}-shell"
-    staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
-    shell = _verify(staged, "clean shell")
-    if sandbox_enabled() and any(p and Path(shell).is_relative_to(p) for p in deny_read):
-        raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts")
-    _probe_clean_shell(shell)
+    try:
+        staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
+        shell = _verify(staged, "clean shell")
+        if sandbox_enabled() and any(p and Path(shell).is_relative_to(p) for p in deny_read):
+            raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts")
+        _probe_clean_shell(shell)
+    except OSError:
+        raise RuntimeError("the clean shell cannot be set up, so no read-only run starts") from None
     return shell
 
 

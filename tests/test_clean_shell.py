@@ -166,6 +166,24 @@ def test_a_clean_shell_the_sandbox_cannot_read_stops_the_run(tmp_path, monkeypat
         clean_shell((str(tmp_path),))
 
 
+def test_a_clean_shell_that_cannot_be_staged_or_run_stops_the_run(monkeypatch):
+    def disk_full(*args, **kw):
+        raise PermissionError("/secret/path")
+
+    with monkeypatch.context() as m:
+        m.setattr(claude.project_sandbox, "probe_shell", lambda *a, **kw: None)
+        with pytest.raises(RuntimeError, match="does not run"):
+            clean_shell()
+    monkeypatch.setattr(claude, "write_new_under", disk_full)
+    with pytest.raises(RuntimeError, match="cannot be set up") as caught:
+        clean_shell()
+    assert "/secret" not in str(caught.value)
+
+
+def test_a_shell_probe_that_cannot_start_returns_nothing(tmp_path):
+    assert claude.project_sandbox.probe_shell([str(tmp_path / "gone")], env={}, cwd=str(tmp_path)) is None
+
+
 def test_the_clean_shell_is_beside_the_data_dir_not_in_it(tmp_path):
     shell = Path(clean_shell((str(tmp_path / "data"),)))
     assert shell == tmp_path / "data-shell" / "bash"
