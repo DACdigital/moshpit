@@ -537,7 +537,9 @@ def _has_owner(ln: str) -> bool:
     for m in OWNER_RE.finditer(ln):
         if m.lastindex == 2 and _word_before(ln, m.start()) == "no":
             continue
-        val = m.group(1) if m.lastindex == 1 else m.group(2)
+        # A bare handle arrives without its "@": put it back, so a digit-first handle ("@4dam") is an
+        # owner just like "owner: @4dam" is, and "@tbd" stays a refused placeholder.
+        val = f"@{m.group(1)}" if m.lastindex == 1 else m.group(2)
         if _is_owner_value(val):
             return True
     return False
