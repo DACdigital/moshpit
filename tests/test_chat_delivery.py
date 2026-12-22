@@ -11,7 +11,7 @@ from moshpit.runs.manager import RunError
 from tests.fakes import init_msg, result_msg, text_msg
 from tests.flow_env import make_api
 from tests.run_env import Env
-from tests.test_runs import handoff_behavior, hang_behavior, run
+from tests.test_runs import handoff_behavior, run
 from tests.waiting import hold_open
 
 PAUSED_UNTIL = 4_000_000_000  # far in the future: the seat stays paused until a test lifts it
