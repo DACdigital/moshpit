@@ -100,6 +100,10 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         page.reload()
         banner.wait_for()
         page.screenshot(path=str(tmp_path / "reloaded.png"))
+        page.set_viewport_size({"width": 390, "height": 844})  # the line shows on a phone too
+        banner.wait_for()
+        page.screenshot(path=str(tmp_path / "phone.png"))
+        page.set_viewport_size({"width": 1440, "height": 900})
         approvals.raise_gate(e.conn, e.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id="A-05",
                              role="backend-dev", action="Bash(npm publish)")
         page.goto(f"{base}/#/p/demo/approvals")
