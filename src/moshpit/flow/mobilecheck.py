@@ -7,8 +7,7 @@ project.yaml:
 
 A task is a frontend task when its role is frontend-dev or designer, or one of its `owns` is under ui/ or web/.
 A frontend task with no `mobile_check` gets the warning "not configured"; other tasks are not checked at all.
-No browser, no Playwright or an app that does not start is a warning ("skipped"), not a failure. Findings fail the
-merge check like a failing test.
+No browser (or no Playwright) is a warning ("skipped"), not a failure. Findings fail the merge check like a failing test.
 
 The page script runs in a browser at one viewport (python -m moshpit.flow.mobilecheck --viewport phone URL...) and prints
 JSON: {viewport, size, findings: [{url, kind, where, detail}]} or {skipped: why}. Checks: horizontal scroll, elements past
@@ -62,10 +61,18 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     out.push({kind: 'no-meta-viewport', where: 'head', detail: 'add <meta name="viewport" content="width=device-width, initial-scale=1">'});
   if (document.documentElement.scrollWidth > vw + 1)
     out.push({kind: 'horizontal-scroll', where: 'html', detail: `page is ${document.documentElement.scrollWidth}px wide, viewport ${vw}px`});
-  const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX);
-  const offCanvas = (el) => {  // a box parked outside the screen (a closed drawer), whatever its position
+  const paints = (cs) => /paint|strict|content/.test(cs.contain);  // clips and holds absolute children
+  const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX) || paints(cs);
+  const moved = (cs) => cs.position !== 'static' || cs.transform !== 'none' || cs.translate !== 'none';
+  const holds = (cs) => moved(cs) || paints(cs);  // is this box the containing block of its absolute children
+  const offCanvas = (el) => {
     const r = el.getBoundingClientRect();
     return r.left >= vw || r.right <= 0;
+  };
+  const inDrawer = (el) => {  // in a closed drawer: a positioned or transformed box parked outside the screen
+    for (let a = el; a && a !== document.body; a = a.parentElement)
+      if (offCanvas(a) && moved(getComputedStyle(a))) return true;
+    return false;
   };
   const hiddenTree = (el) => {
     if (el.closest('[aria-hidden=true],[inert]')) return true;
@@ -73,14 +80,14 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
       if (getComputedStyle(a).opacity === '0') return true;
     return false;
   };
-  const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside an off-canvas box
+  const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside a closed drawer
+    if (inDrawer(el)) return true;
     const abs = getComputedStyle(el).position === 'absolute';
-    let cb = false;  // an absolute box is clipped only up to its containing block: the nearest positioned ancestor
+    let cb = false;  // an absolute box is clipped only by its containing block and the boxes around it
     for (let a = el; a && a !== document.body; a = a.parentElement) {
       const cs = getComputedStyle(a);
-      if (offCanvas(a)) return true;
-      if (a !== el && clipX(cs) && (!abs || cb || cs.position !== 'static')) return true;
-      if (a !== el && cs.position !== 'static') cb = true;
+      if (a !== el && clipX(cs) && (!abs || cb || holds(cs))) return true;
+      if (a !== el && holds(cs)) cb = true;
     }
     return false;
   };
@@ -96,12 +103,14 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
   };
   const targets = all.filter((el) => el.matches(touch));
   const dist = (r, q) => Math.hypot(Math.max(q.left - r.x, 0, r.x - q.right), Math.max(q.top - r.y, 0, r.y - q.bottom));
-  const inText = (el) => {  // an inline link inside a block that has more text (WCAG 2.5.8 inline exception);
+  const inText = (el) => {  // an inline link inside a block that has more text (WCAG 2.5.8 inline exception)
     if (el.tagName !== 'A' || getComputedStyle(el).display !== 'inline') return false;
-    if (el.closest('nav')) return false;  // a nav row is a row of targets, not prose with an inline link
     let b = el.parentElement;
     while (b && getComputedStyle(b).display === 'inline') b = b.parentElement;
-    return !!b && b.textContent.trim().length > el.textContent.trim().length;
+    if (!b) return false;
+    let rest = b.textContent;  // prose has words outside its links and buttons; a row of links has only separators
+    for (const t of b.querySelectorAll(touch)) rest = rest.replace(t.textContent, '');
+    return /[\\p{L}\\p{N}]/u.test(rest);
   };
   for (const el of all) {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
@@ -111,7 +120,7 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     if (ownText && parseFloat(cs.fontSize) < minFont) add('small-text', el, `font-size ${cs.fontSize}`);
     if (ownText && /hidden|clip/.test(cs.overflowX) && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1)
       add('clipped-text', el, `content ${el.scrollWidth}px in a ${el.clientWidth}px box`);
-    if (!targets.includes(el) || offCanvas(el) || inText(el)) continue;
+    if (!targets.includes(el) || inDrawer(el) || inText(el)) continue;
     const t = rectOf(el);
     if (t.width >= minTarget && t.height >= minTarget) continue;
     const c = {x: t.left + t.width / 2, y: t.top + t.height / 2};
@@ -364,9 +373,8 @@ def drive(job: dict) -> dict:
         try:
             if not _wait_for(job["base"], proc, START_WAIT_S):
                 why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
-                return {"status": "skipped", "start_failed": True, "findings": [],  # a warning, not a failure
-                        "message": f"mobile check skipped: the app {why} at {job['base']}. "
-                                   f"Last output of the start command:\n{_tail(log)}"}
+                return {"status": "fail", "start_failed": True, "findings": [],
+                        "message": f"the app {why} at {job['base']}. Last output of the start command:\n{_tail(log)}"}
             findings = []
             for vp in job["viewports"]:
                 res = check_pages(job["urls"], vp, job["chrome"])

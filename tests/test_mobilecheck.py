@@ -353,7 +353,7 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     until(group_gone, "the process group is gone")
 
 
-def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch):
+def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
     f = build_flow
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     settings(f, mobile_check={"start_command": "echo no node_modules here; exit 1", "url": "http://127.0.0.1:{port}/"})
