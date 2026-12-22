@@ -42,7 +42,8 @@ export type CrewState = (typeof CREW_STATES)[number]
 
 /** The filter state of an agent: the state its card shows, in the words of the filter. An agent that is starting is
  *  on its way, one that is stopped is paused, and a stuck or a failed run needs help, so both are Failed. An agent
- *  that never ran has no state at all: it is off stage, Idle. */
+ *  whose card shows no state has none here either: one that never ran and one that is in a live run but waits for a
+ *  message are both off stage, Idle (the two cases `stateOf` leaves undefined). */
 export function crewState(a: Agent): CrewState {
   switch (stateOf(a.status, a.started_at, a.step)) {
     case 'working': return 'Running'
