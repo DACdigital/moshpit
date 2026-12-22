@@ -64,11 +64,10 @@ src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) ::
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
-src/moshpit/runs/manager.py :: return Decision(False, f"gate error: {type(ex).__name__}: {ex}") :: response; fixed in its own change
+src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or (message if isinstance(message, str) else str(e))) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason
 src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/routes.py :: problem = e.problems[0] if isinstance(e, LoadError) else str(e) :: response
 src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}")) :: event; scrubbed by short_reason
-src/moshpit/workers/mcp.py :: return _text(f"{type(e).__name__}: {e}", is_error=True) :: response
