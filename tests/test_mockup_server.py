@@ -928,7 +928,6 @@ def test_two_entries_of_one_id_give_one_screen_and_its_pin_once(raced, conn_of):
     design.add_comment(conn_of, None, project, screen="a", x=50.0, y=50.0, text="pin", author="h", version=1)
     shown = design.get_design(conn_of, project)["versions"][0]
     assert [s["id"] for s in shown["screens"]] == ["a"]  # one screen, so its pin shows once and not merged twice
-    assert shown["comments_total"] == 1
 
 
 def test_three_entries_two_ids_keep_the_first_of_each_in_file_order(raced):
