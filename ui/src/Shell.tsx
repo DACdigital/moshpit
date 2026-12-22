@@ -184,7 +184,7 @@ export default function Shell() {
             ))}
           </nav>
           <div className="grow" />
-          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.</div>
+          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
         </aside>
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
@@ -198,7 +198,7 @@ export default function Shell() {
             {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
               <span className="hc seats" role="tooltip"><b>Project seats</b>
                 {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
-            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip warn" title="Nobody owns this project as the label yet. Set seats.label in integrations.yaml."><Icon name="alert" />Label not set</span>}
+            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
             {d && (
               <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}

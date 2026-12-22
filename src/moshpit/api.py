@@ -12,15 +12,15 @@ from typing import Annotated, Iterator, Literal
 import yaml
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
+import moshpit
 from moshpit import audit, db, models, seat, seats, startup
 from moshpit import sandbox as project_sandbox
 from moshpit.compare import install as install_compare_routes
-from moshpit.session import LOGIN_TTL_S, Session, SessionGate
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.fs_routes import install as install_fs_routes
@@ -263,7 +263,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
-            "sandbox": sandbox_status()}
+            "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
 
 def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -284,15 +284,12 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         startup.refuse_github_token_env(conn0)
     finally:
         conn0.close()
-    # No /docs, /redoc or /openapi.json: they would be routes outside the session classes (session.route_class).
-    app = FastAPI(title="moshpit", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.session = session = Session(path.parent)  # a new token on every start
-    app.add_middleware(SessionGate, session=session, router=app.router)
+    app = FastAPI(title="moshpit", version=moshpit.__version__)
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
-    project_sandbox.protect(path.parent)  # database, tokens and keys: no project command may see this dir
+    project_sandbox.protect(path.parent, db_path=path)  # database, tokens and keys: no project command may see this dir
     sandbox = sandbox_status()
     if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])
@@ -326,27 +323,6 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         details = [f"{'.'.join(str(p) for p in x['loc'])}: {x['msg']}" for x in e.errors()]
         return JSONResponse({"error": {"code": "VALIDATION_ERROR", "message": "invalid request",
                                        "details": details}}, status_code=422)
-
-    @app.get("/v1/session")
-    def session_probe(request: Request, login: str | None = None):
-        """Public. With `?login=<one-time code>`: sets the session cookie and goes to the UI. Without: whether this
-        request has a session."""
-        if login is None:
-            headers = {k.lower(): v for k, v in request.headers.items()}
-            return {"authenticated": session.authenticated(headers) is not None}
-        if not session.redeem(login):
-            return JSONResponse({"error": {"code": "LOGIN_INVALID", "message": "this login URL was used or has "
-                                           "expired: ask for a new one with `moshpit login`", "details": []}},
-                                status_code=401)
-        resp = RedirectResponse("/", status_code=303)
-        resp.headers["Set-Cookie"] = session.cookie_header()
-        return resp
-
-    @app.post("/v1/session/login-url")
-    def new_login_url(request: Request):
-        """Human: a fresh one-time login URL (the terminal command `moshpit login` asks for it)."""
-        base = f"http://{request.headers.get('host', '127.0.0.1')}"
-        return {"url": session.new_login_url(base), "expires_in": LOGIN_TTL_S}
 
     @app.get("/v1/health")
     def health():
@@ -521,7 +497,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                        conn: sqlite3.Connection = Conn):
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox)}
+        return {"items": approvals.list_approvals(conn, pid, status, inbox),
+                "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")
     def list_audit(pid: str, cursor: int | None = None, limit: int = Query(50, ge=1, le=200),

@@ -1,0 +1,77 @@
+name: Bug report
+description: Something in moshpit does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a security problem here. Use "Report a security vulnerability" on the issue chooser instead.
+
+        Do not paste secrets, tokens or private repo content anywhere in this form.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Say what you saw, and what you did right before.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: Say what you thought would happen.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: moshpit version
+      description: The output of `moshpit --version`, or the commit if --version is missing.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: The output of `python --version`.
+    validations:
+      required: true
+  - type: input
+    id: git
+    attributes:
+      label: Git version
+      description: The output of `git --version`. We support 2.43 and newer.
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node version
+      description: The output of `node --version`. Only needed if you build the UI.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove secrets, tokens and personal paths before you paste.
+      render: text
+    validations:
+      required: false

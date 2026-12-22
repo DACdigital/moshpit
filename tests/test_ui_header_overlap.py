@@ -13,7 +13,6 @@ import pytest
 from moshpit import db
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import approvals, questions
-from tests.test_ui_mobile import BaseUrl
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
@@ -61,14 +60,11 @@ def base_url(tmp_path_factory):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    app = create_app(path, ui_dist=DIST)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    base = BaseUrl(f"http://127.0.0.1:{port}")
-    base.app = app
-    yield base
+    yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     t.join(timeout=5)
 
@@ -112,7 +108,6 @@ def test_the_time_never_overlaps_the_role_in_a_header(browser, base_url, page_na
     ctx = browser.new_context(viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     try:
-        base_url.login(page)  # the API wants the session cookie, as a person's browser has it
         page.goto(f"{base_url}/#/p/{DEMO_ID}/{page_name}")
         page.locator(head).locator(role).first.wait_for()  # the role shows once the agents are loaded
         page.locator(head).locator(time).first.wait_for()
@@ -130,7 +125,6 @@ def test_the_run_view_with_long_names_does_not_push_the_page_sideways(browser, b
     ctx = browser.new_context(viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/{path}")
         page.get_by_text(LONG_LABEL.title(), exact=False).first.wait_for()
         assert page.evaluate("document.documentElement.scrollWidth") <= width
@@ -144,7 +138,6 @@ def test_times_show_the_exact_time_and_keep_the_relative_time_as_the_hover_text(
     ctx = browser.new_context(viewport={"width": 400, "height": 800}, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     try:
-        base_url.login(page)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/{page_name}")
         el = page.locator(where).first
         el.wait_for()

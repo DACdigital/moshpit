@@ -45,6 +45,7 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
       <div className="body" style={{ overflowWrap: 'anywhere' }}>
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={a.created_at} /></span></div>
         <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
+        {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
         {suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}
         {opts.length > 0 && (
@@ -74,7 +75,7 @@ export default function Questions() {
   const items = (q.data?.items ?? []).filter(isOpenQuestion).sort((x, y) => (Number(x.payload?.number) || 1e9) - (Number(y.payload?.number) || 1e9))
   return (
     <>
-      <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you</span></PageHead>
+      <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you · {q.data?.crew_answered ?? 0} answered by the crew</span></PageHead>
       <Guard loading={q.loading} error={q.error} what="the open questions">
         {failed && <ErrorBox error={failed} />}
         {items.length === 0

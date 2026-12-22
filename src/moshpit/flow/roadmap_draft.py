@@ -9,9 +9,7 @@ Format: {"phases": [phase, ...]}, 1 to 8 phases, at most 40 items in all, at mos
   item:  id, title (80), size S|M|L, exit_check (300), after [ids] (6), epics [ids] (6)
 An id is 1 to 20 of A-Z a-z 0-9 . _ - and is unique in the whole draft. `after` names a phase or an item that is
 listed EARLIER in the draft, so a loop cannot be written: a loop is refused as "reorder" or as a wait for itself.
-Text fields are one line: control characters (newline, NUL, escape), line separators and bidi marks are refused.
-
-Nothing calls `write` yet: the tool that does comes in a later change."""
+Text fields are one line: control characters (newline, NUL, escape), line separators and bidi marks are refused."""
 
 import logging
 import re
@@ -21,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from moshpit import safe_yaml
 from moshpit.safe_read import ReadError, read_bytes_under, write_bytes_under
 
 log = logging.getLogger(__name__)
@@ -237,12 +236,12 @@ def read(project: dict) -> dict | None:
     """The stored draft, or None for anything that is not a good draft: missing, a link, not a regular file, too
     big, not UTF-8, bad YAML, or content that fails `validate`. The file is checked again because an agent can edit it.
 
-    Any failure gives None. `yaml.safe_load` raises more than YAMLError (ValueError for `2020-02-30` or an int over
-    4300 digits, KeyError for `!!bool maybe`, RecursionError), and this runs on every page load, so the list of
+    Any failure gives None. The loader raises more than YAMLError (ValueError for `2020-02-30` or an int over
+    4300 digits, KeyError for `!!bool maybe`, YamlRefused for deep nesting), and this runs on every page load, so the list of
     errors is not trusted to be complete."""
     try:
         data = read_bytes_under(Path(project["repo_path"]), PARTS, NAME, max_bytes=READ_CAP)
-        draft, _ = validate(yaml.safe_load(data.decode()))
+        draft, _ = validate(safe_yaml.load(data))
     except ReadError:
         return None  # missing, a link, not a regular file, too big: the normal ways to have no draft
     except Exception as e:  # agent-written file; any parse failure falls back

@@ -142,6 +142,11 @@ def _symlink_config(data, m):
     (m / "config").symlink_to(real)
 
 
+def _config_is_a_pipe(data, m):
+    (m / "config").unlink()
+    os.mkfifo(m / "config", 0o600)
+
+
 def _other_head(data, m):
     (m / "HEAD").write_text("ref: refs/heads/other\n")
 
@@ -173,6 +178,9 @@ STATUS_ROWS = [
     ("check-not-utf8", "unreadable", _non_utf8_check),
     ("config-not-a-file", "unreadable", _config_not_a_file),
     ("main-branch-changed", "main_branch_changed", _write_check(main_branch="trunk")),
+    ("config-is-a-pipe", "unreadable", _config_is_a_pipe),
+    ("check-hash-not-text", "unreadable", _write_check(config_sha256=1)),
+    ("check-main-not-text", "unreadable", _write_check(main_branch=1)),
 ]
 
 
@@ -265,7 +273,40 @@ def _data_dir_is_a_symlink(data):
     return PID, {"data_dir": link}
 
 
+def _mirrors_is_a_symlink(data):
+    (data / "elsewhere").mkdir(mode=0o700)
+    mirrors_of(data).symlink_to(data / "elsewhere")
+    return PID, {}
+
+
+def _mirrors_has_a_wide_mode(data):
+    mirrors_of(data).mkdir()
+    mirrors_of(data).chmod(0o755)
+    return PID, {}
+
+
+def _mirrors_is_a_file(data):
+    mirrors_of(data).write_text("")
+    return PID, {}
+
+
+def _data_dir_is_absent(data):
+    return PID, {"data_dir": data / "none"}
+
+
+def _check_is_a_dir(data):
+    """The build fails at its last step but one, after the check tmp file is written."""
+    mirrors_of(data).mkdir(mode=0o700)
+    (mirrors_of(data) / f"{PID}.check").mkdir()
+    return PID, {}
+
+
 CREATE_ROWS = [
+    ("data-dir-absent", "missing", _data_dir_is_absent),
+    ("check-is-a-dir", "unreadable", _check_is_a_dir),
+    ("mirrors-symlink", "symlink", _mirrors_is_a_symlink),
+    ("mirrors-wide-mode", "owner_or_mode", _mirrors_has_a_wide_mode),
+    ("mirrors-is-a-file", "unreadable", _mirrors_is_a_file),
     ("data-dir-symlink", "symlink", _data_dir_is_a_symlink),
     ("exists", "exists", _exists),
     ("leftover-tmp", "leftover_tmp", _leftover),
@@ -304,6 +345,18 @@ def test_a_failure_while_building_cleans_up_and_leaks_no_path(data, tmp_path):
     assert mirror.create(data, PID, MAIN).is_dir()
 
 
+def test_a_mirrors_dir_that_cannot_be_made_leaks_no_path(tmp_path):
+    """A data dir so deep that `<data>/mirrors` is over the path limit: the mkdir fails for every user, root too."""
+    deep = tmp_path
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX") - 1  # the NUL byte
+    while limit - len(os.fsencode(deep)) > 5:
+        deep = deep / ("d" * min(200, limit - len(os.fsencode(deep)) - 5))
+    deep.mkdir(parents=True)
+    err = _refusal(lambda: mirror.create(deep, PID, MAIN))
+    assert err.category == "unreadable"
+    _no_host_path(err, tmp_path)
+
+
 def test_a_check_file_over_the_size_cap_is_unreadable_even_when_it_is_valid_json(made, data):
     p = mirrors_of(data) / f"{PID}.check"
     p.write_text(p.read_text() + " " * 5000)
@@ -315,6 +368,36 @@ def test_an_existing_lock_file_with_a_wide_mode_is_narrowed(made, data):
     lock.chmod(0o666)
     with mirror.locks(data, PID):
         assert stat.S_IMODE(os.lstat(lock).st_mode) == 0o600
+
+
+def test_a_relative_data_dir_is_refused_and_nothing_is_built(data, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    err = _refusal(lambda: mirror.create(Path("data"), PID, MAIN))
+    assert err.category == "unreadable"
+    assert not mirrors_of(data).exists()
+
+
+def test_a_check_tmp_file_left_by_a_crash_does_not_block_create(data):
+    mirrors_of(data).mkdir(mode=0o700)
+    (mirrors_of(data) / f"{PID}.check.tmp").write_text("half")
+    assert mirror.create(data, PID, MAIN).is_dir()
+    assert mirror.status(data, PID, MAIN).state == "ok"
+
+
+def test_a_lock_file_that_is_a_pipe_is_refused(made, data):
+    lock = mirror.lock_path(data, PID)
+    lock.unlink()
+    os.mkfifo(lock, 0o600)
+    assert _refusal(lambda: mirror.locks(data, PID).__enter__()).category == "owner_or_mode"
+    assert _repo_lock_free()
+
+
+def test_the_locks_leave_no_open_file_behind(made, data):
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(5):
+        with mirror.opened(data, PID, MAIN):
+            pass
+    assert len(os.listdir("/proc/self/fd")) == before
 
 
 def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):

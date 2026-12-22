@@ -393,7 +393,7 @@ def test_a_screens_yaml_that_does_not_parse_does_not_break_the_design_pages(desi
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     (f.repo / ".moshpit/design/v1/screens.yaml").write_bytes(body)
     assert f.get("/design").json()["versions"][0]["screens"] == []
     assert f.get("/next").status_code == 200
@@ -411,7 +411,7 @@ def test_a_screens_yaml_alias_or_odd_title_gives_a_small_correct_answer_through_
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     chain = ["a: &a [x, x, x, x, x, x, x, x, x]"] + [
         f"{c}: &{c} [{', '.join('*' + p for _ in range(9))}]" for p, c in zip("abcd", "bcde", strict=True)]
     (f.repo / ".moshpit/design/v1/screens.yaml").write_text(
@@ -443,7 +443,7 @@ def test_a_pin_names_the_screen_by_its_id_not_its_title(design_flow):
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     pin = {"x": 1, "y": 1, "text": "tweak"}
     refused = f.post("/design/comments", {"screen": "Merge gate \u2013 decide", **pin})
     assert (refused.status_code, refused.json()["error"]["code"]) == (404, "SCREEN_NOT_FOUND")
@@ -461,7 +461,7 @@ def test_comments_request_changes_and_version_two(design_flow):
 
     f.script.on["designer"] = designer
     f.ok(f.post("/design/start"), 201)
-    f.until(lambda: f.get("/design").json()["versions"] and f.get("/design").json()["versions"][0]["screens"], "v1")
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     # no feedback yet
     r = f.post("/design/request-changes")
     assert r.status_code == 422 and r.json()["error"]["code"] == "NO_FEEDBACK"
@@ -939,7 +939,7 @@ def test_failed_tests_send_the_task_back_then_stuck(tmp_path, repo, monkeypatch)
         # no reviewer for failing code
         assert not [c for c in f.sdk.clients if "reviewer" in c.options.system_prompt["append"]]
         acts = f.get("/audit", params={"limit": 200}).json()["items"]
-        assert any(a["action"] == "changed task status" and a["detail"]["note"] == "2 failed test runs" for a in acts)
+        assert any(a["action"] == "changed task status" and a["detail"]["note"] == "2 failed test runs." for a in acts)
 
 
 def test_review_with_changes_sends_task_back(build_flow):
@@ -1479,6 +1479,62 @@ def test_plan_owners_must_not_clash_across_unordered_items(build_flow):
                    {"id": "R-2", "tasks": [{"title": "b", "owns": ["t.py"]}]},
                    {"id": "R-3", "after": ["R-2"], "tasks": [{"title": "c", "owns": ["s.py", "t.py"]}]}]}]
     _check_owners(chained)  # R-3 waits for R-2 directly and for R-1 through M2
+
+
+@pytest.fixture
+def plan_db(repo, conn):
+    """A synced demo project for calling plan.write_plan directly without the app: (conn, project)."""
+    from moshpit.sync import sync_project
+    from moshpit.template import write_template
+    write_template(repo, "Demo", "demo")
+    sync_project(conn, repo)
+    return conn, {"id": "demo", "repo_path": str(repo)}
+
+
+def test_plan_counts_two_spellings_of_one_path_as_an_overlap(plan_db):
+    """The task API normalises owns before it compares them; a plan must do the same, so two spellings
+    of one file are an overlap between items that do not wait for each other."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": ["app/store.py"]}]},
+        {"id": "R-2", "title": "Flags", "spec": "1. flags work.",
+         "tasks": [{"title": "Store flags", "owns": ["app//store.py"]}]}]}]}
+    with pytest.raises(GateError) as e:
+        plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    assert e.value.code == "OWNERS_CLASH" and "app/store.py" in e.value.message
+
+
+def test_plan_stores_owns_normalised_like_the_task_api(plan_db):
+    """Owns are stored in the one cleaning the task API uses: ./app//store.py/ and src/x/../docs/y.md
+    become app/store.py and src/docs/y.md, the spellings later overlap checks compare."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": ["./app//store.py/", "src/x/../docs/y.md"]}]}]}]}
+    plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    stored = conn.execute("SELECT owns FROM task WHERE project_id = 'demo'").fetchone()["owns"]
+    assert json.loads(stored) == ["app/store.py", "src/docs/y.md"]
+
+
+@pytest.mark.parametrize("bad", [["../outside"], ["/abs/src"], ["."]])
+def test_plan_owns_outside_the_repo_are_refused_like_the_task_api(plan_db, bad):
+    """The plan refuses what the task API refuses and names the entry: an entry that leaves the repo,
+    an absolute path or the whole repo is 422 INVALID_OWNS, before anything is written."""
+    from moshpit.events import EventBus
+    from moshpit.flow import plan
+    conn, project = plan_db
+    doc = {"milestones": [{"id": "M1", "name": "Core", "items": [
+        {"id": "R-1", "title": "Store", "spec": "1. store works.",
+         "tasks": [{"title": "Store base", "owns": bad}]}]}]}
+    with pytest.raises(GateError) as e:
+        plan.write_plan(conn, EventBus(), project, doc, agent_id=None, actor_id="planner")
+    assert e.value.status == 422 and e.value.code == "INVALID_OWNS" and bad[0] in e.value.message
+    assert not conn.execute("SELECT 1 FROM task WHERE project_id = 'demo'").fetchone()
 
 
 def test_tasks_of_one_item_that_share_files_run_one_after_another(build_flow):

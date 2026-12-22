@@ -9,7 +9,7 @@ import threading
 import pytest
 
 from moshpit import db
-from tests.test_ui_mobile import DIST, BaseUrl, browser  # noqa: F401  (the browser fixture)
+from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
@@ -29,21 +29,18 @@ def app(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    application = create_app(tmp_path / "m.db", ui_dist=DIST)
-    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
+                                           log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    base = BaseUrl(f"http://127.0.0.1:{port}")
-    base.app = application
-    yield base, tmp_path
+    yield f"http://127.0.0.1:{port}", tmp_path
     server.should_exit = True
     t.join(timeout=5)
 
 
 def open_roadmap(browser, base):  # noqa: F811
     page = browser.new_page()
-    base.login(page)  # the API wants the session cookie, as a person's browser has it
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.wait_for_selector("main.content *")
     return page

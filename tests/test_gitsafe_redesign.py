@@ -122,6 +122,9 @@ LOG_FORMATS_REFUSED = [
     "%(refname)", "%B", "%b", "%e", "%N", "%gd", "%C(red)", "%w(1)", "%<(5)", "%>(5)", "%x41", "%x0", "%%", "%H%",
     "%", "%a", "%c", "%x", "%x00%G?", "%H %GG", "%(contents)", "%(raw)", "%+H", "% H", "%-H", "%H\n", "%an\n",
     "%(objectname)",
+    # Benign placeholders that are simply not listed: widening the list must fail a test here, not pass silently.
+    "%ad", "%aD", "%ai", "%ar", "%as", "%cd", "%cD", "%ci", "%cr", "%gD", "%gn", "%ge", "%gs", "%f", "%t", "%p", "%m",
+    "%ae%ad", "%H %ad", "%s%b",
 ]
 REF_FORMATS_OK = ["%(refname)", "%(objectname) %(objecttype)", "%(refname) %(upstream)", "%(objectname),%(refname)",
                   "%(objecttype)"]
@@ -129,6 +132,10 @@ REF_FORMATS_REFUSED = [
     "%(signature)", "%(contents)", "%(refname:short)", "%(upstream:track)", "%(objectname", "%(refname", "%H", "%(HEAD)",
     "%(trailers)", "%(creator)", "%(refname)%", "%(refname)\n", "%(", "%()", "%(refname) %GG", "%(raw)", "%(body)",
     "%(subject)", "%(authorname)", "%(describe)", "%(if)", "%(then)", "%(align:5)", "%00", "%x00",
+    # Benign fields that are simply not listed (see LOG_FORMATS_REFUSED).
+    "%(contents:subject)", "%(contents:body)", "%(authordate)", "%(committerdate)", "%(taggerdate)", "%(authoremail)",
+    "%(parent)", "%(tree)", "%(objectsize)", "%(symref)", "%(push)", "%(worktreepath)", "%(refname:short)x",
+    "%(refname:lstrip=2)", "%(upstream:short)", "%(objectname) %(contents:subject)",
 ]
 
 

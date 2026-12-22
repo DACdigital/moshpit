@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -193,18 +194,71 @@ PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
 HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
+# What no agent may see in any Claude config dir: the session store (full transcripts), the login file, .claude.json (MCP
+# settings and env values) and its copies in backups, and the prompt
+# history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
+# read-only gate. daemon, ide and ssh hold control keys and connection tokens; jobs and the entries after it hold
+# conversation content, uploads or pushed settings. The notes, settings and skills of a config
+# dir are not on it.
+HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
+                        "file-history", "debug", ".claude.json", "backups", "daemon", "ide", "ssh", "jobs",
+                        "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks",
+                        "remote-settings.json")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 _protected: list[Path] = []  # moshpit data dirs: set once at start by the app (and by tests)
+_seat_dbs: list[Path] = []   # moshpit databases, read at each call for the seats' config dirs
 
 
-def protect(data_dir: Path | str) -> None:
-    """Register a moshpit data dir that no project command may see."""
+def protect(data_dir: Path | str, db_path: Path | str | None = None) -> None:
+    """Register a moshpit data dir that no project command may see, and the database whose seats name config dirs."""
     p = Path(data_dir).resolve()
     if p not in _protected:
         _protected.append(p)
+    if db_path is not None and Path(db_path).resolve() not in _seat_dbs:
+        _seat_dbs.append(Path(db_path).resolve())
+
+
+def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
+    """Every Claude config dir a run may use: ~/.claude, each seat's claude_config_dir and the server's
+    CLAUDE_CONFIG_DIR. The one list of them. A value that is not a usable path is left out."""
+    out = [Path.home() / ".claude"]
+    for d in (*seat_dirs, os.environ.get("CLAUDE_CONFIG_DIR")):
+        if isinstance(d, str) and d and "\0" not in d:
+            p = Path(os.path.abspath(os.path.expanduser(d)))
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def hidden_config_paths(seat_dirs: Sequence[object] = ()) -> list[Path]:
+    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, each as named and, when a symlink leads elsewhere,
+    resolved."""
+    out: list[Path] = []
+    for cfg in claude_config_dirs(seat_dirs):
+        for name in HIDDEN_IN_CONFIG_DIR:
+            for p in (cfg / name, Path(os.path.realpath(cfg / name))):
+                if p not in out:
+                    out.append(p)
+    return out
+
+
+def _seat_config_dirs() -> list[object]:
+    """The claude_config_dir of every user in the registered databases (best effort: an unreadable database adds
+    nothing, ~/.claude and CLAUDE_CONFIG_DIR stay hidden)."""
+    out: list[object] = []
+    for db_path in _seat_dbs:
+        try:
+            conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
+            try:
+                out += [r[0] for r in conn.execute("SELECT claude_config_dir FROM user")]
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            log.warning("the seats' config dirs cannot be read: %s", type(e).__name__)
+    return out
 
 
 def project_env(extra: Mapping[str, str] | None, home: str, path: str,
@@ -348,12 +402,15 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
     return str(want), str(Path(repo).resolve() / ".git")
 
 
-def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
-    """Everything no project command may see: the data dirs (database, mcp.token, session.token, forge tokens,
-    read-programs.json), every project's push key named in integrations.yaml, and the operator's ssh, gh and glab
-    config."""
+def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
+                 config_paths: Sequence[Path] | None = None) -> list[Path]:
+    """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
+    read-programs.json), every project's push key named in integrations.yaml, the operator's ssh, gh and glab
+    config, and the private entries of every Claude config dir."""
     home = Path.home()
-    out = [home / h for h in HIDDEN_IN_HOME]
+    if config_paths is None:
+        config_paths = hidden_config_paths(_seat_config_dirs())
+    out = [home / h for h in HIDDEN_IN_HOME] + list(config_paths)
     dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
     for d in dirs:
         out.append(d)
@@ -440,8 +497,9 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
                  rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None) -> list[str]:
     exe = shutil.which("bwrap") or "bwrap"
     home = Path.home()
-    secrets = secret_paths(data_dir, hide)
-    hidden_home = [home / h for h in HIDDEN_IN_HOME]
+    config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
+    secrets = secret_paths(data_dir, hide, config_paths)
+    hidden_home = [home / h for h in HIDDEN_IN_HOME] + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv",
@@ -564,6 +622,8 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     if dot_git_fd is not None:
         bind_fd(dot_git, source=".git", writable=False, refuse=True, opened=dot_git_fd)
     for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
+        if Path(os.path.realpath(s)) != s:
+            continue  # bwrap cannot mount on or through a link; the resolved path is in `secrets` too and is masked
         if s.exists() and _inside(s, roots) and not cwd.is_relative_to(s):
             if s.is_dir():
                 a.extend(["--tmpfs", str(s)])

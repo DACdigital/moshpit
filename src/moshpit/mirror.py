@@ -223,10 +223,22 @@ def _real_dir(p: Path) -> None:
 
 
 def _ensure_mirrors_dir(data: Path) -> Path:
+    """The mirrors dir, made if absent. One that is already there must be what `check_mirror` will accept: refusing
+    here keeps `create` from building through a symlink, or a mirror that no later open would take."""
     mirrors = data / "mirrors"
-    if not os.path.lexists(mirrors):
-        os.mkdir(mirrors, 0o700)
-        os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
+    try:
+        if not os.path.lexists(mirrors):
+            os.mkdir(mirrors, 0o700)
+            os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
+        st = os.lstat(mirrors)
+    except OSError:
+        raise MirrorUnavailable("unreadable") from None  # an OSError text names a path
+    if stat.S_ISLNK(st.st_mode):
+        raise MirrorUnavailable("symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise MirrorUnavailable("unreadable")
+    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise MirrorUnavailable("owner_or_mode")
     return mirrors
 
 
