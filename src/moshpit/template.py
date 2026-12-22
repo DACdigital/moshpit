@@ -80,7 +80,8 @@ def check_branch_name(repo: Path, name: str) -> None:
         raise NoBranch("moshpit init cannot use a main branch named task or under task/: those names are for task "
                        "branches; switch to another branch")
     if why or git(repo, "check-ref-format", "--branch", name, check=False).returncode != 0:
-        raise NoBranch("moshpit init cannot use this branch name; use a branch named with letters, digits, . _ - /")
+        raise NoBranch("moshpit init cannot use this branch name; each part between slashes and dots must start with "
+                       "a letter or digit, and may hold letters, digits, _ and -")
 
 
 def _copy(src, dest: Path, subst: dict[str, str]) -> None:

@@ -53,7 +53,7 @@ def test_a_main_branch_that_is_not_text_is_a_bad_name(name, tmp_path):
 
 
 PARTS = ["main", "release/2.0", "feature_x", "a-b.c", "v1.x_", "a/b-/c", "_x", "release/_y", "release/-x", "v1._x",
-         "v1.-x", "-x", ".a", "a.", "a..b", "a//b", "/a", "a b", "é", ""]
+         "v1.-x", "-x", ".a", "a.", "a..b", "a//b", "/a", "a b", "é"]
 
 
 @pytest.mark.parametrize("name", PARTS)

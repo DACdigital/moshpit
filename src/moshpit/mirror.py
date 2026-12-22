@@ -44,7 +44,7 @@ CONFIG_SHA256 = hashlib.sha256(CONFIG).hexdigest()
 
 MESSAGES = {
     "bad_project_id": "the project id is not allowed in a mirror path",
-    "bad_main_branch": "the main branch name is not allowed",
+    "bad_main_branch": "the main branch name is not allowed: each part must start with a letter or digit",
     "missing": "the project has no mirror",
     "symlink": "the mirror or a file of it is a symlink",
     "owner_or_mode": "the mirror has the wrong owner or mode",
