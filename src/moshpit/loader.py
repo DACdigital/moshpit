@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from moshpit.gates.engine import STRICTNESS
 from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.worktree import check_worktree_dir
 
 SLUG = r"^[a-z0-9][a-z0-9-]*$"
 Status = Literal["proposed", "active", "retired"]
@@ -477,6 +478,8 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
         data = guarded(_read_yaml, root / "project.yaml")
         if data is not None:
             project = _parse(ProjectDef, "project.yaml", data, problems)
+            if project and (why := check_worktree_dir(repo, project.worktree_dir)):
+                problems.append(f"project.yaml: worktree_dir: {why}")
     committed = None
     unreadable = False
     uncommitted_gates: GatesFile | None = None

@@ -8,11 +8,13 @@ import re
 import sqlite3
 
 from moshpit import audit, db
+from moshpit.gates import routing
 
 LEAD_INTRO = (
     "You are the lead agent of this project. Below is the current project digest. "
-    "Approvals marked 'waiting for you' are yours to settle: call moshpit_decide with approve or reject and a "
-    "short reason, or call moshpit_escalate with your recommendation when a human should decide. "
+    "Approvals marked 'waiting for you' are yours to settle, each with the tool its line names: moshpit_answer "
+    "with your answer and a short reason for a crew question, moshpit_decide with approve or reject and a short "
+    "reason for everything else. Call moshpit_escalate with your recommendation when a human should decide. "
     "You cannot decide your own requests, deny rules, or budget raises above the cap. "
     "When nothing is waiting, say so in one line and stop. New approvals reach you as short messages."
 )
@@ -114,7 +116,7 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
     """The short message sent to a running lead when an approval is set to be decided by the lead."""
     a = conn.execute("SELECT * FROM approval WHERE project_id = ? AND id = ?", (project_id, approval_id)).fetchone()
     payload = json.loads(a["payload"] or "{}")
-    if a["gate"] == "question" or (a["gate"] == "stuck" and payload.get("question")):
+    if routing.lead_tool(a["gate"], payload) == "moshpit_answer":
         return (f"Crew question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
                 f"Answer with moshpit_answer({approval_id}, answer, reason), or moshpit_escalate({approval_id}, "
                 "recommendation) to leave it to the PO.")
@@ -142,7 +144,8 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
     mine = [a for a in rows if a["mode"] == "lead"]
     human = [a for a in rows if a["mode"] != "lead"]
     out += ["", "## Approvals waiting for you (lead)"]
-    out += [f"- {_approval_line(conn, a)}" for a in mine] or ["- none"]
+    out += [f"- {_approval_line(conn, a)} | settle with {routing.lead_tool(a['gate'], json.loads(a['payload'] or '{}'))}"
+            for a in mine] or ["- none"]
     if human:
         out += ["", f"## Approvals waiting for the human ({len(human)})"]
         out += [f"- {a['id']} [{a['gate']}] {a['title']}" for a in human]

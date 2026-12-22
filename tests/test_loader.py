@@ -21,6 +21,21 @@ def test_missing_folder(tmp_path):
         load_definition(tmp_path)
 
 
+@pytest.mark.parametrize("value", ["/etc/wts", "'..'", "../out", "a//b", "''"])
+def test_a_worktree_dir_that_leaves_the_repo_is_a_problem_of_project_yaml(repo, proj, value):
+    f = proj / "project.yaml"
+    f.write_text(f.read_text().replace("worktree_dir: .worktrees", f"worktree_dir: {value}"))
+    assert [p for p in problems(repo) if "worktree_dir" in p] == [
+        "project.yaml: worktree_dir: worktree_dir must be a relative path of plain folder names inside the repo"]
+
+
+def test_a_worktree_dir_through_a_link_is_a_problem_of_project_yaml(repo, proj, tmp_path):
+    (repo / "wt").symlink_to(tmp_path)
+    f = proj / "project.yaml"
+    f.write_text(f.read_text().replace("worktree_dir: .worktrees", "worktree_dir: wt/x"))
+    assert problems(repo) == ["project.yaml: worktree_dir: worktree_dir has a link or a file in its path"]
+
+
 def test_bad_yaml_names_the_file(proj):
     (proj / "project.yaml").write_text("id: [unclosed\n")
     assert any(p.startswith("project.yaml: invalid YAML") for p in problems(proj.parent))

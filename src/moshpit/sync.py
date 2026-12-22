@@ -11,6 +11,7 @@ from moshpit.loader import Definition, LoadError, load_definition
 from moshpit.project_types import dump_stored
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
+from moshpit.worktree import check_worktree_dir
 
 
 class ProjectExists(Exception):
@@ -109,6 +110,8 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
 
     d = definition or load_definition(repo, gates_source)
     p = d.project
+    if why := check_worktree_dir(repo, p.worktree_dir):  # also for a definition that came in without the loader
+        raise LoadError([f"project.yaml: worktree_dir: {why}"])
     main_branch = pinned or p.main_branch
     ts = now()
     commit = head_commit(repo)
