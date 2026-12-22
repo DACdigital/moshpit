@@ -613,3 +613,27 @@ def test_a_run_end_scan_that_fails_at_start_does_not_cost_the_overdue_scan(env, 
 
     asyncio.run(go())
     assert row(env.conn, asked)["payload"]["human_reason"].startswith("the lead did not answer in")
+
+
+def test_a_new_app_on_the_same_database_gives_a_lost_queued_lead_s_question_to_the_human(tmp_path, repo):
+    path = tmp_path / "db" / "app.db"
+    create_app(path)
+    conn = db.connect(path)
+    try:
+        write_template(repo, "Demo", "demo")
+        sync_project(conn, repo)
+        autonomous(conn)
+        asked = ask(conn, EventBus())
+        conn.execute("UPDATE agent SET status = 'starting', step = 'queued' WHERE project_id = 'demo' AND id = ?",
+                     (LEAD_AGENT,))
+        conn.commit()
+        create_app(path)  # the restart: recovery runs while the app is built
+        assert state(conn, asked) == WITH_HUMAN
+    finally:
+        conn.close()
+
+
+def test_a_restart_with_no_lead_in_the_queue_leaves_the_question_with_the_lead(env, asked):  # noqa: F811
+    wire(env)
+    env.mgr.recover()
+    assert state(env.conn, asked) == WITH_LEAD
