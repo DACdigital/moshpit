@@ -83,8 +83,7 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
                for i, cwd in enumerate(repo_cwds(repo))]
     # a symlinked repo: repo_cwds dedupe drops its real path, so scan both folders, each once
     real = _resolved(repo)
-    if str(real) != str(repo):
-        entries.append((str(real), "<repo>"))
+    entries.append((str(real), "<repo>"))  # a plain repo repeats it here; the folder dedupe below lists it once
     for cwd, rel in entries:
         folder = encode_cwd(cwd)
         if folder in seen:
