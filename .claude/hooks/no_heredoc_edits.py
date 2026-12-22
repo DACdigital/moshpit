@@ -86,26 +86,63 @@ _SEPARATORS = ("&&", "||", "|&", ";;", ";", "|", "&")
 _VAR = re.compile(r"[A-Za-z_]\w*|[0-9@*#?!$-]")
 
 
+def _next_heredoc_line(text: str, i: int) -> tuple[int, list[re.Match[str]]]:
+    """The newline that ends the next command line with `<<WORD` operators, and those operators.
+
+    Only an operator the shell would see counts: not one in quotes or in a comment. `$(` starts unquoted text again,
+    also inside double quotes.
+    """
+    open_: list[str] = []  # '"' and '(' contexts, innermost last
+    ops: list[re.Match[str]] = []
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        quoted = bool(open_) and open_[-1] == '"'
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            if quoted:
+                open_.pop()
+            else:
+                open_.append('"')
+        elif text.startswith("$(", i):
+            open_.append("(")
+            i += 1
+        elif not quoted:
+            if ch == "'":
+                j = text.find("'", i + 1)
+                i = n if j == -1 else j
+            elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+                j = text.find("\n", i)
+                i = n if j == -1 else j
+                continue
+            elif ch == "(":
+                open_.append("(")
+            elif ch == ")" and open_:
+                open_.pop()
+            elif text.startswith("<<<", i):
+                i += 2
+            elif m := _HEREDOC.match(text, i):
+                ops.append(m)
+                i = m.end()
+                continue
+            elif ch == "\n" and ops:
+                return i, ops
+        i += 1
+    return -1, []
+
+
 def strip_heredocs(text: str) -> tuple[str, dict[int, tuple[str, bool]]]:
     """Cut heredoc bodies out. Each `<<WORD` becomes `<<HDn`; bodies[n] is (body, delimiter_was_quoted)."""
     bodies: dict[int, tuple[str, bool]] = {}
     out: list[str] = []
     i = 0
     while True:
-        m = _HEREDOC.search(text, i)
-        if not m:
+        eol, ops = _next_heredoc_line(text, i)
+        if not ops:
             out.append(text[i:])
             break
-        eol = text.find("\n", m.end())
-        if eol == -1:
-            out.append(text[i:])
-            break
-        ops = [m]
-        while True:
-            nxt = _HEREDOC.search(text, ops[-1].end(), eol)
-            if not nxt:
-                break
-            ops.append(nxt)
         lines = text[eol + 1:].split("\n")
         used = 0
         found: list[tuple[str, bool]] = []
@@ -559,6 +596,15 @@ def _check_redirect(r: Redirect, ctx: Ctx, cwd: str | None) -> None:
         raise Deny("redirect into the repo or to a target that cannot be resolved")
 
 
+def _attached_target(name: str, w: Word) -> Word | None:
+    """The directory in `-tDIR` or `--target-directory=DIR` (also abbreviated or in a cluster), else None."""
+    if name not in ("cp", "mv", "ln", "install"):
+        return None
+    m = re.match(r"--t[a-z-]*=|-[A-Za-z]*?t(?=.)", w.text)
+    # the option itself is literal text, so its length in characters is its length in parts
+    return Word(w.parts[m.end():]) if m and all(k == "c" for k, _ in w.parts[: m.end()]) else None
+
+
 def _paths_must_be_outside(name: str, args: list[Word], ctx: Ctx, cwd: str | None) -> None:
     skip_arg = _PATH_OPT_ARGS.get(name, set())
     i = 0
@@ -568,6 +614,9 @@ def _paths_must_be_outside(name: str, args: list[Word], ctx: Ctx, cwd: str | Non
         if not ended and w.text == "--":
             ended = True
         elif not ended and _opt(w):
+            target = _attached_target(name, w)
+            if target is not None and ctx.res.can_be_inside(target, cwd):
+                raise Deny("file-writing program aimed into the repo or at an unresolvable path")
             if w.text in skip_arg:
                 i += 1
         elif w.text != "-" or ended:
