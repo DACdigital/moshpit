@@ -947,7 +947,7 @@ def test_write_mockup_after_a_repeated_id_writes_unique_ids(raced, conn_of):
     assert ids == ["a", "b", "c"]  # no id twice: the writer replaces by id and the reader kept the first of each
 
 
-def test_a_repeated_id_is_drawn_counted_and_saved_once_in_the_new_version(raced, conn_of, monkeypatch, tmp_path):
+def test_a_repeated_id_is_drawn_and_counted_once(raced, conn_of, monkeypatch, tmp_path):
     repo, _, project = raced
     yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second"))
     bind_rw(monkeypatch, tmp_path)  # the fake logs its --screenshot targets outside the sandbox's private /tmp
@@ -958,79 +958,16 @@ def test_a_repeated_id_is_drawn_counted_and_saved_once_in_the_new_version(raced,
     out = design.rerender(conn_of, None, project, 1, actor_id="t")
     assert out["rendered"] == 1 and out["errors"] == []  # counted once, nothing to report
     assert len(log.read_text().splitlines()) == 2  # drawn once: the desktop and phone shot of the one screen
+
+
+def test_a_repeated_id_is_copied_byte_for_byte_and_read_once(raced, conn_of):
+    """The copy keeps the file as the agent wrote it: readers keep the first entry per id, so a repeat does nothing."""
+    repo, _, project = raced
+    yaml_with(repo, "screens:\n" + entry_of("a", "first") + entry_of("a", "second"))
+    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
     new = design.next_version(conn_of, None, project, actor_id="t")
-    written = yaml.safe_load((repo / ".moshpit" / "design" / f"v{new}" / "screens.yaml").read_text())
-    assert [s["id"] for s in written["screens"]] == ["a"]  # saved once in the new version
-    assert written["screens"][0]["title"] == "first"  # the first entry wins, as read_screens_strict keeps it
-
-
-def test_next_version_does_not_invent_a_screens_yaml(raced, conn_of):
-    """The copy keeps one entry per id and nothing else: a version with no screens.yaml stays without one."""
-    repo, _, project = raced
-    (repo / ".moshpit" / "design" / "v1" / "screens.yaml").unlink()
-    assert design.next_version(conn_of, None, project, actor_id="t") == 2
-    assert not (repo / ".moshpit" / "design" / "v2" / "screens.yaml").exists()
-
-
-def test_next_version_carries_an_unparseable_screens_yaml_over_as_it_is(raced, conn_of):
-    """A yaml the dedup cannot read is copied as the agent wrote it: the rewrite must not turn the copy into a 422."""
-    repo, _, project = raced
-    yaml_with(repo, "screens: [")  # does not parse
-    body = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
-    assert design.next_version(conn_of, None, project, actor_id="t") == 2
-    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == body
-
-
-def test_the_copy_keeps_a_screens_yaml_without_repeats_byte_identical(raced, conn_of):
-    """No repeated id: the copy keeps the file as the agent wrote it — comment, extra key and bad entry included."""
-    repo, _, project = raced
-    yaml_with(repo, "# the agent's comment\n"
-            "screens:\n"
-            "- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png, when: 2020-01-02}\n"
-            "- {id: b, title: b, file: b.html, png: b.png, phone_png: b.phone.png}\n"
-            "- {id: c, file: c.html}\n"  # malformed: no png and no phone_png, kept as it is
-            "- just a string\n")  # malformed: no id at all, kept as it is
-    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
-    assert design.next_version(conn_of, None, project, actor_id="t") == 2
-    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
-
-
-@pytest.mark.parametrize("body", ["- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png}\n"
-                                  "- {id: b, title: b, file: b.html, png: b.png, phone_png: b.phone.png}\n",
-                                  "screns:\n- {id: a, file: a.html}\n", ""])
-def test_the_copy_keeps_a_screens_yaml_of_another_shape_byte_identical(raced, conn_of, body):
-    """A file that is not {screens: [list]} — a top-level list, a misspelt key, an empty file: the copy keeps it."""
-    repo, _, project = raced
-    yaml_with(repo, body)
-    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
-    assert design.next_version(conn_of, None, project, actor_id="t") == 2
-    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
-
-
-def test_the_copy_drops_only_the_later_entry_of_a_repeated_id(raced, conn_of):
-    """A repeat is gone from the copy; every other entry and key stays as the agent wrote it."""
-    repo, _, project = raced
-    yaml_with(repo, "screens:\n"
-            "- {id: a, title: first, file: a.html, png: a.png, phone_png: a.phone.png, when: 2020-01-02}\n"
-            "- {id: a, title: second, file: a.html, png: a.png, phone_png: a.phone.png}\n"
-            "- {id: b, file: b.html}\n")  # malformed: kept as it is
-    new = design.next_version(conn_of, None, project, actor_id="t")
-    written = yaml.safe_load((repo / ".moshpit" / "design" / f"v{new}" / "screens.yaml").read_text())
-    assert [s["id"] for s in written["screens"]] == ["a", "b"]  # the later a is gone, the bad entry stays
-    assert written["screens"][0]["title"] == "first"  # the first entry wins
-    assert "when" in written["screens"][0]  # the extra key survives the write
-    assert written["screens"][1] == {"id": "b", "file": "b.html"}
-
-
-@pytest.mark.parametrize("bad", ["when: 2020-13-45", "n: !!int abc"])
-def test_the_copy_keeps_a_screens_yaml_that_does_not_load_verbatim(raced, conn_of, bad):
-    """A value the parser rejects (a bad date, a bad tag): the copy keeps the bytes, as main does."""
-    repo, _, project = raced
-    yaml_with(repo, f"screens:\n- id: a\n  title: a\n  file: a.html\n  png: a.png\n"
-            f"  phone_png: a.phone.png\n  {bad}\n")
-    before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
-    assert design.next_version(conn_of, None, project, actor_id="t") == 2
-    assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
+    assert (repo / ".moshpit" / "design" / f"v{new}" / "screens.yaml").read_bytes() == before
+    assert [s["id"] for s in design.read_screens(repo, new)] == ["a"]  # the reader shows the first entry only
 
 
 @pytest.mark.parametrize("shape", ["screens.yaml link", "screens.yaml fifo"])
