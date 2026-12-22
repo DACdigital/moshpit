@@ -197,10 +197,13 @@ HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
 # What no agent may see in any Claude config dir: the session store (full transcripts), the login file, .claude.json (MCP
 # settings and env values) and its copies in backups, and the prompt
 # history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
-# read-only gate. daemon, ide and ssh hold control keys and connection tokens. The notes, settings and skills of a config
+# read-only gate. daemon, ide and ssh hold control keys and connection tokens; jobs and the entries after it hold
+# conversation content, uploads or pushed settings. The notes, settings and skills of a config
 # dir are not on it.
 HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
-                        "file-history", "debug", ".claude.json", "backups", "daemon", "ide", "ssh")
+                        "file-history", "debug", ".claude.json", "backups", "daemon", "ide", "ssh", "jobs",
+                        "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks",
+                        "remote-settings.json")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -399,12 +402,15 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
     return str(want), str(Path(repo).resolve() / ".git")
 
 
-def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = ()) -> list[Path]:
+def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
+                 config_paths: Sequence[Path] | None = None) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
     read-programs.json), every project's push key named in integrations.yaml, the operator's ssh, gh and glab
     config, and the private entries of every Claude config dir."""
     home = Path.home()
-    out = [home / h for h in HIDDEN_IN_HOME] + hidden_config_paths(_seat_config_dirs())
+    if config_paths is None:
+        config_paths = hidden_config_paths(_seat_config_dirs())
+    out = [home / h for h in HIDDEN_IN_HOME] + list(config_paths)
     dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
     for d in dirs:
         out.append(d)
@@ -491,8 +497,9 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
                  rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None) -> list[str]:
     exe = shutil.which("bwrap") or "bwrap"
     home = Path.home()
-    secrets = secret_paths(data_dir, hide)
-    hidden_home = [home / h for h in HIDDEN_IN_HOME] + hidden_config_paths(_seat_config_dirs())
+    config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
+    secrets = secret_paths(data_dir, hide, config_paths)
+    hidden_home = [home / h for h in HIDDEN_IN_HOME] + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv",
@@ -615,8 +622,8 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     if dot_git_fd is not None:
         bind_fd(dot_git, source=".git", writable=False, refuse=True, opened=dot_git_fd)
     for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
-        if s.is_symlink():
-            continue  # bwrap cannot mount on a link; its target is in `secrets` too and is masked by that entry
+        if Path(os.path.realpath(s)) != s:
+            continue  # bwrap cannot mount on or through a link; the resolved path is in `secrets` too and is masked
         if s.exists() and _inside(s, roots) and not cwd.is_relative_to(s):
             if s.is_dir():
                 a.extend(["--tmpfs", str(s)])
