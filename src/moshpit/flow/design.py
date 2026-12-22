@@ -387,6 +387,14 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
         raise GateError(422, "UNSAFE_DESIGN_PATH", "screens.yaml is a link, not a plain file, or not valid") from None
     if not screens:
         raise GateError(404, "VERSION_NOT_FOUND", f"design version v{version} has no screens")
+    kept, seen = [], set()  # one entry per screen id, the rule of read_screens_strict: the first of each id
+    for s in screens:
+        if _screen_names_ok(s):
+            if s["id"] in seen:
+                continue
+            seen.add(s["id"])
+        kept.append(s)
+    screens = kept
     for s in screens:  # the same gate as write_mockup, for every screen, before any render
         if not _screen_names_ok(s):  # the render loop below reports an entry like this
             continue
@@ -422,6 +430,7 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
     if not cur:
         raise GateError(409, "NO_DESIGN", "there is no design version yet")
     new = cur + 1
+    copied = []
     try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
         for name in plain_files_under(repo, vparts(cur)):
             try:
@@ -429,6 +438,15 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
             except ReadError:  # swapped for a link or a FIFO since the listing: left out
                 continue
             write_bytes_under(repo, vparts(new), name, data)
+            copied.append(name)
+        if "screens.yaml" in copied:  # the copy keeps one entry per screen id, the rule of read_screens_strict
+            try:
+                screens = read_screens_strict(repo, new)
+            except ReadError:  # a yaml that does not parse: the copy keeps it as the agent wrote it
+                pass
+            else:
+                write_bytes_under(repo, vparts(new), "screens.yaml",
+                                  yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
     except (ReadError, OSError):
         raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
                         "or not valid") from None
