@@ -1,6 +1,8 @@
-"""The Resume button on a paused crew card: it shows on the card of the agent a restart interrupted and on no other
-card, it resumes that agent's newest run through the run resume route, and a refused resume shows its error on the
-card. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+"""The Resume button on a crew card: it shows only on the card of an agent a restart interrupted (status paused,
+step "interrupted by restart") and on no other card, it resumes only that agent's newest interrupted run through the
+run resume route, an agent with nothing interrupted shows "This agent has no run to resume" and makes no call, and a
+refused resume shows its error on the card. Skipped when playwright, a browser or ui/dist is missing (CI builds the
+UI and installs chromium)."""
 
 import re
 import shutil
@@ -20,10 +22,27 @@ PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1440, "height": 900}
 CREW = f"/p/{DEMO_ID}/crew"
 CARDS = ".crewgrid .card"
-PAUSED = "A-01"  # the agent the restart interrupted; A-05 has an interrupted run too but stays idle
-RUN_ID = "R-99"  # the paused agent's newest run, the one the button resumes
+PAUSED = "A-01"  # the agent a restart interrupted; its card is the one the button is about
+NO_RUN = "A-06"  # restart-paused too, but with no interrupted run: the message, and no call
+RUN_ID = "R-99"  # the paused agent's newest interrupted run, the one the button resumes
+FINISHED_RUN = "R-100"  # the same agent's newer, finished run: never resumed (the stop-all shape)
+OTHER_RUN = "R-101"  # another agent's interrupted run, newer than R-99: never picked for this agent
+NO_RUN_MSG = "This agent has no run to resume"
 REFUSED = "run R-99 is still running"  # the error text a 409 from the resume route carries
 RESUME_URL = re.compile(rf"/v1/projects/{DEMO_ID}/runs/[^/]+/resume$")
+
+# (status, step) per agent, with the steps the run manager writes: the two restart pauses, the pauses and states
+# where Resume must not show (a rate limit, a blocking PO question, an auth failure, a stopped agent, a running
+# one), and every other agent idle.
+AGENT_STATES = {
+    PAUSED: ("paused", "interrupted by restart"),
+    "A-02": ("paused", "rate limit"),
+    "A-03": ("paused", "waiting for the PO: which checkout flow?"),
+    "A-04": ("paused", "auth failed: no credentials for the seat. Fix integrations.yaml and start again."),
+    "A-05": ("stopped", None),
+    NO_RUN: ("paused", "interrupted by restart"),
+    "A-07": ("running", None),
+}
 
 
 @pytest.fixture(scope="module")
@@ -46,10 +65,10 @@ def browser():
 
 @pytest.fixture
 def crew_url(tmp_path):
-    """The demo crew with one paused agent: the state a restart leaves behind. Yields (base_url).
+    """The demo crew in the states a restart leaves behind and the ones it must not touch: yields (base_url).
 
-    The paused agent and its interrupted run are written after the server started, because at start the run manager
-    puts every agent that was running back and ends its leftover runs: no run of a previous process is alive."""
+    The agents and runs are set by hand after the server started, because at start the run manager puts every agent
+    that was running back and ends its leftover runs: no run of a previous process is alive."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     import uvicorn
@@ -74,20 +93,26 @@ def crew_url(tmp_path):
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    # Every agent is set by hand after the server started: the seeded runs R-90 and R-91 were 'running', so the
-    # start's recover() paused their agents (A-01 and A-05) and left two paused cards. Here every agent is idle
-    # again except the one this test is about, which is the paused agent a restart interrupts.
     conn = db.connect(path)
     try:
         ids = [r["id"] for r in conn.execute("SELECT id FROM agent WHERE project_id = ?", (DEMO_ID,))]
         for aid in ids:
-            status, step, started = ("paused", "interrupted by restart", db.now()) if aid == PAUSED else ("done", None, None)
+            status, step = AGENT_STATES.get(aid, ("done", None))
+            started = db.now() if step == "interrupted by restart" else None
             conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
                          (status, step, started, DEMO_ID, aid))
-        conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, exit_reason,"
-                     " started_at, ended_at, created_at) VALUES (?,?,?,?,'build','interrupted',?,"
-                     " 'interrupted by restart',?,?,?)",
-                     (DEMO_ID, RUN_ID, db.new_uid(), PAUSED, "sess-demo", db.now(), db.now(), db.now()))
+        # R-99: the paused agent's interrupted run. R-100: the same agent's newer, finished run — the stop-all
+        # shape, where a dropped queued start leaves a finished run newest — which must never be resumed. R-101:
+        # another agent's interrupted run, newer than R-99, which must never be picked for this agent. Inserted in
+        # this order so R-100 and R-101 are newer than R-99 (the list orders by started_at, then rowid, newest first).
+        for rid, agent, status, session in ((RUN_ID, PAUSED, "interrupted", "sess-demo"),
+                                            (FINISHED_RUN, PAUSED, "finished", None),
+                                            (OTHER_RUN, "A-05", "interrupted", "sess-other")):
+            conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, exit_reason,"
+                         " started_at, ended_at, created_at) VALUES (?,?,?,?,'build',?,?,?,?,?,?)",
+                         (DEMO_ID, rid, db.new_uid(), agent, status, session,
+                          "interrupted by restart" if status == "interrupted" else None,
+                          db.now(), db.now(), db.now()))
         conn.commit()
     finally:
         conn.close()
@@ -108,26 +133,39 @@ def card_of(page, agent_id):
     return page.locator(CARDS, has_text=agent_id)
 
 
-def test_only_the_paused_card_has_a_resume_button(browser, crew_url):
+def test_only_the_restart_paused_cards_have_a_resume_button(browser, crew_url):
     base_url = crew_url
     page = open_crew(browser, base_url)
     try:
-        assert page.locator(CARDS).count() > 1  # a crew of more than the paused agent
-        assert page.get_by_role("button", name="Resume").count() == 1
-        assert card_of(page, PAUSED).get_by_role("button", name="Resume").count() == 1
-        # an agent whose run was interrupted too but that is idle now: no button on its card
-        assert card_of(page, "A-05").get_by_role("button", name="Resume").count() == 0
+        assert page.locator(CARDS).count() > 2  # a crew of more than the two restart-paused agents
+        # the button is on the two cards a restart interrupted, and nowhere else on the page
+        assert page.get_by_role("button", name="Resume").count() == 2
+        for aid in (PAUSED, NO_RUN):
+            assert card_of(page, aid).get_by_role("button", name="Resume").count() == 1
     finally:
         page.close()
 
 
-def test_resume_sends_the_newest_run_of_the_agent(browser, crew_url):
+@pytest.mark.parametrize("agent_id", ["A-02", "A-03", "A-04", "A-05", "A-07"],
+                         ids=["rate-limit", "waiting-for-PO", "auth-failure", "stopped", "running"])
+def test_a_card_that_is_not_a_restart_pause_has_no_resume_button(browser, crew_url, agent_id):
+    base_url = crew_url
+    page = open_crew(browser, base_url)
+    try:
+        card = card_of(page, agent_id)
+        assert card.count() == 1  # the agent's own card
+        assert card.get_by_role("button", name="Resume").count() == 0
+    finally:
+        page.close()
+
+
+def test_resume_picks_the_newest_interrupted_run_not_the_newer_finished_one(browser, crew_url):
     base_url = crew_url
     page = open_crew(browser, base_url)
 
     def on_resume(route):
         route.fulfill(status=201, headers={"content-type": "application/json"},
-                      body='{"id": "R-100", "agent_id": "A-01", "status": "running"}')
+                      body='{"id": "R-102", "agent_id": "A-01", "status": "running"}')
 
     page.route(RESUME_URL, on_resume)
     try:
@@ -137,12 +175,55 @@ def test_resume_sends_the_newest_run_of_the_agent(browser, crew_url):
         with page.expect_response(RESUME_URL) as done:
             card.get_by_role("button", name="Resume").click()
         assert done.value.request.method == "POST"
+        # the agent's newest run R-100 is finished (the stop-all shape): it is not resumed, the interrupted R-99 is
         assert done.value.request.url == f"{base_url}/v1/projects/{DEMO_ID}/runs/{RUN_ID}/resume"
         assert done.value.status == 201
         # the card comes back usable: no error, the button can be clicked again
         button = card.get_by_role("button", name="Resume")
         until(lambda: button.is_enabled() and REFUSED not in card.inner_text(),
               "the card usable after the resume", observe=card.inner_text)
+    finally:
+        close_page(page)
+
+
+def test_another_agents_newer_run_is_never_picked(browser, crew_url):
+    base_url = crew_url
+    page = open_crew(browser, base_url)
+
+    def on_resume(route):
+        route.fulfill(status=201, headers={"content-type": "application/json"},
+                      body='{"id": "R-102", "agent_id": "A-01", "status": "running"}')
+
+    page.route(RESUME_URL, on_resume)
+    try:
+        card = card_of(page, PAUSED)
+        # R-101 is another agent's interrupted run and the newest of all: the paused agent's R-99 is still the one
+        # posted, so a run of another agent is never resumed from this card
+        with page.expect_response(RESUME_URL) as done:
+            card.get_by_role("button", name="Resume").click()
+        assert done.value.request.url == f"{base_url}/v1/projects/{DEMO_ID}/runs/{RUN_ID}/resume"
+    finally:
+        close_page(page)
+
+
+def test_an_agent_with_no_interrupted_run_shows_the_message_and_makes_no_call(browser, crew_url):
+    base_url = crew_url
+    page = open_crew(browser, base_url)
+    posted = []
+
+    def on_resume(route):
+        posted.append(route.request.url)
+        route.fulfill(status=201, headers={"content-type": "application/json"},
+                      body='{"id": "R-102", "agent_id": "A-06", "status": "running"}')
+
+    page.route(RESUME_URL, on_resume)
+    try:
+        card = card_of(page, NO_RUN)
+        card.get_by_role("button", name="Resume").click()
+        until(lambda: NO_RUN_MSG in card.inner_text(), "the no-run message on the card", observe=card.inner_text)
+        # the error is only shown once the click ran to its end: no resume was posted for an agent with no
+        # interrupted run, not another agent's newest one
+        assert posted == []
     finally:
         close_page(page)
 
