@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import db, stops
+from moshpit import db
 from moshpit.api import create_app
 from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
@@ -710,6 +710,8 @@ def test_stopping_one_worker_records_nothing(env, stopped):  # noqa: F811
 
 
 def test_a_persons_start_with_the_lead_already_up_lifts_a_leftover_stop(env):  # noqa: F811
+    from moshpit import stops  # here: the file must import on the base, so its tests fail there for real
+
     hang(env)
 
     async def go():
