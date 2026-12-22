@@ -1,8 +1,9 @@
 """The Resume button on a crew card: it shows only on the card of an agent a restart interrupted (status paused,
 step "interrupted by restart") and on no other card, it resumes only that agent's newest interrupted run through the
-run resume route, an agent with nothing interrupted shows "This agent has no run to resume" and makes no call, and a
-refused resume shows its error on the card. Skipped when playwright, a browser or ui/dist is missing (CI builds the
-UI and installs chromium)."""
+run resume route when the restart is what interrupted it (its exit_reason "interrupted"): an agent whose newest
+interrupted run the user stopped (exit_reason "stopped") shows "This agent has no run to resume" and makes no call, as
+does one with nothing interrupted, and a refused resume shows its error on the card. Skipped when playwright, a browser
+or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import re
 import shutil
@@ -27,11 +28,13 @@ NO_RUN = "A-06"  # restart-paused too, but with no interrupted run: the message,
 RUN_ID = "R-99"  # the paused agent's newest interrupted run, the one the button resumes
 FINISHED_RUN = "R-100"  # the same agent's newer, finished run: never resumed (the stop-all shape)
 OTHER_RUN = "R-101"  # another agent's interrupted run, newer than R-99: never picked for this agent
+STOPPED_AGENT = "A-08"  # restart-paused too, but a lost queued start behind it: its newest interrupted run was stopped
+STOPPED_RUN = "R-103"  # the stopped agent's newest interrupted run, exit_reason "stopped": never resumed
 NO_RUN_MSG = "This agent has no run to resume"
 REFUSED = "run R-99 is still running"  # the error text a 409 from the resume route carries
 RESUME_URL = re.compile(rf"/v1/projects/{DEMO_ID}/runs/[^/]+/resume$")
 
-# (status, step) per agent, with the steps the run manager writes: the two restart pauses, the pauses and states
+# (status, step) per agent, with the steps the run manager writes: the three restart pauses, the pauses and states
 # where Resume must not show (a rate limit, a blocking PO question, an auth failure, a stopped agent, a running
 # one), and every other agent idle.
 AGENT_STATES = {
@@ -41,6 +44,7 @@ AGENT_STATES = {
     "A-04": ("paused", "auth failed: no credentials for the seat. Fix integrations.yaml and start again."),
     "A-05": ("stopped", None),
     NO_RUN: ("paused", "interrupted by restart"),
+    STOPPED_AGENT: ("paused", "interrupted by restart"),
     "A-07": ("running", None),
 }
 
@@ -101,17 +105,21 @@ def crew_url(tmp_path):
             started = db.now() if step == "interrupted by restart" else None
             conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
                          (status, step, started, DEMO_ID, aid))
-        # R-99: the paused agent's interrupted run. R-100: the same agent's newer, finished run — the stop-all
-        # shape, where a dropped queued start leaves a finished run newest — which must never be resumed. R-101:
-        # another agent's interrupted run, newer than R-99, which must never be picked for this agent. Inserted in
-        # this order so R-100 and R-101 are newer than R-99 (the list orders by started_at, then rowid, newest first).
-        for rid, agent, status, session in ((RUN_ID, PAUSED, "interrupted", "sess-demo"),
-                                            (FINISHED_RUN, PAUSED, "finished", None),
-                                            (OTHER_RUN, "A-05", "interrupted", "sess-other")):
+        # The runs carry the exit reasons the manager really writes: recovery ends a leftover run as interrupted with
+        # exit_reason "interrupted" ("interrupted by restart" is only the agent's step), a stop ends one with
+        # exit_reason "stopped". R-99: the paused agent's interrupted run. R-100: the same agent's newer, finished
+        # run — the stop-all shape, where a dropped queued start leaves a finished run newest — which must never be
+        # resumed. R-101: another agent's interrupted run, newer than R-99, which must never be picked for this
+        # agent. R-103: the stopped agent's newest interrupted run, one the user stopped, behind the pause a lost
+        # queued start leaves. Inserted in this order so the later runs are newer (the list orders by started_at,
+        # then rowid, newest first).
+        for rid, agent, status, session, exit_reason in ((RUN_ID, PAUSED, "interrupted", "sess-demo", "interrupted"),
+                                                         (FINISHED_RUN, PAUSED, "finished", None, None),
+                                                         (OTHER_RUN, "A-05", "interrupted", "sess-other", "interrupted"),
+                                                         (STOPPED_RUN, STOPPED_AGENT, "interrupted", "sess-stopped", "stopped")):
             conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, exit_reason,"
                          " started_at, ended_at, created_at) VALUES (?,?,?,?,'build',?,?,?,?,?,?)",
-                         (DEMO_ID, rid, db.new_uid(), agent, status, session,
-                          "interrupted by restart" if status == "interrupted" else None,
+                         (DEMO_ID, rid, db.new_uid(), agent, status, session, exit_reason,
                           db.now(), db.now(), db.now()))
         conn.commit()
     finally:
@@ -137,10 +145,10 @@ def test_only_the_restart_paused_cards_have_a_resume_button(browser, crew_url):
     base_url = crew_url
     page = open_crew(browser, base_url)
     try:
-        assert page.locator(CARDS).count() > 2  # a crew of more than the two restart-paused agents
-        # the button is on the two cards a restart interrupted, and nowhere else on the page
-        assert page.get_by_role("button", name="Resume").count() == 2
-        for aid in (PAUSED, NO_RUN):
+        assert page.locator(CARDS).count() > 3  # the crew is bigger than the three restart-paused agents
+        # the button is on the three cards a restart paused, and nowhere else on the page
+        assert page.get_by_role("button", name="Resume").count() == 3
+        for aid in (PAUSED, NO_RUN, STOPPED_AGENT):
             assert card_of(page, aid).get_by_role("button", name="Resume").count() == 1
     finally:
         page.close()
@@ -223,6 +231,28 @@ def test_an_agent_with_no_interrupted_run_shows_the_message_and_makes_no_call(br
         until(lambda: NO_RUN_MSG in card.inner_text(), "the no-run message on the card", observe=card.inner_text)
         # the error is only shown once the click ran to its end: no resume was posted for an agent with no
         # interrupted run, not another agent's newest one
+        assert posted == []
+    finally:
+        close_page(page)
+
+
+def test_an_agent_whose_newest_interrupted_run_was_stopped_shows_the_message_and_makes_no_call(browser, crew_url):
+    base_url = crew_url
+    page = open_crew(browser, base_url)
+    posted = []
+
+    def on_resume(route):
+        posted.append(route.request.url)
+        route.fulfill(status=201, headers={"content-type": "application/json"},
+                      body='{"id": "R-102", "agent_id": "A-08", "status": "running"}')
+
+    page.route(RESUME_URL, on_resume)
+    try:
+        card = card_of(page, STOPPED_AGENT)
+        card.get_by_role("button", name="Resume").click()
+        until(lambda: NO_RUN_MSG in card.inner_text(), "the no-run message on the card", observe=card.inner_text)
+        # a restart that lost a queued start pauses an agent whose newest interrupted run the user stopped: the
+        # stopped run is not resumed, so no call is posted
         assert posted == []
     finally:
         close_page(page)
