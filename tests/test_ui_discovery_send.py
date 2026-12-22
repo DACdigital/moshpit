@@ -17,6 +17,14 @@ from tests.waiting import until
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SEND = "**/discovery/messages"
 SECOND_S = 5.0  # the window the driver gets to see a second POST, if the page sends one (see the test)
+# Two Ctrl+Enter keydowns on the composer, dispatched one after the other inside a single task: React has not
+# re-rendered between them, so anything the guard reads from state is still what it was before the first press.
+TWO_KEYDOWNS = """() => {
+  const box = document.querySelector("textarea[aria-label='Message']")
+  const press = { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }
+  box.dispatchEvent(new KeyboardEvent('keydown', press))
+  box.dispatchEvent(new KeyboardEvent('keydown', press))
+}"""
 
 
 @pytest.fixture
@@ -104,5 +112,77 @@ def test_ctrl_enter_twice_while_a_send_is_in_flight_sends_once_then_sends_again_
         answer_everything()
         page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")
         assert len(posts) == 2, f"the composer sent {len(posts)} messages in total; each send must go out exactly once"
+    finally:
+        close_page(page)
+
+
+def test_two_keydowns_in_one_tick_send_once(browser, base_url):
+    """Two Ctrl+Enter keydowns in one tick send once. The first handler sets the guard before it awaits, so the
+    second keydown of the same tick finds it set. A guard that reads `send.busy` instead would still see false
+    here — the state update has not rendered between the two events — and let a second POST out."""
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        box = page.get_by_label("Message")
+        box.wait_for()
+        posts, held = [], []
+
+        def hold(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            posts.append(route.request)  # every send the page issues is counted here...
+            held.append(route)  # ...and held, so the test says when it is answered
+
+        page.route(SEND, hold)
+        box.fill("Two keydowns, one tick")
+        page.evaluate(TWO_KEYDOWNS)
+        until(lambda: posts, "the first send is on its way")
+        try:
+            until(lambda: len(posts) >= 2, "a second POST from the second keydown", wait_s=SECOND_S)
+        except AssertionError:
+            pass  # no second POST: that is what the guard wants
+        while held:
+            held.pop(0).fulfill(status=202, content_type="application/json",
+                                body=json.dumps({"started": [], "run_ids": {}}))
+        page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")
+        assert len(posts) == 1, f"two Ctrl+Enter keydowns in one tick sent {len(posts)} messages; only one may go out"
+    finally:
+        close_page(page)
+
+
+def test_a_failed_send_can_be_sent_again(browser, base_url):
+    """A send the backend refuses (500) leaves the composer free: the error is shown where the user acts, the text
+    is kept, and the next Ctrl+Enter sends it again. A guard that is not released after a failed send swallows
+    that retry."""
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        box = page.get_by_label("Message")
+        box.wait_for()
+        posts, held = [], []
+
+        def hold(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            posts.append(route.request)
+            held.append(route)
+
+        page.route(SEND, hold)
+        box.fill("The first try fails")
+        box.press("Control+Enter")
+        until(lambda: posts, "the first send is on its way")
+        held.pop(0).fulfill(status=500, content_type="application/json",
+                            body=json.dumps({"detail": "the crew did not answer"}))
+        alert = page.get_by_role("alert")  # shown once the failed send is over: the retry needs that moment
+        alert.wait_for()
+        assert "the crew did not answer" in alert.inner_text(), f"the failed send showed no reason: {alert.inner_text()!r}"
+        box.press("Control+Enter")  # the same message again, while the text is still in the composer
+        until(lambda: len(posts) >= 2, "the send after the failure", wait_s=SECOND_S)
+        held.pop(0).fulfill(status=202, content_type="application/json",
+                            body=json.dumps({"started": [], "run_ids": {}}))
+        page.wait_for_function("document.querySelector(\"textarea[aria-label='Message']\").value === ''")
+        assert len(posts) == 2, f"the retry after a failed send never went out: {len(posts)} POST in total"
     finally:
         close_page(page)

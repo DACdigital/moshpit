@@ -137,12 +137,9 @@ export default function Discovery() {
     if (sending.current) return  // a send is in flight. A ref, not send.busy: two presses in one tick can beat the state update
     const t = text.trim(); if (!t) return
     sending.current = true
-    try {
-      stick.armJump(own)  // before the POST: the event stream can draw your message before the POST returns
-      if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() } else stick.cancelJump()
-    } finally {
-      sending.current = false  // a failed send stays retryable
-    }
+    stick.armJump(own)  // before the POST: the event stream can draw your message before the POST returns
+    if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() } else stick.cancelJump()
+    sending.current = false  // a failed send stays retryable: send.run catches its own errors and returns undefined
   }
   const sections = [...(disc?.brief.sections ?? []), ...(disc?.architecture.sections ?? [])]
   const bothReady = sections.filter((s) => s.required).every((s) => s.complete)
