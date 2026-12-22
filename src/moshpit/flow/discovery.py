@@ -50,20 +50,25 @@ DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 # The word forms carry their value so a placeholder ("owner: TBD") does not count as an owner.
 OWNER_RE = re.compile(r"(?:^|[\s(\[])@([\w-]+(?:\.[\w-]+)*)(?![\w/-])"
                       r"|\b(?:owners?|owned by|owns)\b\s*[:=-]?\s*([^,\n]+)", re.I)
-# A value is no owner when it is empty, "-" or starts with a placeholder word — brackets and leading
-# punctuation are stripped first, and the word must end there or be followed by a non-letter.
-PLACEHOLDER_OWNERS = ("tbd", "tbc", "?", "none", "n/a", "to be decided")
+# A value is an owner only under a positive rule: it starts with "-", "–", "—" or "?" and is no owner;
+# leading wrapping characters (space, brackets, quotes, markup) are dropped; what remains must start
+# with a letter or "@" (a date is no owner) and must not start with a placeholder word — the word ends
+# there or is followed by a non-letter, so "Tbdowski" and "Nonet team" are owners.
+NOT_AN_OWNER_START = ("-", "–", "—", "?")
+OWNER_LEAD_DROP = " [(<{'\"'*_`;"
+PLACEHOLDER_OWNERS = ("tbd", "tbc", "none", "n/a", "to be decided", "no owner yet", "@tbd")
 # A line is settled only by a status marker — no list of excluded words:
-#   start: after the bullet/number and an optional id, "[CLOSED]"/"[decided]", or CLOSED/DECIDED
-#          followed by end of line or one of ": . - – — ("; "Decided on YYYY-MM-DD" likewise (":" "." or end).
-#          "," "!" "?" do not settle.
+#   start: after the bullet/number and an optional id, "[CLOSED]"/"[decided]" — then end of line, a
+#          space or one of ". : ( – —"; or CLOSED/DECIDED followed by end of line or one of ": . ( – —"
+#          with no space, or ". - – — (" after a space (a bare hyphen needs the space: "closed-source"
+#          is a compound); "Decided on YYYY-MM-DD" likewise (":" "." or end). "," "!" "?" do not settle.
 #   label: "Closed:"/"Decided:" right after ". ", "; " or " - ".
 #   end:   the word CLOSED/DECIDED (optional date, optional final ".") after ". ; - – —" and a space,
 #          or a trailing bracket holding only that word and an optional date.
 SETTLED_START_RE = re.compile(
     r"^(?:[-*+]|\d+[.)])?\s*(?:[A-Z]{1,3}-\d+[:.-]?\s*)?"
-    r"(?:\[(?:closed|decided)\]"
-    r"|(?:closed|decided)\b(?=$|[.(:]|\s+[.:\-–—(])"
+    r"(?:\[(?:closed|decided)\](?=$|[\s.(:–—])"
+    r"|(?:closed|decided)\b(?=$|[.(:–—]|\s+[.:\-–—(])"
     r"|\bdecided\s+on\s+\d{4}-\d{2}-\d{2}(?=$|[.:]))", re.I)
 SETTLED_LABEL_RE = re.compile(r"(?:\.\s|;\s|\s-\s)(?:closed|decided):", re.I)
 SETTLED_END_RE = re.compile(r"[.;\-–—]\s+(?:closed|decided)(?:\s+\(?\d{4}-\d{2}-\d{2}\)?)?\s*\.?\s*$", re.I)
@@ -453,17 +458,18 @@ def _strip_markup(ln: str) -> str:
     return ln.replace("**", "").replace("__", "").replace("`", "")
 
 
-def _is_placeholder_owner(val: str) -> bool:
-    """True for an empty value, "-" or a value starting with a placeholder word; brackets and leading
-    punctuation are stripped first ("[TBD]", "owner: -")."""
+def _is_owner_value(val: str) -> bool:
+    """True when the value names a real owner — the positive rule: a value starting with "-", "–", "—"
+    or "?" is no owner; leading wrapping characters are dropped; what remains must start with a letter
+    or "@" (a date is no owner) and must not start with a placeholder word unless a letter follows it."""
     v = val.strip()
-    while len(v) >= 2 and ((v[0], v[-1]) in (("[", "]"), ("(", ")"))):
-        v = v[1:-1].strip()
-    v = v.lstrip(".,;:!?-\t ")
-    if not v:
-        return True
+    if v[:1] in NOT_AN_OWNER_START:
+        return False
+    v = v.lstrip(OWNER_LEAD_DROP)
+    if not v or not (v[0].isalpha() or v[0] == "@"):
+        return False
     low = v.lower()
-    return any(low.startswith(p) and (len(low) == len(p) or not low[len(p)].isalpha()) for p in PLACEHOLDER_OWNERS)
+    return not any(low.startswith(p) and (len(low) == len(p) or not low[len(p)].isalpha()) for p in PLACEHOLDER_OWNERS)
 
 
 def _is_settled(ln: str) -> bool:
@@ -484,7 +490,7 @@ def _has_owner(ln: str) -> bool:
         if m.lastindex == 2 and _word_before(ln, m.start()) == "no":
             continue
         val = m.group(1) if m.lastindex == 1 else m.group(2)
-        if not _is_placeholder_owner(val):
+        if _is_owner_value(val):
             return True
     return False
 
@@ -537,8 +543,8 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     bad = [ln[:40] for ln in open_lines if not (_has_owner(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
         else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}"
-             " | a line counts as settled when it starts with CLOSED: or Decided: or ends with CLOSED "
-             "or Decided; write the owner as owner: <name> or @name")
+             " | a line counts as settled when it starts with CLOSED: or Decided: or ends with . CLOSED "
+             "or (CLOSED); write the owner as owner: <name> or @name")
 
     cs = sec["current_state"]["text"]
     add("existing_system", bool(EXISTING_RE.search(cs)),
