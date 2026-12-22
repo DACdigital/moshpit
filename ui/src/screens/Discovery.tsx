@@ -124,6 +124,7 @@ export default function Discovery() {
   const send = useAction(), sign = useAction(), attach = useAction(), back = useAction()
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
+  const sending = useRef(false)
   const items = m.data?.items ?? []
   const own = items.filter((i) => i.from === 'human').length
   const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own, detail], own)  // detail: the role tags make the rows taller
@@ -133,9 +134,12 @@ export default function Discovery() {
   const stage = disc?.stage ?? 'not_started'
   const reload = () => { d.reload(); m.reload(); c.reload() }
   const sendMsg = async () => {
+    if (sending.current) return  // a send is in flight. A ref, not send.busy: two presses in one tick can beat the state update
     const t = text.trim(); if (!t) return
+    sending.current = true
     stick.armJump(own)  // before the POST: the event stream can draw your message before the POST returns
     if (await send.run(() => api.discoverySend(pid, t, to))) { setText(''); reload() } else stick.cancelJump()
+    sending.current = false  // a failed send stays retryable: send.run catches its own errors and returns undefined
   }
   const sections = [...(disc?.brief.sections ?? []), ...(disc?.architecture.sections ?? [])]
   const bothReady = sections.filter((s) => s.required).every((s) => s.complete)
