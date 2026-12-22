@@ -45,7 +45,12 @@ MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_SECTION_CHARS = 20_000
 GATE_TITLE = "Sign the brief and architecture"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-OWNER_RE = re.compile(r"@[\w.-]+|\b(?:owner|owned by|owns)\b\s*[:=-]?\s*\S+", re.I)
+# An @owner is a handle: at the start of the line, after a space or after "(" — not an email (the @ sits
+# inside a word, or the name is followed by "/" or "." + a letter) and not a package name ("@types/node").
+# The word forms carry their value so a placeholder ("owner: TBD") does not count as an owner.
+OWNER_RE = re.compile(r"(?:^|[\s(])@[\w-]+(?!(?:[\w-]|/|\.[A-Za-z]))"
+                      r"|\b(?:owners?|owned by|owns)\b\s*[:=-]?\s*([^,\n]+)", re.I)
+PLACEHOLDER_OWNERS = {"tbd", "tbc", "?", "none", "n/a", "to be decided"}
 # A line is settled only by a status marker: CLOSED/DECIDED at the start (after the bullet and an
 # optional id), a "Decided:"/"Closed:" label, or the word at the end — with or without brackets.
 # The word anywhere else never settles a line, and "not", "be" or "yet" before the end word (or
@@ -444,6 +449,17 @@ def _is_settled(ln: str) -> bool:
     return bool(m) and _word_before(ln, m.start()) not in ("not", "be", "yet")
 
 
+def _has_owner(ln: str) -> bool:
+    """True when the line names a real owner: an @handle, or a word form whose value is not a placeholder."""
+    for m in OWNER_RE.finditer(ln):
+        if m.lastindex is None:
+            return True  # the @handle form carries no value to be a placeholder
+        val = m.group(1).strip().rstrip(".,;:").lower()
+        if val and val not in PLACEHOLDER_OWNERS:
+            return True
+    return False
+
+
 def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     """The check list of the spec (4.1). Failing checks do not block signing; extras_listed is a warning only."""
     repo = Path(project["repo_path"])
@@ -489,7 +505,7 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     lines = _lines(sec["open_decisions"]["text"]) + _lines(sec["prework"]["text"])
     # a line that carries a status marker, or that points at a recorded D-n decision, is no longer open: skip it
     open_lines = [ln for ln in lines if not (_is_settled(ln) or D_REF_RE.search(ln))]
-    bad = [ln[:40] for ln in open_lines if not (OWNER_RE.search(ln) and DATE_RE.search(ln))]
+    bad = [ln[:40] for ln in open_lines if not (_has_owner(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
         else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}")
 
