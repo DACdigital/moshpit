@@ -1,7 +1,8 @@
 """Lead agent driver: starts the lead run, tells it about approvals set to `lead`, hands it over daily.
 
 The lead decides through the moshpit_decide and moshpit_escalate tools of its own session
-(runs/manager.py). This module only starts it, nudges it and schedules the handoff.
+(runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
+lead never answered to the human once the project's `lead.answer_timeout_min` has passed.
 """
 
 import asyncio
@@ -16,6 +17,8 @@ from typing import Callable
 from moshpit import audit, db, handoff
 from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
+from moshpit.gates import approvals
+from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN, load_definition
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.safe_read import read_text_safe
 
@@ -51,6 +54,7 @@ class LeadAgent:
         self._noted: dict[str, set[str]] = defaultdict(set)  # skips already audited per project: each is audited once
         self._backoff: dict[str, float] = {}  # no handoff before this time after a failed start
         self._handoffs: dict[str, list[float]] = defaultdict(list)
+        self._timeout_audited: dict[str, set[str]] = defaultdict(set)  # answer-timeout fallbacks audited per project
         self.restart_base_s, self.restart_window_s, self.max_restarts = 10.0, 1800.0, 3
 
     # crash restart ---------------------------------------------------------------------------
@@ -105,7 +109,10 @@ class LeadAgent:
     # approvals -------------------------------------------------------------------------------
 
     async def start(self) -> None:
-        """Listen for approvals and run the daily check. Call from the app's event loop."""
+        """Listen for approvals, give the questions the lead never answered to the human and run the daily check.
+        Call from the app's event loop. The start-up scan is what a restart needs: no timer survives it."""
+        with contextlib.suppress(Exception):  # a database that cannot be read must not keep the app from starting
+            self.escalate_unanswered()
         q = self.bus.subscribe()
         self._tasks = [asyncio.create_task(self._listen(q)), asyncio.create_task(self._ticker())]
         self._queue = q
@@ -365,11 +372,93 @@ class LeadAgent:
 
         return await mgr.handoff_now(project_id, run_id, build, switched, abandoned)
 
+    # questions the lead never answered ----------------------------------------------------------
+
+    def escalate_unanswered(self) -> list[str]:
+        """Give every question the lead has not answered within its project's timeout to the human. Returns the ids.
+
+        The question keeps its number and its text and stays `open`: only the mode changes, so the crew is not asked
+        twice and a late lead answer is refused with the reason. Called at start-up and once per tick."""
+        done: list[str] = []
+        for project_id, waiting in self._unanswered().items():
+            minutes = self._answer_timeout_min(project_id)
+            reason = f"the lead did not answer in {minutes} min"
+            for approval_id, raised_at in waiting:
+                if self.clock() - raised_at < minutes * 60:
+                    continue  # the lead may still answer
+                if self._escalate_one(project_id, approval_id, reason):
+                    done.append(approval_id)
+        return done
+
+    def _unanswered(self) -> dict[str, list[tuple[str, float]]]:
+        """The open questions that wait for the lead, per project: (id, when its wait started). Rows are read again on
+        every scan, never cached: an answer or an autonomy flip changes them between two scans. The wait starts when the
+        question became the lead's, not when it was asked: a question that waited in the human inbox gets the project's
+        whole timeout from the flip. A row whose time cannot be read is left alone: moshpit does not guess how long a
+        question has waited."""
+        conn = db.connect(self.db_path)
+        try:
+            rows = conn.execute("SELECT project_id, id, lead_at, created_at FROM approval WHERE status = 'open'"
+                                " AND mode = 'lead' AND gate IN ('stuck', 'question')").fetchall()
+        finally:
+            conn.close()
+        waiting: dict[str, list[tuple[str, float]]] = {}
+        for r in rows:
+            try:  # the stamp of the flip, or the day it was raised for the lead
+                raised = datetime.fromisoformat(r["lead_at"] or r["created_at"]).timestamp()
+            except (TypeError, ValueError):
+                continue
+            waiting.setdefault(r["project_id"], []).append((r["id"], raised))
+        return waiting
+
+    def _escalate_one(self, project_id: str, approval_id: str, reason: str) -> bool:
+        conn = db.connect(self.db_path)
+        try:
+            with contextlib.suppress(Exception):  # one bad row must not stop the scan
+                return bool(approvals.escalate_unanswered(conn, self.bus, project_id, approval_id, reason))
+        finally:
+            conn.close()
+        return False
+
+    def _answer_timeout_min(self, project_id: str) -> int:
+        """How long the lead may leave a question before it goes to the human: the project's `lead.answer_timeout_min`
+        in .moshpit/project.yaml, or the default when the definition cannot be read or does not validate."""
+        conn = db.connect(self.db_path)
+        try:
+            row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
+        finally:
+            conn.close()
+        try:
+            minutes = load_definition(row["repo_path"]).project.lead.answer_timeout_min
+        except Exception as e:  # no such project, no readable definition, or a value that does not validate
+            return self._timeout_default(project_id, e)
+        self._timeout_audited.pop(project_id, None)
+        return minutes
+
+    def _timeout_default(self, project_id: str, exc: Exception) -> int:
+        """The default timeout, audited once per project and per error type. The error type only: the message of a
+        load error carries the file path and its content, and neither belongs in the audit."""
+        kind = type(exc).__name__
+        if kind in self._timeout_audited.setdefault(project_id, set()):
+            return DEFAULT_ANSWER_TIMEOUT_MIN
+        self._timeout_audited[project_id].add(kind)
+        conn = db.connect(self.db_path)
+        try:
+            audit.record(conn, project_id, "defaulted lead answer timeout", "project", project_id,
+                         {"outcome": "invalid_config", "error": kind, "minutes": DEFAULT_ANSWER_TIMEOUT_MIN},
+                         actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        finally:
+            conn.close()
+        return DEFAULT_ANSWER_TIMEOUT_MIN
+
     # daily handoff ---------------------------------------------------------------------------
 
     async def _ticker(self) -> None:
         while True:
             await asyncio.sleep(self.tick_s)
+            with contextlib.suppress(Exception):
+                self.escalate_unanswered()
             with contextlib.suppress(Exception):
                 await self.tick()
 

@@ -66,8 +66,14 @@ class Limits(Strict):
     share: float = Field(default=1.0, gt=0, le=100)  # weight in the fair share across projects
 
 
+# A question routed to the lead that the lead has not answered for this long goes to the human (lead.py).
+# At most a day: a longer wait would hide a question the crew is blocked on.
+DEFAULT_ANSWER_TIMEOUT_MIN = 30
+
+
 class LeadSettings(Strict):
     avg_context_max: int = Field(default=150_000, gt=0)  # done-check for the lead's average context per call
+    answer_timeout_min: int = Field(default=DEFAULT_ANSWER_TIMEOUT_MIN, gt=0, le=1440)  # minutes a question may wait
 
 
 ProjectType = Literal["generic", "ai", "llm", "integration", "mobile", "small"]
