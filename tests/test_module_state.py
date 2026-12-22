@@ -6,11 +6,16 @@ Whether a call warns, caches or accumulates then depends on what ran before, and
 fresh without clearing a private name. This check is a reminder for reviewers, not a security guard:
 it walks src/ with ast and reports a module-level name when a function of the same module changes it —
 a `global` statement, an augmented assignment, a subscript or attribute assignment, a `del`, or one of
-the mutating method calls in _MUTATING_METHODS. A local variable or parameter that shadows the name is
-not reported. What it does not see: mutation through an alias (a local bound to the object, a helper in
-another module, a chain below an attribute), a change made from another module, names bound by an
-import (a listed method call on an imported module is that module's function — `po.add` — and mutating
-an object that lives in another module is the cross-module case above), and anything outside src/.
+the mutating method calls in _MUTATING_METHODS. A shadow is honoured only when the name is a parameter
+of the function, or is bound by a plain assignment in it or in an enclosing function. What it does not
+see: a shadow made by a rarer binding — an augmented assignment, a for or with target, except-as, a
+comprehension or walrus target, a lambda parameter, *args or **kwargs (such a shadow then reports a
+false alarm, loud by design, not a missed mutation); mutation through an alias (a local bound to the
+object, a helper in another module, a chain below an attribute); a change made from another module;
+names bound by an import (a listed method call on an imported module is that module's function —
+`po.add` — and mutating an object that lives in another module is the cross-module case above); a
+cache made by a decorator (`lru_cache`), and class attributes changed through `self` or `cls`; and
+anything outside src/.
 An ALLOWED entry is a decision a reviewer sees; the hygiene test keeps the list live, because a stale
 entry hides a future regression.
 """
@@ -41,9 +46,10 @@ ALLOWED = {
     ("moshpit/workers/readonly.py", "WORK"): "the read-only guard's work counter; tests read it to prove a bound, nothing else does",
 }
 
-_MUTATING_METHODS = frozenset({"add", "append", "appendleft", "extend", "insert", "pop", "popleft",
-                               "popitem", "remove", "discard", "clear", "update", "setdefault",
-                               "move_to_end"})
+_MUTATING_METHODS = frozenset({"add", "append", "appendleft", "clear", "difference_update", "discard",
+                               "extend", "insert", "intersection_update", "move_to_end", "pop", "popleft",
+                               "popitem", "remove", "reverse", "setdefault", "sort",
+                               "symmetric_difference_update", "update"})
 
 _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -112,9 +118,9 @@ def _module_candidates(tree: ast.Module) -> dict[str, int]:
 
 
 def _scope_of(func: ast.FunctionDef, cache: dict) -> tuple[set[str], set[str]]:
-    """(locally bound names, `global`-declared names) of one function's own body: parameters, assignment,
-    for, with, except-as, comprehension, walrus and lambda targets — but not a nested function's body.
-    Each nested function is another scope, scanned with these names as its enclosing locals."""
+    """(locally bound names, `global`-declared names) of one function's own body: parameters and plain
+    assignment targets — not the rarer bindings the module docstring names, and not a nested function's
+    body. Each nested function is another scope, scanned with these names as its enclosing locals."""
     if func in cache:
         return cache[func]
     local: set[str] = set()
@@ -122,9 +128,6 @@ def _scope_of(func: ast.FunctionDef, cache: dict) -> tuple[set[str], set[str]]:
     args = func.args
     for group in (args.posonlyargs, args.args, args.kwonlyargs):
         local.update(argument.arg for argument in group)
-    for extra in (args.vararg, args.kwarg):
-        if extra is not None:
-            local.add(extra.arg)
 
     def walk(node: ast.AST) -> None:
         for child in ast.iter_child_nodes(node):
@@ -135,29 +138,6 @@ def _scope_of(func: ast.FunctionDef, cache: dict) -> tuple[set[str], set[str]]:
             elif isinstance(child, (ast.Assign, ast.AnnAssign)):
                 for target in _targets(child):
                     local.update(_bound_names(target))
-            elif isinstance(child, ast.AugAssign):
-                local.update(_bound_names(child.target))
-            elif isinstance(child, (ast.For, ast.AsyncFor)):
-                local.update(_bound_names(child.target))
-            elif isinstance(child, (ast.With, ast.AsyncWith)):
-                for item in child.items:
-                    if item.optional_vars is not None:
-                        local.update(_bound_names(item.optional_vars))
-            elif isinstance(child, ast.ExceptHandler):
-                if child.name:
-                    local.add(child.name)
-            elif isinstance(child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-                for generator in child.generators:
-                    local.update(_bound_names(generator.target))
-            elif isinstance(child, ast.NamedExpr):
-                local.update(_bound_names(child.target))
-            elif isinstance(child, ast.Lambda):
-                lam = child.args
-                for group in (lam.posonlyargs, lam.args, lam.kwonlyargs):
-                    local.update(argument.arg for argument in group)
-                for extra in (lam.vararg, lam.kwarg):
-                    if extra is not None:
-                        local.add(extra.arg)
             walk(child)
 
     walk(func)
@@ -168,7 +148,8 @@ def _scope_of(func: ast.FunctionDef, cache: dict) -> tuple[set[str], set[str]]:
 def _evidence(func: ast.FunctionDef, candidates: dict[str, int], effective: set[str]) -> set[str]:
     """Candidate names this function's own body changes: a `global` declaration, an augmented assignment,
     a subscript or attribute assignment, a `del`, or a mutating method call rooted at the name. A name the
-    function or an enclosing function binds locally shadows it and is not evidence."""
+    function takes as a parameter or binds by a plain assignment (or an enclosing function does) shadows
+    it and is not evidence."""
     changed: set[str] = set()
 
     def flag(name: str | None) -> None:
