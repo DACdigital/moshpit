@@ -19,7 +19,7 @@ from tests.test_seat_runs import add_user, set_owner
 from tests.test_sandbox_isolation import SECRET, World
 
 # Spelled out, not read from the code: a list taken from the code would lose an entry with the entry.
-DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug", "backups"]
+DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug", "backups", "daemon", "ide", "ssh"]
 FILES = ["history.jsonl", ".credentials.json", ".claude.json"]
 OPEN = ["CLAUDE.md", "settings.json", "skills/s/SKILL.md"]
 SOURCES = ["default", "seat", "second-seat", "env"]
@@ -184,6 +184,7 @@ def test_a_run_with_its_own_config_dir_starts_and_is_refused_that_dirs_claude_js
     cfg = tmp_path / "seat-cfg"
     cfg.mkdir()
     (cfg / ".claude.json").write_text(SECRET)
+    (cfg / "daemon").mkdir()
     add_user(env, "u1", "seat one", str(cfg))
     set_owner(env, "u1")
     env.sdk.behavior = finish_behavior()
@@ -198,6 +199,7 @@ def test_a_run_with_its_own_config_dir_starts_and_is_refused_that_dirs_claude_js
         options = env.client().options
         assert env.run("A-01.1")["status"] != "failed"
         assert options.env["CLAUDE_CONFIG_DIR"] == str(cfg)
-        assert f"Read(/{cfg}/.claude.json)" in json.loads(options.settings)["permissions"]["deny"]
+        deny = json.loads(options.settings)["permissions"]["deny"]
+        assert f"Read(/{cfg}/.claude.json)" in deny and f"Read(/{cfg}/daemon/**)" in deny
     finally:
         env.close()
