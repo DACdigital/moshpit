@@ -25,7 +25,6 @@ def me(tmp_path, monkeypatch):
     for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(privacy.getpass, "getuser", lambda: USER)
-    privacy._warned.clear()
     return home
 
 
@@ -39,11 +38,14 @@ def test_neutral_actors_are_kept(me, value):
     assert privacy.neutral_actor(value) == value
 
 
-def test_warns_once(me, caplog):
+def test_a_rejected_value_warns_on_every_call(me, caplog):
+    """The warning must not depend on what ran before: no once-only flag in module state. Each call is a
+    fresh situation, and each warns on its own."""
     with caplog.at_level("WARNING"):
-        privacy.neutral_actor("alex")
-        privacy.neutral_actor("alex")
-    assert len(caplog.records) == 1 and "alex" not in caplog.text
+        privacy.neutral_actor("alex")  # the first situation
+        privacy.neutral_actor("alex")  # the second situation: the same value, warned again
+    assert len(caplog.records) == 2
+    assert "alex" not in caplog.text  # the rejected name never reaches the log
 
 
 def test_scrub_paths(me):
