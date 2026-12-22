@@ -372,6 +372,49 @@ def test_other_shell_edits_and_unreadable_commands_are_denied(what, command):
     assert verdict(command), command
 
 
+# --- deny matrix 6: a target attached to its option, and text that only looks like a heredoc ---------------------
+
+TARGET_DIR_OPTIONS = ["-t {d}", "-t{d}", "-at{d}", "--target-directory {d}", "--target-directory={d}",
+                      "--target={d}", '--target-directory="{d}"']
+TARGET_DIR_PROGRAMS = ["cp", "mv", "ln", "install"]
+
+
+@pytest.mark.parametrize("prog,option,target", list(product(TARGET_DIR_PROGRAMS, TARGET_DIR_OPTIONS,
+                                                            ["src", f"{ROOT}/src", "$UNSET_DIR"])))
+def test_a_target_directory_inside_the_repo_is_denied_however_the_option_spells_it(prog, option, target):
+    command = f"{prog} {option.format(d=target)} /tmp/a"
+    assert verdict(command), command
+
+
+@pytest.mark.parametrize("prog,option", list(product(TARGET_DIR_PROGRAMS, TARGET_DIR_OPTIONS)))
+def test_a_target_directory_in_scratch_is_allowed(prog, option):
+    command = f"{prog} {option.format(d='/tmp/x')} /tmp/a"
+    assert verdict(command) is None, command
+
+
+HEREDOC_LOOKALIKES = {
+    "double-quoted": 'echo "<<EOF"',
+    "single-quoted": "echo '<<EOF'",
+    "escaped": "echo \\<<EOF",
+    "comment": "echo hi # <<EOF",
+    "comment-after-separator": "true;# <<EOF",
+    "quoted-after-substitution": 'echo "$(date) <<EOF"',
+}
+
+
+@pytest.mark.parametrize("lookalike,payload", list(product(HEREDOC_LOOKALIKES, PAYLOADS)))
+def test_text_that_only_looks_like_a_heredoc_does_not_hide_the_next_lines(lookalike, payload):
+    command = f"{HEREDOC_LOOKALIKES[lookalike]}\n{PAYLOADS[payload]}\nEOF"
+    assert verdict(command), command
+
+
+def test_a_real_heredoc_body_with_unbalanced_quotes_is_still_not_judged():
+    for command in ("git commit -m \"$(cat <<'EOF'\ndon't use sed -i ) here\nEOF\n)\"",
+                    "cat <<'A' <<\"B\" > /tmp/n\nit's\nA\n(\nB",
+                    "x=$(cat <<EOF\nsay \"no\nEOF\n); echo ok"):
+        assert verdict(command) is None, command
+
+
 # --- no over-denial: the control list ---------------------------------------------------------------------------
 
 ALLOW = [
