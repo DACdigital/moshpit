@@ -74,15 +74,20 @@ def crew_url(tmp_path):
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    # Every agent is set by hand after the server started: the seeded runs R-90 and R-91 were 'running', so the
+    # start's recover() paused their agents (A-01 and A-05) and left two paused cards. Here every agent is idle
+    # again except the one this test is about, which is the paused agent a restart interrupts.
     conn = db.connect(path)
     try:
-        now = db.now()
-        conn.execute("UPDATE agent SET status = 'paused', step = 'interrupted by restart', started_at = ?"
-                     " WHERE project_id = ? AND id = ?", (now, DEMO_ID, PAUSED))
+        ids = [r["id"] for r in conn.execute("SELECT id FROM agent WHERE project_id = ?", (DEMO_ID,))]
+        for aid in ids:
+            status, step, started = ("paused", "interrupted by restart", db.now()) if aid == PAUSED else ("done", None, None)
+            conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
+                         (status, step, started, DEMO_ID, aid))
         conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, exit_reason,"
                      " started_at, ended_at, created_at) VALUES (?,?,?,?,'build','interrupted',?,"
                      " 'interrupted by restart',?,?,?)",
-                     (DEMO_ID, RUN_ID, db.new_uid(), PAUSED, "sess-demo", now, now, now))
+                     (DEMO_ID, RUN_ID, db.new_uid(), PAUSED, "sess-demo", db.now(), db.now(), db.now()))
         conn.commit()
     finally:
         conn.close()
@@ -119,21 +124,25 @@ def test_only_the_paused_card_has_a_resume_button(browser, crew_url):
 def test_resume_sends_the_newest_run_of_the_agent(browser, crew_url):
     base_url = crew_url
     page = open_crew(browser, base_url)
-    sent = []
 
     def on_resume(route):
-        sent.append((route.request.method, route.request.url))
         route.fulfill(status=201, headers={"content-type": "application/json"},
                       body='{"id": "R-100", "agent_id": "A-01", "status": "running"}')
 
     page.route(RESUME_URL, on_resume)
     try:
-        card_of(page, PAUSED).get_by_role("button", name="Resume").click()
-        until(lambda: sent, "the resume request", observe=lambda: sent)
-        assert sent == [("POST", f"{base_url}/v1/projects/{DEMO_ID}/runs/{RUN_ID}/resume")]
+        card = card_of(page, PAUSED)
+        # A routed request only reaches its handler while playwright waits on the page, so the resume is awaited
+        # here; polling a plain list would never let the handler run.
+        with page.expect_response(RESUME_URL) as done:
+            card.get_by_role("button", name="Resume").click()
+        assert done.value.request.method == "POST"
+        assert done.value.request.url == f"{base_url}/v1/projects/{DEMO_ID}/runs/{RUN_ID}/resume"
+        assert done.value.status == 201
         # the card comes back usable: no error, the button can be clicked again
-        assert REFUSED not in card_of(page, PAUSED).inner_text()
-        assert card_of(page, PAUSED).get_by_role("button", name="Resume").is_enabled()
+        button = card.get_by_role("button", name="Resume")
+        until(lambda: button.is_enabled() and REFUSED not in card.inner_text(),
+              "the card usable after the resume", observe=card.inner_text)
     finally:
         close_page(page)
 
