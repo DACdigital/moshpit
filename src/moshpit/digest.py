@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from moshpit import audit, db
+from moshpit.gates import routing
 
 LEAD_INTRO = (
     "You are the lead agent of this project. Below is the current project digest. "
@@ -114,7 +115,7 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
     """The short message sent to a running lead when an approval is set to be decided by the lead."""
     a = conn.execute("SELECT * FROM approval WHERE project_id = ? AND id = ?", (project_id, approval_id)).fetchone()
     payload = json.loads(a["payload"] or "{}")
-    if a["gate"] == "question" or (a["gate"] == "stuck" and payload.get("question")):
+    if routing.is_crew_question(a["gate"], payload):
         return (f"Crew question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
                 f"Answer with moshpit_answer({approval_id}, answer, reason), or moshpit_escalate({approval_id}, "
                 "recommendation) to leave it to the PO.")
