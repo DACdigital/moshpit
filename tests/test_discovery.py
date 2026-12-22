@@ -405,6 +405,9 @@ def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
     ("- OD-09 Pick the vendor. @jan.nowak, 2026-02-12", True),
     ("- OD-10 Pick the vendor. [@sam] 2026-02-13", True),
     ("- OD-11 Pick the vendor. **@sam**, 2026-02-14", True),
+    # a handle whose first character is a digit is an owner too, bare and after "owner:"
+    ("- OD-12 Pick the vendor. @4dam, 2026-02-15", True),
+    ("- OD-13 Pick the vendor. owner: @4dam, 2026-02-16", True),
     # an email or a package name is not: the @ sits inside a word, or the name is followed by "/"
     ("- OD-05 Contact support@example.com, 2026-02-08", False),
     ("- OD-06 Use @types/node, 2026-02-09", False),
