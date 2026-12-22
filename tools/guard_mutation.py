@@ -238,7 +238,8 @@ class Scratch:
         return Path(where).resolve().is_relative_to((self.root / "src").resolve())
 
     def tests(self, files: list[str], seconds: float) -> int | None:
-        cmd = [str(self.root / "scripts" / "test.sh"), *files, "-x", "-q", "-p", "no:cacheprovider",
+        # -n 0, whatever TEST_SH_WORKERS says: with workers, -x ends a failing run with 2 (interrupted), not 1.
+        cmd = [str(self.root / "scripts" / "test.sh"), *files, "-n", "0", "-x", "-q", "-p", "no:cacheprovider",
                f"--basetemp={self.root / 'pt'}"]
         return run(cmd, self.root, self.env, seconds)
 

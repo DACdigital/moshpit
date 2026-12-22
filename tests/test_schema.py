@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_26():
-    assert db.SCHEMA_VERSION == 26
+def test_schema_version_is_27():
+    assert db.SCHEMA_VERSION == 27
 
 
 def test_v25_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
@@ -279,3 +279,26 @@ def test_v15_database_gets_the_withdrawn_status(tmp_path):
     assert c.execute("SELECT status FROM approval WHERE id = 'AP-1'").fetchone()["status"] == "rejected"
     c.execute(WITHDRAW_INSERT.format(id="AP-2", status="withdrawn"))
     assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
+
+
+def test_v26_database_gets_lead_at_and_keeps_its_open_question(tmp_path):
+    path = tmp_path / "db" / "v26.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    conn.execute("ALTER TABLE approval DROP COLUMN lead_at")  # a v26 question table: no lead time column yet
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (26)")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, status,"
+                 " escalated, created_at) VALUES ('p', 'AP-1', 'u-AP-1', 'question', 'T', 'human', 'lead', 'open', 0,"
+                 " 't')")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    types = {r["name"]: r["type"] for r in c.execute("PRAGMA table_info(approval)")}
+    assert types.get("lead_at") == "TEXT"
+    row = c.execute("SELECT mode, status, escalated, lead_at FROM approval WHERE id = 'AP-1'").fetchone()
+    assert tuple(row) == ("lead", "open", 0, None)  # the old question is kept as it was, with no lead time to age from
+    assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
+    c.close()
