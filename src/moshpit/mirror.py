@@ -72,10 +72,12 @@ MESSAGES = {
     "bad_key": gitsafe.KeyFileRefused.TEXT,
     "bad_timeout": "the time limit must be a positive number of seconds",
     "git_failed": "git could not be run here, or it ran over a limit",
+    "git_too_old": "git on this host is too old for moshpit, or its version cannot be read",
 }
 # The category of each runner error that has one of its own, the base class last. MirrorRefused carries its own.
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
-           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.RunnerError, "git_failed"))
+           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),
+           (gitsafe.RunnerError, "git_failed"))
 CATEGORIES = tuple(MESSAGES)
 
 log = logging.getLogger(__name__)
