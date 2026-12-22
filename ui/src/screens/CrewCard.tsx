@@ -36,4 +36,22 @@ export function crewSorted(d: ProjectDetail): Agent[] {
   return [...live].sort((x, y) => (x.role_id === d.lead_role ? -1 : 0) - (y.role_id === d.lead_role ? -1 : 0) || x.id.localeCompare(y.id))
 }
 
+/** The states the crew page can be filtered by. All is the filter that shows every agent. */
+export const CREW_STATES = ['All', 'Running', 'Waiting', 'Paused', 'Done', 'Failed', 'Idle'] as const
+export type CrewState = (typeof CREW_STATES)[number]
+
+/** The filter state of an agent: the state its card shows, in the words of the filter. An agent that is starting is
+ *  on its way, one that is stopped is paused, and a stuck or a failed run needs help, so both are Failed. An agent
+ *  that never ran has no state at all: it is off stage, Idle. */
+export function crewState(a: Agent): CrewState {
+  switch (stateOf(a.status, a.started_at, a.step)) {
+    case 'working': return 'Running'
+    case 'waiting': return 'Waiting'
+    case 'paused': return 'Paused'
+    case 'done': return 'Done'
+    case 'stuck': return 'Failed'
+    default: return 'Idle'
+  }
+}
+
 export const CrewLink = ({ pid }: { pid: string }) => <Link to={`/p/${pid}/crew`} className="btn btn-line btn-sm">Whole crew</Link>
