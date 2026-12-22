@@ -61,19 +61,14 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
     out.push({kind: 'no-meta-viewport', where: 'head', detail: 'add <meta name="viewport" content="width=device-width, initial-scale=1">'});
   if (document.documentElement.scrollWidth > vw + 1)
     out.push({kind: 'horizontal-scroll', where: 'html', detail: `page is ${document.documentElement.scrollWidth}px wide, viewport ${vw}px`});
-  const paints = (cs) => /paint|strict|content/.test(cs.contain);  // clips and holds absolute children
+  const paints = (cs) => /paint|strict|content/.test(cs.contain) || cs.contentVisibility === 'auto';  // clips content
   const clipX = (cs) => /hidden|clip|auto|scroll/.test(cs.overflowX) || paints(cs);
-  const moved = (cs) => cs.position !== 'static' || cs.transform !== 'none' || cs.translate !== 'none';
-  // filter, backdrop-filter, perspective, scale, rotate, contain:layout and will-change of them also make a box the
-  // containing block of its absolute children; paint keeps being the only one that clips.
-  const holds = (cs) => moved(cs) || paints(cs) || /layout/.test(cs.contain) || cs.filter !== 'none'
-    || cs.backdropFilter !== 'none' || cs.perspective !== 'none' || cs.scale !== 'none' || cs.rotate !== 'none'
-    || /transform|translate|perspective|filter|scale|rotate/.test(cs.willChange);  // is this box the containing block of its absolute children
   const offCanvas = (el) => {
     const r = el.getBoundingClientRect();
     return r.left >= vw || r.right <= 0;
   };
-  const parked = (cs) => moved(cs) && cs.position !== 'relative';  // an in-flow box, static or relative, is not parked
+  const parked = (cs) => cs.transform !== 'none' || cs.translate !== 'none'
+    || /fixed|absolute|sticky/.test(cs.position);  // a plain relative box pushed off by left or margin stays flagged
   const inDrawer = (el) => {  // in a closed drawer: a fixed, absolute or sticky box, or one transformed or translated, parked off screen
     for (let a = el; a && a !== document.body; a = a.parentElement)
       if (offCanvas(a) && parked(getComputedStyle(a))) return true;
@@ -88,11 +83,10 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
   const clipped = (el) => {  // clipped or scrolled by an ancestor (below body), or inside a closed drawer
     if (inDrawer(el)) return true;
     const abs = getComputedStyle(el).position === 'absolute';
-    let cb = false;  // an absolute box is clipped only by its containing block and the boxes around it
+    const op = abs ? el.offsetParent : null;  // the browser names the containing block; null or body: nothing below clips it
     for (let a = el; a && a !== document.body; a = a.parentElement) {
       const cs = getComputedStyle(a);
-      if (a !== el && clipX(cs) && (!abs || cb || holds(cs))) return true;
-      if (a !== el && holds(cs)) cb = true;
+      if (a !== el && clipX(cs) && (!abs || a === op || a.contains(op))) return true;
     }
     return false;
   };
