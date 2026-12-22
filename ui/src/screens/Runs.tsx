@@ -88,6 +88,9 @@ const lastSeen = (s: number) => (s < 90 ? 'last seen just now' : s < 5400 ? `las
 
 // a step that takes longer than this is warned about: it may be stuck
 const OVER_S = 300
+// plumbing records: what the runtime reports about itself, not a step the agent works on. They stay in the log,
+// but they are not "doing now" and they do not end a step's duration.
+const BOOKKEEPING = new Set(['system', 'usage', 'rate_limit', 'turn_end'])
 
 /** The time of a step ("14:32:05", local). Text that is not a date gives ''. */
 function clockOf(ts?: string | null): string {
@@ -107,20 +110,21 @@ function durLabel(total: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-/** How long step i took: until the next step began; the last step of a live run counts up; the last step of a
- * finished run ends with the run. null when the timestamps do not say. */
+/** How long step i took: until the next real step began; records after it do not end it; the last real step of a
+ * live run counts up; the last real step of a finished run ends with the run. null for a record, or when the
+ * timestamps do not say. */
 function stepSeconds(events: RunEvent[], i: number, live: boolean, nowMs: number, endedAt?: string | null): number | null {
+  if (BOOKKEEPING.has(events[i].kind)) return null
   const start = Date.parse(events[i].ts)
   if (Number.isNaN(start)) return null
   let end: number | null = null
-  if (i + 1 < events.length) end = Date.parse(events[i + 1].ts)
+  let j = i + 1
+  while (j < events.length && BOOKKEEPING.has(events[j].kind)) j++
+  if (j < events.length) end = Date.parse(events[j].ts)
   else if (live) end = nowMs
   else if (endedAt) end = Date.parse(endedAt)
   return end == null || Number.isNaN(end) ? null : (end - start) / 1000
 }
-
-/** A step's text for the one-line "doing now" strip: short enough that a phone sees the whole strip. */
-const truncate = (s: string) => (s.length > 90 ? `${s.slice(0, 90)}…` : s)
 
 function line(e: RunEvent): string {
   const p = e.payload || {}
@@ -180,6 +184,9 @@ export function RunView() {
     return open.size
   }, [events])
   const live = run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting'
+  const state = run?.state ?? run?.status
+  // a paused, waiting or queued run is not working: the line names that state and gets no amber warning
+  const held = state === 'waiting' || state === 'paused' || state === 'queued'
   // while the run is live the pinned "doing now" line and the current step count up every second
   const [now, setNow] = useState(() => Date.now())
   useInterval(() => { if (live) setNow(Date.now()) }, 1000)
@@ -187,11 +194,17 @@ export function RunView() {
     const u = run?.context_used ?? [...events].reverse().find((e) => e.kind === 'usage' && e.payload?.context_used != null)?.payload.context_used
     return u == null ? null : ctxPct(Number(u))
   }, [run, events])
+  // the run can end while the page is open without emitting an event (a crash emits none): refresh it, so the
+  // pinned line stops counting when the run is done
+  const done = run != null && (run.status === 'finished' || run.status === 'failed' || run.status === 'interrupted')
+  useInterval(() => { if (!done) q.reload() }, 3000)
   if (!pid || !rid) return <Navigate to="/" replace />
   const send = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runMessage(pid, rid, t)) !== undefined) setMsg('') }
   const redirect = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runRedirect(pid, rid, t)) !== undefined) setMsg('') }
-  // what the agent does now: the last event it sent; the elapsed time counts from when it arrived
-  const last = events[events.length - 1]
+  // what the agent does now: the last real step it sent; records are not work and do not restart its timer.
+  // The elapsed time counts from when that step arrived.
+  const work = events.filter((e) => !BOOKKEEPING.has(e.kind))
+  const last = work[work.length - 1]
   const since = last?.ts ?? run?.started_at
   const nowSecs = live && since && !Number.isNaN(Date.parse(since)) ? (now - Date.parse(since)) / 1000 : null
   return (
@@ -204,9 +217,9 @@ export function RunView() {
           <div className="disc" style={{ gridTemplateColumns: 'minmax(0,8fr) minmax(260px,3fr)' }}>
             <div className="stack">
               {live && (
-                <div className={`nowline${nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label="Doing now">
-                  <span className="lbl">Doing now</span>
-                  <span className="act">{last ? `${last.kind} · ${truncate(line(last))}` : 'No output yet. The log fills as the agent works.'}</span>
+                <div className={`nowline${!held && nowSecs != null && nowSecs > OVER_S ? ' warn' : ''}`} aria-label={held ? state : 'Doing now'}>
+                  <span className="lbl">{held ? state : 'Doing now'}</span>
+                  <span className="act">{last ? `${last.kind} · ${line(last)}` : 'No output yet. The log fills as the agent works.'}</span>
                   {nowSecs != null && <b className="el">{durLabel(nowSecs)}</b>}
                 </div>
               )}
@@ -220,7 +233,8 @@ export function RunView() {
                       <pre>{line(e)}</pre>
                       <span className="t">
                         <span className="clock">{clockOf(e.ts)}</span>
-                        {secs != null && <span className={`d${secs > OVER_S ? ' over' : ''}`}>{durLabel(secs)}</span>}
+                        {/* the duration of the current step ticks every second: keep it out of the announced log */}
+                        {secs != null && <span className={`d${secs > OVER_S ? ' over' : ''}`} aria-hidden={live && e.seq === last?.seq ? 'true' : undefined}>{durLabel(secs)}</span>}
                       </span>
                     </div>
                   )

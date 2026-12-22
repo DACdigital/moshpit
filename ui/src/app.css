@@ -409,6 +409,8 @@ a.chip { text-decoration: none; }
   .tabs button { white-space: nowrap; }
   .row.wrap, .acts { gap: 8px; }
   .runlog .ev { grid-template-columns: 54px minmax(0,1fr) auto; }
+  /* the narrow label column: a long label (tool_result) wraps inside it instead of lying over the step text */
+  .runlog .k { overflow-wrap: anywhere; }
   .kv { grid-template-columns: 1fr; gap: 0 }
   .kv dd { margin-bottom: 8px; }
 
