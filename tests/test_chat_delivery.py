@@ -1,0 +1,177 @@
+"""A Discovery chat message is never shown as delivered when no agent took it: it shows as queued while moshpit still
+holds it and as not delivered once nothing does (the run ended, the send failed, the server restarted).
+
+Real app, fake SDK client, scripted agents. No network."""
+
+import threading
+
+import pytest
+
+from moshpit.runs.manager import RunError
+from tests.fakes import init_msg, result_msg, text_msg
+from tests.flow_env import make_api
+from tests.run_env import Env
+from tests.test_runs import handoff_behavior, hang_behavior, run
+from tests.waiting import hold_open
+
+PAUSED_UNTIL = 4_000_000_000  # far in the future: the seat stays paused until a test lifts it
+
+
+@pytest.fixture
+def flow(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        yield f
+
+
+def mine(f, text):
+    """The chat item of the human message `text`, None while the chat does not show it."""
+    return next((i for i in f.get("/discovery/messages").json()["items"]
+                 if i["from"] == "human" and i["text"] == text), None)
+
+
+def shows(f, text, delivery):
+    return f.until(lambda: (m := mine(f, text)) and m.get("delivery") == delivery, f"{text!r} shows {delivery}")
+
+
+def send(f, text, to="analyst"):
+    return f.ok(f.post("/discovery/messages", {"text": text, "to": to}), 202)
+
+
+def pause_seat(f, until=PAUSED_UNTIL):
+    f.c.app.state.runs.seats["default"] = {"windows": {}, "paused_until": until}
+
+
+def test_a_message_an_agent_took_has_no_delivery_mark(flow):
+    send(flow, "first")
+    shows(flow, "first", {})
+    send(flow, "second")
+    shows(flow, "second", {})
+
+
+def test_a_message_to_a_paused_agent_is_queued_and_delivered_later(flow):
+    f = flow
+    send(f, "first")
+    shows(f, "first", {})
+    pause_seat(f)
+    send(f, "while paused")
+    shows(f, "while paused", {"analyst": "queued"})
+    pause_seat(f, None)
+    send(f, "after the pause")  # the older queue goes out first
+    shows(f, "while paused", {})
+    assert any("while paused" in text for role, text in f.script.calls if role == "analyst")
+
+
+def test_a_queued_message_of_a_stopped_run_is_not_delivered(flow):
+    f = flow
+    release = threading.Event()
+
+    async def busy(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["analyst"] = busy
+    try:
+        run_id = send(f, "first")["run_ids"]["analyst"]
+        f.until(lambda: f.script.calls, "the analyst turn runs")
+        send(f, "during the turn")
+        shows(f, "during the turn", {"analyst": "queued"})
+        f.ok(f.post(f"/runs/{run_id}/stop"), 202)
+        release.set()
+        shows(f, "during the turn", {"analyst": "not_delivered"})
+    finally:
+        release.set()
+
+
+def test_a_message_that_starts_a_queued_run_shows_in_the_chat(flow):
+    f = flow
+    pause_seat(f)
+    send(f, "first")
+    shows(f, "first", {"analyst": "queued"})
+
+
+def test_both_says_which_agent_did_not_get_the_message(flow):
+    f = flow
+    pause_seat(f)
+    send(f, "first", "architect")
+    r = send(f, "second", "both")  # the architect has a queued run already, the analyst does not
+    assert list(r["failed"]) == ["architect"] and "analyst" in r["run_ids"]
+    shows(f, "second", {"analyst": "queued", "architect": "not_delivered"})
+
+
+def test_a_send_no_agent_accepts_stays_an_error(flow):
+    f = flow
+    pause_seat(f)
+    send(f, "first", "architect")
+    r = f.post("/discovery/messages", {"text": "again", "to": "architect"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "AGENT_BUSY"
+
+
+def test_a_restart_shows_a_held_message_as_not_delivered(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        send(f, "first")
+        shows(f, "first", {})
+        pause_seat(f)
+        send(f, "held")
+        shows(f, "held", {"analyst": "queued"})
+    client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+    with client:
+        shows(f, "held", {"analyst": "not_delivered"})
+        assert mine(f, "first")["delivery"] == {}
+
+
+# the manager: what it holds, and when it says an agent took it -------------------------------------
+
+@pytest.fixture
+def env(tmp_path, repo, monkeypatch):
+    e = Env(tmp_path, repo, monkeypatch)
+    yield e
+    e.close()
+
+
+def taken(env, rid):
+    return [ref for ev in env.events(rid, "system") if ev["event"] == "chat_delivered" for ref in ev["chat"]]
+
+
+def test_the_seat_resume_delivers_a_held_message(env):
+    async def behavior(client, text):
+        yield init_msg()
+        await client._gate.wait()
+        yield text_msg("ok")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.sdk.clients)
+        await env.mgr._pause_seat("default", env.now + 10)
+        assert await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
+        assert env.mgr.held_refs() == {"r1"}
+        await env.until(lambda: taken(env, "A-05.1") == ["r1"])
+        with pytest.raises(RunError):  # a send with no chat ref keeps its refusal
+            env.mgr.seats["default"]["paused_until"] = env.now + 100
+            await env.mgr.send_message("demo", "A-05.1", "plain")
+        await env.mgr.stop_all()
+
+    run(go())
+
+
+def test_a_held_message_goes_with_the_handoff(env):
+    env.sdk.behavior = handoff_behavior()
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.mgr.send_message("demo", "A-05.1", "held", ref="r1")
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id = 'A-05.2' AND status = 'finished'"))
+        assert taken(env, "A-05.1") + taken(env, "A-05.2") == ["r1"]
+        assert env.mgr.held_refs() == set()
+
+    run(go())
