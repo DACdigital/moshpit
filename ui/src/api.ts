@@ -268,6 +268,8 @@ export const api = {
   runRedirect: (pid: string, rid: string, text: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/redirect`, { text }),
   runInterrupt: (pid: string, rid: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/interrupt`),
   runStop: (pid: string, rid: string) => post<unknown>(`${P(pid)}/runs/${encodeURIComponent(rid)}/stop`),
+  /** A new run on the session of an ended run (same worktree); it goes first in the queue. 201 with the new run. */
+  runResume: (pid: string, rid: string) => post<RunDetail>(`${P(pid)}/runs/${encodeURIComponent(rid)}/resume`),
 
   discovery: (pid: string) => get<Discovery>(`${P(pid)}/discovery`),
   discoveryMessages: (pid: string) => get<{ items: DiscoveryMessage[]; pending_questions: Approval[] }>(`${P(pid)}/discovery/messages`),
