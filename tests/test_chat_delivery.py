@@ -245,8 +245,11 @@ def test_a_message_is_held_while_its_run_launches(env, start):
             launch = asyncio.create_task(env.mgr._drain())
         else:
             launch = asyncio.create_task(env.mgr.start_phase_run("demo", analyst, "go", refs=["r1"]))
-        await checking.wait()
-        assert env.mgr.held_refs() == {"r1"}
+        reached = asyncio.create_task(checking.wait())
+        await asyncio.wait({reached, launch}, return_when=asyncio.FIRST_COMPLETED)
+        if launch.done():
+            await launch  # it broke before the seat check: raise here, do not wait for a check that never comes
+        assert checking.is_set() and env.mgr.held_refs() == {"r1"}
         go_on.set()
         await launch
         assert env.mgr.held_refs() == {"r1"}  # in the live run now, the worker has not answered
