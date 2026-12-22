@@ -3,6 +3,7 @@ button leaves nothing to start, and the project says it is stopped until a perso
 SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import asyncio
+import re
 import socket
 import threading
 
@@ -60,6 +61,8 @@ def server(tmp_path, repo, monkeypatch):
 def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # noqa: F811
     base, e, crash = server
     one, two = e.task("one"), e.task("two")
+    e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")  # the home screen lists tasks
+    e.conn.commit()
     page = browser.new_page(viewport={"width": 1440, "height": 900})
     banner = page.locator("[role=status].note", has_text=STOPPED)  # the project line, not the message on a save
 
@@ -100,6 +103,11 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         page.reload()
         banner.wait_for()
         page.screenshot(path=str(tmp_path / "reloaded.png"))
+        rows = e.q("SELECT status FROM task WHERE id IN (?, ?)", one, two)
+        assert [r["status"] for r in rows] == ["stuck", "stuck"]  # both set aside: the live one and the queued one
+        why = page.locator("span.plain", has_text=re.compile(r"stuck, Stopped by you at \d\d:\d\d")).first
+        why.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "set-aside.png"))
         page.set_viewport_size({"width": 390, "height": 844})  # the line shows on a phone too
         page.reload()
         banner.wait_for()
@@ -110,7 +118,9 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         page.goto(f"{base}/#/p/demo/approvals")
         page.get_by_role("button", name="Approve").click()
         page.get_by_text("Saved. Stopped by you").wait_for()
+        crash.clear()  # the lead started now stays up
         assert page.request.post(f"{base}/v1/projects/demo/lead").status == 201
         banner.wait_for(state="detached")
+        until(lambda: statuses() == ["failed", "interrupted", "running"], "only the lead runs", observe=statuses)
     finally:
         close_page(page)
