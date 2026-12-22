@@ -127,6 +127,19 @@ def test_the_sign_dialog_keeps_the_ok_button_reachable_with_150_flagged_lines(br
     finally:
         close_page(page)
 
+def test_during_a_fix_round_the_sign_button_says_anyway(browser, base_url, tmp_path):
+    conn = db.connect(tmp_path / "m.db")
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    discovery.set_state(conn, project, None, stage="working", verdict={"best": False, "summary": "Too wide."})
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_role("button", name="Sign anyway").wait_for()
+    finally:
+        close_page(page)
+
+
 def test_signing_without_a_ready_verdict_is_marked_as_an_override_in_the_dialog_and_on_the_pass(browser, base_url):
     page = browser.new_page()
     try:

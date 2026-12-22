@@ -312,7 +312,7 @@ export default function Discovery() {
                   </>}
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
-                <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{notBest ? 'Sign anyway' : 'Sign it'}</button>
+                <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
               </div>
               {notBest && <div className="note" style={{ marginTop: 8 }}>The lead says not yet: {disc!.verdict!.summary} Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
