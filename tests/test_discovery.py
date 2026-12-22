@@ -308,6 +308,44 @@ def test_owners_dates_skips_closed_decided_and_dref_lines(flow):
     assert checks(f)["owners_dates"]["ok"] is True
 
 
+@pytest.mark.parametrize("line,settled", [
+    # a status marker settles a line: CLOSED/DECIDED at the start (after the bullet and an optional id),
+    # a "Decided:"/"Closed:" label, or the word at the end — with or without brackets
+    ("- OD-01: CLOSED", True),
+    ("- OD-02 CLOSED. Moving on", True),
+    ("- OD-03 Pick X. CLOSED", True),
+    ("- Pick Y (decided)", True),
+    ("- Decided: use Z", True),
+    ("- OD-04 Pick Z. Closed: postpone", True),
+    ("- OD-05 the price is decided", True),
+    # the word anywhere else does not settle a line: "not", "be" or "yet" before it, a compound word,
+    # a metaphor or a negated label keep it open
+    ("- OD-06 not decided yet", False),
+    ("- OD-07 to be decided", False),
+    ("- OD-08 closed-source model?", False),
+    ("- the books are closed for now", False),
+    ("- Not closed: pick a date", False),
+    ("- OD-09 not yet decided", False),
+    ("- OD-10 Undecided: pick later", False),
+    ("- OD-11 status undecided", False),
+])
+def test_owners_dates_settled_means_a_status_marker_only(flow, line, settled):
+    """A line is settled only by a status marker — never by the word "closed" or "decided" anywhere in it."""
+    f = flow
+    scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
+
+    def put(key, text):
+        assert f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": True}).status_code == 200
+
+    put("prework", "- Done line. CLOSED")
+    put("open_decisions", line)
+    # a settled line needs no owner or date; an open line without them is flagged, and the detail names it
+    c = checks(f)["owners_dates"]
+    assert c["ok"] is settled
+    if not settled:
+        assert line in c["detail"]
+
+
 def test_owners_dates_reads_the_usual_owner_forms_and_flags_open_lines_without_one(flow):
     f = flow
     scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
