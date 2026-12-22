@@ -320,13 +320,18 @@ def test_a_stop_that_cannot_be_saved_still_stops_the_run(env, how):  # noqa: F81
     asyncio.run(go())
 
 
-def test_an_unasked_lead_start_passes_other_refusals_up(env):  # noqa: F811
-    env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND id = 'A-01'")
-    env.conn.commit()
+def test_an_unasked_lead_start_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
+    hang(env)
 
     async def go():
+        lead = wire(env)
+        await env.mgr.kill_all()
+        await lead.on_lead_approval("demo", "AP-1")  # stopped: nothing happens, nobody gets an error
+        assert lead_runs_in_db(env) == []
+        env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND id = 'A-01'")
+        env.conn.commit()
         with pytest.raises(RunError) as e:
-            await wire(env).on_lead_approval("demo", "AP-1")
+            await lead.on_lead_approval("demo", "AP-2")
         return e.value.code
 
     assert asyncio.run(go()) == "NO_LEAD_AGENT"
