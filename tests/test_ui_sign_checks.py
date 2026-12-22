@@ -126,3 +126,15 @@ def test_the_sign_dialog_keeps_the_ok_button_reachable_with_150_flagged_lines(br
         dialog.get_by_role("button", name="Raise the pass").click(timeout=2000)  # reachable through the scroll
     finally:
         close_page(page)
+
+def test_signing_without_a_ready_verdict_is_marked_as_an_override_in_the_dialog_and_on_the_pass(browser, base_url):
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_role("button", name="Sign it").click()
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_text("It is an override: no verdict yet.").wait_for()
+        dialog.get_by_role("button", name="Raise the pass").click()
+        page.get_by_text("Override: no verdict yet.").wait_for()  # the pass, in Approvals
+    finally:
+        close_page(page)

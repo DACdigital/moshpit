@@ -24,6 +24,8 @@ function summary(a: Approval): string {
     const bad = p.checks.filter((c: any) => !c.ok && !c.warning)
     const warn = p.checks.filter((c: any) => !c.ok && c.warning)
     const parts = [
+      p.override ? `Override: ${p.override_reason}.` : '',
+      p.override && p.verdict?.best === false ? `The lead says not yet: ${p.verdict.summary}` : '',
       bad.length ? `${bad.length} check${bad.length > 1 ? 's' : ''} failing: ${bad.map(name).join(', ')}` : 'All required checks pass.',
       warn.length ? `Warning: ${warn.map(name).join(', ')}.` : '',
     ]
