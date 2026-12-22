@@ -988,7 +988,8 @@ def test_the_copy_keeps_a_screens_yaml_without_repeats_byte_identical(raced, con
             "screens:\n"
             "- {id: a, title: a, file: a.html, png: a.png, phone_png: a.phone.png, when: 2020-01-02}\n"
             "- {id: b, title: b, file: b.html, png: b.png, phone_png: b.phone.png}\n"
-            "- {id: c, file: c.html}\n")  # malformed: no png and no phone_png, kept as it is
+            "- {id: c, file: c.html}\n"  # malformed: no png and no phone_png, kept as it is
+            "- just a string\n")  # malformed: no id at all, kept as it is
     before = (repo / ".moshpit" / "design" / "v1" / "screens.yaml").read_bytes()
     assert design.next_version(conn_of, None, project, actor_id="t") == 2
     assert (repo / ".moshpit" / "design" / "v2" / "screens.yaml").read_bytes() == before
