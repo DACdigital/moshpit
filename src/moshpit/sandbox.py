@@ -222,7 +222,7 @@ def probe_shell(argv: Sequence[str], *, env: Mapping[str, str], cwd: str, timeou
         ours.shutdown(socket.SHUT_WR)
         try:
             return subprocess.run(list(argv), env=dict(env), cwd=cwd, capture_output=True, text=True,
-                                  timeout=timeout, stdin=theirs).stdout
+                                  timeout=timeout, stdin=theirs.fileno()).stdout
         except (OSError, subprocess.SubprocessError):
             return None
 
