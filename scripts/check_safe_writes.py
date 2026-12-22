@@ -40,6 +40,11 @@ Known limits (a reviewer reads these; the guard does not see them):
   one positional argument, so that `dict.copy()` and `copy.copy(x)` stay quiet).
 - A file read at module level with the Response built in a function: the serve rule pairs a read and a Response in
   one function only.
+- A write function passed as a value and called elsewhere (`asyncio.to_thread(shutil.rmtree, p)`, `map(os.unlink, ps)`),
+  and names from a star import (`from shutil import *`).
+- `Path.open(p, "w")` and `Path.replace(p, t)` called on the class, not on an object.
+- Library calls that open a path themselves: `urllib.request.urlretrieve`, `aiofiles.open` and the like.
+- This list holds the forms we know. A form that is missing here is not proof that the guard sees it.
 - Any file that is not `src/**/*.py`: the UI build, shell scripts, templates, and Python outside src/.
 
 Usage: check_safe_writes.py [root]   exit 0 ok (warnings allowed), 1 unlisted site, 2 cannot run."""
