@@ -429,7 +429,7 @@ def test_a_fresh_lead_that_waits_in_the_queue_keeps_the_question(env, asked):  #
 
 
 def test_a_hook_that_fails_does_not_fail_the_stop(env):  # noqa: F811
-    def broken(project_id):
+    def broken(project_id, **how):
         raise OSError("disk")
 
     env.mgr.lead_gone_hook = broken
@@ -477,11 +477,9 @@ def test_dropping_a_queued_lead_gives_every_question_it_holds_to_the_human(env, 
             env.conn.execute("UPDATE approval SET lead_at = '2999-01-01T00:00:00+00:00'")  # after any run ended
             env.conn.commit()
         assert env.mgr.queued("demo") and state(env.conn, held[0]) == WITH_LEAD
-        await lead.on_lead_approval("demo", held[0])
         await env.mgr.kill_all()
-        await asyncio.sleep(0.1)  # several polls of any waiting sender
+        await env.settle()
         assert not env.mgr.queued("demo") and not env.mgr.lead_runs("demo")
-        await lead.stop()
 
     asyncio.run(go())
     assert state(env.conn, held[0]) == WITH_HUMAN
@@ -501,7 +499,8 @@ def test_dropping_a_queued_run_that_is_not_the_lead_s_escalates_nothing(env, ask
     assert state(env.conn, asked) == WITH_LEAD
 
 
-def test_a_lead_that_ends_without_a_stop_keeps_the_message_about_another_approval(env):  # noqa: F811
+@pytest.mark.parametrize("restarts", [True, False], ids=["restarts used up", "no restart at all"])
+def test_a_lead_that_ends_without_a_stop_keeps_the_message_about_another_approval(env, restarts):  # noqa: F811
     """Only a stop drops the waiting messages: after a crash the merge gate still brings a lead up."""
     autonomous(env.conn)
     fail = lead_hangs(env)
@@ -509,6 +508,8 @@ def test_a_lead_that_ends_without_a_stop_keeps_the_message_about_another_approva
     async def go():
         lead = wire(env, auto_start=True)
         lead.max_restarts = 0
+        if not restarts:
+            env.mgr.lead_exit_hook = None
         await lead.ensure("demo")
         await env.settle()
         env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
