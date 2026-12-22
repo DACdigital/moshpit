@@ -356,3 +356,39 @@ def test_a_stop_during_the_finish_retry_does_not_end_the_finishing_run(env, monk
     assert row["status"] == "finished" and row["exit_reason"] == "completed"
     assert e.agent("A-05")["status"] == "done"  # the finish settled the agent; no dead-run pause
     assert fails["n"] == 1  # the retry window this test exercised is the one the finding describes
+
+
+# a finish that gave up its ten attempts: the row is left running, and a stop ends it as a dead run --
+
+def test_a_run_whose_finish_gave_up_can_still_be_stopped(env, monkeypatch):
+    """The finish's row writes all fail: ten attempts, then the retry loop gives up and the run leaves the finishing
+    set with its row still running. A stop then ends it as a dead run — not the 409 of a run that is still
+    finishing: the discard in _finish's finally is what lets the stop through."""
+    import sqlite3
+    e = env
+    e.sdk.behavior = finish_behavior()
+    tid = e.task()
+    e.mgr.db_retry_s = 0  # no real-time sleep: the ten attempts and the give-up pass in one burst of the event loop
+    real, fails = e.mgr._set_run, {"n": 0}
+
+    def flaky(pid, rid, **fields):  # the database boundary: every finish row write fails as if the db was busy
+        if rid == "A-05.1" and "status" in fields:
+            fails["n"] += 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(pid, rid, **fields)
+
+    monkeypatch.setattr(e.mgr, "_set_run", flaky)
+
+    async def go():
+        await e.mgr.start_run("demo", "A-05", tid)
+        await e.until(lambda: fails["n"] >= 10, what="the finish gave up its ten attempts")
+        await e.settle()  # the give-up runs to its end in the event loop: the run is out of the finishing set
+        await e.mgr.stop("demo", "A-05.1")  # a dead run now: the stop ends it instead of keeping the 409
+
+    run(go())
+    assert fails["n"] == 10  # the retry loop tried ten times: only the finish writes the run's status
+    row = e.run("A-05.1")
+    assert row["status"] == "interrupted" and row["exit_reason"] == "stopped" and row["ended_at"]
+    agent = e.agent("A-05")
+    assert agent["status"] == "paused"  # the agent is released: it runs nothing any more
+    assert "no process" in agent["step"]  # the step says the run was stopped with no process
