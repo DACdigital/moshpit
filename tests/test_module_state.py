@@ -240,6 +240,12 @@ _FORMS = [
     ("del subscript", "cache = {}\n\n\ndef f(key):\n    del cache[key]\n", ("cache",)),
     ("del attribute", "pool = make()\n\n\ndef f():\n    del pool.idle\n", ("pool",)),
     ("WeakSet add", "live = weakref.WeakSet()\n\n\ndef f(conn):\n    live.add(conn)\n", ("live",)),
+    ("list sort", "items = []\n\n\ndef f():\n    items.sort()\n", ("items",)),
+    ("list reverse", "items = []\n\n\ndef f():\n    items.reverse()\n", ("items",)),
+    ("set difference_update", "seen = set()\n\n\ndef f(more):\n    seen.difference_update(more)\n", ("seen",)),
+    ("set intersection_update", "seen = set()\n\n\ndef f(more):\n    seen.intersection_update(more)\n", ("seen",)),
+    ("set symmetric_difference_update",
+     "seen = set()\n\n\ndef f(more):\n    seen.symmetric_difference_update(more)\n", ("seen",)),
     ("defaultdict append through a subscript", "buckets = defaultdict(list)\n\n\n"
      "def f(key, value):\n    buckets[key].append(value)\n", ("buckets",)),
     ("bound inside a module-level if block", "if DEBUG:\n    trace = []\nelse:\n    trace = None\n\n\n"
