@@ -241,6 +241,11 @@ def test_a_message_whose_send_failed_stays_held_and_counts_once(env, state):
         if state != "sent at once":  # a direct send queues without an error event
             await env.until(lambda: env.events("A-05.1", "error"))
         await env.settle()
+        # a turn that does not carry the message is answered while it still waits: it must not count
+        ended = len(env.events("A-05.1", "turn_end"))
+        await env.until(lambda: not env.mgr.live[("demo", "A-05.1")].turn_active)
+        await env.mgr.request_handoff("demo", "A-05.1")
+        await env.until(lambda: len(env.events("A-05.1", "turn_end")) > ended)
         assert taken(env, "A-05.1") == [] and env.mgr.held_refs() == {"r1"}
         await env.mgr.stop_all()
 
