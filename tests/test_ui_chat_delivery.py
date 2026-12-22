@@ -103,6 +103,7 @@ def test_only_the_lost_message_is_marked_and_one_click_sends_it_once(browser, ba
     try:
         lost = page.locator(".msg", has_text="This one was lost")
         assert "Not delivered to the analyst." in lost.inner_text()
+        assert "The agent may already have it." in lost.inner_text()
         assert "Not delivered" not in page.locator(".msg", has_text="This one arrived").inner_text()
         page.wait_for_timeout(500)  # a send the page made on its own would be out by now
         assert sent == []  # nothing is sent by itself
@@ -111,7 +112,7 @@ def test_only_the_lost_message_is_marked_and_one_click_sends_it_once(browser, ba
         button.evaluate(TWO_CLICKS)
         until(lambda: sent, "the resend", pump=pump(page))
         page.wait_for_timeout(500)  # the window for a second POST from the second click
-        assert sent == [{"text": "This one was lost", "to": "analyst"}]
+        assert sent == [{"text": "This one was lost", "to": "analyst", "replaces": "R-chat:2"}]
     finally:
         close_page(page)
 

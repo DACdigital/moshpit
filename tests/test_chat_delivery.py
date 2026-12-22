@@ -3,6 +3,8 @@ holds it and as not delivered once nothing does (the run ended, the send failed,
 
 Real app, fake SDK client, scripted agents. No network."""
 
+import asyncio
+import itertools
 import threading
 
 import pytest
@@ -12,7 +14,7 @@ from moshpit.runs.manager import RunError
 from tests.fakes import init_msg, result_msg, text_msg
 from tests.flow_env import make_api
 from tests.run_env import Env
-from tests.test_runs import handoff_behavior, run
+from tests.test_runs import handoff_behavior, hang_behavior, run
 from tests.waiting import hold_open
 
 PAUSED_UNTIL = 4_000_000_000  # far in the future: the seat stays paused until a test lifts it
@@ -123,6 +125,74 @@ def test_a_restart_shows_a_held_message_as_not_delivered(tmp_path, repo, monkeyp
         assert mine(f, "first")["delivery"] == {}
 
 
+@pytest.mark.parametrize("moving", ["appears", "leaves"])
+def test_a_message_that_moves_while_the_chat_is_read_shows_queued(flow, moving):
+    f = flow
+    send(f, "first")
+    shows(f, "first", {})
+    pause_seat(f)
+    send(f, "held")
+    shows(f, "held", {"analyst": "queued"})
+    mgr = f.c.app.state.runs
+    held = mgr.held_refs()
+    reads = itertools.cycle([set(), held] if moving == "appears" else [held, set()])  # before and after the events
+    mgr.held_refs = lambda: set(next(reads))
+    assert mine(f, "held")["delivery"] == {"analyst": "queued"}
+
+
+def test_sending_again_takes_the_mark_off_the_old_message(flow):
+    f = flow
+    send(f, "first")
+    shows(f, "first", {})
+    fail_once(f.c.app.state.runs.adapter, OSError("broken pipe"))
+    send(f, "lost")
+    shows(f, "lost", {"analyst": "not_delivered"})
+    old = mine(f, "lost")["id"]
+    f.ok(f.post("/discovery/messages", {"text": "lost", "to": "analyst", "replaces": old}), 202)
+    f.until(lambda: [i["delivery"] for i in f.get("/discovery/messages").json()["items"]
+                     if i["from"] == "human" and i["text"] == "lost"] == [{}, {}], "neither shows a mark")
+
+
+def test_a_resend_only_takes_the_marks_it_carries(flow):
+    f = flow
+    pause_seat(f)
+    send(f, "first", "architect")
+    send(f, "second", "both")
+    marks = {"analyst": "queued", "architect": "not_delivered"}
+    shows(f, "second", marks)
+    old = mine(f, "second")["id"]
+    refused = f.post("/discovery/messages", {"text": "second", "to": "architect", "replaces": old})
+    assert refused.status_code == 409 and mine(f, "second")["delivery"] == marks
+    f.ok(f.post("/discovery/messages", {"text": "other", "to": "analyst", "replaces": old}), 202)
+    assert mine(f, "second")["delivery"] == marks  # the architect got no new copy, the analyst's one still waits
+
+
+def test_a_background_send_that_gives_up_tells_the_page(flow):
+    f = flow
+    send(f, "first")
+    shows(f, "first", {})
+    bus, told = f.c.app.state.bus, []
+    publish = bus.publish
+
+    def watch(event):
+        if event["kind"] == "discovery" and event.get("run_id") is None:
+            told.append(event)
+        publish(event)
+
+    bus.publish = watch
+    pause_seat(f)
+    send(f, "held")
+    shows(f, "held", {"analyst": "queued"})
+    assert told == []  # a message that still waits needs no refresh
+    pause_seat(f, None)
+    send(f, "flush")
+    shows(f, "flush", {})
+    fail_once(f.c.app.state.runs.adapter, OSError("broken pipe"))
+    send(f, "lost")
+    f.until(lambda: told, "the page is told")
+    assert mine(f, "lost")["delivery"] == {"analyst": "not_delivered"}
+
+
 # the manager: what it holds, and when it says an agent took it -------------------------------------
 
 @pytest.fixture
@@ -134,6 +204,39 @@ def env(tmp_path, repo, monkeypatch):
 
 def taken(env, rid):
     return [ref for ev in env.events(rid, "system") if ev["event"] == "chat_delivered" for ref in ev["chat"]]
+
+
+@pytest.mark.parametrize("start", ["at once", "from the queue"])
+def test_a_message_is_held_while_its_run_launches(env, start):
+    env.sdk.behavior = hang_behavior()
+    env.mgr.auth_check = True
+    check = env.mgr.adapter.check
+    checking, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow_check(seat):
+        checking.set()
+        await go_on.wait()
+        return await check(seat)
+
+    env.mgr.adapter.check = slow_check
+    analyst = env.q("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'analyst'")[0]["id"]
+
+    async def go():
+        if start == "from the queue":
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 100}
+            await env.mgr.start_phase_run("demo", analyst, "go", refs=["r1"])
+            env.mgr.seats["default"]["paused_until"] = None
+            launch = asyncio.create_task(env.mgr._drain())
+        else:
+            launch = asyncio.create_task(env.mgr.start_phase_run("demo", analyst, "go", refs=["r1"]))
+        await checking.wait()
+        assert env.mgr.held_refs() == {"r1"}
+        go_on.set()
+        await launch
+        assert env.mgr.held_refs() == {"r1"}  # in the live run now, the worker has not answered
+        await env.mgr.stop_all()
+
+    run(go())
 
 
 def test_the_seat_resume_delivers_a_held_message(env):
