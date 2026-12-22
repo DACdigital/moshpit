@@ -11,6 +11,7 @@ from moshpit import db
 from moshpit.api import create_app
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
+from moshpit.gates.autonomy import set_autonomy
 from moshpit.lead import LeadAgent
 from moshpit.runs.manager import HANDOFF_PROMPT
 from moshpit.sync import sync_project
@@ -436,3 +437,105 @@ def test_a_hook_that_fails_does_not_fail_the_stop(env):  # noqa: F811
 
     asyncio.run(env.mgr.stop("demo", "A-01.9"))
     assert env.run("A-01.9")["status"] == "interrupted"
+
+
+# a queued lead that Kill the amps drops -------------------------------------------------------
+
+def hand_off_to_a_lead_that_waits(env):
+    """The lead hands off while the seat is paused: the fresh run waits in the queue."""
+    async def behavior(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await env.tools["A-01.1"].handoff("watch T-1")
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+
+
+@pytest.mark.parametrize("case", ["asked before the handoff", "asked while the fresh lead waits",
+                                  "the first lead never started"])
+def test_dropping_a_queued_lead_gives_every_question_it_holds_to_the_human(env, case):  # noqa: F811
+    autonomous(env.conn)
+    hand_off_to_a_lead_that_waits(env)
+    held = []
+
+    async def go():
+        lead = wire(env, auto_start=True)
+        if case == "the first lead never started":
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
+            await lead.ensure("demo")
+        else:
+            if case == "asked before the handoff":
+                held.append(ask(env.conn, env.bus))
+            await lead.ensure("demo")
+            await env.settle()
+            await env.mgr.request_handoff("demo", "A-01.1")
+            await ended(env, "A-01.1")
+        if case != "asked before the handoff":
+            held.append(ask(env.conn, env.bus))
+            env.conn.execute("UPDATE approval SET lead_at = '2999-01-01T00:00:00+00:00'")  # after any run ended
+            env.conn.commit()
+        assert env.mgr.queued("demo") and state(env.conn, held[0]) == WITH_LEAD
+        await lead.on_lead_approval("demo", held[0])
+        await env.mgr.kill_all()
+        await asyncio.sleep(0.1)  # several polls of any waiting sender
+        assert not env.mgr.queued("demo") and not env.mgr.lead_runs("demo")
+        await lead.stop()
+
+    asyncio.run(go())
+    assert state(env.conn, held[0]) == WITH_HUMAN
+
+
+def test_dropping_a_queued_run_that_is_not_the_lead_s_escalates_nothing(env, asked):  # noqa: F811
+    env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
+    tid = env.task()
+
+    async def go():
+        wire(env)
+        await env.mgr.start_run("demo", DEV, tid)
+        assert env.mgr.queued("demo")
+        await env.mgr.kill_all()
+
+    asyncio.run(go())
+    assert state(env.conn, asked) == WITH_LEAD
+
+
+def test_a_lead_that_ends_without_a_stop_keeps_the_message_about_another_approval(env):  # noqa: F811
+    """Only a stop drops the waiting messages: after a crash the merge gate still brings a lead up."""
+    autonomous(env.conn)
+    fail = lead_hangs(env)
+
+    async def go():
+        lead = wire(env, auto_start=True)
+        lead.max_restarts = 0
+        await lead.ensure("demo")
+        await env.settle()
+        env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 9999}
+        a = approvals.raise_gate(env.conn, env.bus, "demo", "risky", "Allow Bash(npm publish)", agent_id=DEV,
+                                 role="backend-dev", action="Bash(npm publish)").approval
+        assert a["mode"] == "lead"
+        await lead.on_lead_approval("demo", a["id"])
+        fail.set()
+        await env.until(lambda: env.mgr.queued("demo"))
+        await lead.stop()
+
+    asyncio.run(go())
+
+
+def test_one_project_s_unreadable_end_time_does_not_stop_the_others(env, asked, tmp_path):  # noqa: F811
+    other = init_repo(tmp_path / "repo2")
+    write_template(other, "Demo2", "demo2")
+    sync_project(env.conn, other)
+    set_autonomy(env.conn, env.bus, "demo2", "autonomous", actor_id="t")
+    batch = questions.check_batch([{"question": "Which cache?", "why": "w", "suggested_answer": "a", "kind": "how"}])
+    second = questions.raise_batch(env.conn, env.bus, "demo2", batch, role="backend-dev", agent_id=DEV, run_id=None,
+                                   task_id=None)[0]
+    assert second["mode"] == "lead"
+    dead_lead_run(env.conn, ended_at="not a time")
+    env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                     " VALUES ('demo2', 'A-01.9', 'u-2', ?, 'build', 'interrupted', ?, ?, ?)",
+                     (LEAD_AGENT, db.now(), db.now(), db.now()))
+    env.conn.commit()
+    assert LeadAgent(lambda: env.mgr, env.db_path, env.bus).escalate_run_ended() == [second["id"]]
+    assert state(env.conn, asked) == WITH_LEAD
