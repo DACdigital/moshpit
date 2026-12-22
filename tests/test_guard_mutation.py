@@ -401,10 +401,19 @@ def test_a_source_file_the_tool_will_not_touch_is_named_and_the_run_is_not_a_pas
     assert "guard-mutation: cannot mutate src/" in out and named in out and "PASS" not in out, out
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
-def test_an_unreadable_source_file_is_named_next_to_the_checked_ones(repo, capsys):
+def test_an_unreadable_source_file_is_named_next_to_the_checked_ones(repo, capsys, monkeypatch):
     commit(repo, {**UNTESTED, "src/locked.py": "def f(x):\n    raise ValueError\n"})
-    (repo / "src" / "locked.py").chmod(0)
+    locked = repo / "src" / "locked.py"
+
+    def refusing(read):  # a chmod would not stop root, and CI has a job that runs as root
+        def wrapper(path, *args, **kwargs):
+            if Path(path) == locked:
+                raise PermissionError(13, "Permission denied")
+            return read(path, *args, **kwargs)
+        return wrapper
+
+    monkeypatch.setattr(Path, "read_bytes", refusing(Path.read_bytes))  # the tool's own read
+    monkeypatch.setattr(shutil, "copy2", refusing(shutil.copy2))  # and the read that fills the scratch copy
 
     code, out = check(repo, capsys)
 

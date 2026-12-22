@@ -239,7 +239,6 @@ jobs:
             tests/test_flow_templates.py::test_the_template_is_read_only[default]: root can write to read-only files and directories
             tests/test_flow_templates.py::test_the_template_is_read_only[acceptance]: root can write to read-only files and directories
             tests/test_gitio_restore.py::test_restore_file_keeps_the_file_when_snapshot_fails: root reads any file
-            tests/test_guard_mutation.py::test_an_unreadable_source_file_is_named_next_to_the_checked_ones: root can read any file
             tests/test_live_smoke.py::test_live_start_gate_done: set MOSHPIT_LIVE=1 to run
             tests/test_pathguard.py::test_a_folder_that_cannot_be_read_is_a_plain_refusal: root ignores directory permissions
             tests/test_readonly.py::test_an_unreadable_programs_file_is_refused: root reads any file
