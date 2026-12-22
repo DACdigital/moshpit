@@ -2383,6 +2383,10 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
+            # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.
+            lost_leads = [r["project_id"] for r in c.execute(
+                "SELECT DISTINCT a.project_id FROM agent a JOIN project p ON p.id = a.project_id"
+                " WHERE a.status = 'starting' AND a.step = 'queued' AND a.role_id = p.lead_role").fetchall()]
             for r in c.execute("SELECT project_id, id, agent_id FROM run WHERE status = 'running'").fetchall():
                 self._end_run_row(c, r["project_id"], r["id"], r["agent_id"], "interrupted", "interrupted by restart")
             # A start that was queued when the process died is lost with the queue: its task would stay building with
@@ -2405,6 +2409,8 @@ class RunManager:
                 c.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = ? AND id = ?",
                           (status, "interrupted by restart" if status == "paused" else None, a["project_id"], a["id"]))
             c.commit()
+            for pid in lost_leads:
+                self._lead_gone(pid, dropped=True)
             for pid, t in stuck:
                 self._publish_task(pid, t)
             try:
