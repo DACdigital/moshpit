@@ -23,8 +23,8 @@ def _foreign_host(request: Request) -> bool:
 
 
 def _from_own_ui(request: Request) -> bool:
-    """True only for a request from moshpit's own UI. The route has no body and opens a window on the desktop, so a
-    no-cors POST from any other web page must not reach it.
+    """True only for a request from moshpit's own UI. The routes behind it open a window on the desktop or store a
+    command, so a request from any other web page must not reach them.
 
     Allowed: an Origin equal to the origin this server was reached on (scheme://host:port), or no Origin and
     `Sec-Fetch-Site` same-origin/none (a browser always sends one or the other). A `Sec-Fetch-Site` of cross-site or
@@ -57,7 +57,7 @@ def _forbidden(code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message, "details": []}}, status_code=403)
 
 
-def refuse_unless_operator_ui(request: Request, writes_commands: bool = False) -> JSONResponse | None:
+def refuse_unless_operator_ui(request: Request, *, writes_commands: bool) -> JSONResponse | None:
     """The one guard of routes meant for the operator: the 403 to answer with, or None to go on. A route that adopts
     or sets a command passes `writes_commands`."""
     if _foreign_host(request):
@@ -75,7 +75,7 @@ def choose_folder(request: Request):
     Returns `{cancelled, path}`. Errors: FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
     FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
     """
-    refused = refuse_unless_operator_ui(request)
+    refused = refuse_unless_operator_ui(request, writes_commands=False)
     if refused:
         return refused
     try:

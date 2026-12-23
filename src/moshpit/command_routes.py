@@ -5,7 +5,7 @@ import sqlite3
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from moshpit import commands, db
 from moshpit.fs_routes import refuse_unless_operator_ui, sandbox_off_message
@@ -18,7 +18,7 @@ _STATUS = {"NO_PROPOSAL": 404, "PROPOSAL_CHANGED": 409, "PROPOSAL_ADOPTED": 409}
 
 class Adopt(BaseModel):
     name: str
-    sha256: str  # of the proposal text the operator was shown
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")  # of the proposal text the operator was shown
 
 
 def _error(status: int, code: str, message: str, hint: str = "") -> JSONResponse:

@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import json
 import re
 import socket
 import sqlite3
@@ -120,12 +121,21 @@ def test_adopt_stores_the_shown_command_and_names_a_person(api, path, proposed):
     (ADOPT, {"name": "test", "sha256": SHA}, 404, "NO_PROPOSAL"),
     (ADOPT, {"name": "nope", "sha256": SHA}, 422, "UNKNOWN_COMMAND"),
     (ADOPT, {"name": "setup"}, 422, "VALIDATION_ERROR"),
+    (ADOPT, {"name": "setup", "sha256": "\ud800"}, 422, "VALIDATION_ERROR"),
+    (ADOPT, {"name": "setup", "sha256": "z" * 64}, 422, "VALIDATION_ERROR"),
+    (ADOPT, {"name": "setup", "sha256": SHA + "0"}, 422, "VALIDATION_ERROR"),
     ("/v1/projects/other/commands/adopt", {"name": "setup", "sha256": SHA}, 404, "PROJECT_NOT_FOUND"),
 ])
 def test_a_refused_adoption_stores_nothing(api, path, proposed, url, body, status, code):
-    r = api.post(url, json=body, headers=OWN)
+    # json.dumps writes a lone surrogate as its escape, as a hand-made request would
+    r = api.post(url, content=json.dumps(body), headers={**OWN, "content-type": "application/json"})
     assert (r.status_code, r.json()["error"]["code"]) == (status, code), r.text
     assert stored(path) is None
+
+
+def test_a_refused_adoption_says_what_to_do(api, proposed):
+    r = api.post(ADOPT, json={"name": "setup", "sha256": "0" * 64}, headers=OWN)
+    assert r.json()["error"]["details"] == ["reload the project commands and review the new text"]
 
 
 def test_adopting_twice_says_it_is_adopted(api, proposed):
