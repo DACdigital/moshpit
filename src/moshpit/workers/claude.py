@@ -950,7 +950,7 @@ class ClaudeAdapter:
                                summary=_summary(b.content))
                     if b.is_error and _SANDBOX_DOWN.match(_summary(b.content)):  # ends the run, see _run_turn
                         raise SandboxUnavailable("the Bash sandbox did not start, so the run was stopped: check that "
-                                                 "bubblewrap and socat work, and keep the data dir path short")
+                                                 "bubblewrap and socat work on this machine")
         elif isinstance(msg, RateLimitEvent):
             self._emit(sess, "rate_limit", **rate_limit_data(msg.rate_limit_info))
         elif isinstance(msg, ResultMessage):
