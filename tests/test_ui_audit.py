@@ -31,18 +31,19 @@ NOTE = ("the checkout totals did not match the cart, so the whole price block ha
 LONG = {"note": NOTE, "task": "T-1"}
 MARKER = "price block has to be written again"
 # What the page holds: the four demo rows (three approvals raised by an agent, the project created by a human) and
-# the two rows _seed adds.
-TOTAL = 6
+# the three rows _seed adds.
+TOTAL = 7
 
 
 def _seed(path: Path) -> None:
-    """Two audit rows next to the demo ones: one with a detail far wider than the column, one with a short detail, so
-    the filters have something to tell apart."""
+    """Three audit rows next to the demo ones: one with a detail far wider than the column, one with a short detail, so
+    the filters have something to tell apart, and one with no detail at all, which has nothing to open."""
     conn = db.connect(path)
     try:
         audit.record(conn, DEMO_ID, "decided pass", "task", "T-1", LONG, actor_type="human", actor_id="local")
         audit.record(conn, DEMO_ID, "commented", "question", "Q-1", {"text": "waiting for an answer"},
                      actor_type="agent", actor_id="A-01")
+        audit.record(conn, DEMO_ID, "archived", "question", "Q-9", None, actor_type="agent", actor_id="A-01")
         conn.commit()
     finally:
         conn.close()
@@ -168,6 +169,20 @@ def test_the_dialog_closes_and_gives_the_focus_back(browser, server, viewport):
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_row_with_no_detail_has_nothing_to_open(browser, server, viewport):
+    """A row whose detail is empty gets no control: without the early return it would carry a 44 px target that opens
+    an empty dialog."""
+    ctx, page = open_audit(browser, server, viewport)
+    try:
+        row = page.locator(ROWS, has_text="Q-9")
+        assert row.count() == 1, "the row with no detail is not on the page"
+        assert row.get_by_role("button").count() == 0, "a row with no detail got a button that opens nothing"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_the_filters_still_filter_and_the_row_they_leave_still_opens(browser, server, viewport):
     ctx, page = open_audit(browser, server, viewport)
     try:
@@ -175,10 +190,10 @@ def test_the_filters_still_filter_and_the_row_they_leave_still_opens(browser, se
         assert shown(page) == f"{TOTAL} of {TOTAL}"
         page.get_by_label("Actor").select_option("human")
         assert page.locator(ROWS).count() == 2
-        assert shown(page) == "2 of 6"
+        assert shown(page) == "2 of 7"
         page.get_by_label("Object").select_option("task")
         assert page.locator(ROWS).count() == 1
-        assert shown(page) == "1 of 6"
+        assert shown(page) == "1 of 7"
         # The one row left is the row with the long detail, and it still opens in full.
         assert detail_button(page).count() == 1
         detail_button(page).click()
@@ -192,9 +207,9 @@ def test_the_filters_still_filter_and_the_row_they_leave_still_opens(browser, se
         assert shown(page) == f"{TOTAL} of {TOTAL}"
         page.get_by_label("Search").fill(MARKER)
         assert page.locator(ROWS).count() == 1
-        assert shown(page) == "1 of 6"
+        assert shown(page) == "1 of 7"
         page.get_by_label("Search").fill("Q-1")
-        assert shown(page) == "1 of 6"
+        assert shown(page) == "1 of 7"
         assert page.locator(ROWS, has_text="commented").count() == 1
         page.get_by_label("Search").fill("")
         assert page.locator(ROWS).count() == TOTAL
