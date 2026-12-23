@@ -75,7 +75,7 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
             steps.setdefault(r["object_id"], {})[d.get("step", "")] = d["message"]
     retry = set()
     for aid in [k for k, by_step in steps.items() if MERGE_STEP in by_step]:
-        r = conn.execute("SELECT t.status, a.status = 'approved' AND NOT EXISTS (SELECT 1 FROM approval b WHERE"
+        r = conn.execute("SELECT t.status, NOT EXISTS (SELECT 1 FROM approval b WHERE"
                          " b.project_id = a.project_id AND b.task_id = a.task_id AND b.gate = 'merge' AND"
                          " b.rowid > a.rowid) AS current FROM approval a JOIN task t ON t.project_id = a.project_id"
                          " AND t.id = a.task_id WHERE a.project_id = ? AND a.id = ?", (project_id, aid)).fetchone()

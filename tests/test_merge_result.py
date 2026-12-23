@@ -78,6 +78,8 @@ def test_a_conflict_says_why_and_offers_no_retry(gate):
     f.ok(f.decide(aid))
     warning, retry = shown(f, aid)
     assert "conflicts with main" in warning and not retry and f.task(tid)["status"] == "stuck"
+    assert f.post(f"/tasks/{tid}/merge").json()["error"]["code"] == "NOT_IN_REVIEW"
+    assert shown(f, aid) == (warning, False)  # asking again does not replace the real reason
 
 
 def test_a_newer_merge_gate_takes_the_retry_away(gate):
