@@ -271,6 +271,7 @@ export const api = {
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
   adoptCommand: (pid: string, name: string, sha256: string) =>
     post<{ name: string; argv: string[] }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
+  removeCommand: (pid: string, name: string) => post<{ name: string }>(`${P(pid)}/commands/remove`, { name }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
   stopAll: () => post<{ stopped: unknown[]; dropped_from_queue: unknown[] }>('/v1/stop-all'),
@@ -335,9 +336,11 @@ export const api = {
   dispatcherResume: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/resume`, { reason }),
 }
 
-/** Command proposals from the repository, old values that cannot be one, and why nothing can be adopted now. */
+/** Command proposals from the repository, the accepted commands (`dropped`: the repository no longer has it),
+ *  repository texts that cannot be one, and why nothing can be changed now. */
 export type Commands = {
   proposals: { name: string; text: string; sha256: string; argv: string[]; shell: boolean; source_file: string | null; source_commit: string | null; reason: string }[]
+  accepted: { name: string; argv: string[]; set_by: string; set_at: string; dropped: boolean }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
   blocked: string | null
 }
