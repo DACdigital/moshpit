@@ -311,6 +311,16 @@ def test_chrome_runs_in_a_network_namespace_of_its_own(tmp_path, monkeypatch):
     assert (tmp_path / "netns").read_text().strip() not in ("", os.readlink("/proc/self/ns/net"))
 
 
+def test_a_long_chrome_log_is_cut_after_its_paths_are_hidden(tmp_path, monkeypatch):
+    bind_rw(monkeypatch, tmp_path)
+    name = "a" * 250  # longer than the part of the log that is kept
+    monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"echo 'cannot write /srv/leak/{name}' >&2\n")))
+    repo = make_mockup(tmp_path)
+    with pytest.raises(render.RenderError, match="no screenshot") as err:
+        render.render_png(repo, FOLDER, "a.html", "a.png")
+    assert "aaaa" not in str(err.value) and "<path>" in str(err.value), str(err.value)
+
+
 def own_address() -> str | None:
     """The address of the host's default route (no packet is sent: a UDP connect only picks the source address)."""
     with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
