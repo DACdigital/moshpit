@@ -56,8 +56,12 @@ def cut_file_quotes(text: str) -> str:
     return _YAML_QUOTE.sub("", _cap(text))
 
 
+# The fixed starts of keys, once for the cleaners here and for `key_kinds`.
+_API, _GITHUB, _GITLAB, _SLACK = r"sk-", r"(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)", r"glpat-", r"xox[a-z]?-"
+_AWS, _GOOGLE, _STRIPE = r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", r"AIza[\w-]{30,}", r"(?:sk|rk)_live_"
+_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 # Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
-_TOKEN = re.compile(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", re.IGNORECASE)
+_TOKEN = re.compile(rf"\b(?:{_API}[\w-]{{8,}}|(?:{_GITHUB}|{_GITLAB}|{_SLACK})[\w-]*)", re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
 # A whole URL, read once. Its query is cut: a key of a package index or a remote sits there.
 _URL = re.compile(r"\b\w+://[^\s\"'`<>]*")
@@ -90,11 +94,10 @@ _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|se
 # What a listed name gives away is the rest of its line: no form of value is modelled. With nothing there but YAML block
 # marks, the next line that is not empty goes too.
 _REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
-_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 _CONFIG_SECRETS = (
     (re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)"), "<secret>"),
     (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
-    (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})"), "<secret>"),
+    (re.compile(rf"\b(?:{_AWS}|{_GOOGLE}|{_STRIPE}[\w-]{{8,}})"), "<secret>"),
     (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+"), "<secret>"),
     (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
     (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*){_REST}""", re.IGNORECASE),
@@ -104,6 +107,29 @@ _CONFIG_SECRETS = (
     # a long run of letters and digits with no separator; names with - or _ stay readable
     (re.compile(r"(?<![A-Za-z0-9+])(?=[A-Za-z+]*\d)(?=[0-9+]*[A-Za-z])[A-Za-z0-9+]{32,}"), "<secret>"),
 )
+# What is a whole key, not only the start of one: a cleaner may hide too much, a check that refuses may not. Each length
+# is below that of a real key. Every pattern takes the rest of its word, so none reads a character twice: linear.
+_KEY_KINDS = tuple((kind, re.compile(rf"(?<![A-Za-z0-9]){shape}")) for kind, shape in (
+    ("private key", rf"-----BEGIN {_PEM_MARK}"),
+    ("GitHub token", rf"{_GITHUB}\w{{30,}}"),
+    ("GitLab token", rf"{_GITLAB}[\w-]{{20,}}"),
+    ("Slack token", rf"{_SLACK}[\w-]{{30,}}"),
+    ("AWS access key", _AWS),
+    ("Google API key", _GOOGLE),
+    ("Stripe live key", rf"{_STRIPE}\w{{20,}}"),
+))
+_API_WORD = re.compile(rf"(?<![A-Za-z0-9]){_API}([\w-]{{20,}})")
+_API_RUN = re.compile(r"\w{20}")  # without a dash: `sk-loading-spinner-container-wide` is a name
+
+
+def key_kinds(text: str) -> list[str]:
+    """The kinds of the whole keys in a text, by their fixed shapes. Never the matched text."""
+    found = [kind for kind, shape in _KEY_KINDS if shape.search(text)]
+    if any(_API_RUN.search(word[1]) for word in _API_WORD.finditer(text)):
+        found.append("API key (sk-)")
+    return found
+
+
 _WORD = re.compile(r"\S+")
 # A home folder, wherever it stands: also glued to markdown marks or a shell redirect.
 _HOME_DIR = re.compile(r"""/(?:home|Users)/[^/\s"'`<>:;,]+""")
