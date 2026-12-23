@@ -4,7 +4,7 @@ import sqlite3
 from typing import Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from moshpit import audit, db, stops
@@ -309,11 +309,11 @@ def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
 @router.get("/design/v{version}/{name}")
 def design_file(pid: str, version: int, name: str, request: Request, c: sqlite3.Connection = Conn):
     p = _proj(request, c, pid)
-    path = design.asset_path(p, version, name)
-    headers = {"Cache-Control": "no-cache"}
+    content = design.read_asset(p, version, name)
+    headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
     if name.endswith(".html"):  # mockups are untrusted: no network, no access to this origin
         headers["Content-Security-Policy"] = MOCKUP_CSP
-    return FileResponse(path, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
+    return Response(content, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
 
 
 @router.post("/design/v{version}/render")
