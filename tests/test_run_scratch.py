@@ -122,6 +122,12 @@ def test_a_leftover_is_removed_at_startup_and_nothing_else(env, tmp_path):
     assert (outside / "keep").read_text() == "keep"
 
 
+def test_a_first_start_with_no_scratch_folder_yet_warns_of_nothing(env, caplog):
+    restart(env)
+    assert not [r for r in caplog.records if "scratch" in r.getMessage()]
+    assert not scratch_root(env).exists()
+
+
 def test_remove_takes_only_a_run_folder_of_the_scratch_root(env, tmp_path):
     data = env.mgr.data_dir
     mine = scratch.create(data)
