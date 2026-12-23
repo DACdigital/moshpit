@@ -152,7 +152,7 @@ def _show(pid: str, got: "Outcome", has_forge: bool) -> None:
         print(f"main is set to {got.sha}, the forge's main: nothing local is missing from it")
     else:
         base = "the forge's main lacks" if has_forge else "(no push.remote: there is no forge to compare with)"
-        print(f"not set yet. The project's main is {got.sha}; {_commits(got.total)} {base}:")
+        print(f"not set yet. The commit that waits is {got.sha}; {_commits(got.total)} {base}:")
         for sha, subject in got.ahead:
             print(f"  {sha[:12]}  {_printable(subject)}")
         if got.total > len(got.ahead):
@@ -214,6 +214,8 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
         return _no(f"{mirror.MESSAGES[e.category]}{hint}")
     except sqlite3.Error:  # its text can name the file
         return _no("the moshpit database cannot be read or written")
+    except KeyboardInterrupt:  # setup can take minutes: no traceback with host paths
+        return _no("stopped; run the command again to check")
     finally:
         if conn is not None:
             conn.close()  # rolls back an open transaction

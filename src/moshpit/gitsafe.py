@@ -289,7 +289,7 @@ _SHA_RE = re.compile(_SHA)
 _REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
 _LOCAL_REF = re.compile(r"refs/(?:heads|moshpit)/" + _WORD)
 _INCOMING = re.compile(rf"refs/moshpit/incoming/{_SEG}")
-_SCRATCH = re.compile(rf"refs/moshpit/(?:incoming/{_SEG}|holding/main|forge/main)")  # the only refs ever deleted
+_SCRATCH = re.compile(rf"refs/moshpit/(?:incoming/{_SEG}|holding/main|forge/main|seen/main)")  # the only refs ever deleted
 _NOT_SHA = re.compile(rf"\^{_SHA}")
 _FORGE_SPEC = re.compile(rf"refs/heads/{_SEG}(?:/{_SEG})*:refs/moshpit/forge/main")  # one branch, no `+`
 _HEAD = re.compile(r"HEAD")
@@ -825,7 +825,7 @@ IMPORT_MAX_BYTES = 2 * 1024**3  # what one import may send (compressed): the mir
 def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, data_dir: Path | str,
                  timeout: float = 300) -> subprocess.CompletedProcess:
     """Fetch exactly the commit `sha` of the agent repo `repo` into the mirror's `dest` (`refs/moshpit/incoming/<id>`).
-    The only fetch moshpit's host git makes, and no caller chooses its URL or upload command. The upload side runs
+    The only fetch from an agent repo; no caller chooses its URL or upload command. The upload side runs
     `upload-pack` inside the project-command sandbox (operation `upload`: the repo read-only, no network, the data dir
     hidden), so whatever the repo's links, alternates or config name, only what an agent could read itself comes out.
     Every received object is checked. A failed fetch is a non-zero return code, not an exception.

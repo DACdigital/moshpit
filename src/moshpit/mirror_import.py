@@ -2,8 +2,8 @@
 and a task branch.
 
 The clone's main is only a claim: it lands in `refs/moshpit/holding/main`, never in the mirror's main. A later step
-compares it with the forge's main, or a human confirms it. While the holding ref is set nothing rewrites it, so the
-sha a human is shown stays the one they confirm.
+compares it with the forge's main, or a human confirms it. The import never rewrites a set holding ref. Only `setup`
+drops it, while the mirror has no main, and a confirm takes only the sha held at that moment.
 
 A task branch is a claim too, but it goes straight to `refs/heads/task/<id>`: only forward from what the mirror
 holds, and only with history in common with the mirror's main.
@@ -22,6 +22,7 @@ from moshpit import gitsafe, mirror, sandbox
 from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
+SEEN = "refs/moshpit/seen/main"  # written by `mirror_setup`
 INCOMING = "refs/moshpit/incoming"  # + `/main` or `/<task id>`
 TIMEOUT_S = 300  # the fetch; the runner kills git and the sandbox when it is over
 
@@ -62,7 +63,8 @@ def _clone_refusals() -> Iterator[None]:
 
 # What a killed git leaves in the mirror: partial packs and objects, a pack's keep file, a lock on a ref moshpit writes.
 _LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock",
-              "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", "HEAD.lock")
+              "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", f"{SEEN}.lock",
+              "HEAD.lock")
 
 
 def drop_leftovers(m: Path, main_branch: str | None = None) -> None:

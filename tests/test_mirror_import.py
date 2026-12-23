@@ -385,6 +385,7 @@ def test_the_fetch_itself_refuses_a_repo_that_the_sandbox_will_not_bind(made, cl
 
 FETCH_WORDS = {"fetch", "pull", "clone"}
 FETCH_PAIRS = {("remote", "update"), ("submodule", "update")}
+FETCHERS = {("gitsafe.py", "fetch_import"), ("mirror_remote.py", "fetch_main")}
 
 
 def _words(elements: list[ast.expr]) -> list[object]:
@@ -400,12 +401,12 @@ def _words(elements: list[ast.expr]) -> list[object]:
 
 def fetches(source: str, name: str) -> list[str]:
     """Every place in `source` (a file called `name`) that can make git fetch: the word as a positional argument of any
-    call, an argv that starts with it or names git, the two-word forms, and --upload-pack. Nothing inside
-    `gitsafe.fetch_import` counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
+    call or the first word of a tuple passed to one, an argv that starts with it or names git, the two-word forms, and --upload-pack. Nothing inside
+    `gitsafe.fetch_import` or `mirror_remote.fetch_main` counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
     tree = ast.parse(source)
     allowed = range(0)
     for n in ast.walk(tree):
-        if name == "gitsafe.py" and isinstance(n, ast.FunctionDef) and n.name == "fetch_import":
+        if isinstance(n, ast.FunctionDef) and (name, n.name) in FETCHERS:
             allowed = range(n.lineno, (n.end_lineno or n.lineno) + 1)
     found: list[tuple[int, str]] = []
     for n in ast.walk(tree):
@@ -414,6 +415,8 @@ def fetches(source: str, name: str) -> list[str]:
         if isinstance(n, ast.Call):
             words = _words(n.args)
             found += [(n.lineno, w) for w in words if isinstance(w, str) and w in FETCH_WORDS]
+            firsts = [_words(a.elts[:1]) for a in n.args if isinstance(a, ast.Tuple)]
+            found += [(n.lineno, w) for f in firsts for w in f if isinstance(w, str) and w in FETCH_WORDS]
         elif isinstance(n, (ast.List, ast.Tuple)):
             words = _words(n.elts)
             starts = isinstance(n, ast.List) and words[:1] and words[0] in FETCH_WORDS

@@ -3,13 +3,16 @@
 The clone's main is only a claim. It becomes the mirror's main without a person only when nothing local would be lost
 or trusted by that: the forge's main has it, and then the mirror takes the forge's. Otherwise it waits in the holding
 ref until a person confirms that exact sha. The forge is asked first: when it cannot be reached nothing is held, so
-there is nothing to confirm around the check. Running setup again is safe.
+there is nothing to confirm around the check. Running setup again is safe: while there is no main it drops the held
+commit and takes the clone's main of now, so a person can refuse a commit by changing the clone.
 
-Each change of the mirror has an audit row, written after the mirror's locks are released: no DB lock is held while git
-runs. A refusal is a `MirrorUnavailable` with a fixed category and text. Who may
-call this (a person at the command line) is the caller's rule.
+Each change of the mirror has an audit row, committed before the next git call: no DB lock is held while git runs. The
+holding ref is dropped only after the row of the new main is written, so a later run can write a row that failed. A
+refusal is a `MirrorUnavailable` with a fixed category and text. Who may call this (a person at the command line) is
+the caller's rule.
 """
 
+import json
 import os
 import sqlite3
 from dataclasses import dataclass
@@ -18,6 +21,7 @@ from pathlib import Path
 from moshpit import audit, gitsafe, mirror, mirror_import, mirror_remote
 
 HOLDING = mirror_import.HOLDING
+SEEN = mirror_import.SEEN  # the forge's main as the last setup without a main read it: what a person compares against
 
 _NONE = "0" * 40  # the old value of a ref that must not exist yet
 
@@ -38,16 +42,34 @@ def _ancestor(m: Path, old: str, new: str) -> bool:
     return gitsafe.run_mirror(m, "merge-base", "--is-ancestor", old, new).returncode == 0
 
 
-def _drop_holding(m: Path, main: str) -> None:
-    """Remove a holding ref that `main` already contains: what a stop between the two ref writes leaves."""
+def _record(conn: sqlite3.Connection, pid: str, action: str, detail: dict, failed: str = "not_recorded") -> None:
+    try:
+        audit.record(conn, pid, action, "project", pid, detail)
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        raise mirror.MirrorUnavailable(failed) from None
+
+
+def _recorded(conn: sqlite3.Connection, pid: str, action: str, key: str = "", value: str = "") -> bool:
+    """Is there a row of `action` for the project (with `value` under `key` in its detail, when a key is given)?"""
+    rows = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ?", (pid, action))
+    return any(not key or json.loads(r[0]).get(key) == value for r in rows.fetchall())
+
+
+def _settle(conn: sqlite3.Connection, m: Path, pid: str, main: str) -> None:
+    """With `main` set, a holding ref it contains is what a failed audit write or a stop left: write the row of that
+    step if it is missing, then drop the ref."""
     held = _value(m, HOLDING)
-    if held and _ancestor(m, held, main):
-        gitsafe.run_mirror(m, "update-ref", "-d", HOLDING)
-
-
-def _record(conn: sqlite3.Connection, pid: str, action: str, detail: dict) -> None:
-    audit.record(conn, pid, action, "project", pid, detail)
-    conn.commit()
+    if not held or not _ancestor(m, held, main):
+        return
+    seen = _value(m, SEEN)
+    if seen == main:  # setup took the forge's main
+        if not _recorded(conn, pid, "mirror fetch", "main", main):
+            _record(conn, pid, "mirror fetch", {"main": main, "old": None}, "main_not_recorded")
+    elif held == main and not _recorded(conn, pid, "mirror confirm", "sha", main):  # a person confirmed it
+        _record(conn, pid, "mirror confirm", {"sha": main, "forge_sha": seen or None}, "main_not_recorded")
+    gitsafe.run_mirror(m, "update-ref", "-d", HOLDING)
 
 
 def _set_main(m: Path, main_branch: str, sha: str) -> None:
@@ -77,35 +99,41 @@ def setup(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_branch:
             main = _value(m, f"refs/heads/{main_branch}")
             if main:
                 mirror_import.drop_leftovers(m, main_branch)
-                _drop_holding(m, main)
+                _settle(conn, m, pid, main)
                 return Outcome("ready", main)
     if remote:
         mirror_remote.check_access(data_dir, pid, key or "")  # before anything is made
-    if not os.path.lexists(path):
+    made = not os.path.lexists(path)
+    if made:
         mirror.create(data_dir, pid, main_branch, repo_path=repo_path)
-        _record(conn, pid, "mirror create", {})
+    if made or not _recorded(conn, pid, "mirror create"):
+        _record(conn, pid, "mirror create", {"source": "new", "main": None})
     forge = mirror_remote.fetch_main(data_dir, pid, main_branch, remote=remote, key=key or "") if remote else None
     with mirror.opened(data_dir, pid, main_branch) as m:
+        mirror_import.drop_leftovers(m, main_branch)  # a crash can leave the lock of a ref written here
         held = _value(m, HOLDING)
+        if not _value(m, f"refs/heads/{main_branch}"):
+            words = (SEEN, forge) if forge else ("-d", SEEN)
+            if gitsafe.run_mirror(m, "update-ref", *words).returncode != 0:
+                raise mirror.MirrorUnavailable("git_failed")
+            if held and gitsafe.run_mirror(m, "update-ref", "-d", HOLDING).returncode != 0:
+                raise mirror.MirrorUnavailable("git_failed")  # else the import would keep the old one
     try:
         sha = mirror_import.import_main(data_dir, pid, main_branch, repo_path=repo_path)
     except mirror_import.ImportRefused as e:
         if e.category == "too_large":
-            _record(conn, pid, "mirror import", {"refused": e.category})
+            _record(conn, pid, "mirror import", {"outcome": "refused", "category": e.category})
         raise
-    if not held:
-        _record(conn, pid, "mirror import", {"sha": sha})
+    if sha != held or not _recorded(conn, pid, "mirror import", "sha", sha):
+        _record(conn, pid, "mirror import", {"outcome": "imported", "sha": sha})
     with mirror.opened(data_dir, pid, main_branch) as m:
         mirror_import.drop_leftovers(m, main_branch)  # a crash while main was written leaves its lock
-        taken = forge if forge and _ancestor(m, sha, forge) else None
-        if taken:
-            _set_main(m, main_branch, taken)
-            _drop_holding(m, taken)
-        else:
-            rows, total = _ahead(m, sha, forge)
-    if taken:
-        _record(conn, pid, "mirror fetch", {"sha": taken})
-        return Outcome("set", taken)
+        if forge and _ancestor(m, sha, forge):
+            _set_main(m, main_branch, forge)
+            _record(conn, pid, "mirror fetch", {"main": forge, "old": None}, "main_not_recorded")
+            gitsafe.run_mirror(m, "update-ref", "-d", HOLDING)
+            return Outcome("set", forge)
+        rows, total = _ahead(m, sha, forge)
     return Outcome("pending", sha, rows, total)
 
 
@@ -120,14 +148,15 @@ def confirm_main(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_
             if main:
                 if main != sha:
                     raise mirror.MirrorUnavailable("main_set")
-                _drop_holding(m, main)
+                _settle(conn, m, pid, main)
                 return
             held = _value(m, HOLDING)
             if held != sha:
                 raise mirror.MirrorUnavailable("sha_mismatch" if held else "not_waiting")
+            forge_sha = _value(m, SEEN) or None
             _set_main(m, main_branch, sha)
-            _drop_holding(m, sha)
-        _record(conn, pid, "mirror confirm", {"sha": sha})
+            _record(conn, pid, "mirror confirm", {"sha": sha, "forge_sha": forge_sha}, "main_not_recorded")
+            gitsafe.run_mirror(m, "update-ref", "-d", HOLDING)
     except mirror.MirrorUnavailable as e:
         if e.category == "missing":
             raise mirror.MirrorUnavailable("not_waiting") from None

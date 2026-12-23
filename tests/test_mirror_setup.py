@@ -235,7 +235,7 @@ def test_a_second_import_that_fails_leaves_nothing_to_confirm(project, monkeypat
     run_git(project.clone, "branch", "-m", "main", "other")
     capsys.readouterr()
     assert project.setup() == 1
-    assert "has no main branch" in capsys.readouterr().err
+    assert "no commit could be read on the main branch" in capsys.readouterr().err
     assert project.ref(HOLDING) == ""
     assert confirm(project, monkeypatch, sha) == 1
     assert "no commit waits" in capsys.readouterr().err

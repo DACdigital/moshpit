@@ -187,7 +187,7 @@ uv run moshpit mirror confirm-main <project id> <sha>  # take the commit that `s
 Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
 
 - `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
-- `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again.
+- `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again: while the mirror has no main, it replaces the waiting commit with your clone's main of now, so to refuse a commit, change your clone and run `setup` again.
 - One import of your clone may send at most 2 GiB (compressed).
 
 ## Lead and reviews

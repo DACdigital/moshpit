@@ -415,7 +415,8 @@ def test_every_category_has_a_message_and_a_row_in_the_tables():
         "git_failed", "git_too_old"} | {  # the network side and the runner: tests/test_mirror_remote.py
         "no_sandbox", "agent_repo", "no_branch", "main_set", "import_failed",
         "bad_task_id", "no_main", "no_task_branch", "not_fast_forward", "no_common_history"} | {  # tests/test_mirror_import.py
-        "not_waiting", "sha_mismatch", "too_large"}  # tests/test_mirror_setup.py
+        "not_waiting", "sha_mismatch", "too_large",
+        "not_recorded", "main_not_recorded"}  # tests/test_mirror_setup.py
     assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
 
 
