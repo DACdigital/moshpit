@@ -818,12 +818,9 @@ class FlowService:
         saved = "Discovery is ready to sign." if discovery.ready_verdict(st) else "The human decides: send back or sign."
         return f"ok. The verdict is saved. {saved} {line}"
 
-    async def _fix_notice(self, pid: str, n: int, note: str) -> None:
-        text = (f"The lead says not yet. Fix round {n} of {discovery.LEAD_ROUNDS - 1}. Note from the lead:\n\n{note}\n\n"
-                "Update your document, then call moshpit_discovery_ready again. The challenge round runs again when"
-                " both documents are ready.")
-        with self.conn() as c:
-            text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
+    async def _note_to_roles(self, pid: str, text: str, base: dict[str, object]) -> None:
+        """One Discovery note to both roles, one at a time. A role that cannot take it gets an audit row of its own
+        and the stage line says so: the loss is never silent, and the other role still gets the note."""
         for role in discovery.DOC_OF_ROLE:
             why: dict[str, object] = {"tries": self.max_tries}
             try:
@@ -833,9 +830,17 @@ class FlowService:
             if run is None:  # not delivered: the stage line says so and the human decides
                 with self.conn() as c:
                     audit.record(c, pid, "fix note not delivered", "discovery", role,
-                                 {"round": n, **why}, actor_id=self.actor)
+                                 {**base, **why}, actor_id=self.actor)
                     c.commit()
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+
+    async def _fix_notice(self, pid: str, n: int, note: str) -> None:
+        text = (f"The lead says not yet. Fix round {n} of {discovery.LEAD_ROUNDS - 1}. Note from the lead:\n\n{note}\n\n"
+                "Update your document, then call moshpit_discovery_ready again. The challenge round runs again when"
+                " both documents are ready.")
+        with self.conn() as c:
+            text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
+        await self._note_to_roles(pid, text, {"round": n})
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
@@ -889,8 +894,7 @@ class FlowService:
                 " when both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:
-            await self._deliver(pid, role, text)
+        await self._note_to_roles(pid, text, {})
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
