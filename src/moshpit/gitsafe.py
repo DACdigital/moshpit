@@ -474,6 +474,16 @@ def ssh_command(key: Path | str, known_hosts: Path | str) -> str:
     return " ".join(shlex.quote(w) for w in words)
 
 
+def ssh_env(key: Path | str, known_hosts: Path | str) -> dict[str, str]:
+    """`ssh_command` as the env entry git reads, for a caller that builds its own env."""
+    return {"GIT_SSH_COMMAND": ssh_command(key, known_hosts)}
+
+
+def no_ssh_env() -> dict[str, str]:
+    """For a git env that is not meant to reach the network: any ssh call fails instead of using the user's ssh."""
+    return {"GIT_SSH_COMMAND": "/bin/false"}
+
+
 def _git_version_text() -> str:
     try:
         r = subprocess.run(["git", "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20,
@@ -655,7 +665,17 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
         return _spawn(argv, fixed_env("mirror", m, sc), sc, input, timeout, max_output)
 
 
-def _check_key_file(key: Path | str) -> None:
+def check_known_hosts(known_hosts: Path | str) -> None:
+    """The pinned known_hosts file must be a regular 0600 file of this user. Raises HostKeyNotTrusted."""
+    try:
+        st = os.lstat(known_hosts)
+    except OSError:
+        raise HostKeyNotTrusted("the forge host key is not trusted") from None
+    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
+        raise HostKeyNotTrusted("the known_hosts file is not a private regular file")
+
+
+def check_key_file(key: Path | str) -> None:
     """Refuse a deploy key that is missing, unreadable, not a plain file, or open to group or others (ssh would ignore
     it), before ssh starts. It is opened without
     following a symlink and closed at once: never read. The path must be absolute, because ssh runs in another
@@ -686,13 +706,8 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
     require_git()
     m = check_mirror(mirror)
     kh = Path(known_hosts)
-    try:
-        st = os.lstat(kh)
-    except OSError:
-        raise HostKeyNotTrusted("the forge host key is not trusted") from None
-    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
-        raise HostKeyNotTrusted("the known_hosts file is not a private regular file")
-    _check_key_file(key)
+    check_known_hosts(kh)
+    check_key_file(key)
     with _scratch_dir(scratch) as sc:
         return _spawn(argv, fixed_env("remote", m, sc, ssh_command=ssh_command(key, kh)), sc, input, timeout,
                       max_output)

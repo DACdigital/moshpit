@@ -19,7 +19,7 @@ import tempfile
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from moshpit import audit, privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
@@ -93,6 +93,18 @@ class Forge(Protocol):
     def resolve_threads(self, pr: int, comment_ids: list[int]) -> int:
         """Resolve the open threads that start with one of the comments. Returns how many were resolved."""
         ...
+
+
+if TYPE_CHECKING:
+    # The test fakes are held to this protocol: one typed assignment per fake that mypy checks, so `mypy src` - the
+    # run CI and prepush do - fails when a fake differs from Forge, the same way the FakeGate pin in workers/base.py
+    # works. The fakes' own modules carry ignore_errors in pyproject (their pre-existing errors are not about
+    # annotations); the assignment error is reported here. When it fails, fix the fake in the test module it names.
+    from tests.test_review_post import FakeForge as ReviewPostFakeForge
+    from tests.test_review_post_flow import FakeForge as FlowFakeForge
+
+    _review_post_fake_satisfies_protocol: Forge = ReviewPostFakeForge()
+    _flow_fake_satisfies_protocol: Forge = FlowFakeForge()
 
 
 # text ------------------------------------------------------------------------------------------------------------

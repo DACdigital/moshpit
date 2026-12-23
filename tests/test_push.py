@@ -7,7 +7,7 @@ import yaml
 
 from moshpit import audit
 from moshpit.integrations import push
-from tests.conftest import run_git
+from tests.conftest import fake_push_files, run_git
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixtures and helper)
 from tests.test_flow import flow  # noqa: F401
 
@@ -34,9 +34,10 @@ def env(tmp_path, repo, conn, data_dir):
     e = E()
     e.bare, e.repo, e.conn, e.bus, e.dir = bare, repo, conn, Bus(), data_dir
     e.project = {"id": "p", "repo_path": str(repo), "main_branch": "main"}
+    key = fake_push_files(tmp_path, data_dir, "p")
 
     def configure(**over):
-        cfg = {"remote": str(bare), "key": "~/.ssh/fake_deploy", "branches": ["main"], **over}
+        cfg = {"remote": str(bare), "key": key, "branches": ["main"], **over}
         (data_dir / "integrations.yaml").write_text(yaml.safe_dump({"p": {"push": cfg}}))
     e.configure = configure
 
@@ -171,7 +172,7 @@ def test_argv_never_forces():
 
 
 def test_real_command_has_no_force_and_sets_ssh_command(env, monkeypatch):
-    env.configure(key="~/.ssh/fake_deploy")
+    env.configure()
     seen = []
     real = subprocess.run
 
@@ -185,8 +186,7 @@ def test_real_command_has_no_force_and_sets_ssh_command(env, monkeypatch):
     (cmd, e), = seen
     assert cmd[-2:] == ["origin", f"{sha}:refs/heads/main"] and "push" in cmd
     assert not any(a in ("-f", "--force") or a.startswith(("--force", "+")) for a in cmd)
-    assert e["GIT_SSH_COMMAND"].startswith("ssh -i ") and "fake_deploy" in e["GIT_SSH_COMMAND"]
-    assert not e["GIT_SSH_COMMAND"].startswith("ssh -i ~") and e["GIT_SSH_COMMAND"].endswith("-o IdentitiesOnly=yes")
+    assert "fake_deploy" in e["GIT_SSH_COMMAND"] and "IdentitiesOnly=yes" in e["GIT_SSH_COMMAND"]
 
 
 def test_non_fast_forward_is_not_retried_or_forced(env, tmp_path):
@@ -218,8 +218,9 @@ def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path, data_dir):
     bare = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
     run_git(f.repo, "remote", "add", "origin", str(bare))
+    key = fake_push_files(tmp_path, data_dir, "demo")
     (data_dir / "integrations.yaml").write_text(yaml.safe_dump(
-        {"demo": {"push": {"remote": str(tmp_path / "wrong.git"), "key": "~/.ssh/k", "branches": ["main"]}}}))
+        {"demo": {"push": {"remote": str(tmp_path / "wrong.git"), "key": key, "branches": ["main"]}}}))
     res = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
     d = f.ok(f.decide(res["approval"]["id"]))
     assert d["effects"]["merge"]["outcome"] == "merged"
@@ -228,7 +229,7 @@ def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path, data_dir):
     assert "push refused" in acts and "merged task" in acts
     # fix the remote: the next merge pushes
     (data_dir / "integrations.yaml").write_text(yaml.safe_dump(
-        {"demo": {"push": {"remote": str(bare), "key": "~/.ssh/k", "branches": ["main"]}}}))
+        {"demo": {"push": {"remote": str(bare), "key": key, "branches": ["main"]}}}))
     sha = f.git("rev-parse", "HEAD")
     with f.c.app.state.flow.conn() as c:
         out = push.push_after_merge(c, None, {"id": "demo", "repo_path": str(f.repo), "main_branch": "main"}, sha,

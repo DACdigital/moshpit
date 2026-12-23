@@ -157,7 +157,8 @@ def _load_failure(url: str, why: str) -> dict:
 
 def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None) -> dict:
     """Open each URL at the viewport and return {viewport, size, findings} or {skipped: why}. Only a browser that
-    cannot start is a skip; a page that fails to load, answers 4xx/5xx or throws a script error is a finding."""
+    cannot start is a skip; a page that fails to load, answers 4xx/5xx, redirects to another host or throws a
+    script error is a finding."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -181,6 +182,18 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                 page.on("pageerror", _collect_into(errors))
                 try:
                     resp = page.goto(url, wait_until="load", timeout=30000)
+                    if resp is not None:
+                        offsite = None
+                        req = resp.request
+                        while req is not None:  # every hop must stay on loopback: a chain that left and came back left too
+                            if urlparse(req.url).hostname not in LOOPBACK:  # a redirect must not lead to another host
+                                offsite = req.url
+                                break
+                            req = req.redirected_from  # type: ignore[assignment]  # the walk ends at None; the loop stops there
+                        if offsite is not None:
+                            findings.append({"url": url, "kind": "offsite-redirect", "where": "page",
+                                             "detail": f"the page redirects to another host: {offsite}"[:300]})
+                            continue
                     if resp is not None and resp.status >= 400:
                         findings.append(_load_failure(url, f"HTTP {resp.status}"))
                         continue
@@ -188,6 +201,12 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                         page.wait_for_load_state("networkidle", timeout=5000)
                     except Exception:
                         page.wait_for_timeout(1000)
+                    landed = urlparse(page.url)
+                    if landed.hostname not in LOOPBACK:  # a client-side redirect (meta refresh, Refresh header, script) lands elsewhere after load
+                        why = (f"the page redirects to another host: {page.url}" if landed.scheme in ("http", "https")
+                               else "the page redirects to another host, which could not be reached")  # page.url is chrome-error:// then, not the target
+                        findings.append({"url": url, "kind": "offsite-redirect", "where": "page", "detail": why[:300]})
+                        continue
                     for msg in errors:
                         findings.append(_load_failure(url, f"script error: {msg}"))
                     for f in page.evaluate(PAGE_JS, [MIN_TARGET, MIN_FONT, MAX_PER_KIND, w < 1024]):
@@ -299,9 +318,14 @@ def _urls(cfg: dict, port: int) -> tuple[str, list[str]]:
     if urlparse(base).hostname not in LOOPBACK:
         raise ValueError("mobile_check url must be on 127.0.0.1 or localhost")
     paths = [str(p) for p in (cfg.get("paths") or ["/"])]
-    if any("://" in p or p.startswith("//") for p in paths):
+    if any("\\" in p or any(ord(c) < 32 or ord(c) == 127 for c in p) for p in paths):
+        raise ValueError("mobile_check paths must not contain a backslash or a control character")  # a browser reads them differently: a backslash is a slash, a tab or a newline is removed
+    if any("://" in p or p.strip().startswith("//") for p in paths):  # spaces stripped first: a browser strips them too
         raise ValueError("mobile_check paths must be paths, not absolute URLs")
-    return base, [urljoin(base, p) for p in paths]
+    urls = [urljoin(base, p) for p in paths]
+    if any(urlparse(u).hostname not in LOOPBACK for u in urls):  # a path may resolve elsewhere, e.g. "foo:bar"
+        raise ValueError("mobile_check paths must stay on 127.0.0.1 or localhost")
+    return base, urls
 
 
 def _stop(proc: subprocess.Popen) -> None:
