@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -156,7 +156,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     metering columns. v20 adds the run context token and window columns. v22 adds project.gates_uncommitted.
     v23 adds the task forge columns. v24 adds a JSON list in discovery.project_type (see migrate_project_types).
     v25 adds discovery.lead_silent. v26 adds start_queue (a new table only).
-    v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there."""
+    v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
+    v28 adds start_stop (a new table only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
