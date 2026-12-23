@@ -67,3 +67,6 @@ src/moshpit/mirror.py:_write_new:write: not agent-writable: a new 0600 file (O_E
 src/moshpit/mirror.py:create:write: not agent-writable: builds, renames and cleans up one mirror under that mirrors folder, under the lock
 src/moshpit/mirror_remote.py:_known_hosts_dir:write: not agent-writable: the known_hosts folder in the operator's data folder, which the sandbox hides from project commands; refused unless it is a real 0700 folder of this user
 src/moshpit/mirror_remote.py:trust_host:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW, random name) in that folder, renamed over the project's pinned file, or removed
+src/moshpit/runs/scratch.py:create:write: not agent-writable: the run scratch root beside the data folder (refused unless a real 0700 folder of this user) and a new mkdtemp folder in it
+src/moshpit/runs/scratch.py:remove:write: agent-writable, already safe: only a real run- folder of this user directly in that root; rmtree follows no link
+src/moshpit/runs/scratch.py:unlock:write: agent-writable, already safe: each folder is opened O_PATH and O_NOFOLLOW and the mode is set on that fd

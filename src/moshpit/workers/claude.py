@@ -644,6 +644,8 @@ class _Session:
 
 class ClaudeAdapter:
     name = "claude"
+    # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
+    max_scratch_bytes = 72
 
     def __init__(self, client_factory: Callable[[ClaudeAgentOptions], Any] = ClaudeSDKClient,
                  cli_version: str | None = None):
@@ -737,6 +739,8 @@ class ClaudeAdapter:
             # A second layer: the shell also starts in the worktree (see `clean_env`).
             run_env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
             run_env["CLAUDE_CODE_SHELL"] = clean_shell(spec.deny_read)
+        if spec.scratch:  # the CLI gives sandboxed Bash a TMPDIR under CLAUDE_CODE_TMPDIR
+            run_env["TMPDIR"] = run_env["CLAUDE_CODE_TMPDIR"] = spec.scratch
         cli_path, cli_env = cli_launch(run_env)
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
@@ -765,6 +769,12 @@ class ClaudeAdapter:
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
+            if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
+                raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
+                                         "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
+            if spec.scratch:  # write and read its own folder; the other runs' folders beside it stay closed
+                sandbox["filesystem"] = {"allowWrite": [spec.scratch], "denyRead": [str(Path(spec.scratch).parent)],
+                                         "allowRead": [spec.scratch]}
             kw["sandbox"] = sandbox
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
