@@ -32,3 +32,5 @@ Follow the accepted design. Work only in your worktree.
 
 Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).
 You are not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
+
+Before the review, prove the change in a "Self-check" part of the PR body or task report. Every guard you add has a test: remove the guard in a scratch copy, run its test, and it must fail. Every call you add that can fail has its error branches named and tested: what it raises, who catches it, what the caller sees and what state is left. Every claim in the PR body and the docs is true for the pushed head. Answer every item; "n/a" needs a reason.
