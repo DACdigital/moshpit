@@ -3,7 +3,7 @@
 The cell cuts the detail and only the hover tooltip showed the rest of it, so on a phone the end of a long detail
 could never be read: there is no hover there. Every row that has a detail gets a button that opens the whole detail
 in a dialog. Checked at phone and desktop width: the dialog holds all of it and cuts nothing, the page does not
-scroll sideways, and the filters still filter.
+scroll sideways, the filters still filter, and on a phone the button is a 44 px target.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
@@ -59,6 +59,15 @@ def server(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("audit")
     path = tmp / "m.db"
     seed_demo(path, tmp / "repo")
+    # A task left in building or review is work the server takes up again at boot: the run it starts writes audit rows
+    # of its own, and the page then holds more rows than this test seeded. Nothing here is about runs, so every task is
+    # done and the log holds only what the demo seed and _seed write.
+    conn = db.connect(path)
+    try:
+        conn.execute("UPDATE task SET status = 'done' WHERE project_id = ?", (DEMO_ID,))
+        conn.commit()
+    finally:
+        conn.close()
     _seed(path)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -90,8 +99,8 @@ def sideways(page) -> int:
 
 
 def shown(page) -> str:
-    """The "N of M" line under the filters."""
-    return " ".join(page.locator(COUNT).inner_text().split())
+    """The "N of M" line under the filters. text_content, not inner_text: the line is shown in upper case."""
+    return " ".join(page.locator(COUNT).text_content().split())
 
 
 def detail_button(page):
@@ -111,6 +120,13 @@ def test_the_full_detail_opens_on_tap_or_enter(browser, server, viewport, open_w
         cell = button.evaluate("el => [el.scrollWidth - el.clientWidth, el.clientWidth]")
         assert cell[0] > 0, f"the detail is not cut off in the cell at {viewport['width']} px, so this proves nothing"
         assert cell[1] <= 360, f"the detail column grew past its cap at {viewport['width']} px: {cell}"
+        # A touch target the phone rule in app.css asks for: at least 44 px high where a finger taps, under 900 px as
+        # the rule itself is written. Above it the row keeps the height it had and a mouse or the keyboard reaches it.
+        box = button.bounding_box()
+        assert box is not None, "the detail button has no box on the page"
+        if viewport["width"] <= 900:
+            assert box["height"] >= 44, (
+                f"the detail button is {box['height']} px tall at {viewport['width']} px, under the 44 px touch rule")
         assert sideways(page) <= 0, f"the page scrolls sideways at {viewport['width']} px before the dialog opens"
         if open_with == "tap":
             button.click()
