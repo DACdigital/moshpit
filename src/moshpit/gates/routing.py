@@ -50,8 +50,10 @@ def known_kind(kind: object) -> str | None:
 
 def is_crew_question(gate: str, payload: dict) -> bool:
     """A question gate, or a stuck gate that asks a question (moshpit_ask has a `question`, AskUserQuestion has
-    `questions`). A stuck gate with neither is an agent that gave up, not a question."""
-    return gate == "question" or (gate == "stuck" and bool(payload.get("question") or payload.get("questions")))
+    a non-empty `questions` list, as the UI reads it). A stuck gate with neither is an agent that gave up, not a
+    question."""
+    qs = payload.get("questions")
+    return gate == "question" or (gate == "stuck" and bool(payload.get("question") or (isinstance(qs, list) and qs)))
 
 
 def lead_tool(gate: str, payload: dict) -> str:
