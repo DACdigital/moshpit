@@ -99,12 +99,9 @@ def remote_host(remote: str) -> tuple[str, int]:
 @mirror.refusals(RemoteUnavailable)
 def scan_host_key(host: str, port: int) -> str:
     """The known_hosts line of the key `host`:`port` offers: ed25519 first, then ecdsa, then rsa. It is only what the
-    other end claims; `trust_host` needs the person's confirmation. Raises RemoteUnavailable: remote_failed when the
-    scan cannot run, host_key when no usable key came back."""
-    try:
-        out = gitsafe.scan_host_keys(host, port)
-    except gitsafe.RunnerError:
-        raise RemoteFailed(None, "00000000") from None
+    other end claims; `trust_host` needs the person's confirmation. Raises RemoteUnavailable: host_key when no usable
+    key came back, and the runner's category when the scan cannot run."""
+    out = gitsafe.scan_host_keys(host, port)
     name = host if port == 22 else f"[{host}]:{port}"
     found: dict[str, str] = {}
     for line in out.splitlines():
