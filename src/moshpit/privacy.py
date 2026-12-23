@@ -86,18 +86,19 @@ def _unwrap(text: str) -> str:
 _VALUE = r"""(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`)\S*|\S+)"""
 # A name that ends in one of these words, also in camelCase: clientSecret, DB_PASS, signing_key.
 _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|secretkey|accesskey|privatekey"
-                r"|[_-]key|[_-]pass|(?-i:[a-z]Key))")
+                r"|authorization|[_-]key|[_-]pass|(?-i:[a-z]Key))")
+# What a listed name gives away is the rest of its line: no form of value is modelled. With nothing there but YAML block
+# marks, the next line that is not empty goes too.
+_REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
 _PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 _CONFIG_SECRETS = (
     (re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)"), "<secret>"),
-    (re.compile(r"""\b(Authorization["'`*]{0,4}[ \t]*[:=][ \t]*["'`]?(?:(?:Basic|Bearer|token)[ \t]+)?)\S+""",
-                re.IGNORECASE), r"\1<secret>"),
     (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
     (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})"), "<secret>"),
     (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+"), "<secret>"),
     (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
-    (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*(?:\n[ \t]*)?){_VALUE}""",
-                re.IGNORECASE), r"\1<secret>"),
+    (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*){_REST}""", re.IGNORECASE),
+     r"\1<secret>"),
     (re.compile(rf"(?<![\w-])(--(?:password|passwd|passphrase|pwd|token|secret|api[_-]?key)[ \t]+){_VALUE}",
                 re.IGNORECASE), r"\1<secret>"),
     # a long run of letters and digits with no separator; names with - or _ stay readable
