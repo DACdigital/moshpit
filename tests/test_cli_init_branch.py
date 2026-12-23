@@ -103,8 +103,8 @@ def test_hostile_branch_name_is_refused_and_nothing_is_written(tmp_path, capsys,
     before, dbp = _log(repo), tmp_path / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 2
     cap = capsys.readouterr()
-    assert cap.err.strip() == ("error: moshpit init cannot use this branch name; "
-                               "use a branch named with letters, digits, . _ - /")
+    assert cap.err.strip() == ("error: moshpit init cannot use this branch name; each part between slashes and dots "
+                               "must start with a letter or digit, and may hold letters, digits, _ and -")
     assert "wrote" not in cap.out
     assert not (repo / ".moshpit").exists() and not dbp.exists()
     assert _log(repo) == before
