@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import resource
 import threading
 
 import pytest
@@ -69,18 +70,24 @@ def test_a_linked_git_info_folder_is_not_written_through(repo, outside):
     assert not (repo / ".worktrees").exists()
 
 
-def test_a_git_info_folder_that_cannot_be_written_stops_the_create_with_no_path(repo):
+def test_a_git_info_exclude_that_cannot_be_written_stops_the_create_with_no_path(repo):
     info = repo / ".git" / "info"
     info.mkdir(exist_ok=True)
-    (info / "exclude").write_text("keep\n")
-    info.chmod(0o555)
+    before = "# keep\n" * 150_000  # about 1 MiB: the limit below stops no other small write
+    (info / "exclude").write_text(before)
+    names = sorted(p.name for p in info.iterdir())
+    # A file size limit fails the write for root too, where folder permissions do not. Python ignores SIGXFSZ, so
+    # the write raises OSError. The new content is longer than the limit.
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (len(before), limits[1]))
     try:
-        with pytest.raises(WorktreeError, match=r"info/exclude: Permission denied") as e:
+        with pytest.raises(WorktreeError, match=r"info/exclude: File too large") as e:
             WorktreeManager(repo).create("T-1")
     finally:
-        info.chmod(0o755)
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
     assert str(repo) not in str(e.value)
-    assert (info / "exclude").read_text() == "keep\n" and not (repo / ".worktrees").exists()
+    assert (info / "exclude").read_text() == before and sorted(p.name for p in info.iterdir()) == names
+    assert not (repo / ".worktrees").exists()
 
 
 def test_a_linked_spec_file_is_replaced_on_withdraw(build_flow, outside):  # noqa: F811
