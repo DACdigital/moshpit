@@ -221,10 +221,9 @@ def _deploy_keys(c, data_dir) -> list[Path]:
 
 
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
-    """What a run must not read: moshpit's own source (when run from a checkout), its data dir, ~/.ssh and the
-    gh login, the repos
-    of the other projects, and MOSHPIT_DENY_READ (paths split by ':'). A path that holds this project's
-    repo is skipped, or the run could not read its own files."""
+    """What a run must not read: moshpit's own source (when run from a checkout), its data dir, the private home
+    files (sandbox.private_home_paths), the repos of the other projects, and MOSHPIT_DENY_READ (paths split by
+    ':'). A path that holds this project's repo is skipped, or the run could not read its own files."""
     import moshpit
     repo = Path(project["repo_path"]).resolve()
     src = Path(moshpit.__file__).resolve().parents[2]
@@ -232,8 +231,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # step uses them, not the run.
     # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
     cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
-             Path(db.default_db_path()).resolve().parent,
-             Path.home() / ".ssh", Path.home() / ".config" / "gh", Path.home() / ".claude.json"]
+             Path(db.default_db_path()).resolve().parent, *sandbox.private_home_paths()]
     # The private entries of every Claude config dir: transcripts, the login file, history and caches (the notes,
     # settings and skills stay readable).
     cands += sandbox.hidden_config_paths([r[0] for r in c.execute("SELECT claude_config_dir FROM user")])
