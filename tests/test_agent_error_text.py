@@ -152,6 +152,7 @@ def test_a_gate_that_crashes_denies_without_a_path(tmp_path, repo, monkeypatch):
     ("abcdefghij", {"last": 3}, "hij"),
     # a long input is cut before it is cleaned: `last` keeps its end
     ("a " * 30_000 + "end", {"last": 3}, "end"),
+    ("a short text keeps its end \n", {}, "a short text keeps its end \n"),
 ])
 def test_safe_text_unwraps_hides_and_then_cuts(text, options, expected):
     assert safe_text(text, **options) == expected
