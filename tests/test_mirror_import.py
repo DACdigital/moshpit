@@ -143,6 +143,14 @@ def test_what_a_killed_fetch_leaves_behind_is_removed(data, made, clone):
     assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
 
 
+@needs_sandbox
+def test_a_ref_lock_left_by_a_crash_does_not_fail_the_next_import(data, made, clone):
+    lock = made / "refs" / "moshpit" / "incoming" / "main.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("")
+    assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+
+
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan"), True, "5"])
 def test_a_time_limit_that_is_no_positive_number_is_refused_before_the_clone_is_read(tmp_path, data, made, timeout):
     with pytest.raises(mirror.MirrorUnavailable) as e:
