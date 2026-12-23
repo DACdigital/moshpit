@@ -485,31 +485,45 @@ def test_whatever_pending_offers_set_accepts_and_runs(store, text):
     commands.substitute(offered["argv"], VALUES)
 
 
+HOSTILE = "x; echo INJECTED"
+SCRIPT = "echo {item}"
+
+
 @pytest.mark.parametrize("argv", [
-    ["sh", "-c", "check {item} | cat"], ["/bin/bash", "-lc", "echo {port}"], ["env", "sh", "-c", "echo {results}"],
-    ["bash", "-euo", "pipefail", "-c", "echo {evidence}"], ["bash", "-o", "pipefail", "-c", "--", "echo {item}"],
-    ["sh", "-c", "--", "-n; echo {item}"],
+    ["sh", "-c", SCRIPT], ["bash", "-c", "-", SCRIPT], ["zsh", "-c", "-", SCRIPT], ["bash", "-oc", "pipefail", SCRIPT],
+    ["bash", "-oec", "pipefail", SCRIPT], ["sh", "-oc", "nounset", SCRIPT], ["bash", "--rcfile", "/dev/null", "-c", SCRIPT],
+    ["bash", "--init-file", "/dev/null", "-c", SCRIPT], ["rbash", "-c", SCRIPT], ["busybox", "ash", "-c", SCRIPT],
+    ["env", "-S", "sh -c 'echo {item}'"], ["script", "-qc", SCRIPT, "/dev/null"],
+    ["sh", "-c", 'eval "$1"', "sh", "{item}"], ["python3", "-c", "print('{item}')"],
 ])
-def test_a_value_is_never_placed_in_shell_text(store, argv):
+def test_a_hostile_value_is_refused_however_the_command_uses_it(argv):
+    with pytest.raises(CommandError) as e:
+        commands.substitute(argv, {**VALUES, "item": HOSTILE})
+    assert e.value.code == "UNSAFE_VALUE"
+
+
+@pytest.mark.parametrize("value", [
+    "", "a b", "a;b", "a|b", "a&b", "$(id)", "`id`", "a'b", 'a"b', "a\\b", "a\nb", "a\n", "a*b", "~x", "{port}",
+    "-rf", "--x=1", "\u017c",
+])
+def test_substitute_accepts_only_safe_values_used_or_not(value):
+    with pytest.raises(CommandError) as e:
+        commands.substitute(["true"], {"item": value})
+    assert e.value.code == "UNSAFE_VALUE"
+
+
+def test_braces_that_are_the_shells_own_are_left_alone(store):
+    argv = ["sh", "-c", "ls | awk '{print}' ${port} ${file} {port}"]
+    commands.set(store, "p", "test", argv, by="local")
+    assert commands.substitute(argv, VALUES) == ["sh", "-c", "ls | awk '{print}' ${port} ${file} 5173"]
+    assert commands.substitute(["echo", "${port}"], VALUES) == ["echo", "${port}"]
+
+
+@pytest.mark.parametrize("argv", [["run", "{nope}"], ["sh", "-c", "x", "{nope}"], ["bash", "-c", "{nope}"]])
+def test_an_unknown_placeholder_outside_a_shell_line_is_refused(store, argv):
     with pytest.raises(CommandError) as e:
         commands.set(store, "p", "test", argv, by="local")
-    assert e.value.code == "SHELL_PLACEHOLDER" and commands.get(store, "p", "test") is None
-    with pytest.raises(CommandError) as e:
-        commands.substitute(argv, {**VALUES, "item": "x; echo INJECTED"})
-    assert e.value.code == "SHELL_PLACEHOLDER"
-
-
-@pytest.mark.parametrize("argv,expected", [
-    (["sh", "-c", 'check "$1" ${port} | awk \'{print}\'', "sh", "{item}"],
-     ["sh", "-c", 'check "$1" ${port} | awk \'{print}\'', "sh", "AC-3"]),
-    (["sh", "run.sh", "{item}"], ["sh", "run.sh", "AC-3"]),
-    (["grep", "-c", "{item}"], ["grep", "-c", "AC-3"]),
-    (["bash", "--norc", "{evidence}/run.sh"], ["bash", "--norc", "/tmp/ev/run.sh"]),
-    (["sh", "-e", "{evidence}/run.sh"], ["sh", "-e", "/tmp/ev/run.sh"]),
-])
-def test_values_go_after_the_script_and_the_script_is_left_alone(store, argv, expected):
-    commands.set(store, "p", "test", argv, by="local")
-    assert commands.substitute(argv, VALUES) == expected
+    assert e.value.code == "UNKNOWN_PLACEHOLDER"
 
 
 def test_adopt_refuses_a_stored_proposal_that_set_would_refuse(store):
@@ -564,13 +578,9 @@ def test_substitute_replaces_each_placeholder_per_element(argv, expected):
 
 
 def test_substitute_does_no_quoting_and_no_shell_expansion():
-    hostile = {"item": "a b; $(touch /tmp/x) `id` 'q'", "port": "1"}
-    assert commands.substitute(["check", "{item}", "$(id)", "$HOME"], hostile) == [
-        "check", "a b; $(touch /tmp/x) `id` 'q'", "$(id)", "$HOME"]
-
-
-def test_substitute_does_not_expand_a_placeholder_inside_a_value():
-    assert commands.substitute(["x", "{item}"], {"item": "{port}", "port": "1"}) == ["x", "{port}"]
+    values = {"item": "A-1", "results": "/tmp/r_1.json"}
+    assert commands.substitute(["check", "{item}", "{results}", "$(id)", "$HOME"], values) == [
+        "check", "A-1", "/tmp/r_1.json", "$(id)", "$HOME"]
 
 
 @pytest.mark.parametrize("argv,mapping,code", [
