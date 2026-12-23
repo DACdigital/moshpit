@@ -13,8 +13,9 @@ TIMEOUT_S = 600
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+!-]{0,49}$")
 MIN_REASON = 15
-DEP_FILES = ("pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "requirements.txt", "requirements-dev.txt",
-             "Pipfile", "Pipfile.lock", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock")
+DEP_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "uv.toml", "uv.lock", "pylock.toml", "poetry.lock",
+             "requirements.txt", "requirements-dev.txt", "Pipfile", "Pipfile.lock", "package.json",
+             "package-lock.json", "pnpm-lock.yaml", "yarn.lock")
 
 
 def check_request(package: str, version: str, reason: str, dev: bool) -> dict:
