@@ -49,12 +49,13 @@ def identity_args(repo: Path | str) -> list[str]:
     return git_identity_args(local("user.name"), local("user.email"))
 
 
-def commit_paths(repo: Path | str, paths: list[str], message: str) -> str | None:
+def commit_paths(repo: Path | str, paths: list[str], message: str, *, force: bool = False) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed.
-    git_env() makes every path literal: a name with a glob character in it (`a*`) is that one file."""
+    git_env() makes every path literal: a name with a glob character in it (`a*`) is that one file.
+    `force` also stages a path the project's .gitignore covers: for a file the human chose to add."""
     with REPO_LOCK:
         try:
-            git(repo, "add", "--", *paths)
+            git(repo, "add", *(["-f"] if force else []), "--", *paths)
             if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
                 return None
             git(repo, *identity_args(repo), "commit", "-q", "-m", scrub_paths(message), "--", *paths)

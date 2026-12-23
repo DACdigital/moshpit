@@ -1,10 +1,11 @@
 """Sync a loaded .moshpit/ definition into the database cache."""
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
 
-from moshpit import audit
+from moshpit import audit, commands
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.loader import Definition, LoadError, load_definition
@@ -19,6 +20,7 @@ class ProjectExists(Exception):
 
 
 GATES_FILE = ".moshpit/gates.yaml"
+PROJECT_FILE = ".moshpit/project.yaml"
 UNCOMMITTED_NOTE = "gates.yaml has uncommitted changes; they are not used."
 NOT_COMMITTED_NOTE = "gates.yaml is not committed on main; the default rules apply. Commit it to make it active."
 STATE_NOT_COMMITTED = 2  # project.gates_uncommitted: 0 clean, 1 edited after the commit, 2 main has no commit of it
@@ -93,6 +95,22 @@ def _working_gates(repo: Path) -> str | None:
         return None
 
 
+def _role_file(role_id: str) -> str:
+    return f".moshpit/roles/{role_id}.md"
+
+
+def _as_committed(repo: Path, commit: str | None, d: Definition) -> set[str]:
+    """The command files whose loaded text is what `commit` holds: only a proposal from one of these may name it."""
+    same = set()
+    for path in [PROJECT_FILE] + [_role_file(r.id) for r in d.roles.values() if r.eval_command]:
+        try:  # a file the commit lacks shows as empty text
+            if git(repo, "show", f"{commit}:{path}", check=False).stdout == d.source_texts.get(path):
+                same.add(path)
+        except UnicodeDecodeError:  # the committed file is not text, so it is not what was loaded
+            pass
+    return same
+
+
 def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str = "local",
                  definition: Definition | None = None) -> str:
     """Create or refresh the project rows from files. Raises LoadError and changes nothing on bad files.
@@ -115,6 +133,7 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     main_branch = pinned or p.main_branch
     ts = now()
     commit = head_commit(repo)
+    committed_files = _as_committed(repo, commit, d)
     uncommitted = bool(committed and committed[0] is not None and _working_gates(repo) != committed[0])
     row = conn.execute("SELECT repo_path, gates_uncommitted FROM project WHERE id = ?", (p.id,)).fetchone()
     created = row is None
@@ -144,6 +163,7 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
                  "ON CONFLICT(project_id) DO UPDATE SET project_type = excluded.project_type",
                  (p.id, dump_stored(p.discovery.type if p.discovery else ["generic"]), ts))
     _sync_roles(conn, d, ts)
+    _propose_commands(conn, d, commit, committed_files)
     conn.execute("DELETE FROM rule_set WHERE project_id = ?", (p.id,))
     for rid, body in d.rule_sets.items():
         conn.execute("INSERT INTO rule_set (project_id, id, uid, body, created_at) VALUES (?,?,?,?,?)",
@@ -211,6 +231,31 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
              dumps(r.rule_sets), dumps(r.context.model_dump()),
              dumps({k: v.model_dump(exclude_none=True) for k, v in r.gates.items()}), r.prompt, ts),
         )
+
+
+def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
+    """Offer the repository's commands to the operator. Text that cannot be a command is audited once per text."""
+    pid = d.project.id
+    found = {"setup": (d.project.setup_command, PROJECT_FILE), "test": (d.project.test_command, PROJECT_FILE),
+             "acceptance": (d.project.acceptance_command, PROJECT_FILE),
+             **{f"eval:{r.id}": (r.eval_command, _role_file(r.id)) for r in d.roles.values()}}
+    wanted = {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
+    for p in commands.pending(conn, pid):
+        if p["name"] != "mobile_start" and p["name"] not in wanted:  # sync does not read mobile_start
+            commands.withdraw(conn, pid, p["name"])
+    for name, (text, source) in wanted.items():
+        try:
+            commands.propose(conn, pid, name, text, source_file=source,
+                             source_commit=commit if source in committed_files else None, reason="from the repository")
+        except commands.CommandError as e:
+            commands.withdraw(conn, pid, name)
+            digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()  # any refused text, not only UTF-8
+            detail = {"name": name, "code": e.code, "sha256": digest, "source_file": source}
+            last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'command.refused'"
+                                " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, name)).fetchone()
+            if not last or json.loads(last["detail"]).get("sha256") != detail["sha256"]:
+                audit.record(conn, pid, "command.refused", "command", name, detail,
+                             actor_type="moshpit", actor_id="sync")
 
 
 def _sync_agents(conn, d: Definition, ts: str) -> None:

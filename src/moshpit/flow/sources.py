@@ -18,12 +18,12 @@ from typing import Any
 import yaml
 
 from moshpit import db
-from moshpit.flow.discovery import ddir, rel
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.discovery import PARTS, ddir, rel
+from moshpit.flow.gitio import REPO_LOCK, commit_paths
 from moshpit.privacy import expand_home, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.workers import connectors
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 
 log = logging.getLogger(__name__)
 
@@ -169,13 +169,12 @@ def _parse(text: str) -> tuple[dict, str]:
     return (meta if isinstance(meta, dict) else {}), body
 
 
-def _write(repo: Path | str, meta: dict, body: str) -> Path:
-    d = sdir(repo)
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{meta['id']}.md"
+def _write(repo: Path | str, meta: dict, body: str) -> None:
     head = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
-    path.write_text(f"---\n{head}\n---\n{body}")
-    return path
+    try:
+        write_bytes_under(repo, (*PARTS, "sources"), f"{meta['id']}.md", f"---\n{head}\n---\n{body}".encode())
+    except ReadError:  # a link or a file in place of a folder
+        raise GateError(422, "SOURCE_NOT_SAVED", "sources is a link or cannot be written") from None
 
 
 def read(repo: Path | str, sid: str) -> tuple[dict, str]:
@@ -240,55 +239,60 @@ def add(project: dict, kind: str, ref: str, note: str = "", *, added_by: str, co
         raise GateError(422, "SOURCE_TOO_LONG", f"the link is limited to {MAX_REF} and the note to {MAX_NOTE} characters")
     if not fetch and not (content or "").strip():
         raise GateError(422, "SOURCE_EMPTY", "the text is empty")
-    sid = _next_id(repo)
-    meta = {"id": sid, "kind": kind, "ref": ref or None, "note": note or None, "title": scrub_paths(title) or None,
-            "status": "pending" if fetch else "fetched", "added_by": added_by, "added_at": db.now(),
-            "fetched_at": None, "fetched_by": None, "sha256": None, "error": None}
-    body = ""
-    if not fetch:
-        body = _clip(content or "")
-        meta.update(fetched_at=meta["added_at"], fetched_by=added_by, sha256=_sha(body))
-    _write(repo, meta, body)
-    commit_paths(repo, [rel("sources")], f"Add discovery source {sid} ({kind})")
+    body = "" if fetch else _clip(content or "")
+    title = scrub_paths(title) or None
+    with REPO_LOCK:  # the id is free until the file is written
+        sid = _next_id(repo)
+        meta = {"id": sid, "kind": kind, "ref": ref or None, "note": note or None, "title": title,
+                "status": "pending" if fetch else "fetched", "added_by": added_by, "added_at": db.now(),
+                "fetched_at": None, "fetched_by": None, "sha256": None, "error": None}
+        if not fetch:
+            meta.update(fetched_at=meta["added_at"], fetched_by=added_by, sha256=_sha(body))
+        _write(repo, meta, body)
+        commit_paths(repo, [rel("sources")], f"Add discovery source {sid} ({kind})")
     return {**meta, "chars": len(body), "path": rel("sources", f"{sid}.md")}
 
 
 def save_snapshot(project: dict, sid: str, title: str, content: str, *, fetched_by: str) -> dict:
     repo = project["repo_path"]
-    meta, _ = read(repo, sid)
-    if meta.get("kind") in BUILTIN:
-        raise GateError(409, "SOURCE_NOT_FETCHABLE", f"{sid} is {meta.get('kind')}; only linked sources are fetched")
-    if not (content or "").strip():
-        raise GateError(422, "SOURCE_EMPTY", "the snapshot is empty; call moshpit_source_failed if you cannot read it")
-    body = _clip(content)
-    meta.update(status="fetched", title=scrub_paths((title or "").strip())[:200] or meta.get("title"), fetched_at=db.now(),
-                fetched_by=fetched_by, sha256=_sha(body), error=None)
-    _write(repo, meta, body)
-    commit_paths(repo, [rel("sources")], f"Snapshot discovery source {sid}")
+    body = _clip(content or "")  # outside the lock: scrubbing a long text takes a while
+    title = scrub_paths((title or "").strip())[:200]
+    with REPO_LOCK:  # read, change, write and commit are one step: two edits of a source never lose one
+        meta, _ = read(repo, sid)
+        if meta.get("kind") in BUILTIN:
+            raise GateError(409, "SOURCE_NOT_FETCHABLE", f"{sid} is {meta.get('kind')}; only linked sources are fetched")
+        if not (content or "").strip():
+            raise GateError(422, "SOURCE_EMPTY", "the snapshot is empty; call moshpit_source_failed if you cannot read it")
+        meta.update(status="fetched", title=title or meta.get("title"), fetched_at=db.now(),
+                    fetched_by=fetched_by, sha256=_sha(body), error=None)
+        _write(repo, meta, body)
+        commit_paths(repo, [rel("sources")], f"Snapshot discovery source {sid}")
     return {**meta, "chars": len(body)}
 
 
 def mark_failed(project: dict, sid: str, reason: str, *, fetched_by: str) -> dict:
     repo = project["repo_path"]
-    meta, body = read(repo, sid)
-    if meta.get("status") == "fetched":
-        raise GateError(409, "SOURCE_ALREADY_FETCHED", f"{sid} already has a snapshot")
-    meta.update(status="failed", error=scrub_paths((reason or "no reason given").strip())[:500], fetched_by=fetched_by,
-                fetched_at=db.now())
-    _write(repo, meta, body)
-    commit_paths(repo, [rel("sources")], f"Mark discovery source {sid} as failed")
+    error = scrub_paths((reason or "no reason given").strip())[:500]
+    with REPO_LOCK:
+        meta, body = read(repo, sid)
+        if meta.get("status") == "fetched":
+            raise GateError(409, "SOURCE_ALREADY_FETCHED", f"{sid} already has a snapshot")
+        meta.update(status="failed", error=error, fetched_by=fetched_by, fetched_at=db.now())
+        _write(repo, meta, body)
+        commit_paths(repo, [rel("sources")], f"Mark discovery source {sid} as failed")
     return meta
 
 
 def retry(project: dict, sid: str) -> dict:
     """Put a failed connector source back to pending."""
     repo = project["repo_path"]
-    meta, body = read(repo, sid)
-    if meta.get("kind") in BUILTIN or meta.get("status") != "failed":
-        raise GateError(409, "SOURCE_NOT_FAILED", f"{sid} is not a failed linked source")
-    meta.update(status="pending", error=None)
-    _write(repo, meta, body)
-    commit_paths(repo, [rel("sources")], f"Retry discovery source {sid}")
+    with REPO_LOCK:
+        meta, body = read(repo, sid)
+        if meta.get("kind") in BUILTIN or meta.get("status") != "failed":
+            raise GateError(409, "SOURCE_NOT_FAILED", f"{sid} is not a failed linked source")
+        meta.update(status="pending", error=None)
+        _write(repo, meta, body)
+        commit_paths(repo, [rel("sources")], f"Retry discovery source {sid}")
     return meta
 
 
