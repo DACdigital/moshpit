@@ -172,6 +172,7 @@ ALLOWED_CALLS = [
     # the callers on this stack: the mirror and mirror_remote modules
     ("mirror", None, ["rev-parse", "--verify", "--quiet"], ["refs/heads/task/a^{commit}"], []),
     ("remote", None, ["ls-remote", "--refs"], [URL, "refs/heads/task/*"], []),
+    ("remote", None, ["ls-remote", "--refs"], [URL, "refs/heads/main"], []),
     ("remote", None, ["push"], [URL, f"{SHA}:refs/heads/task/a"], []),
     # the host reads and writes the runner's own tests prove safe (spec 4.1, 4.3, 4.4)
     ("mirror", None, ["rev-parse", "--is-bare-repository"], [], []),

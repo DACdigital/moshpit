@@ -471,6 +471,52 @@ def test_the_pushed_record_takes_only_a_task_branch(ref, made, data, remote):
     assert git(made, "for-each-ref") == before
 
 
+# ---------------------------------------------------------------- the server's main
+
+
+def server_commit(remote: Path, name: str) -> str:
+    """One more commit on the server's main, which the mirror does not have."""
+    work = remote.parent / f"server-{name}"
+    git(remote.parent, "-c", "protocol.file.allow=always", "clone", "-q", str(remote), str(work))
+    git(work, "commit", "-q", "--allow-empty", "-m", name)
+    git(work, "push", "-q", "origin", "HEAD:main")
+    return git(work, "rev-parse", "HEAD")
+
+
+def test_the_servers_main_is_the_base_and_the_last_one_seen_stays_so(made, data, key, remote, file_seam):
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    first = remote_refs(remote)["refs/heads/main"]
+
+    def ask():
+        return mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key)
+
+    assert ask() == (first, None)  # the mirror has no such commit and has seen none
+    put_task_branch(made, remote)  # brings the server's main in as an ancestor
+    assert ask() == (first, first)
+    second = server_commit(remote, "second")
+    assert ask() == (second, first)  # someone merged on the server: the last one seen
+    put_task_branch(made, remote, extra_commit=True)
+    assert ask() == (second, second)
+
+
+def test_the_mirrors_own_main_is_never_the_base(made, data, key, remote, file_seam):
+    ahead = put_task_branch(made, remote)
+    git(made, "update-ref", "refs/heads/main", ahead)
+    second = server_commit(remote, "second")
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    assert mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key) == (second, None)
+
+
+def test_a_server_without_that_main_is_refused(made, data, key, remote, file_seam):
+    main = remote_refs(remote)["refs/heads/main"]
+    git(remote, "update-ref", "refs/heads/x/refs/heads/main", main)  # the pattern also matches the end of a name
+    git(remote, "update-ref", "-d", "refs/heads/main")
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key)
+    assert e.value.category == "no_server_main"
+
+
 def test_push_runs_only_on_a_checked_mirror(made, data, key, remote, file_seam):
     put_task_branch(made, remote)
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
@@ -657,6 +703,7 @@ PUBLIC = {
     "ls_remote": lambda d, key: mirror_remote.ls_remote(d, PID, MAIN, remote=REMOTE_URL, key=key),
     "push_ref": lambda d, key: mirror_remote.push_ref(d, PID, MAIN, remote=REMOTE_URL, key=key,
                                                      ref="refs/heads/task/a", sha=_held(d)),
+    "server_main": lambda d, key: mirror_remote.server_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
     "pushed_sha": lambda d, key: mirror_remote.pushed_sha(d, PID, MAIN, ref="refs/heads/task/a"),
     "set_pushed": lambda d, key: mirror_remote.set_pushed(d, PID, MAIN, ref="refs/heads/task/a", sha=ANY),
     # the host key scan of `mirror trust-host`: tests/test_mirror_trust_host.py
@@ -664,7 +711,7 @@ PUBLIC = {
     "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
     "pinned_host_key": lambda d, key: mirror_remote.pinned_host_key(d, PID),
 }
-NETWORK = ["ls_remote", "push_ref"]
+NETWORK = ["ls_remote", "push_ref", "server_main"]
 
 
 def _fixed(err: mirror.MirrorUnavailable, tmp_path: Path, category: str) -> None:
@@ -726,7 +773,7 @@ def test_a_time_limit_that_is_none_is_named_as_such(call, timeout, trusted, data
         if call == "push_ref":
             mirror_remote.push_ref(data, PID, MAIN, ref="refs/heads/task/a", sha=_held(data), **kw)
         else:
-            mirror_remote.ls_remote(data, PID, MAIN, **kw)
+            getattr(mirror_remote, call)(data, PID, MAIN, **kw)
     _fixed(e.value, tmp_path, "bad_timeout")
     assert not trusted.exists()
 
@@ -756,7 +803,7 @@ def _fails_with(cls: type):
 
 @pytest.mark.parametrize("cls", [*RAISED, OSError, ValueError, RuntimeError], ids=lambda c: c.__name__)
 @pytest.mark.parametrize("entry,runner", [("push_ref", "run_mirror"), ("push_ref", "run_remote"),
-                                          ("ls_remote", "run_remote")])
+                                          ("ls_remote", "run_remote"), ("server_main", "run_remote")])
 def test_every_runner_error_of_both_git_calls_is_a_fixed_category(entry, runner, cls, trusted, data, key, tmp_path,
                                                                   monkeypatch):
     local = runner == "run_mirror"
