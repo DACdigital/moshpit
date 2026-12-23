@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit import db
+from moshpit.agent_view import CUT, TEXT_MAX
 from moshpit.api import create_app
 from moshpit.privacy import safe_text
 from moshpit.runs import manager as manager_mod
@@ -178,8 +179,8 @@ def test_cleaning_large_hostile_text_ends(text):
 def test_the_cut_leaves_no_half_of_a_key(api):
     head = "kept\n"
     _sql(api, "UPDATE role SET prompt = ? WHERE id = 'backend-dev'",
-         head + " " * (50_000 - len(head) - 8) + "sk-FAKE0000000000")  # the cap falls inside the key
-    assert detail(api)["prompt"]["role"] == "kept\n(cut: too long to show)"
+         head + " " * (TEXT_MAX - len(head) - 8) + "sk-FAKE0000000000")  # the cap falls inside the key
+    assert detail(api)["prompt"]["role"] == head + CUT
 
 
 def test_a_huge_file_is_cut_at_a_line(api):
@@ -187,4 +188,4 @@ def test_a_huge_file_is_cut_at_a_line(api):
     role.write_text(role.read_text() + "plain words\n" * 20_000 + "LAST-LINE\n")
     assert api.post("/v1/projects/demo/sync").status_code == 200
     text = detail(api)["prompt"]["role"]
-    assert "LAST-LINE" not in text and text.endswith("plain words\n(cut: too long to show)")
+    assert "LAST-LINE" not in text and text.endswith("plain words\n" + CUT)
