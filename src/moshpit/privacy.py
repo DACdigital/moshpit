@@ -91,9 +91,7 @@ def safe_text(text: str, *, limit: int | None = None, tail: bool = False, wrappe
     if long_tokens:
         text = _LONG_TOKEN.sub("<secret>", text)
     text = hide_paths(scrub_paths(text))
-    if limit is None:
-        return text
-    return text[-limit:] if tail else text[:limit]
+    return text[-limit:] if tail and limit else text[:limit]  # no limit: the whole text
 
 
 def error_block(text: str) -> str:
