@@ -630,3 +630,12 @@ def test_a_lock_left_on_the_task_ref_does_not_block_the_import(data, made, clone
     lock.write_text("")
     assert imp_task(data, clone) == head
     assert not lock.exists() and ref(made, TASK_REF) == head
+
+
+@needs_sandbox
+def test_a_lock_left_on_the_holding_ref_does_not_block_the_import_of_main(data, made, clone):
+    lock = made / "refs" / "moshpit" / "holding" / "main.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("")
+    assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+    assert not lock.exists() and ref(made, HOLDING) == run_git(clone, "rev-parse", "HEAD")

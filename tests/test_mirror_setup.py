@@ -254,6 +254,35 @@ def test_confirm_needs_a_terminal(project, monkeypatch, capsys):
     assert project.ref(MAIN) == ""
 
 
+# ---------------------------------------------------------------- locks a crash left in the mirror
+
+
+def left_lock(project: Project, name: str) -> Path:
+    """The mirror, with the lock file git leaves when it is killed while it writes `name`."""
+    if not project.mirror.exists():
+        mirror.create(project.data, PID, "main", repo_path=project.clone)
+    lock = project.mirror / f"{name}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    return lock
+
+
+@pytest.mark.parametrize("name", [HOLDING, "refs/moshpit/forge/main", MAIN, "HEAD"])
+def test_a_lock_a_crash_left_does_not_block_a_setup_that_takes_the_forge_main(project, name):
+    lock = left_lock(project, name)
+    assert project.setup() == 0
+    assert project.ref(MAIN) == project.head() and project.ref(HOLDING) == "" and not lock.exists()
+
+
+@pytest.mark.parametrize("name", [HOLDING, MAIN, "HEAD"])
+def test_a_lock_a_crash_left_does_not_block_a_confirm(project, monkeypatch, name):
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    lock = left_lock(project, name)
+    assert confirm(project, monkeypatch, sha) == 0
+    assert project.ref(MAIN) == sha and project.ref(HOLDING) == "" and not lock.exists()
+
+
 # ---------------------------------------------------------------- refusals: nothing is set
 
 
@@ -300,7 +329,10 @@ def test_a_main_that_cannot_be_written_is_an_error_with_no_row_for_it(project, c
     project.commit(project.clone, "one.txt")
     project.reachable(False)
     assert project.setup() == 1
-    (project.mirror / "refs" / "heads" / "main.lock").write_text("")
+    base = project.head(project.forge)
+    assert gitsafe.run_mirror(project.mirror, "hash-object", "--no-filters", "-w", "--stdin", input="x").returncode == 0
+    (project.mirror / "refs" / "heads" / "main").mkdir()  # a folder where the ref file goes: it cannot be written
+    (project.mirror / "refs" / "heads" / "main" / "x").write_text(base + "\n")
     project.reachable(True)
     run_git(project.clone, "push", "-q", str(project.forge), "main")
     capsys.readouterr()
