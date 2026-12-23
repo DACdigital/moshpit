@@ -673,8 +673,8 @@ def test_write_rule_flags_each_forbidden_call(tmp_path, call):
     r = _check(_wtree(tmp_path, {"sub/a.py": f"import os, shutil\n\n\ndef save(p, a, b):\n    {call}\n"}))
     assert r.returncode == 1
     assert "src/moshpit/sub/a.py:5: save:" in r.stdout
-    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under or unlink_under from "
-            "moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
+    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under, unlink_under, "
+            "make_dirs_under or rmtree_under from moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
 
 
 @pytest.mark.parametrize("call", [
