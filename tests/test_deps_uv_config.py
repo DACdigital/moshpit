@@ -12,7 +12,8 @@ import pytest
 from moshpit import sandbox
 from moshpit.flow import deps
 
-PROJECT = '[project]\nname = "a"\nversion = "1"\n[tool.uv]\n'
+TOOL_UV = "[tool.uv]\n"
+PROJECT = '[project]\nname = "a"\nversion = "1"\n'
 
 
 def _wheel(folder, origin):
@@ -37,6 +38,7 @@ def env(tmp_path):
 def repo(tmp_path, monkeypatch, env):
     repo = tmp_path / "repo"
     repo.mkdir()
+    (repo / "pyproject.toml").write_text(PROJECT)  # without one uv walks up and may read another project's config
     _wheel(repo / "wheels", "repo")
     _wheel(tmp_path / "registry", "registry")
 
@@ -49,7 +51,7 @@ def repo(tmp_path, monkeypatch, env):
     return repo
 
 
-@pytest.mark.parametrize("name, head", [("uv.toml", ""), ("pyproject.toml", PROJECT)])
+@pytest.mark.parametrize("name, head", [("uv.toml", ""), ("pyproject.toml", PROJECT + TOOL_UV)])
 def test_repo_uv_config_does_not_replace_the_approved_package(repo, name, head):
     wheel = (repo / "wheels" / "demo_pkg-1.0-py3-none-any.whl").as_uri()
     (repo / name).write_text(head + f'override-dependencies = ["demo-pkg @ {wheel}"]\n')
@@ -59,7 +61,7 @@ def test_repo_uv_config_does_not_replace_the_approved_package(repo, name, head):
     assert installed.read_text() == "ORIGIN = 'registry'\n"
 
 
-@pytest.mark.parametrize("name, head", [("uv.toml", ""), ("pyproject.toml", PROJECT)])
+@pytest.mark.parametrize("name, head", [("uv.toml", ""), ("pyproject.toml", PROJECT + TOOL_UV)])
 def test_repo_uv_config_does_not_add_a_package_source(repo, env, name, head):
     del env["UV_FIND_LINKS"]  # it would win over the repo's own find-links; without it only the repo has the package
     (repo / name).write_text(head + 'no-index = true\nfind-links = ["./wheels"]\n')
@@ -78,6 +80,6 @@ def test_repo_python_version_file_does_not_run_a_repo_program(repo):
     assert not ran.exists()
 
 
-@pytest.mark.parametrize("path", ["uv.toml", "web/uv.toml"])
-def test_uv_toml_is_a_dependency_file(path):
+@pytest.mark.parametrize("path", ["uv.toml", "web/uv.toml", "setup.py", "setup.cfg", "pylock.toml"])
+def test_python_dependency_files_are_recognised(path):
     assert deps.is_dep_file(path)
