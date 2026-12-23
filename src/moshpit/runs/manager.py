@@ -33,7 +33,7 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
-from moshpit.runs import transcript
+from moshpit.runs import scratch, transcript
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
@@ -1550,7 +1550,11 @@ class RunManager:
 
     async def _drive(self, live: _Live) -> None:
         e = live.entry
+        tmp: Path | None = None
+        lock = -1
         try:
+            tmp, lock = scratch.create(self.data_dir)
+            live.spec = dataclasses.replace(live.spec, scratch=str(tmp))
             if e.resume_session_id:
                 live.turn_active = bool(live.spec.prompt)
                 live.handle = await self.adapter.resume(SessionRef(e.resume_session_id, live.spec.workdir), live.spec)
@@ -1579,7 +1583,12 @@ class RunManager:
                 self._event(live, None, "error", {"kind": "crashed", "message": message})
         finally:
             live.ready.set()
-            await self._finish(live)
+            try:
+                await self._finish(live)
+            finally:
+                if tmp:  # the CLI process is gone by now
+                    await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
+                    os.close(lock)
 
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no
@@ -2552,6 +2561,7 @@ class RunManager:
 
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
+        scratch.sweep(self.data_dir)
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.

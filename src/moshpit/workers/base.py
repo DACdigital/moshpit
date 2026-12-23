@@ -63,6 +63,8 @@ class RunSpec:
     # Read-only roles: the programs a rejected command may use and still reach the human gate (workers/readonly
     # `listed_only`); the run manager loads them from its data dir.
     read_programs: frozenset[str] = DEFAULT_PROGRAMS
+    # The run's own TMPDIR (runs/scratch.py). Its parent holds the other runs' folders, which the run cannot read.
+    scratch: str | None = None
 
 
 @dataclass
