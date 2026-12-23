@@ -296,7 +296,7 @@ def test_a_pick_several_question_keeps_every_pick_and_a_second_click_removes_one
             card.get_by_role("button", name=name).click()
 
         def pressed():
-            return card.locator("button[aria-pressed=true]").all_inner_texts()
+            return card.locator("button[aria-pressed=true]").all_text_contents()  # the style upper-cases inner_text
 
         click("Chrome")
         click("Safari, desktop")  # an option with a comma in it stays one pick
@@ -372,6 +372,8 @@ def test_a_decided_card_shows_a_dict_answer_as_one_line_per_question(browser, se
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/{screen}")
         card = page.locator("article.pass.done", has_text="Which port does it listen on?")
+        if screen == "inbox":  # its decided cards are folded away
+            page.locator("summary", has_text="Decided").click()
         card.wait_for()
         text = card.inner_text()
         assert "Which database should we use?: SQLite\nWhich port does it listen on?: 9090" in text
