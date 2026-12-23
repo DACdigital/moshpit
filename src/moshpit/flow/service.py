@@ -2208,6 +2208,7 @@ class FlowService:
         if aside:  # nothing starts now; it comes back to its builder, not to the review
             c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
             c.execute("UPDATE task SET status_before_stuck = 'building' WHERE project_id = ? AND id = ?", (pid, tid))
+            c.commit()  # no caller of after_decision commits
             return {"kept_for": tid}
         self._later(self._send_back, pid, tid, text)
         return {"sent_back": tid}
