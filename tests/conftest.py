@@ -154,12 +154,16 @@ def _mirror_exists(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _fresh_load_warning_dedup():
-    """usage_by_role logs a project.yaml load problem once per process; every test starts with an empty record."""
+    """usage_by_role logs a project.yaml load problem once per process, and neutral_actor logs a personal actor once;
+    every test starts with both records empty, so a warning depends only on the test itself."""
+    from moshpit import privacy
     from moshpit.runs import routes
 
     routes._load_warned.clear()
+    privacy._warned.clear()
     yield
     routes._load_warned.clear()
+    privacy._warned.clear()
 
 
 def init_repo(path):
