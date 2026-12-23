@@ -34,6 +34,7 @@ Kind = Literal["role", "agent"]
 FOLDER = {"role": "roles", "agent": "agents"}
 COLUMN = {"role": "prompt", "agent": "prompt_additions"}
 ACTION = "edited prompt"
+HOMES = "a home folder (/home/..., /Users/...)"  # any such path: a route like /home/settings looks the same
 LOADED = "loaded prompt"  # the committed text went to the database, no new commit
 REASON_MAX = 200
 HISTORY_MAX = 20  # commits of the file that are looked at
@@ -74,7 +75,7 @@ def _unshowable(text: str) -> str | None:
     if len(text) > TEXT_CAP:
         return f"The text is too long to edit here (more than {TEXT_CAP} characters)."
     if line := secret_line(text):
-        return f"Line {line} holds a key, a login in an address or a home folder."
+        return f"Line {line} holds a key, a login in an address or a path in {HOMES}."
     return None
 
 
@@ -166,7 +167,7 @@ def save_prompt(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid:
     When the database fails after the git commit, the file is right: a sync, or a save of the same text, loads it."""
     text, reason = _checked(kind, text), " ".join(reason.split())
     if not reason or len(reason) > REASON_MAX or not _plain(reason) or _unshowable(reason):
-        raise GateError(422, "BAD_REASON", f"Say why in 1 to {REASON_MAX} plain characters, with no key, login or home folder.")
+        raise GateError(422, "BAD_REASON", f"Say why in 1 to {REASON_MAX} plain characters, with no key, login or path in {HOMES}.")
     pid, repo, rel = project["id"], Path(project["repo_path"]), _rel(kind, oid)
     db.begin_write(conn)
     try:
