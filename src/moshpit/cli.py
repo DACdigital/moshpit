@@ -113,10 +113,10 @@ def _trust_host(pid: str, db_path: Path) -> int:
         conn.commit()
         print("host key pinned")
         return 0
-    except config.ConfigError as e:
-        return _no(str(e))
+    except config.ConfigError:
+        return _no(f"{config.FILE} cannot be read")
     except mirror.MirrorUnavailable as e:
-        return _no(str(e))
+        return _no(mirror.MESSAGES[e.category])
     except sqlite3.Error:  # its text can name the file
         return _no("the moshpit database cannot be read or written")
     finally:
