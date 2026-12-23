@@ -153,7 +153,8 @@ jobs:
           apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests
           # The host blocks a sandbox inside a sandbox, which the sandbox tests need.
           echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
+          # This job runs as root: CAP_SETFCAP is kept, as the CLI keeps it, to map root in the inner sandbox.
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --cap-add CAP_SETFCAP --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
           mkdir -p /run/sshd  # sshd does not start without it, and a container has no init that makes it
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
