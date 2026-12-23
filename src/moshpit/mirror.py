@@ -63,7 +63,21 @@ MESSAGES = {
     "task_main_branch": "the main branch must not be named task or be under task/: those names are for task branches",
     "long_main_branch": f"the main branch name is longer than {branchname.MAX_LENGTH} characters",
     "nested": "this mirror is already open in this thread",
+    "host_key": "the forge host key is not trusted or the host key line is not allowed",
+    "bad_remote": "the remote URL is not allowed",
+    "bad_ref": "only a task branch may be pushed",
+    "missing_ref": "the mirror has no such task branch",
+    "remote_failed": "the remote call failed",
+    "bad_path": gitsafe.SshPathRefused.TEXT,
+    "bad_key": gitsafe.KeyFileRefused.TEXT,
+    "bad_timeout": "the time limit must be a positive number of seconds",
+    "git_failed": "git could not be run here, or it ran over a limit",
+    "git_too_old": "git on this host is too old for moshpit, or its version cannot be read",
 }
+# The category of each runner error that has one of its own, the base class last. MirrorRefused carries its own.
+_RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
+           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),
+           (gitsafe.RunnerError, "git_failed"))
 CATEGORIES = tuple(MESSAGES)
 
 log = logging.getLogger(__name__)
@@ -83,18 +97,18 @@ class MirrorUnavailable(Exception):
 
 
 @contextmanager
-def refusals(otherwise: str = "unreadable") -> Iterator[None]:
-    """Every failure inside leaves as a MirrorUnavailable with a fixed category, never with the error's own text (it
-    may name a host path). `otherwise` is the category of an error that has none of its own."""
+def refusals(kind: type[MirrorUnavailable] = MirrorUnavailable) -> Iterator[None]:
+    """Every failure inside leaves as a `kind` with a fixed category, never with the error's own text (it may name a
+    host path). The one mapping of both sides of the mirror; an error with no category of its own is `unreadable`."""
     try:
         yield
     except MirrorUnavailable:
         raise
     except gitsafe.MirrorRefused as e:
-        raise MirrorUnavailable(e.category if e.category in MESSAGES else otherwise) from None
+        raise kind(e.category if e.category in MESSAGES else "unreadable") from None
     except Exception as e:
         log.warning("mirror failure: %s", type(e).__name__)  # the type only: the text may name a host path
-        raise MirrorUnavailable(otherwise) from None
+        raise kind(next((c for cls, c in _RUNNER if isinstance(e, cls)), "unreadable")) from None
 
 
 @dataclass(frozen=True)
