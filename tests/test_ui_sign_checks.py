@@ -3,6 +3,7 @@ the internal check id (owners_dates) never appears.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
 import shutil
 import socket
 import threading
@@ -124,5 +125,49 @@ def test_the_sign_dialog_keeps_the_ok_button_reachable_with_150_flagged_lines(br
         assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= 800, \
             f"the dialog grows past the viewport: {box}"
         dialog.get_by_role("button", name="Raise the pass").click(timeout=2000)  # reachable through the scroll
+    finally:
+        close_page(page)
+
+def test_the_sign_card_and_the_pass_cut_a_long_summary(browser, base_url, tmp_path):
+    conn = db.connect(tmp_path / "m.db")
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    discovery.set_state(conn, project, None, stage="ready", verdict={"best": False, "summary": "y" * 4000})
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        note = page.get_by_text(re.compile(r"^The lead says not yet: y"))
+        assert note.inner_text().count("y" * 300) == 1 and "y" * 301 not in note.inner_text()
+        page.get_by_role("button", name="Sign anyway").click()
+        page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
+        card = page.get_by_text(re.compile(r"^Override: the last verdict is not yet\."))
+        assert "y" * 300 in card.inner_text() and "y" * 301 not in card.inner_text()
+    finally:
+        close_page(page)
+
+
+def test_during_a_fix_round_the_sign_button_says_anyway(browser, base_url, tmp_path):
+    conn = db.connect(tmp_path / "m.db")
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    discovery.set_state(conn, project, None, stage="working", verdict={"best": False, "summary": "Too wide."})
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_role("button", name="Sign anyway").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_signing_without_a_ready_verdict_is_marked_as_an_override_in_the_dialog_and_on_the_pass(browser, base_url):
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_role("button", name="Sign it").click()
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_text("It is an override: no verdict yet.").wait_for()
+        dialog.get_by_role("button", name="Raise the pass").click()
+        # the pass, in Approvals: its text starts with the mark. A plain string would also match the closing dialog.
+        page.get_by_text(re.compile(r"^Override: no verdict yet\.")).wait_for()
     finally:
         close_page(page)

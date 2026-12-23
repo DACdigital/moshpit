@@ -36,6 +36,7 @@ EXCEPTIONS = {
     "workers/claude.py": ({"asyncio.create_subprocess_exec"},
                           "`claude auth status`: the CLI from shutil.which and a fixed argv, before any agent runs"),
     "gitsafe.py": ({"subprocess"}, "pinned git calls"),
+    "upload_pack_wrapper.py": ({"subprocess"}, "git starts it for the import: it runs the sandbox command moshpit built"),
     "flow/gitio.py": ({"subprocess"}, "git on the main repo"),
     "flow/hygiene.py": ({"subprocess"}, "git reads"),
     "flow/codemap.py": ({"subprocess"}, "git reads"),

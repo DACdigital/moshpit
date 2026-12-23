@@ -32,18 +32,109 @@ def _exception_name(name: str) -> bool:
     return name.endswith(_NAME_SUFFIX) or last in BUILTIN_EXCEPTIONS
 
 
+_PATH_START = r"(?:file://)?(?:~[\w.-]*)?/"  # an absolute path, a home path or a file URL
+# A quoted path ends at its own quote; a quote inside a word (Bob's) does not end it.
+_QUOTED_PATH = re.compile(rf"(?<!\w)([\"'`]){_PATH_START}.*?\1(?!\w)")
+# An unquoted path may hold spaces, so it runs to a clear end: ": ", "; ", a quote, the next path or the line end.
+# Words after a path are lost with it: better than leaving the rest of a folder or file name. "://" is a URL, not a path.
+_BARE_PATH = re.compile(
+    rf"(?:(?<![\w./\\~<>-])|(?<=\s-[A-Za-z]))(?!(?<=:)//){_PATH_START}(?=\S).*?"  # also glued to a flag, -I/x
+    rf"(?=:(?:\s|$)|;\s|[ \t][\"'`]|[\"'`](?!\w)|$"
+    rf"|(?<![ \t])(?:(?:[ \t](?:and|or|to|->))?[ \t]+{_PATH_START}\S|[ \t]+$))", re.M)  # once per run of spaces: linear
+_YAML_QUOTE = re.compile(r"\n[ \t]+[^\n]*\n[ \t]*\^")  # the lines of the file a YAML error prints, with their mark
+_GIT_OUTPUT = re.compile(r"\bgit ([\w-]+)((?: [\w-]+)?)[^\n]{0,4096}? failed:(?s:.*)")  # 4096: the longest path
+_SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+\)):(?s:.*)")
+
+
+def hide_paths(text: str) -> str:
+    """Every absolute path and home path as <path>, also one with spaces. Relative paths stay."""
+    return _BARE_PATH.sub("<path>", _QUOTED_PATH.sub(r"\1<path>\1", text))
+
+
+def cut_file_quotes(text: str) -> str:
+    """Without the lines of the file that a YAML error quotes."""
+    return _YAML_QUOTE.sub("", _cap(text))
+
+
+# Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
+_TOKEN = re.compile(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", re.IGNORECASE)
+_LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
+# A whole URL, read once. Its query is cut: a key of a package index or a remote sits there.
+_URL = re.compile(r"\b\w+://[^\s\"'`<>]*")
+# The start of a new line of an installer's report. Any other line continues the one before it.
+_NEW_ITEM = re.compile(r"(?:├─▶|╰─▶|caused by:|hint:|warning:|\[stderr\]|error:|×)", re.IGNORECASE)
+
+
+def _unwrap(text: str) -> str:
+    """Undo the line wrap of an installer's report, which splits a path with spaces."""
+    lines: list[list[str]] = []  # the parts of each line, joined once: linear
+    new = True
+    for line in text.splitlines():
+        line = line.strip().removeprefix("│").strip()
+        if new or not line or _NEW_ITEM.match(line):
+            lines.append([line])
+        else:
+            lines[-1].append(line)
+        new = not line
+    return "\n".join(" ".join(parts) for parts in lines)
+
+
+def _cap(text: str, size: int = 20_000, *, last: bool = False) -> str:
+    """The start of a long text (`last`: its end), cut before any pattern runs: the cost of some grows with the
+    square of the input. No trailing spaces are left at the cut."""
+    if len(text) <= size:
+        return text
+    return text[-size:] if last else text[:size].rstrip()
+
+
+def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False) -> str:
+    """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
+    URL queries, hide paths, and only then cut, so no cut or line break leaves a piece of a path or a key.
+    `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools.
+    Only 20,000 characters of the input are cleaned and kept."""
+    text = _cap(text, last=bool(last))
+    if wrapped:
+        text = _unwrap(text)
+    text = _TOKEN.sub("<secret>", _URL.sub(lambda url: url[0].partition("?")[0], text))
+    if long_tokens:
+        text = _LONG_TOKEN.sub("<secret>", text)
+    text = hide_paths(scrub_paths(text))
+    return text[-last:] if last else text
+
+
+def error_block(text: str) -> str:
+    """What a failed installer says went wrong: from its first `error:` or `×` line on, on one line, at most 300
+    characters. With no such line, the last line."""
+    lines = text.strip().splitlines() or [""]
+    start = next((i for i, line in enumerate(lines) if line.strip().startswith(("error:", "×"))), len(lines) - 1)
+    block = safe_text("\n".join(lines[start:]), wrapped=True, long_tokens=True)
+    return " ".join(block.split())[:300]
+
+
+def _cut_output(text: str) -> str:
+    """A failed git or setup command keeps its name, not what it printed."""
+    return _SETUP_OUTPUT.sub(r"\1", _GIT_OUTPUT.sub(r"git \1\2 failed", text))
+
+
+def agent_text(text: str) -> str:
+    """Error text that an agent may read: no git or setup output, no quoted file lines, no absolute or home path.
+    Relative paths and the other lines stay: the agent needs them to act."""
+    return safe_text(cut_file_quotes(_cut_output(_cap(text))))
+
+
+def agent_error(e: BaseException) -> str:
+    """`agent_text` of an exception. An OS error gives its reason only, never the file name."""
+    return agent_text((isinstance(e, OSError) and e.strerror) or str(e))
+
+
 def short_reason(text: str) -> str:
     """A failure reason for a task's history or a run event: the first line, no paths, no key-like tokens, at most
     200 characters. Only a leading exception name is spared."""
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-    line = re.sub(r"\S*/\S*", "<path>", line)  # every absolute path, not only one under the home directory
     lead = _LEAD.match(line)
     head, line = (lead.group(0), line[lead.end():]) if lead and _exception_name(lead.group(1)) else ("", line)
-    # `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
-    line = re.sub(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", "<secret>", line,
-                  flags=re.IGNORECASE)
-    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])", "<secret>", line)  # any long token, also before ": "
-    return (head + line)[:200]
+    line = safe_text(_cut_output(_cap(line, 2_000)), long_tokens=True)  # 200 are kept
+    return (head + re.sub(r"\S*/\S*", "<path>", line))[:200]  # every path, also a relative one
 
 
 NEUTRAL = "po"

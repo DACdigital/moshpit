@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe
+from moshpit.privacy import short_reason
 from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
@@ -131,10 +132,12 @@ def _feed(proc: subprocess.Popen, data: bytes) -> None:
 
 
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
-                   input_data: bytes | None = None) -> RunResult:
+                   input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
-    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given."""
-    return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data)
+    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given.
+    `pass_fds`: the bind fds of a build_bwrap command that a child of `argv` starts."""
+    return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data,
+                      pass_fds=pass_fds)
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
@@ -306,7 +309,7 @@ def available() -> tuple[bool, str]:
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
             "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): "
-            f"{(r.stderr or '').strip()[:200]}")
+            f"{short_reason(r.stderr)}")
         if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
             fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:

@@ -24,7 +24,7 @@ def started(tmp_path, repo):
     path = tmp_path / "db" / "restart.db"
     first = TestClient(create_app(path))  # no lifespan: only the routes and the startup recovery are under test
     assert first.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-    tid = first.post(f"{P}/tasks", json={"title": "Add add()"}).json()["id"]
+    first.post(f"{P}/tasks", json={"title": "Add add()"})  # creates the task the tests below query
     conn = db.connect(path)
 
     def run_row(rid, agent, status, **cols):

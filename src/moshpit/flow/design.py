@@ -18,7 +18,7 @@ from moshpit import audit, db
 from moshpit.flow import render
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import agent_error, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, plain_files_under, read_bytes_under, read_text_safe, write_bytes_under
 
@@ -367,7 +367,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
         render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.png", render.DESKTOP)
         render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.phone.png", render.PHONE)
     except render.RenderError as e:
-        warning = str(e)
+        warning = agent_error(e)
     screens = [s for s in known if s["id"] != screen]
     prev = next((s for s in known if s["id"] == screen), {})
     screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
@@ -415,7 +415,7 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
             render.render_png(repo, vparts(version), s["file"], s["png"], render.DESKTOP)
             render.render_png(repo, vparts(version), s["file"], s["phone_png"], render.PHONE)
         except render.RenderError as e:
-            errors.append(f"{label}: {e}")
+            errors.append(f"{label}: {agent_error(e)}")
     commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: render")
     audit.record(conn, project["id"], "rendered design", "design", f"v{version}",
                  {"errors": errors}, actor_id=actor_id)
