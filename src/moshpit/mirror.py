@@ -70,6 +70,7 @@ MESSAGES = {
     "bad_ref": "only a task branch may be pushed",
     "missing_ref": "the mirror has no such task branch",
     "moved": "the task branch in the mirror is not at the commit to push",
+    "no_server_main": "the main branch could not be found on the server",
     "remote_failed": "the remote call failed",
     "bad_path": gitsafe.SshPathRefused.TEXT,
     "bad_key": gitsafe.KeyFileRefused.TEXT,
