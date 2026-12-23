@@ -177,7 +177,7 @@ def test_each_step_shows_its_time_and_its_duration_on_desktop(run_server, browse
         ds = durations(page)
         assert ds[0] == "5s" and ds[22] == "5s"
         assert ds[23] == "5m 5s", f"the long step shows its duration: {ds[23]!r}"
-        assert ds[24] == "5s", f"the call and its result are one row, with the call's duration: {ds[24]!r}"
+        assert ds[24] == "55s", f"the call's row runs through its result to the next step: {ds[24]!r}"
         # the last row of a live run is the step being worked on now: its duration keeps counting
         assert DUR.match(ds[25] or ""), f"the current step has a duration: {ds[25]!r}"
     finally:

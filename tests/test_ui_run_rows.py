@@ -181,7 +181,7 @@ def test_click_opens_the_full_text_and_click_again_closes_it(run_server, browser
         lines = res.evaluate("""el => { const r = document.createRange(); r.selectNodeContents(el);
             return Array.from(r.getClientRects()).filter(c => c.width > 0 && c.height > 0).length; }""")
         assert lines >= 3, f"the result wraps over its lines: {lines} boxes"
-        row.click()
+        row.locator(".tool-sum").click()
         assert row.get_attribute("aria-expanded") == "false", "the row is closed after a second click"
         assert row.locator(".tool-res").count() == 0, "the full result is out of the row again"
     finally:
@@ -430,5 +430,163 @@ def test_a_very_long_input_and_result_are_capped_inside_the_row(run_server, brow
             f"the opened result is capped at 4000 characters plus an ellipsis: {len(res_text)} chars"
         width = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         assert width[0] <= width[1], "the page still does not scroll sideways"
+    finally:
+        ctx.close()
+
+def _seed_case(tmp_path, events, *, ended_s: int | None = None, held: bool = False) -> None:
+    """One more run, R-case. Every stamp comes from one reading of the time, so the gaps between events are exact."""
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+
+    def at(seconds_ago: int) -> str:
+        return (now - datetime.timedelta(seconds=seconds_ago)).isoformat(timespec="seconds")
+
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        aid = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
+                           (DEMO_ID,)).fetchone()["id"]
+        conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                     " VALUES (?,?,?,?,?,?,?,?,?)",
+                     (DEMO_ID, "R-case", db.new_uid(), aid, "plan", "running" if ended_s is None else "finished",
+                      at(900), None if ended_s is None else at(ended_s), at(900)))
+        for seq, (kind, payload, seconds_ago) in enumerate(events, 1):
+            conn.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
+                         " VALUES (?,?,?,?,?,?,?,?)",
+                         (DEMO_ID, "R-case", seq, db.new_uid(), at(seconds_ago), kind, json.dumps(payload),
+                          at(seconds_ago)))
+        if held:
+            conn.execute("UPDATE agent SET status = 'paused', step = 'waiting for the PO' WHERE id = ?", (aid,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _call(cid: str, ago: int):
+    return ("tool_call", {"id": cid, "name": "bash", "input": {"command": cid}}, ago)
+
+
+def _result(cid: str, ago: int, summary: str = "ok", ok: bool = True):
+    return ("tool_result", {"id": cid, "ok": ok, "summary": summary}, ago)
+
+
+def _say(ago: int):
+    return ("assistant", {"text": "next step"}, ago)
+
+
+def _seconds(label: str) -> int:
+    parts = {unit: int(n) for n, unit in re.findall(r"(\d+)([hms])", label)}
+    return parts.get("h", 0) * 3600 + parts.get("m", 0) * 60 + parts.get("s", 0)
+
+
+# per row: an exact label, None for no duration, or an int: still counting, from at least that many seconds ago
+@pytest.mark.parametrize("events,ended_s,held,expected", [
+    pytest.param([_call("a", 800), _call("b", 799), _result("b", 798)], None, False, [800, "1s"],
+                 id="parallel-slow-call-still-running"),
+    pytest.param([_call("a", 782), _result("a", 780)], None, False, [782], id="silence-after-a-result"),
+    pytest.param([_call("a", 300), _call("b", 299), _result("b", 298), _result("a", 290), _say(280)], 10, False,
+                 ["20s", "1s", "4m 30s"], id="interleaved-finished"),
+    pytest.param([_call("a", 100), _call("b", 99), _result("a", 90), _result("b", 60), _say(50)], None, False,
+                 ["10s", "49s", 50], id="parallel-both-answered"),
+    pytest.param([_call("a", 120), _result("a", 115)], 65, False, ["55s"], id="result-to-the-run-end"),
+    pytest.param([_call("a", 300), _call("b", 299), _result("b", 298)], 200, False, ["1m 40s", "1s"],
+                 id="never-answered-in-a-finished-run"),
+    pytest.param([_call("a", 700), ("turn_end", {"reason": "interrupted"}, 690)], None, False, ["10s", None],
+                 id="turn-over-without-a-result"),
+    pytest.param([_call("a", 400), _call("b", 399), _result("b", 398)], None, True, [None, "1s"],
+                 id="held-run-counts-nothing"),
+])
+def test_each_call_row_is_timed_through_its_own_result(run_server, browser, tmp_path, events, ended_s, held, expected):
+    """A call still waiting for its result counts up whatever lands after it; an answered call runs to the next step,
+    unless other calls are still out, when the wait is theirs."""
+    _seed_case(tmp_path, events, ended_s=ended_s, held=held)
+    ctx, page = open_run(browser, run_server, "R-case", DESKTOP, mobile=False)
+    try:
+        if held:  # the held render waits on the project detail, which can land after the run
+            page.locator(".nowline .lbl", has_text="waiting for the PO").wait_for()
+        rows = page.locator(f"{RUNLOG} .ev")
+        assert rows.count() == len(expected)
+        for i, want in enumerate(expected):
+            dur = rows.nth(i).locator(".d")
+            warned = rows.nth(i).locator(".wl").count()
+            if want is None:
+                assert dur.count() == 0 and not warned, f"row {i} shows no duration: {dur.all_text_contents()}"
+            elif isinstance(want, str):
+                assert (dur.text_content(), warned) == (want, 0), f"row {i}"
+            else:
+                first = dur.text_content() or ""
+                assert want <= _seconds(first) < want + 60, f"row {i}: {first!r}"
+                assert warned == (want > 300), f"row {i}: warned only past five minutes"
+                assert ("over" in (dur.get_attribute("class") or "")) == (want > 300), f"row {i}"
+                assert dur.get_attribute("aria-hidden") == "true", f"row {i}: a ticking number is not announced"
+                until(lambda: dur.text_content() != first, "the duration keeps counting",
+                      observe=lambda: dur.text_content())
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("summary,ok,shown", [
+    pytest.param("\nTraceback: boom", False, "Traceback: boom", id="leading-newline"),
+    pytest.param("  \r\n\n\t\nlate error", False, "late error", id="several-blank-lines"),
+    pytest.param("", False, "failed", id="no-text"),
+    pytest.param("\n \n", False, "failed", id="only-blank-lines"),
+    pytest.param("\nall good", True, "all good", id="passed-with-leading-newline"),
+])
+def test_a_result_starting_with_blank_lines_still_shows(run_server, browser, tmp_path, summary, ok, shown):
+    """The one-line preview is the first line that says something, and a failed row is marked even with no text."""
+    _seed_case(tmp_path, [_call("a", 30), _result("a", 20, summary, ok)])
+    ctx, page = open_run(browser, run_server, "R-case", DESKTOP, mobile=False)
+    try:
+        row = page.locator(TOOLROW)
+        assert row.locator(".tool-sum").text_content() == f"bash · {shown}"
+        assert row.locator(".tool-sum .bad").count() == (0 if ok else 1)
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport,mobile", [
+    pytest.param(PHONE, True, id="phone-390"),
+    pytest.param(DESKTOP, False, id="desktop-1280"),
+])
+def test_selecting_text_in_an_open_row_keeps_it_open(run_server, browser, viewport, mobile):
+    """An error message can be copied with the mouse: dragging or double-clicking in an open row does not close it."""
+    ctx, page = open_run(browser, run_server, "R-rows", viewport, mobile=mobile)
+    try:
+        row = page.locator(TOOLROW).first
+        row.locator(".tool-sum").click()
+        res = row.locator(".tool-res")
+        res.scroll_into_view_if_needed()
+
+        def drag(target) -> str:
+            page.evaluate("getSelection().removeAllRanges()")
+            box = target.bounding_box()
+            assert box
+            page.mouse.move(box["x"] + 2, box["y"] + 6)
+            page.mouse.down()
+            page.mouse.move(box["x"] + 100, box["y"] + 6, steps=8)
+            page.mouse.up()
+            return page.evaluate("String(getSelection())")
+
+        assert drag(res), "the drag selects text"
+        assert row.get_attribute("aria-expanded") == "true", "a drag in the result keeps the row open"
+        res.dblclick(position={"x": 12, "y": 6})
+        assert row.get_attribute("aria-expanded") == "true", "a double click on a word keeps the row open"
+        assert drag(row.locator(".tool-sum")), "the drag selects text"
+        assert row.get_attribute("aria-expanded") == "true", "a drag over the summary line keeps the row open"
+        page.evaluate("getSelection().removeAllRanges()")
+        row.locator(".tool-sum").click()
+        assert row.get_attribute("aria-expanded") == "false", "a plain click still closes it"
+    finally:
+        ctx.close()
+
+
+def test_opened_rows_do_not_carry_over_to_another_run(run_server, browser):
+    """The page moves between runs in place (a resume does): a row opened in one run does not open the row with the
+    same number in the next."""
+    ctx, page = open_run(browser, run_server, "R-rows", DESKTOP, mobile=False)
+    try:
+        page.locator(TOOLROW).first.click()
+        page.evaluate(f"location.hash = '#/p/{DEMO_ID}/runs/R-warn'")
+        row = page.locator(TOOLROW, has_text="built cleanly")
+        row.wait_for()
+        assert row.get_attribute("aria-expanded") == "false", "the other run's row starts collapsed"
     finally:
         ctx.close()
