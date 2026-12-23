@@ -94,6 +94,14 @@ def test_a_mirror_that_has_a_main_is_not_imported_into(data, made, clone):
 
 
 @needs_sandbox
+def test_a_holding_ref_that_cannot_be_written_is_a_refusal_not_a_success(data, made, clone):
+    tree = gitsafe.run_mirror(made, "mktree", input="").stdout.strip()
+    assert gitsafe.run_mirror(made, "update-ref", f"{HOLDING}/x", tree).returncode == 0  # blocks the ref's own name
+    refused(data, clone, "import_failed")
+    assert ref(made, HOLDING) == ""
+
+
+@needs_sandbox
 def test_a_left_over_incoming_ref_does_not_block_a_new_import(data, made, clone):
     tree = gitsafe.run_mirror(made, "mktree", input="").stdout.strip()
     assert gitsafe.run_mirror(made, "update-ref", "refs/moshpit/incoming/main", tree).returncode == 0
@@ -245,6 +253,33 @@ def test_only_the_incoming_ref_can_be_deleted():
 def test_the_fetch_takes_a_full_sha_and_an_incoming_ref_only(made, clone, data, sha, dest):
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.fetch_import(made, clone, sha, dest, data_dir=data)
+
+
+def _fetch(made, clone, data):
+    return gitsafe.fetch_import(made, clone, "a" * 40, "refs/moshpit/incoming/main", data_dir=data)
+
+
+def test_the_fetch_itself_refuses_to_run_without_a_sandbox(tmp_path, made, clone, data, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    with pytest.raises(gitsafe.SandboxUnavailable):
+        _fetch(made, clone, data)
+
+
+@needs_sandbox
+def test_the_fetch_itself_refuses_a_directory_that_is_no_checkout(tmp_path, made, data):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(gitsafe.AgentRepoRefused):
+        _fetch(made, plain, data)
+
+
+@needs_sandbox
+def test_the_fetch_itself_refuses_a_repo_that_the_sandbox_will_not_bind(made, clone, data, monkeypatch):
+    monkeypatch.setenv("HOME", str(clone))  # HOME is never bound
+    with pytest.raises(gitsafe.AgentRepoRefused):
+        _fetch(made, clone, data)
 
 
 def _strings(tree: ast.AST) -> list[tuple[str, int]]:
