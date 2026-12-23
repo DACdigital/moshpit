@@ -11,7 +11,7 @@ from moshpit.control_mcp import guarded
 from moshpit.flow.gitio import git
 from moshpit.flow.gitio import clean_error
 from moshpit.gates.errors import GateError
-from moshpit.privacy import safe_text, short_reason
+from moshpit.privacy import agent_text, error_block, safe_text, short_reason
 from moshpit.runs.manager import RunError
 from moshpit.workers.mcp import build_tools
 from moshpit.worktree import WorktreeError
@@ -148,9 +148,8 @@ def test_a_gate_that_crashes_denies_without_a_path(tmp_path, repo, monkeypatch):
     ("run moshpit_advisor_report", {}, "run moshpit_advisor_report"),
     ("key " + "A1" * 20, {"long_tokens": True}, "key <secret>"),
     # paths are hidden before the cut, so no tail of one is left
-    ("open /srv/leak/" + "a" * 90, {"limit": 20, "tail": True}, "open <path>"),
-    ("x" * 30, {"limit": 10}, "x" * 10),
-    ("abcdefghij", {"limit": 3, "tail": True}, "hij"),
+    ("open /srv/leak/" + "a" * 90, {"last": 20}, "open <path>"),
+    ("abcdefghij", {"last": 3}, "hij"),
 ])
 def test_safe_text_unwraps_hides_and_then_cuts(text, options, expected):
     assert safe_text(text, **options) == expected
@@ -164,3 +163,13 @@ def test_a_tool_error_hides_a_token_and_a_url_query():
 def test_a_flow_result_hides_a_token_and_a_url_query():
     error = GateError(422, "SOURCE_UNREADABLE", "cannot fetch https://host.example/a?key=abc with glpat-abc")
     assert clean_error(error, "/srv/repo") == "cannot fetch https://host.example/a with <secret>"
+
+
+# The sandbox hands on up to 4 MB of output per stream and the server cleans it on its event loop. Each input is so
+# large that a pattern whose cost grows with the square of it cannot finish within the per-test timeout.
+def test_many_wrapped_lines_are_joined_in_linear_time():
+    assert error_block("error:\n" + "a\n" * 3_000_000) == ("error:" + " a" * 150)[:300]
+
+
+def test_many_url_starts_without_an_end_are_read_in_linear_time():
+    assert agent_text("error: " + "a://" * 500_000).startswith("error: a://a://")
