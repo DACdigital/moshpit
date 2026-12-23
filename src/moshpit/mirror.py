@@ -78,6 +78,11 @@ MESSAGES = {
     "no_branch": "no commit could be read on the main branch of the project repo",
     "main_set": "the mirror already has a main branch",
     "import_failed": "the commit could not be imported from the project repo",
+    "bad_task_id": "the task id is not allowed in a branch name",
+    "no_main": "the mirror has no main branch yet",
+    "no_task_branch": "no commit could be read on the task branch of the project repo",
+    "not_fast_forward": "the task branch was rewritten: it does not contain the commit the mirror holds",
+    "no_common_history": "the task branch shares no history with the main branch",
 }
 # The category of each runner error that has one of its own, the base class last. MirrorRefused carries its own.
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
