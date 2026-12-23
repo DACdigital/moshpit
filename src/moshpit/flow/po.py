@@ -22,7 +22,7 @@ from moshpit import db
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 
 log = logging.getLogger(__name__)
 
@@ -138,9 +138,12 @@ def _render(d: dict) -> str:
 
 
 def _write(repo: Path | str, items: list[dict], message: str | None) -> None:
-    f = path(repo)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(HEAD + "".join("\n" + _render(d) for d in items))
+    text = HEAD + "".join("\n" + _render(d) for d in items)
+    folder, name = FILE.split("/")
+    try:
+        write_bytes_under(repo, (folder,), name, text.encode())
+    except ReadError:  # a link or a file in place of the folder
+        raise GateError(422, "DECISIONS_NOT_SAVED", f"{folder} is a link or cannot be written") from None
     if message is not None:
         commit_paths(repo, [FILE], message)
 

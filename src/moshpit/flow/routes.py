@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from moshpit import audit, db
 from moshpit.flow import acceptance, design, discovery, plan, sources
 from moshpit.flow import next_action as next_mod
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
 from moshpit.flow.service import FlowService
 from moshpit.gates import tasks
@@ -231,8 +231,13 @@ async def upload_material(pid: str, filename: str, request: Request):
     with flow.conn() as c:
         p = flow.project(c, pid)
         data = b"".join(chunks)
-        info = discovery.save_material(p, filename, data)
-        commit_paths(p["repo_path"], [discovery.rel("material")], f"Add discovery material: {info['name']}")
+        with REPO_LOCK:  # write and commit are one step
+            info = discovery.save_material(p, filename, data)
+            try:
+                commit_paths(p["repo_path"], [info["path"]], f"Add discovery material: {info['name']}")
+            except Exception:
+                restore_file(p["repo_path"], info["path"], None)  # no later commit takes it, so do not leave it
+                raise
         audit.record(c, pid, "attached material", "discovery", info["name"], {"size": info["size"]},
                      actor_id=request.app.state.actor)
         c.commit()

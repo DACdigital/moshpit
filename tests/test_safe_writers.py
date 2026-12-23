@@ -105,9 +105,10 @@ def test_a_source_is_not_written_through_a_linked_folder(repo, tmp_path):
 def test_a_decision_is_not_written_through_a_linked_folder(repo, tmp_path):
     db.init_db(tmp_path / "po.db")
     conn = db.connect(tmp_path / "po.db")
-    conn.execute("INSERT INTO project (id, name, repo_path, current_phase, created_at) VALUES ('p','P',?,'x',?)",
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, current_phase, created_at) VALUES ('p','u','P',?,'x',?)",
                  (str(repo), db.now()))
     outside = tmp_path / "outside"
+    (repo / ".moshpit").mkdir(exist_ok=True)
     move_out_and_link(repo / ".moshpit", outside)
     with pytest.raises(GateError) as e:
         po.add(conn, {"id": "p", "repo_path": str(repo)}, "Q?", "Yes.", by="human")
