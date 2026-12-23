@@ -6,8 +6,6 @@
 #   agent-writable, already safe: <why the code already follows no link, with the mechanism>
 # A line that matches no site is a warning: remove it. A site that is not listed fails the check.
 
-# pending: serve sites, moved in the serve parts
-src/moshpit/flow/routes.py:evidence_file:serve: pending: serve part 2 (evidence files)
 
 # the UI bundle: files of the operator's build, not written by an agent
 src/moshpit/api.py:SpaFiles:serve: not agent-writable: serves the built UI folder of the operator

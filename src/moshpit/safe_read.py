@@ -187,10 +187,10 @@ def _walk(root: Path | str, parts: Sequence[str], *, create: bool = False) -> in
     return fd
 
 
-def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
-    """The bytes of the regular file `root/parts.../name`, with no symlink below `root` and the file read through
-    the descriptor that was checked. For a file an agent can place (see the module text on what O_NOFOLLOW does
-    not cover). Raises a ReadError that names the file only."""
+def open_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> tuple[BinaryIO, int]:
+    """An open reader on the regular file `root/parts.../name` and its size, with no symlink below `root`: the
+    descriptor that was checked is the one that is read. For a file an agent can place (see the module text on what
+    O_NOFOLLOW does not cover). The caller closes it. Raises a ReadError that names the file only."""
     cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
     _single(name)
     dfd = _walk(root, parts)
@@ -205,8 +205,16 @@ def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_b
             raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
     finally:
         os.close(dfd)
+    f = _reader_on(fd, name, cap)
+    return f, os.fstat(f.fileno()).st_size
+
+
+def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
+    """The bytes of the regular file `root/parts.../name`, opened with `open_under`. Raises a ReadError that names the
+    file only."""
+    f, _ = open_under(root, parts, name, max_bytes=max_bytes)
     try:
-        with _reader_on(fd, name, cap) as f:
+        with f:
             return f.read()
     except ReadError:
         raise
