@@ -82,17 +82,21 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
         from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
         blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
     blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
+    # git's own "binary" mark must not stop the credential check, so the diff is read as text; the home path check
+    # stays with text files (a binary often carries the path of the tool that made it).
+    binary = {f.removeprefix("-\t-\t") for f in _git(repo, "diff", "--numstat", "--no-renames", f"{base}...{branch}").split("\n")
+              if f.startswith("-\t-\t")}
     path = None
     in_header = False  # between "diff --git" and the first "@@": only here do "---" and "+++" lines mean a file
-    for line in _git(repo, "diff", "-U0", "--no-color", "--no-renames", f"{base}...{branch}").splitlines():
+    for line in _git(repo, "diff", "-U0", "--text", "--no-color", "--no-renames", f"{base}...{branch}").split("\n"):
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
-            path = line[6:].rstrip("\t") if line.startswith("+++ b/") else None  # git ends a name with a space in a tab
+            path = line[4:].removeprefix("b/").rstrip("\t")  # git ends a name with a space in a tab, and quotes odd ones
         elif line.startswith("@@"):
             in_header = False
         elif line.startswith("+") and not in_header and path:
-            if HOME.search(line):
+            if path not in binary and HOME.search(line):
                 blockers.append(f"absolute home path in {path}: {line[1:].strip()[:120]}")
             blockers += [f"seat credential in {path}: {hit}" for hit in seat_credential_hits(line[1:])]
     return {"blockers": blockers[:50], "dependency_files": dependency_files(repo, base, branch)}
