@@ -2159,6 +2159,31 @@ class FlowService:
         return res.approval
 
     def merge(self, c, pid: str, tid: str) -> dict:
+        """Merge a task whose merge gate is approved. When it does not happen, the approval says why."""
+        gate = c.execute("SELECT a.id, a.status FROM approval a JOIN task t ON t.project_id = a.project_id AND"
+                         " t.id = a.task_id WHERE a.project_id = ? AND a.task_id = ? AND a.gate = 'merge' AND"
+                         " t.status = 'review' ORDER BY a.rowid DESC LIMIT 1", (pid, tid)).fetchone()
+        try:
+            return self._merge(c, pid, tid)
+        except GateError as e:
+            if gate and gate["status"] == "approved":
+                self._merge_not_done(c, pid, gate["id"], e)
+            raise
+
+    def _merge_not_done(self, c, pid: str, aid: str, e: GateError) -> None:
+        """Store the reason with the approval, for its card. The refusal itself still goes to the caller."""
+        reason = clean_error(e, self.project(c, pid)["repo_path"])
+        try:
+            audit.record(c, pid, approvals.STEP_FAILED, "approval", aid,
+                         {"step": approvals.MERGE_STEP, "error": reason, "message": f"approved, but not merged: {reason}"},
+                         actor_type="moshpit", actor_id=self.actor)
+            c.commit()
+            approvals._publish(self.bus, "step_failed", approvals.get(c, pid, aid))  # open tabs show the reason
+        except Exception:
+            c.rollback()
+            log.exception("audit row for the merge of %s not written", aid)
+
+    def _merge(self, c, pid: str, tid: str) -> dict:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
                                  actor_type="human", actor_id=self.actor)
