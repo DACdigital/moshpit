@@ -217,3 +217,34 @@ def test_the_filters_still_filter_and_the_row_they_leave_still_opens(browser, se
     finally:
         close_page(page)
         ctx.close()
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_long_id_with_no_spaces_wraps_in_the_dialog(browser, server, viewport):
+    """The line above the detail names the actor and the object. An id with no break point must wrap there, or the
+    dialog scrolls sideways. The id is put into the server's answer, so the shared rows stay as they are."""
+    long_id = "x" * 180
+
+    def with_long_id(route):
+        response = route.fetch()
+        body = response.json()
+        for item in body["items"]:
+            if item["detail"] == LONG:
+                item["object_id"] = long_id
+        route.fulfill(response=response, json=body)
+
+    ctx = browser.new_context(viewport=viewport)
+    page = ctx.new_page()
+    try:
+        page.route("**/audit?*", with_long_id)
+        page.goto(f"{server}/#{AUDIT}")
+        detail_button(page).click()
+        dialog = page.get_by_role("dialog")
+        dialog.wait_for(state="visible")
+        line = dialog.locator("p")
+        assert long_id in line.text_content(), "the long id is not in the dialog, so this proves nothing"
+        for name, part in (("line", line), ("dialog", dialog)):
+            over = part.evaluate("el => el.scrollWidth - el.clientWidth")
+            assert over <= 1, f"the {name} scrolls sideways by {over} px at {viewport['width']} px"
+    finally:
+        close_page(page)
+        ctx.close()
