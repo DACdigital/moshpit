@@ -1,11 +1,14 @@
 """API routes of the project flow under /v1/projects/{pid}. Errors use GateError and its envelope."""
 
+import os
+import re
 import sqlite3
-from typing import Iterator, Literal
+from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
 from moshpit.flow import acceptance, design, discovery, plan, sources
@@ -18,6 +21,7 @@ from moshpit.gates.errors import GateError
 
 router = APIRouter(prefix="/v1/projects/{pid}")
 PERSON = [Depends(stops.person_request)]  # the routes where a person starts, sends or assigns work
+STREAM_CHUNK = 256 * 1024
 
 
 class ChatMessage(BaseModel):
@@ -540,12 +544,56 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 
 
+class _FileStream(StreamingResponse):
+    """`length` bytes of an open file from `start`, a chunk at a time. The file is closed when the answer ends, also
+    when the client goes away in the middle."""
+
+    def __init__(self, f: BinaryIO, start: int, length: int, **kw):
+        os.lseek(f.fileno(), start, os.SEEK_SET)  # nothing is buffered yet, so the first read starts here
+        super().__init__(self._chunks(f, length), **kw)
+        self._file = f
+
+    @staticmethod
+    def _chunks(f: BinaryIO, left: int) -> Iterator[bytes]:
+        while left and (chunk := f.read(min(left, STREAM_CHUNK))):
+            left -= len(chunk)
+            yield chunk
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._file.close()
+
+
+def _one_range(request: Request, size: int) -> tuple[int, int] | None:
+    """The first and last byte that a single `Range: bytes=` header asks for (first > last: nothing of the file is in
+    it). None for no header or any other form: then the whole file is the answer."""
+    m = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", request.headers.get("range", ""))
+    if not m or m[0] == "bytes=-" or "if-range" in request.headers:  # no validator is sent, so If-Range cannot match
+        return None
+    if not m[1]:  # the last n bytes
+        return max(size - int(m[2]), 0), size - 1
+    first, last = int(m[1]), int(m[2] or size)
+    return None if m[2] and last < first else (first, min(last, size - 1))
+
+
 @router.get("/evidence/{item}/{scenario}/{run}/{name}")
 def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, request: Request,
                   c: sqlite3.Connection = Conn):
     """One evidence file (screenshot, video or trace) of a scenario run."""
     _proj(request, c, pid)
-    return FileResponse(acceptance.evidence_file(request.app.state.runs.data_dir, pid, item, scenario, run, name))
+    f, size, media = acceptance.evidence_file(request.app.state.runs.data_dir, pid, item, scenario, run, name)
+    headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"}
+    asked = _one_range(request, size)
+    first, last = asked or (0, size - 1)
+    if asked and first > last:
+        f.close()
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    if asked:
+        headers["Content-Range"] = f"bytes {first}-{last}/{size}"
+    headers["Content-Length"] = str(last - first + 1)
+    return _FileStream(f, first, last - first + 1, status_code=206 if asked else 200, media_type=media, headers=headers)
 
 
 def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:

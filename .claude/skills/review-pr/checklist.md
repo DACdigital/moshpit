@@ -239,8 +239,8 @@ either; it reports with `moshpit_review_report`, and the lead posts that report.
 - The lead puts inline comments only on lines that are in the diff. Anything that is not a diff
   line goes in the review body.
 - A fix worker records its answers in a "Round N" section of the PR body. Round N keeps the
-  earlier text and adds to it; that section is the record. One line per numbered finding, in the
-  wording of the fix-findings skill:
+  earlier text and adds to it; that section is the record. One line per numbered finding and
+  **Fix here too** item, in the wording of the fix-findings skill:
 
   ```
   ## Round 2
