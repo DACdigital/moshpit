@@ -112,6 +112,8 @@ def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
         "eval:agentic-engineer": ("scripts/eval.sh", ".moshpit/roles/agentic-engineer.md", head),
     }
     assert [commands.get(conn, "demo", n) for n in offered(conn)] == [None] * 4
+    p = conn.execute("SELECT setup_command, test_command FROM project").fetchone()
+    assert (p["setup_command"], p["test_command"]) == (None, None)  # the old columns are not written
 
 
 def test_resync_proposes_only_what_differs_from_the_operators_command(conn, repo):

@@ -318,6 +318,15 @@ def runnable(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] 
                            f" then accept the new one under {WHERE}.", e.hint)
 
 
+def refusal(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
+    """What `runnable` says when it refuses this command, else None."""
+    try:
+        runnable(conn, project_id, name)
+    except CommandError as e:
+        return e.message
+    return None
+
+
 def pending(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     """The proposals waiting for the operator, one per command name. `argv` is what adopt would store, and `shell`
     says it is ["sh", "-c", text] because the text uses shell syntax."""

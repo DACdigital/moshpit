@@ -194,10 +194,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                                                     " AND status = 'ready'", (pid,))]
         free = [t for t in ready_rows if not plan.task_hold(conn, pid, t)]
         ready = len(free)
-        no_setup = commands.waiting(conn, pid, "setup")
-        if no_setup and any(not t["worktree_path"] for t in free):  # sending them would be refused
-            return act("accept_command", f"{_plural(ready, 'ready task is', 'ready tasks are')} waiting for you to accept "
-                       "the setup command", no_setup, "home", "Open", ready)
+        no_setup = commands.refusal(conn, pid, "setup")
+        held = sum(1 for t in free if not t["worktree_path"]) if no_setup else 0  # sending these would be refused
+        if held:
+            title = (f"{_plural(held, 'ready task is', 'ready tasks are')} waiting for you to accept the setup command"
+                     if commands.waiting(conn, pid, "setup") else
+                     f"{_plural(held, 'ready task', 'ready tasks')} cannot start: the setup command cannot run")
+            others = f" {_plural(ready - held, 'other ready task', 'other ready tasks')} can start now." if ready > held else ""
+            return act("accept_command", title, f"{no_setup}{others}", "home", "Open", held)
         if ready:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
                        "Ready tasks have no agent yet.", "home", "Send", ready)

@@ -672,6 +672,10 @@ def test_the_upgrade_fills_what_the_repository_offers(tmp_path):
     for name in ("acceptance", "eval:gone"):
         commands.propose(c, "p", name, "make x", source_file=None, source_commit=None, reason="r")
         commands.adopt(c, "p", name, sha("make x"), by="local")
+    add_project(c, "q")
+    for pid in ("p", "q"):  # the newest acceptance text is one the repository took back
+        commands.propose(c, pid, "acceptance", "make old", source_file=None, source_commit=None, reason="r")
+        commands.withdraw(c, pid, "acceptance")
     c.execute("DROP TABLE repo_command")
     c.execute("DELETE FROM schema_version")
     c.execute("INSERT INTO schema_version VALUES (30)")
@@ -685,4 +689,6 @@ def test_the_upgrade_fills_what_the_repository_offers(tmp_path):
     assert [(s["name"], s["code"]) for s in commands.skipped(c, "p")] == [
         ("test", "UNKNOWN_PLACEHOLDER"), ("eval:Bad_Role", "UNKNOWN_COMMAND")]
     assert {a["name"]: a["dropped"] for a in commands.accepted(c, "p")} == {"acceptance": False, "eval:gone": True}
+    assert [tuple(r) for r in c.execute("SELECT project_id, text FROM repo_command WHERE name = 'acceptance'")] == [
+        ("p", "make x")]
     c.close()

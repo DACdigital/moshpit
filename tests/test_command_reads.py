@@ -1,13 +1,15 @@
 """Setup, test, eval and the merge check run only commands the operator accepted, and say in plain words what waits."""
 
 import contextlib
+import inspect
 import json
 
 import pytest
 
 from moshpit import commands, db, sandbox
+from moshpit.flow import checks
 from tests.command_store import accept, clear, set_command
-from tests.flow_env import GOOD_ADD, PLAN, builder, make_api
+from tests.flow_env import GOOD_ADD, PLAN, builder, make_api, run_git
 
 WAITS = "from the repository is not accepted yet. Accept it under 'Commands to review' on the project home page"
 SETUP_WAITS = "waiting for you to accept the setup command"
@@ -95,8 +97,11 @@ def test_a_text_that_cannot_be_a_command_is_not_taken_for_no_command(f):
 
 def test_a_newer_proposal_does_not_stop_the_accepted_command(f):
     tid = built(f)
+    project_yaml = f.repo / ".moshpit" / "project.yaml"
+    project_yaml.write_text(project_yaml.read_text().replace("python3 check.py", "touch newer"))
+    f.ok(f.post("/sync"))
     with store(f) as c:
-        commands.propose(c, "demo", "test", "touch newer", None, None, "from the repository")
+        assert [p["text"] for p in commands.pending(c, "demo")] == ["touch newer"]
     assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"]
     assert [r["command"] for r in f.sql("SELECT command FROM test_result")] == ["python3 check.py"]
 
@@ -123,11 +128,88 @@ def test_a_merge_waits_for_a_command_that_is_not_accepted(f, name, said):
     assert f.approvals("merge") == []
 
 
+EVAL = "eval:agentic-engineer"
+OTHER = "result is from another command; run it again"
+STALE = [  # (the command that changed after the checks passed, its new line or None for removed, what the refusal says)
+    pytest.param("test", "true", f"the tests {OTHER}", id="another test"),
+    pytest.param("test", None, "the project has no test_command", id="test removed"),
+    pytest.param(EVAL, "false", f"the eval {OTHER}", id="another eval")]
+
+
+def checked(f):
+    """A task whose test and eval passed."""
+    tid = built(f, EVAL_PLAN, "agentic-engineer")
+    with store(f) as c:
+        set_command(c, EVAL, "true")
+    assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"]
+    return tid
+
+
+def change(f, name, line):
+    with store(f) as c:
+        clear(c, name) if line is None else set_command(c, name, line)
+
+
+@pytest.mark.parametrize("name,line,said", STALE)
+def test_results_of_another_command_open_no_merge_gate(f, name, line, said):
+    tid = checked(f)
+    change(f, name, line)
+    code, message = error(f.post(f"/tasks/{tid}/merge-request"))
+    assert code == "CHECKS_REQUIRED" and said in message
+    assert f.approvals("merge") == []
+
+
+@pytest.mark.parametrize("name,line,said", STALE)
+def test_an_open_merge_gate_does_not_merge_on_results_of_another_command(f, name, line, said):
+    tid = checked(f)
+    f.ok(f.post(f"/tasks/{tid}/merge-request"))
+    change(f, name, line)
+    out = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    assert (out["outcome"], out["code"]) == ("failed", "CHECKS_REQUIRED") and said in out["message"]
+    assert f.task(tid)["status"] == "review"
+
+
+def test_a_refused_merge_goes_through_once_the_checks_ran_again(f):
+    tid = checked(f)
+    f.ok(f.post(f"/tasks/{tid}/merge-request"))
+    change(f, "test", "true")
+    assert f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]["outcome"] == "failed"
+    assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"]
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    assert f.task(tid)["status"] == "done"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_a_gate_reopened_for_a_new_commit_still_needs_accepted_commands(f, accepted):
+    """The checks did not run on that commit and the gate says so: merging is the person's call, but not without
+    accepted commands."""
+    tid = checked(f)
+    f.ok(f.post(f"/tasks/{tid}/merge-request"))
+    wt = f.task(tid)["worktree_path"]
+    run_git(wt, "commit", "-q", "--allow-empty", "-m", "late")
+    assert f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]["code"] == "BRANCH_MOVED"
+    if not accepted:
+        offer(f, "test", "make other")
+    out = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    if accepted:
+        assert out["outcome"] == "merged" and f.task(tid)["status"] == "done"
+    else:
+        assert out["code"] == "CHECKS_REQUIRED" and f"The test command {WAITS}" in out["message"]
+        assert f.task(tid)["status"] == "review"
+
+
+def test_the_merge_check_cannot_be_called_without_saying_which_test_runs():
+    assert inspect.signature(checks.merged_with_main).parameters["test"].default is inspect.Parameter.empty
+
+
 def test_the_merge_check_runs_the_accepted_command(f):
     tid = built(f)
+    with store(f) as c:  # passes on the branch alone, fails on the merge commit
+        set_command(c, "test", "test ! -e later.txt")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
-    with store(f) as c:
-        set_command(c, "test", "false")
+    (f.repo / "later.txt").write_text("x")
+    run_git(f.repo, "add", "later.txt")
+    run_git(f.repo, "commit", "-q", "-m", "main moved")
     code, message = error(f.post(f"/tasks/{tid}/merge-request"))
     assert code == "MERGE_CHECK" and "tests fail" in message
 
@@ -248,3 +330,25 @@ def test_the_project_view_does_not_show_the_old_values(f):
         c.execute("UPDATE role SET eval_command = 'stale-value'")
     r = f.c.get("/v1/projects/demo")
     assert r.status_code == 200 and "stale-value" not in r.text and "test_command" not in r.json()
+
+
+@pytest.mark.parametrize("line,title,said", [
+    ("make setup", "1 ready task is waiting for you to accept the setup command", f"The setup command {WAITS}."),
+    ("make {port}", "1 ready task cannot start: the setup command cannot run", "no value for {port}")])
+def test_the_card_counts_only_the_tasks_that_need_setup_and_says_why_they_wait(f, line, title, said):
+    first = ready(f)
+    second = f.ok(f.post("/tasks", {"title": "two"}))["id"]
+    with store(f) as c:
+        c.execute("UPDATE task SET status = 'ready', role_id = 'backend-dev' WHERE id = ?", (second,))
+    f.ok(f.post(f"/tasks/{first}/worktree"))
+    if "{" in line:
+        with store(f) as c:
+            set_command(c, "setup", line)
+    else:
+        offer(f, "setup", line)
+    card = f.get("/next").json()["action"]
+    assert (card["kind"], card["title"], card["count"]) == ("accept_command", title, 1)
+    assert said in card["detail"] and "1 other ready task can start now." in card["detail"]
+    reasons = {r["task_id"]: r["reason"] for r in f.get("/build/dispatcher").json()["waiting"]}
+    assert first not in reasons
+    assert (SETUP_WAITS if "{" not in line else said) in reasons[second]
