@@ -51,8 +51,8 @@ class _Git(Protocol):
     def __call__(self, *args: str, refs: list[str], max_output: int) -> str: ...
 
 
-# The agent can write the clone's config, so each setting that leaves something out of a log is overruled here.
-_FULL_LOG = ("--no-textconv", "--no-ext-diff", "--no-show-signature", "--diff-merges=separate")
+# The clone's config is not moshpit's own: a setting that leaves something out of a log or starts a program is overruled.
+_FULL_LOG = ("--no-textconv", "--no-show-signature", "--diff-merges=separate")
 
 
 def _clone_git(repo: Path | str, *args: str, refs: list[str], max_output: int) -> str:

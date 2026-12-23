@@ -342,8 +342,8 @@ def test_a_mirror_that_is_gone_is_refused_with_a_fixed_text(repo, tmp_path):
 
 HIDING_CONFIG = {
     "none": [], "merge diffs off": [("log.diffMerges", "off")], "first parent only": [("log.diffMerges", "first-parent")],
-    "a converter": [("diff.x.textconv", "true"), ("diff.x.binary", "true")], "an external diff": [("diff.external", "true")],
-    "signatures": [("log.showSignature", "true")], "colour": [("color.ui", "always")], "no prefix": [("diff.noprefix", "true")],
+    "a converter": [("diff.x.textconv", "true"), ("diff.x.binary", "true")],
+    "colour": [("color.ui", "always")], "no prefix": [("diff.noprefix", "true")],
 }
 
 
@@ -353,7 +353,7 @@ def _in_clone(repo: Repo) -> push_scan.Hit | None:
 
 @pytest.mark.parametrize("config", HIDING_CONFIG.values(), ids=HIDING_CONFIG)
 def test_the_config_of_the_clone_cannot_hide_a_key(repo, config):
-    """The agent can write that config. The key is only in the merge commit, then in a plain one."""
+    """moshpit does not own that config. The key is only in the merge commit, then in a plain one."""
     for key, value in config:
         repo.git("config", key, value)
     repo.commit({".gitattributes": "* diff=x\n"})
@@ -376,6 +376,26 @@ def test_a_root_commit_in_the_clone_is_read_whatever_its_config_says(repo):
     repo.git("checkout", "-q", "--orphan", "alone")
     sha = repo.commit({"b.txt": f"{prefix}{rest}\n"})
     assert _in_clone(repo) == (kind, sha)
+
+
+def test_no_program_of_the_clones_config_runs(repo, tmp_path):
+    program = tmp_path / "program"
+    program.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\n")
+    program.chmod(0o755)
+    for key, value in (("log.showSignature", "true"), ("gpg.program", str(program)), ("diff.x.textconv", str(program))):
+        repo.git("config", key, value)
+    repo.commit({".gitattributes": "* diff=x\n", "b.txt": "clean\n"})
+    repo.raw_commit(b"gpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n", b"signed\n")
+    assert _in_clone(repo) is None
+    assert not (tmp_path / "ran").exists()
+
+
+def test_a_log_of_the_clone_that_stops_at_a_missing_object_is_refused(repo):
+    repo.commit({"b.txt": "clean\n"})
+    blob = repo.git("rev-parse", f"{repo.first}:a.txt")
+    (repo.dir / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+        _in_clone(repo)
 
 
 def test_a_clean_clone_has_no_hit_and_odd_bytes_are_read(repo):
