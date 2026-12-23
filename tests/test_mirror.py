@@ -575,11 +575,11 @@ def test_pushes_of_two_projects_do_not_wait_for_each_other(made, data):
         assert _in_thread(other)
 
 
-@pytest.mark.parametrize("outer", [mirror.locks, mirror.push_lock], ids=["repo-locks", "push-lock"])
+@pytest.mark.parametrize("outer", ["locks", "push_lock"])
 @pytest.mark.parametrize("pid", [PID, "other"])
 def test_the_push_lock_is_refused_inside_a_lock_of_the_same_thread(made, data, outer, pid):
     """Waiting for a push while holding the repo locks would stop every writer, or both threads for ever."""
-    with outer(data, PID):
+    with getattr(mirror, outer)(data, PID):
         assert _refusal(lambda: mirror.push_lock(data, pid).__enter__()).category == "nested"
     with mirror.push_lock(data, pid):  # nothing is left marked as held
         pass
