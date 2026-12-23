@@ -231,6 +231,28 @@ def test_denied_dirs_and_below(env, sub):
     assert code(str(target / "new"), data, must_exist=False) == "PATH_DENIED"
 
 
+@pytest.mark.parametrize("sub", [".aws", ".azure", ".kube", ".gnupg"])
+def test_a_private_home_folder_and_below_is_denied(env, sub):
+    home, _, data = env
+    (home / sub / "p").mkdir(parents=True)
+    assert code(str(home / sub), data) == "PATH_DENIED"
+    assert code(str(home / sub / "p"), data) == "PATH_DENIED"
+    assert code(str(home / sub / "new"), data, must_exist=False) == "PATH_DENIED"
+
+
+def test_a_dotfiles_repo_linked_from_home_is_still_a_project_folder(env):
+    """Only the private folder in it is denied, not the repo that holds it."""
+    home, _, data = env
+    dotfiles = home / "dotfiles"
+    (dotfiles / "aws").mkdir(parents=True)
+    (dotfiles / "npmrc").write_text("x")
+    (home / ".aws").symlink_to(dotfiles / "aws")
+    (home / ".npmrc").symlink_to(dotfiles / "npmrc")
+    assert check_dir(str(dotfiles), data) == dotfiles
+    assert code(str(dotfiles / "aws"), data) == "PATH_DENIED"
+    assert code(str(home / ".aws"), data) == "PATH_DENIED"
+
+
 def test_symlink_into_denied_is_denied(env):
     home, _, data = env
     (home / "sneaky").symlink_to(home / ".ssh")
