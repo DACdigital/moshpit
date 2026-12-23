@@ -155,7 +155,8 @@ def _load_failure(url: str, why: str) -> dict:
 
 def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None) -> dict:
     """Open each URL at the viewport and return {viewport, size, findings} or {skipped: why}. Only a browser that
-    cannot start is a skip; a page that fails to load, answers 4xx/5xx or throws a script error is a finding."""
+    cannot start is a skip; a page that fails to load, answers 4xx/5xx, redirects to another host or throws a
+    script error is a finding."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -179,6 +180,11 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                 page.on("pageerror", _collect_into(errors))
                 try:
                     resp = page.goto(url, wait_until="load", timeout=30000)
+                    final = resp.url if resp is not None else url
+                    if urlparse(final).hostname not in LOOPBACK:  # a redirect must not lead to another host
+                        findings.append({"url": url, "kind": "offsite-redirect", "where": "page",
+                                         "detail": f"the page redirects to another host: {final}"[:300]})
+                        continue
                     if resp is not None and resp.status >= 400:
                         findings.append(_load_failure(url, f"HTTP {resp.status}"))
                         continue
@@ -299,7 +305,10 @@ def _urls(cfg: dict, port: int) -> tuple[str, list[str]]:
     paths = [str(p) for p in (cfg.get("paths") or ["/"])]
     if any("://" in p or p.startswith("//") for p in paths):
         raise ValueError("mobile_check paths must be paths, not absolute URLs")
-    return base, [urljoin(base, p) for p in paths]
+    urls = [urljoin(base, p) for p in paths]
+    if any(urlparse(u).hostname not in LOOPBACK for u in urls):  # a path may resolve elsewhere, e.g. "foo:bar"
+        raise ValueError("mobile_check paths must stay on 127.0.0.1 or localhost")
+    return base, urls
 
 
 def _stop(proc: subprocess.Popen) -> None:
