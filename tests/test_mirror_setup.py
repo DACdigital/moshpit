@@ -355,7 +355,7 @@ def test_a_database_that_cannot_be_read_is_a_plain_error(project, capsys):
 
 
 @pytest.mark.parametrize("args", [
-    ["merge-base", "--is-ancestor", "a" * 40], ["merge-base", "a" * 40, "b" * 40],
+    ["merge-base", "--is-ancestor", "a" * 40],
     ["rev-list", "a" * 40], ["rev-list", "--all", "--count", "a" * 40],
     ["update-ref", "-d", "refs/moshpit/holding/other"], ["update-ref", "-d", "refs/heads/main"]])
 def test_the_new_mirror_rows_take_their_fixed_shape_only(args):

@@ -123,8 +123,27 @@ def test_anything_but_the_shown_fingerprint_changes_nothing(forge, monkeypatch, 
     assert not forge.pinned.exists() and forge.audit() == []
 
 
-def test_without_a_terminal_nothing_is_scanned(forge, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "stdin", io.StringIO(FPR + "\n"))
+class Interrupted(Typed):
+    """A person who presses Ctrl-C at the prompt."""
+
+    def readline(self, *args: int) -> str:
+        raise KeyboardInterrupt
+
+
+def test_ctrl_c_at_the_prompt_changes_nothing(forge, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", Interrupted())
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    assert cli.main(["mirror", "trust-host", PID, "--db", str(forge.db)]) == 1
+    # the prompt's own answer for "no", not the text for an interrupt elsewhere
+    assert capsys.readouterr().err == "error: the fingerprint does not match; nothing was changed\n"
+    assert not forge.pinned.exists() and forge.audit() == []
+
+
+@pytest.mark.parametrize("stdin_tty,stdout_tty", [(False, True), (True, False), (False, False)],
+                         ids=["stdin-piped", "stdout-piped", "both"])
+def test_without_a_terminal_nothing_is_scanned(forge, monkeypatch, capsys, stdin_tty, stdout_tty):
+    monkeypatch.setattr(sys, "stdin", (Typed if stdin_tty else io.StringIO)(FPR + "\n"))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout_tty, raising=False)
     assert cli.main(["mirror", "trust-host", PID, "--db", str(forge.db)]) == 1
     assert "needs a terminal" in capsys.readouterr().err
     assert not forge.log.exists() and not forge.pinned.exists()
@@ -166,6 +185,17 @@ def test_an_unreadable_pinned_file_is_not_replaced_without_a_second_paste(forge,
     assert forge.pinned.read_bytes() == content
     assert trust(forge, monkeypatch, FPR, FPR) == 0
     assert forge.pinned.read_text() == LINE + "\n"
+
+
+def test_a_pinned_symlink_to_nothing_is_not_replaced_without_a_second_paste(forge, monkeypatch, capsys, tmp_path):
+    forge.pinned.parent.mkdir(mode=0o700)
+    forge.pinned.symlink_to(tmp_path / "nowhere")
+    assert trust(forge, monkeypatch, FPR) == 1
+    assert "old: the pinned file cannot be read" in capsys.readouterr().out
+    assert forge.pinned.is_symlink() and forge.audit() == []
+    assert trust(forge, monkeypatch, FPR, FPR) == 0
+    assert not forge.pinned.is_symlink() and forge.pinned.read_text() == LINE + "\n"
+    assert not (tmp_path / "nowhere").exists()
 
 
 def test_ed25519_is_taken_first_and_lines_for_another_host_are_ignored(forge, monkeypatch):
@@ -248,6 +278,26 @@ def test_a_write_that_fails_leaves_no_audit_row(forge, monkeypatch, capsys):
     assert not forge.pinned.exists() and forge.audit() == []
 
 
+class Stopped(io.StringIO):
+    """A terminal where Ctrl-C arrives while the last line is printed, after the pin and its row are written."""
+
+    def isatty(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        if "pinned" in text:
+            raise KeyboardInterrupt
+        return super().write(text)
+
+
+def test_ctrl_c_after_the_write_does_not_say_nothing_was_changed(forge, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", Typed(FPR + "\n"))
+    monkeypatch.setattr(sys, "stdout", Stopped())
+    assert cli.main(["mirror", "trust-host", PID, "--db", str(forge.db)]) == 1
+    assert capsys.readouterr().err == "error: stopped; run the command again to check\n"
+    assert forge.pinned.read_text() == LINE + "\n" and len(forge.audit()) == 1
+
+
 @pytest.mark.parametrize("host,port", [("-f", 22), ("a b", 22), ("forge.example;x", 22), ("a" * 254, 22),
                                        (HOST, 0), (HOST, 65536)])
 def test_the_runner_scans_only_a_plain_host_and_port(forge, host, port):
@@ -318,10 +368,12 @@ class Sshd:
             self.proc = None
 
 
-def _in_terminal(forge: Forge, *answers: str) -> tuple[int, str]:
-    """The real command in a pseudo-terminal, answering each prompt as a person would."""
+def _in_terminal(forge: Forge, *answers: str, keyscan: Path | None = None) -> tuple[int, str]:
+    """The real command in a pseudo-terminal, answering each prompt as a person would. `keyscan` stands in for
+    ssh-keyscan."""
+    seam = f"from moshpit import gitsafe; gitsafe.KEYSCAN = {str(keyscan)!r}; " if keyscan else ""
     master, slave = pty.openpty()
-    proc = subprocess.Popen([sys.executable, "-c", "import sys; from moshpit.cli import main; sys.exit(main())",
+    proc = subprocess.Popen([sys.executable, "-c", f"import sys; {seam}from moshpit.cli import main; sys.exit(main())",
                              "mirror", "trust-host", PID, "--db", str(forge.db)],
                             stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     os.close(slave)
@@ -337,6 +389,15 @@ def _in_terminal(forge: Forge, *answers: str) -> tuple[int, str]:
         out += chunk
     os.close(master)
     return proc.wait(timeout=60), out.decode()
+
+
+def test_ctrl_c_during_the_scan_is_a_fixed_text_and_changes_nothing(tmp_path):
+    forge = Forge(tmp_path)
+    # the stand-in scan interrupts the command that waits for it, as Ctrl-C in its terminal would
+    forge.scanner.write_text("#!/bin/sh\nkill -INT $PPID\nsleep 1\n")
+    code, out = _in_terminal(forge, keyscan=forge.scanner)
+    assert code == 1 and out.strip() == "error: stopped; run the command again to check", out
+    assert not forge.pinned.exists() and forge.audit() == []
 
 
 @pytest.mark.skipif(SSHD is None, reason="no sshd on this host")

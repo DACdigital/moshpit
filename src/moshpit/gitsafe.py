@@ -392,7 +392,8 @@ _SUBS_MIRROR: dict[str, _Sub] = {
                 eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names,
                 words=(_NOT_SHA,)),  # `^<base>`: what a sha has that the base lacks, for the person who confirms
     "rev-list": _Sub(shapes=((re.compile("--count"), _SHA_RE), (re.compile("--count"), _SHA_RE, _NOT_SHA))),
-    "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),)),
+    "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),
+                               (_SHA_RE, _SHA_RE))),  # the plain form: do two commits share history
     "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
                  refs=_refs_names),
     "diff": _Sub(flags=_DIFF_FLAGS, paths=True, refs=_refs_names),
@@ -796,6 +797,24 @@ def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] 
     return subprocess.CompletedProcess(cmd, r.returncode, r.stdout, r.stderr)
 
 
+# ---------------------------------------------------------------- the host key scan
+# Asks a server for its public host keys. What it returns is a claim of whoever answered: nothing trusts it until a
+# person compares the fingerprint with the one the forge publishes (`moshpit mirror trust-host`).
+
+KEYSCAN = "/usr/bin/ssh-keyscan"  # a test seam: only tests set it (a fake ssh-keyscan)
+
+
+def scan_host_keys(host: str, port: int, *, timeout: float = 30) -> str:
+    """The known_hosts lines the server at `host`:`port` offers, as ssh-keyscan prints them. One fixed argv, an env
+    built from nothing. Raises ArgRefused, RunnerError, RunnerTimeout and OutputTooLarge."""
+    if not re.fullmatch(_HOST, host) or len(host) > 253 or not 0 < port < 65536:
+        raise ArgRefused("the scan takes a plain host name and a port")
+    argv = [KEYSCAN, "-T", "10", "-t", "ed25519,ecdsa,rsa", "-p", str(port), host]
+    with _scratch_dir(None) as sc:
+        env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(sc), "TMPDIR": str(sc)}
+        return _spawn(argv, env, sc, None, timeout, 65536).stdout
+
+
 # ---------------------------------------------------------------- the import from the agent repo
 
 IMPORT_URL = "file:///moshpit-agent-repo"  # names no repo: what is read is decided by the upload command alone
@@ -853,21 +872,3 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
     finally:
         for fd in fds:
             os.close(fd)
-
-
-# ---------------------------------------------------------------- the host key scan
-# Asks a server for its public host keys. What it returns is a claim of whoever answered: nothing trusts it until a
-# person compares the fingerprint with the one the forge publishes (`moshpit mirror trust-host`).
-
-KEYSCAN = "/usr/bin/ssh-keyscan"  # a test seam: only tests set it (a fake ssh-keyscan)
-
-
-def scan_host_keys(host: str, port: int, *, timeout: float = 30) -> str:
-    """The known_hosts lines the server at `host`:`port` offers, as ssh-keyscan prints them. One fixed argv, an env
-    built from nothing. Raises ArgRefused, RunnerError, RunnerTimeout and OutputTooLarge."""
-    if not re.fullmatch(_HOST, host) or len(host) > 253 or not 0 < port < 65536:
-        raise ArgRefused("the scan takes a plain host name and a port")
-    argv = [KEYSCAN, "-T", "10", "-t", "ed25519,ecdsa,rsa", "-p", str(port), host]
-    with _scratch_dir(None) as sc:
-        env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(sc), "TMPDIR": str(sc)}
-        return _spawn(argv, env, sc, None, timeout, 65536).stdout

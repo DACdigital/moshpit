@@ -45,6 +45,8 @@ class FakeGate:
 
 
 class OkAdapter(ClaudeAdapter):
+    max_scratch_bytes = 4096  # pytest's temporary folders are long, and no real CLI runs here
+
     async def check(self, seat):
         return AuthStatus(True, "claude.ai")
 

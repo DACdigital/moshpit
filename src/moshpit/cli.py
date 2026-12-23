@@ -130,6 +130,8 @@ def _trust_host(pid: str, db_path: Path) -> int:
         return _no(mirror.MESSAGES[e.category])
     except sqlite3.Error:  # its text can name the file
         return _no("the moshpit database cannot be read or written")
+    except KeyboardInterrupt:  # Ctrl-C outside a prompt, before or after the write: no traceback
+        return _no("stopped; run the command again to check")
     finally:
         conn.close()  # rolls back an open transaction
 

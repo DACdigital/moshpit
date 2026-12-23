@@ -11,18 +11,10 @@ src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadm
 src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/sources.py:_write:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/po.py:_write:write: pending: write part 3 (discovery and agent files)
-src/moshpit/api.py:create_agent:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/acceptance.py:write_scenarios:write: pending: write part 4 (open-PR files)
-src/moshpit/flow/acceptance.py:_ingest:write: pending: write part 4 (open-PR files)
-src/moshpit/flow/acceptance.py:_copy_regular:write: pending: write part 4 (open-PR files); copies one evidence file, opened with mode x, into the data folder
 src/moshpit/flow/acceptance.py:run:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:prune:write: pending: write part 4 (open-PR files)
-src/moshpit/worktree.py:_exclude_root:write: pending: write part 4 (open-PR files); writes the checkout's .git/info/exclude
 src/moshpit/worktree.py:create:write: pending: write part 4 (open-PR files); the base is .worktrees or worktree_dir of the checkout. check_worktree_dir checks it at one moment; part 4 walks the base with a descriptor
 src/moshpit/flow/checks.py:_remove_stale:write: pending: write part 4 (open-PR files); removes scratch worktrees under that same checkout base
-src/moshpit/gates/approvals.py:after:write: pending: write part 4 (open-PR files)
 src/moshpit/template.py:write_template:write: pending: write part 4 (open-PR files); writes .gitignore of an existing checkout and follows a link that is already there
 src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR files); removes the scratch checkout under the worktree base
 src/moshpit/flow/checks.py:_run_cmds:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
@@ -71,3 +63,6 @@ src/moshpit/mirror.py:create:write: not agent-writable: builds, renames and clea
 src/moshpit/mirror_remote.py:_known_hosts_dir:write: not agent-writable: the known_hosts folder in the operator's data folder, which the sandbox hides from project commands; refused unless it is a real 0700 folder of this user
 src/moshpit/mirror_remote.py:trust_host:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW, random name) in that folder, renamed over the project's pinned file, or removed
 src/moshpit/upload_pack_wrapper.py:main:write: not agent-writable: an empty marker in moshpit's private per-call dir (not mounted in the sandbox), made with O_CREAT|O_EXCL; the wrapper runs alone, without moshpit's helpers
+src/moshpit/runs/scratch.py:create:write: not agent-writable: the run scratch root beside the data folder (refused unless a real 0700 folder of this user) and a new mkdtemp folder in it
+src/moshpit/runs/scratch.py:remove:write: agent-writable, already safe: only a real run- folder of this user directly in that root; rmtree follows no link
+src/moshpit/runs/scratch.py:unlock:write: agent-writable, already safe: each folder is opened O_PATH and O_NOFOLLOW and the mode is set on that fd
