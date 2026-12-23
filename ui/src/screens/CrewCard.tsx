@@ -23,23 +23,26 @@ function ResumeButton({ a, pid }: { a: Agent; pid: string }) {
     return api.runResume(pid, run.id)
   })
   return (
-    <div style={{ marginTop: 8 }}>
+    <div style={{ marginTop: 8, position: 'relative', zIndex: 1 }}>
       <button className="btn btn-line btn-sm" disabled={act.busy} onClick={resume}>Resume</button>
       {act.error && <div style={{ marginTop: 6, fontSize: 12, color: 'var(--danger)' }}>{act.error}</div>}
     </div>
   )
 }
 
-export function CrewCard({ a, d }: { a: Agent; d: ProjectDetail }) {
+/** `onOpen`: the whole card opens the agent's configuration; the stage name is the button that says so. */
+export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?: (a: Agent) => void }) {
   const role = d.roles.find((r) => r.id === a.role_id)
   const st = stateOf(a.status, a.started_at, a.step)
   const info = st ? STATE_INFO[st] : undefined
   return (
-    <div className={`card m ${st === 'stuck' ? 'stuck' : ''} ${role?.id === 'agentic-engineer' ? 'se' : ''}`} tabIndex={0}
+    <div className={`card m ${st === 'stuck' ? 'stuck' : ''} ${role?.id === 'agentic-engineer' ? 'se' : ''}`} tabIndex={onOpen ? undefined : 0}
       title={`${a.stage_name}: ${role?.name ?? a.role_id}${role?.band_name ? ` (${role.band_name})` : ''}`}>
       <Avatar spec={specFor(role, a)} state={st} size={64} />
       <div style={{ minWidth: 0 }}>
-        <div className="nm">{a.stage_name}</div>
+        <div className="nm">
+          {onOpen ? <button type="button" className="open" aria-haspopup="dialog" onClick={() => onOpen(a)}>{a.stage_name}</button> : a.stage_name}
+        </div>
         <div className="sub">
           {role ? <RoleTag role={role} /> : <span>{a.role_id}</span>}
         </div>
