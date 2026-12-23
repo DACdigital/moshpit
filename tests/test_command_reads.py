@@ -95,8 +95,11 @@ def test_a_text_that_cannot_be_a_command_is_not_taken_for_no_command(f):
 
 def test_a_newer_proposal_does_not_stop_the_accepted_command(f):
     tid = built(f)
+    project_yaml = f.repo / ".moshpit" / "project.yaml"
+    project_yaml.write_text(project_yaml.read_text().replace("python3 check.py", "touch newer"))
+    f.ok(f.post("/sync"))
     with store(f) as c:
-        commands.propose(c, "demo", "test", "touch newer", None, None, "from the repository")
+        assert [p["text"] for p in commands.pending(c, "demo")] == ["touch newer"]
     assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"]
     assert [r["command"] for r in f.sql("SELECT command FROM test_result")] == ["python3 check.py"]
 

@@ -193,7 +193,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
     wts = tmp_path / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    project = {"repo_path": str(repo), "main_branch": "main"}
+    project = {"repo_path": str(repo), "main_branch": "main", "test_command": None}
     real_run = subprocess.run
     guard = threading.Lock()
     state = {"in_flight": 0, "most": 0, "ops": 0}
