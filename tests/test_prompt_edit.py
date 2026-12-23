@@ -3,6 +3,7 @@
 Every secret here is made up. The project is a real git repository in a temporary folder."""
 
 import json
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -179,13 +180,34 @@ def test_a_file_that_changed_meanwhile_is_not_overwritten(api):
 
 
 def test_the_save_waits_for_the_repo_lock(api):
-    """A writer that holds the lock finishes first, and the save sees what it wrote."""
-    base, done = view(api)["base"], []
-    with REPO_LOCK:
-        t = threading.Thread(target=lambda: done.append(save(api, "My text.", base=base)), daemon=True)
-        t.start()
-        commit_file(api, ROLE_FILE, (api.repo / ROLE_FILE).read_text() + "First.\n")
-    t.join(timeout=30)
+    """Another writer holds the lock with a change that is written and not yet committed. The save must not look at that
+    state: it waits, and then sees the committed text."""
+    base, done, polls = view(api)["base"], [], []
+    f = api.repo / ROLE_FILE
+    probe = db.connect(api.app.state.db_path)
+    probe.execute("PRAGMA busy_timeout = 0")
+
+    def waiting():
+        """The save holds the database write lock, 50 polls in a row, or it has answered (it did not wait)."""
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+            probe.rollback()
+            polls.clear()
+        except sqlite3.OperationalError:
+            polls.append(1)
+        return done or len(polls) >= 50
+
+    t = threading.Thread(target=lambda: done.append(save(api, "My text.", base=base)), daemon=True)
+    try:
+        with REPO_LOCK:
+            f.write_text(f.read_text() + "First.\n")
+            t.start()
+            until(waiting, "the save waits for the lock")
+            assert not done, done[0].text
+            run_git(api.repo, "commit", "-q", "-m", "first", "--", ROLE_FILE)
+        t.join(timeout=30)
+    finally:
+        probe.close()
     refused(done[0], 409, "PROMPT_CHANGED")
 
 
