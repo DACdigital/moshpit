@@ -631,6 +631,18 @@ def test_list_and_get_projects(mc):
     assert err and "PROJECT_NOT_FOUND" in text
 
 
+def test_get_project_gives_no_prompt_text(mc):
+    f, m = mc
+    planted = f"ROLE-MARK sk-FAKE0000000000 {Path.home()}/private"
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE role SET prompt = ? WHERE project_id = 'demo'", (planted,))
+        c.execute("UPDATE agent SET prompt_additions = ? WHERE project_id = 'demo'", (planted,))
+        c.commit()
+    text = json.dumps(m.ok("get_project", project_id="demo"))
+    for part in ("ROLE-MARK", "sk-FAKE0000000000", f"{Path.home()}/private"):
+        assert part not in text, part
+
+
 def test_read_calls_are_not_audited(mc):
     f, m = mc
     before = len(audit_of(f))
