@@ -65,14 +65,12 @@ def detail(conn: sqlite3.Connection, data_dir: Path | str | None, project: sqlit
     run = conn.execute("SELECT * FROM run WHERE project_id = ? AND agent_id = ? ORDER BY created_at DESC, rowid DESC"
                        " LIMIT 1", (pid, agent_id)).fetchone()
     limits = {**setup["budget"], **setup["context"]}
-    local = models.parse(setup["model"])
     return {
         "id": agent_id,
-        "stage_name": agent["stage_name"],
+        "stage_name": _clean(agent["stage_name"]),
         "status": agent["def_status"],
         "role": {"id": role["id"], "name": _clean(role["name"]), "purpose": _clean(role["purpose"])},
         "model": _clean(setup["model"]),
-        "runs_on": f"local:{_clean(local[0])}" if local else "seat",
         "seat": _seat(data_dir, pid, setup["model"]),
         "mode": setup["mode"],
         "tools": {k: [_clean(t) for t in setup["tools"].get(k, [])] for k in ("allow", "deny")},

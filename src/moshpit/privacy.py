@@ -81,20 +81,47 @@ def _unwrap(text: str) -> str:
 
 # The secrets a repo file can hold beside the key shapes above. Each pattern starts once per word or literal and never
 # rescans, so large input stays linear.
-_VALUE = r"""("[^"\n]*"|'[^'\n]*'|[^\s"'`,;]+)"""
+# A value runs to the next space, whatever it holds; a quoted one also takes what is glued to its end. Hiding a few
+# characters too many is fine, showing the rest of a password is not.
+_VALUE = r"""(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`)\S*|\S+)"""
+# A name that ends in one of these words, also in camelCase: clientSecret, DB_PASS, signing_key.
+_SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|secretkey|accesskey|privatekey"
+                r"|[_-]key|[_-]pass|(?-i:[a-z]Key))")
+_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 _CONFIG_SECRETS = (
-    (re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)"),
-     "<secret>"),
+    (re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)"), "<secret>"),
+    (re.compile(r"""\b(Authorization["'`*]{0,4}[ \t]*[:=][ \t]*["'`]?(?:(?:Basic|Bearer|token)[ \t]+)?)\S+""",
+                re.IGNORECASE), r"\1<secret>"),
     (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
-    (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,})"), "<secret>"),
+    (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})"), "<secret>"),
     (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+"), "<secret>"),
     (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
-    (re.compile(rf"""(?<![\w-])((?:(?:[\w-]*[_-])?(?:token|secret|password|passwd|apikey)|[\w-]*[_-]key)"""
-                rf"""["']?[ \t]*[:=][ \t]*){_VALUE}""", re.IGNORECASE), r"\1<secret>"),
+    (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*(?:\n[ \t]*)?){_VALUE}""",
+                re.IGNORECASE), r"\1<secret>"),
+    (re.compile(rf"(?<![\w-])(--(?:password|passwd|passphrase|pwd|token|secret|api[_-]?key)[ \t]+){_VALUE}",
+                re.IGNORECASE), r"\1<secret>"),
     # a long run of letters and digits with no separator; names with - or _ stay readable
     (re.compile(r"(?<![A-Za-z0-9+])(?=[A-Za-z+]*\d)(?=[0-9+]*[A-Za-z])[A-Za-z0-9+]{32,}"), "<secret>"),
 )
-_URL_LOGIN = re.compile(r"(?<=://)[^/@]*@")
+_WORD = re.compile(r"\S+")
+# A home folder, wherever it stands: also glued to markdown marks or a shell redirect.
+_HOME_DIR = re.compile(r"""/(?:home|Users)/[^/\s"'`<>:;,]+""")
+
+
+def _hide_login(word: re.Match[str]) -> str:
+    """The login of a URL runs to the last @ of the word, so a password with @ or / is hidden whole. No regex: linear."""
+    head, mark, rest = word[0].partition("://")
+    return f"{head}{mark}<secret>@{rest.rpartition('@')[2]}" if "@" in rest else word[0]
+
+
+def _hide_config_secrets(text: str) -> str:
+    home = str(Path.home()).rstrip("/")
+    if home:
+        text = text.replace(home, "~")
+    text = _WORD.sub(_hide_login, _HOME_DIR.sub("~", text))
+    for pattern, shown in _CONFIG_SECRETS:
+        text = pattern.sub(shown, text)
+    return text
 
 TEXT_CAP = 20_000  # characters of one input the cleaners take
 
@@ -112,15 +139,13 @@ def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long
     """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
     URL queries, hide paths, and only then cut, so no cut or line break leaves a piece of a path or a key.
     `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools.
-    `secrets` also hides what a project file can hold: env and password values, URL logins, private keys and more key
-    shapes. Only TEXT_CAP characters of the input are cleaned and kept."""
+    `secrets` also hides what a project file can hold: env and password values, URL logins, private keys, more key
+    shapes and any home folder. Only TEXT_CAP characters of the input are cleaned and kept."""
     text = _cap(text, last=bool(last))
     if wrapped:
         text = _unwrap(text)
     if secrets:
-        text = _URL.sub(lambda url: _URL_LOGIN.sub("<secret>@", url[0]), text)
-        for pattern, shown in _CONFIG_SECRETS:
-            text = pattern.sub(shown, text)
+        text = _hide_config_secrets(text)
     text = _TOKEN.sub("<secret>", _URL.sub(lambda url: url[0].partition("?")[0], text))
     if long_tokens:
         text = _LONG_TOKEN.sub("<secret>", text)

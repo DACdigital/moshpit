@@ -131,7 +131,8 @@ def test_system_prompt_is_the_one_a_run_gets(api):
     assert d["session"]["run_id"] == "A-05.1" and d["session"]["started_at"]
 
 
-@pytest.mark.parametrize(("text", "secret"), SECRETS)
+@pytest.mark.parametrize(("text", "secret"), SECRETS,
+                         ids=[text.replace(HOME, "HOME").replace("\n", " ") for text, _ in SECRETS])
 def test_a_recognised_secret_is_hidden_whole(text, secret):
     """Each row alone, so no other row can hide it by accident."""
     assert secret not in safe_text(text, secrets=True)
@@ -225,7 +226,9 @@ def test_other_routes_give_no_prompt_text(api, call):
 @pytest.mark.parametrize("text", [
     "a" * 200_000, "A=" * 100_000, "eyJ-" * 50_000, "password" * 25_000, "-" * 200_000,
     "-----BEGIN PRIVATE KEY-----" * 8_000, "://" * 60_000, "_token= " * 25_000,
-], ids=["run", "assign", "jwt", "word", "dashes", "pem", "scheme", "empty-value"])
+    "a://" * 50_000, 'password="\\" ' * 20_000, "--token " * 25_000, "/home/" * 30_000, "Authorization: " * 14_000,
+], ids=["run", "assign", "jwt", "word", "dashes", "pem", "scheme", "empty-value", "urls", "open-quotes", "flags",
+        "homes", "auth"])
 def test_cleaning_large_hostile_text_ends(text):
     """The per-test timeout is the check: a quadratic pattern does not end in time on these."""
     safe_text(text, secrets=True)
