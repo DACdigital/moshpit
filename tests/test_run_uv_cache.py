@@ -261,4 +261,10 @@ def test_a_cache_folder_swapped_for_a_link_starts_no_run(env, tmp_path):
 
     rid = run(go())
     assert env.run(rid)["status"] == "failed" and not env.sdk.clients
-    assert str(tmp_path) not in " ".join(e["message"] for e in env.events(rid, "error"))
+    said = " ".join(e["message"] for e in env.events(rid, "error"))
+    assert "uv cache of this task is not a folder" in said and str(tmp_path) not in said
+
+
+def test_a_manager_with_no_event_bus_has_no_tasks_to_watch(env):
+    quiet = RunManager(env.db_path, None, env.mgr.adapter, env.gate, env.mgr.data_dir)
+    run(asyncio.wait_for(quiet.watch_tasks(), 5))
