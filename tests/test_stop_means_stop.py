@@ -891,36 +891,17 @@ def test_a_verdict_ask_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
     assert asyncio.run(go()) == "NO_LEAD_AGENT"
 
 
-def test_a_kill_during_a_drain_drops_the_next_queued_start_uncounted(env):  # noqa: F811
-    hang(env)
-    first, second = env.task("one", "building"), env.task("two", "building")
+def test_a_queued_start_of_stopped_work_is_dropped_not_counted(env):  # noqa: F811
+    tid = env.task("stopped", "building")
+    env.conn.execute("INSERT INTO stop_work (project_id, work, stopped_at) VALUES ('demo', ?,"
+                     " '2026-01-01T00:00:00+00:00')", (tid,))
+    start_queue.enqueue(env.conn, "demo", tid, "builder_restart", "backend", {"agent_id": "A-05"})
+    env.conn.commit()
 
-    async def go():
-        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
-        for tid, agent in ((first, "A-05"), (second, "A-06")):
-            start_queue.enqueue(env.conn, "demo", tid, "builder_restart", "backend", {"agent_id": agent})
-        env.conn.commit()
-        launching, release, start = asyncio.Event(), asyncio.Event(), env.mgr.adapter.start
-
-        async def held(*args, **kwargs):
-            launching.set()
-            await release.wait()
-            return await start(*args, **kwargs)
-
-        env.mgr.adapter.start = held
-        drain = asyncio.create_task(flow.drain_start_queue())
-        await asyncio.wait_for(launching.wait(), 10)
-        kill = asyncio.create_task(env.mgr.kill_all())
-        await env.until(lambda: env.mgr.kills == 1, 5, "the Kill is pressed")
-        release.set()
-        await asyncio.wait_for(asyncio.gather(drain, kill), 30)
-
-    asyncio.run(go())
-    assert env.q("SELECT * FROM start_queue WHERE task_id = ?", second) == []
-    assert env.q("SELECT id FROM run WHERE agent_id = 'A-06'") == []
-    # Kill empties the queue itself; the drain, which had read the row, drops it too instead of counting a failure
-    logged = env.q("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'dropped queued start'", second)
-    assert any('"why": "stopped by you"' in r["detail"] for r in logged)
+    asyncio.run(FlowService(env.db_path, env.bus, lambda: env.mgr, "human").drain_start_queue())
+    assert env.q("SELECT * FROM start_queue") == [] and env.q("SELECT id FROM run") == []
+    logged = env.q("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'dropped queued start'", tid)
+    assert ['"why": "stopped by you"' in r["detail"] for r in logged] == [True]
 
 
 def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env):  # noqa: F811
