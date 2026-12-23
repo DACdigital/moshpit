@@ -138,6 +138,27 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
                  (*fields.values(), project_id, approval_id))
 
 
+def show_verdict(conn, project_id: str, approval_id: str, verdict: dict | None, override: str | None) -> None:
+    """Show the Discovery verdict of this moment on the sign gate, in the caller's transaction. Without a ready
+    verdict the gate is an override, with an audit row: only the human decides it."""
+    payload = get(conn, project_id, approval_id)["payload"] | {"verdict": verdict, "override": bool(override),
+                                                                "override_reason": override}
+    _update(conn, project_id, approval_id, payload=db.dumps(payload), **({"mode": "human"} if override else {}))
+    if override:
+        audit.record(conn, project_id, "marked override sign gate", "approval", approval_id, {"reason": override},
+                     actor_type="moshpit", actor_id="moshpit")
+
+
+def _verdict_gap(conn, project_id: str) -> tuple[str, str | None]:
+    """(Discovery stage, why a signature now would be an override). The reason is None after a ready verdict, and
+    for a project with no Discovery row."""
+    row = conn.execute("SELECT stage, json_extract(verdict, '$.best') AS best FROM discovery WHERE project_id = ?",
+                       (project_id,)).fetchone()
+    if row is None or (row["stage"] == "ready" and row["best"] == 1):
+        return "", None
+    return row["stage"], "the last verdict is not yet" if row["best"] == 0 else "no verdict yet"
+
+
 def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, raised_by_role: str, actor_type: str,
                            actor_id: str, note: str) -> list[dict]:
     """Close the task's open gates of one kind that an agent of `raised_by_role` raised, inside the caller's
@@ -390,6 +411,7 @@ def human_only(gate: str, payload: dict) -> bool:
     if gate in ANSWERABLE and "kind" in payload:
         return classify(payload["kind"]).to_human
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
+            or (gate == "phase" and bool(payload.get("override")))
             or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
                                          or payload.get("reopened") or payload.get("mobile_checked"))))
 
@@ -451,6 +473,13 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             over = decide_mode(policy, "budget", amount=a["payload"].get("requested"), autonomy="supervised")
             if over.configured_mode == "lead" and over.mode == "human":
                 raise GateError(403, "OVER_CAP", "the raise is above the budget cap; a human must decide")
+    if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
+        stage, gap = _verdict_gap(conn, project_id)
+        # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
+        if gap and decider_kind != "human" and stage != "not_started":
+            raise GateError(403, "NOT_READY", "Discovery has no ready verdict; only a human can sign it")
+        if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
+            show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
     status = OUTCOMES[outcome]
     _update(conn, project_id, approval_id, status=status, decided_by=decider_id, decider_kind=decider_kind,
             decision_note=note, answer=db.dumps(answer) if outcome == "answer" else None, decided_at=db.now())
