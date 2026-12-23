@@ -1,0 +1,81 @@
+"""A run never executes commands outside the sandbox. Real CLI, real bubblewrap and socat, a fake model: these tests
+fail, and do not skip, on a machine without the sandbox tools."""
+
+import asyncio
+import os
+import tempfile
+
+import pytest
+from claude_agent_sdk import ClaudeSDKClient
+
+from moshpit.workers import claude
+from moshpit.workers.base import Decision, RunSpec, Seat
+from moshpit.workers.claude import ClaudeAdapter, extra_path, resolve_cli, stage_wrapper
+from tests import fake_model
+
+IN_SANDBOX = "grep -c '^Seccomp:.2' /proc/self/status >> ran"
+
+
+@pytest.fixture(autouse=True)
+def _real_cli(monkeypatch):
+    monkeypatch.setattr(claude, "resolve_cli", resolve_cli)  # the suite points it at a fake path
+
+
+def drive(tmp_path, commands, path_front=None):
+    """One run of the real CLI in `tmp_path/work`; the events it gave."""
+    work, config = tmp_path / "work", tmp_path / "config"
+    work.mkdir()
+    config.mkdir()
+    stage_wrapper(tmp_path / "data")
+
+    async def go(url, short):
+        env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "fake-key", "TMPDIR": short,
+               "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        if path_front:
+            env["PATH"] = os.pathsep.join(p for p in (str(path_front), extra_path(), os.environ["PATH"]) if p)
+        # The suite refuses the default SDK client because a session costs money and needs a seat; this one has neither.
+        adapter = ClaudeAdapter(lambda options: ClaudeSDKClient(options))
+        handle = await adapter.start(RunSpec(
+            run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode="build", prompt="go",
+            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env))
+        seen = []
+        async with asyncio.timeout(90):
+            async for event in adapter.events(handle):
+                seen.append(event)
+                if event.kind == "permission_request":
+                    await adapter.answer(handle, event.data["request_id"], Decision(True))
+                if event.kind == "turn_end":
+                    await adapter.stop(handle)
+        return seen
+
+    with fake_model.serve(commands) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
+        events = asyncio.run(go(url, short))
+    ran = work / "ran"
+    return events, ran.read_text().split() if ran.exists() else []
+
+
+def test_bash_runs_inside_the_sandbox(tmp_path):
+    events, ran = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX])
+    assert ran == ["1", "1"], [e.data for e in events]
+
+
+def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_path):
+    broken = tmp_path / "bin"
+    broken.mkdir()
+    (broken / "socat").write_text("#!/bin/sh\nexit 1\n")
+    (broken / "socat").chmod(0o755)
+
+    events, ran = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX], path_front=broken)
+
+    assert ran == []
+    assert [e.data["ok"] for e in events if e.kind == "tool_result"] == [False]
+    errors = [e.data for e in events if e.kind == "error"]
+    assert len(errors) == 1 and "sandbox did not start" in errors[0]["message"], errors
+    assert events[-1].kind == "finished" and events[-1].data["exit_reason"] == "crashed"
+
+
+@pytest.mark.parametrize("text", ["Exit code 1\nSandbox is required but failed to initialize: x", "no such file"])
+def test_the_output_of_a_failed_command_stops_no_run(tmp_path, text):
+    command = "printf '%s\\n' " + " ".join(f"'{line}'" for line in text.split("\n")[1:] or [text]) + "; exit 1"
+    events, ran = drive(tmp_path, [command, IN_SANDBOX])
+    assert ran == ["1"] and not [e for e in events if e.kind == "error"], [e.data for e in events]
