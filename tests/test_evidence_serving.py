@@ -164,7 +164,15 @@ def _get(client, path, spec_version, receive, send):
     client.portal.call(client.app, scope, receive, send)
 
 
-@pytest.mark.parametrize("ends", ["whole body sent", "disconnect message", "send fails"])
+def test_an_empty_file_is_served_and_has_no_range(client, folder):
+    (folder / "a.webm").touch()
+    r = client.get(f"{URL}/R-1/S1/run1/a.webm")
+    assert r.status_code == 200 and r.content == b"" and r.headers["content-length"] == "0"
+    r = client.get(f"{URL}/R-1/S1/run1/a.webm", headers={"Range": "bytes=-5"})
+    assert r.status_code == 416 and r.headers["content-range"] == "bytes */0"
+
+
+@pytest.mark.parametrize("ends", ["whole body sent", "file cut short", "disconnect message", "send fails"])
 def test_a_big_file_is_streamed_and_its_descriptor_is_closed(client, folder, ends):
     f = folder / "a.webm"
     f.touch()
@@ -180,6 +188,8 @@ def test_a_big_file_is_streamed_and_its_descriptor_is_closed(client, folder, end
             return
         chunks.append(len(message["body"]))
         open_during.append(len(_open_descriptors(f)))
+        if ends == "file cut short":
+            os.truncate(f, 0)
         if ends == "disconnect message":
             gone.set()
             await anyio.sleep_forever()  # a client that takes no more data
@@ -192,4 +202,7 @@ def test_a_big_file_is_streamed_and_its_descriptor_is_closed(client, folder, end
         assert ends == "send fails"
     assert open_during[0] == 1 and _open_descriptors(f) == []
     assert max(chunks) <= 1024 * 1024  # a chunk at a time, never the whole file in memory
-    assert len(chunks) == 1 if ends != "whole body sent" else sum(chunks) == 8 * 1024 * 1024
+    if ends == "whole body sent":
+        assert sum(chunks) == 8 * 1024 * 1024
+    else:
+        assert len(chunks) == 1

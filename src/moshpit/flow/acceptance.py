@@ -32,6 +32,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote
 
 import yaml
@@ -43,6 +44,7 @@ from moshpit.safe_read import (
     FileMissing,
     ReadError,
     open_safe,
+    open_under,
     read_bytes_safe,
     read_text_safe,
     write_bytes_under,
@@ -58,9 +60,10 @@ WRITERS = ("po-agent", "test-agent")
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
+MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webm": "video/webm",
+               ".mp4": "video/mp4", ".zip": "application/zip"}  # the only files that are served: KINDS and traces
 LOG_TAIL = 4000
 SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")  # item, scenario and run in an evidence url
-NAME_RE = re.compile(r"^[^/\\\x00]{1,200}$")
 MAX_SCENARIOS, MAX_TITLE, MAX_TEXT, MAX_NOTE = 40, 200, 2000, 4000
 KEEP_FAILED = 5          # failing runs kept per scenario, besides the newest run
 YOUNG_S = 600            # a run folder without result.json younger than this is a run in progress
@@ -622,15 +625,14 @@ def done_summary(conn, pid: str, tid: str) -> str | None:
     return None
 
 
-def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: str) -> Path:
-    """The path of one evidence file. Every segment is checked; the resolved path must lie inside the evidence root
-    (a symlink that leads outside is refused)."""
-    bad = GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")
-    if not all(SEG_RE.match(x or "") for x in (item, scenario, run)) or not NAME_RE.match(name or "") \
-            or name in (".", "..", "result.json"):
-        raise bad
-    base = evidence_root(data_dir, pid, item).resolve()
-    path = (base / scenario / run / name).resolve()
-    if base not in path.parents or not path.is_file():
-        raise bad
-    return path
+def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: str) -> tuple[BinaryIO, int, str]:
+    """One evidence file, open, with its size and media type. The caller closes it. A project command made the file, so
+    no link below the data folder is followed. The size limit is the one of the storage: what is stored can be opened."""
+    media = next((m for ext, m in MEDIA_TYPES.items() if name.lower().endswith(ext)), None)
+    try:
+        if media and all(SEG_RE.match(x) for x in (item, scenario, run)):
+            f, size = open_under(data_dir, ("evidence", pid, item, scenario, run), name, max_bytes=MAX_EVIDENCE_BYTES)
+            return f, size, media
+    except ReadError:  # missing, a link, a FIFO, a folder, too large: one answer for all
+        pass
+    raise GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")
