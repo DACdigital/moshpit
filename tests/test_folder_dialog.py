@@ -77,7 +77,8 @@ class Proc:
 
 
 class World:
-    """What is on the machine: `tools` on PATH, `portal` = ok | cancel | code2 | hang | broken | dead | apostrophe."""
+    """What is on the machine: `tools` on PATH, `portal` = ok | cancel | code2 | hang | broken | dead | apostrophe |
+    mute | callhang."""
 
     def __init__(self, tools=("gdbus", "zenity", "kdialog"), portal="ok", zenity="ok", kdialog="ok", path=None,
                  zenity_out=None, exec_fail=()):
@@ -115,12 +116,16 @@ class World:
             self.monitor = Out()
             if self.portal == "dead":  # no such service: the monitor exits at once
                 self.monitor.close()
+            elif self.portal == "mute":  # the service is there but never emits a line
+                pass
             else:
                 self.monitor.q.put("Monitoring signals from all objects owned by org.freedesktop.portal.Desktop\n")
             p = Proc(argv, stdout=self.monitor)
         elif name == "gdbus" and any("OpenFile" in a for a in argv):
             if self.portal == "broken":
                 p = Proc(argv, out="", rc=1)
+            elif self.portal == "callhang":  # the call itself never answers: _run kills it at its timeout
+                p = Proc(argv, out="", hang=True)
             else:
                 if self.portal in ("ok", "apostrophe"):
                     self.monitor.q.put(f"{HANDLE}: org.freedesktop.portal.Request.Response "
@@ -624,3 +629,51 @@ def test_no_dialog_timeout_key_means_120_seconds(tmp_path, home, monkeypatch):
     cfg.write_text(f"fs:\n  roots: ['{home}']\n")
     monkeypatch.setenv("MOSHPIT_CONFIG", str(cfg))
     assert userconfig.fs_dialog_timeout() == 120.0
+
+
+# Exception chaining (B904): every raise inside an except block of folder_dialog says `from err` or `from None`,
+# never an implicit chain. Each of the four is triggered here and its exception must carry __cause__ or
+# __suppress_context__. The module's own seams carry the tests (_popen/_stop through `use`, the clock as a fake):
+# _Unavailable is caught inside choose_folder, so only a direct _portal call sees the object it was raised from.
+
+
+class FakeClock:
+    """The clock boundary: a fixed timestamp for the deadline maths, so no test reads the wall clock."""
+
+    def monotonic(self) -> float:
+        return 0.0
+
+
+def test_a_silent_monitor_leaves_the_portal_unavailable_with_a_clean_exception(monkeypatch):
+    use(monkeypatch, World(portal="mute"))
+    # The monitor wait is 5 s inside _portal and the fake never emits, so it ends in queue.Empty; the deadline
+    # argument is not read on this path.
+    with pytest.raises(folder_dialog._Unavailable) as caught:
+        folder_dialog._portal("/usr/bin/gdbus", 0.0)
+    assert caught.value.__cause__ is not None or caught.value.__suppress_context__
+
+
+def test_a_hanging_portal_call_leaves_the_portal_unavailable_with_a_clean_exception(monkeypatch):
+    use(monkeypatch, World(portal="callhang"))
+    # deadline 0.0 is in the past: the call gets the 0.01 s floor of _run and the hanging fake never answers in time.
+    with pytest.raises(folder_dialog._Unavailable) as caught:
+        folder_dialog._portal("/usr/bin/gdbus", 0.0)
+    assert caught.value.__cause__ is not None or caught.value.__suppress_context__
+
+
+def test_a_portal_that_stops_answering_times_out_with_a_clean_exception(monkeypatch):
+    use(monkeypatch, World(portal="hang"))
+    monkeypatch.setattr(folder_dialog, "time", FakeClock())  # a fixed timestamp: the response wait gets its full 0.3 s
+    with pytest.raises(TimeoutError) as caught:
+        folder_dialog._portal("/usr/bin/gdbus", 0.3)
+    assert caught.value.__cause__ is not None or caught.value.__suppress_context__
+
+
+def test_the_folder_dialog_timeout_error_is_raised_with_a_clean_exception(home, monkeypatch):
+    use(monkeypatch, World(portal="hang", path=str(home)))
+    with pytest.raises(folder_dialog.DialogError) as caught:
+        folder_dialog.choose_folder(timeout=0.4)
+    err = caught.value
+    assert (err.status, err.code) == (504, "FOLDER_DIALOG_TIMEOUT")
+    assert err.__cause__ is not None or err.__suppress_context__
+    assert slot_is_free()
