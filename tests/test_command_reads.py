@@ -3,6 +3,7 @@
 import contextlib
 import inspect
 import json
+from pathlib import Path
 
 import pytest
 
@@ -195,6 +196,24 @@ def test_a_gate_reopened_for_a_new_commit_still_needs_accepted_commands(f, accep
         assert out["outcome"] == "merged" and f.task(tid)["status"] == "done"
     else:
         assert out["code"] == "CHECKS_REQUIRED" and f"The test command {WAITS}" in out["message"]
+        assert f.task(tid)["status"] == "review"
+
+
+@pytest.mark.parametrize("late,merged", [("def add(a, b):\n    return 0\n", False), (GOOD_ADD + "# late\n", True)],
+                         ids=["checks failed", "checks passed"])
+def test_a_reopened_gate_counts_the_checks_that_ran_on_its_commit(f, late, merged):
+    tid = checked(f)
+    f.ok(f.post(f"/tasks/{tid}/merge-request"))
+    wt = Path(f.task(tid)["worktree_path"])
+    (wt / "add.py").write_text(late)
+    run_git(wt, "commit", "-qam", "late")
+    assert f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]["code"] == "BRANCH_MOVED"
+    assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"] is merged
+    out = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    if merged:
+        assert out["outcome"] == "merged" and f.task(tid)["status"] == "done"
+    else:
+        assert out["code"] == "CHECKS_REQUIRED" and "the latest tests run did not pass" in out["message"]
         assert f.task(tid)["status"] == "review"
 
 

@@ -96,3 +96,14 @@ def test_the_sha_is_resolved_from_the_main_repo_not_the_worktree(env, conn, monk
     monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, **kw: sandbox.RunResult(0, "ok", ""))
     checks.run_checks(conn, Bus(), project, task, wt.parent / "data")
     assert _stored(conn) == tested != forged
+
+
+def test_passing_judges_the_commit_the_caller_pinned(env, conn, monkeypatch):
+    repo, wt, project, task = env
+    monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, **kw: sandbox.RunResult(0, "ok", ""))
+    checks.run_checks(conn, Bus(), project, task, wt.parent / "data")
+    pinned = _stored(conn)
+    run_git(wt, "commit", "-q", "--allow-empty", "-m", "the branch moves on")
+    assert checks.passing(conn, project, task, head=pinned) == (True, "")
+    ok, why = checks.passing(conn, project, task)
+    assert not ok and "older commit" in why
