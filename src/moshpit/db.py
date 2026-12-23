@@ -161,7 +161,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
     v28 adds start_stop (a new table only).
     v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
-    v30 runs that again, for commands synced before sync proposed them."""
+    v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
