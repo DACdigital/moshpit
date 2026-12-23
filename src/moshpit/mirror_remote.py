@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from moshpit import gitsafe, mirror
-from moshpit.mirror import _data, _project_id, _real_dir
+from moshpit.mirror import _data, _project_id, _read_small, _real_dir
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +34,8 @@ _KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecds
 _SSH_URL = re.compile(r"ssh://(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?/[A-Za-z0-9_./~-]+\Z")
 _SCP_URL = re.compile(r"[A-Za-z0-9_.-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
 _FILE_URL = re.compile(r"file:///[A-Za-z0-9_./+-]+\Z")  # the test seam only
+_SSH_HOST = re.compile(r"ssh://(?:[^@/]+@)?(?P<host>[^:/@]+)(?::(?P<port>[0-9]+))?/")
+_SCP_HOST = re.compile(r"[^@/:]+@(?P<host>[^:/]+):(?P<port>)")
 _TASK_REF = re.compile(r"refs/heads/task/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -80,6 +82,53 @@ def host_key_fingerprint(line: str) -> str:
     if len(blob) < 4 + n + 4 or blob[4:4 + n] != keytype.encode():
         raise bad
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+@mirror.refusals(RemoteUnavailable)
+def remote_host(remote: str) -> tuple[str, int]:
+    """The host (lower case, as ssh looks it up) and port of an ssh or scp remote. Raises RemoteUnavailable(bad_remote)
+    for anything else."""
+    _remote_ok(remote)
+    m = _SSH_HOST.match(remote) or _SCP_HOST.match(remote)
+    port = int(m.group("port") or 22) if m else 0
+    if not m or not 0 < port < 65536:
+        raise RemoteUnavailable("bad_remote")
+    return m.group("host").lower(), port
+
+
+@mirror.refusals(RemoteUnavailable)
+def scan_host_key(host: str, port: int) -> str:
+    """The known_hosts line of the key `host`:`port` offers: ed25519 first, then ecdsa, then rsa. It is only what the
+    other end claims; `trust_host` needs the person's confirmation. Raises RemoteUnavailable: remote_failed when the
+    scan cannot run, host_key when no usable key came back."""
+    try:
+        out = gitsafe.scan_host_keys(host, port)
+    except gitsafe.RunnerError:
+        raise RemoteFailed(None, "00000000") from None
+    name = host if port == 22 else f"[{host}]:{port}"
+    found: dict[str, str] = {}
+    for line in out.splitlines():
+        parts = line.split(" ")
+        if len(parts) == 3 and parts[0] == name:
+            found.setdefault(parts[1], line)
+    for keytype in _KEY_TYPES:
+        if keytype in found:
+            return found[keytype]
+    raise RemoteUnavailable("host_key")
+
+
+@mirror.refusals(RemoteUnavailable)
+def pinned_host_key(data_dir: Path | str, pid: str) -> tuple[str, str | None] | None:
+    """What is pinned for the project: None when there is no file, else `(host, fingerprint)`. A file that cannot be
+    read as one key line gives `("", None)`: something is there, so it is never replaced without a second yes."""
+    path = known_hosts_path(data_dir, pid)
+    if not os.path.lexists(path):
+        return None
+    try:
+        line = _read_small(path, "host_key").decode("ascii").removesuffix("\n")
+        return line.split(" ")[0], host_key_fingerprint(line)
+    except (mirror.MirrorUnavailable, UnicodeDecodeError):
+        return "", None
 
 
 def _known_hosts_dir(data: Path, *, make: bool) -> Path:
