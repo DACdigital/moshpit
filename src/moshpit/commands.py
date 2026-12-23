@@ -208,6 +208,13 @@ def _supersede(conn: sqlite3.Connection, project_id: str, name: str, actor_type:
                      actor_type=actor_type, actor_id=actor_id)
 
 
+def withdraw(conn: sqlite3.Connection, project_id: str, name: str, actor_type: str = "moshpit",
+             actor_id: str = "sync") -> None:
+    """The repository no longer offers this command: its pending proposal can no longer be adopted."""
+    _lock(conn)
+    _supersede(conn, project_id, name, actor_type, actor_id)
+
+
 def offer(text: str) -> tuple[list[str] | None, list[str]]:
     """The argv the line splits to (None when it needs a shell) and what adopt would store. Refuses the rest."""
     try:

@@ -204,7 +204,7 @@ def test_triggers_fire_once_per_key(build):
         assert [t["key"] for t in first] == ["phase:discovery", "phase:design"]
         advisor.record(c, "demo", first)
         assert advisor.check(c, p) == []
-        for i in range(2):
+        for _ in range(2):
             c.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, outcome, ran_at)"
                       " VALUES ('demo', ?, ?, 'tests', 'x', 'fail', 't')", (db.new_uid(), cancel))
         c.execute("INSERT INTO review (project_id, uid, task_id, verdict, created_at) VALUES ('demo', ?, ?, 'changes', 't')",

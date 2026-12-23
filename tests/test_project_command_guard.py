@@ -24,6 +24,7 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
     ("integrations/forge.py", "default_runner"): "argv built by forge.py for gh or glab",
     ("workers/claude.py", "check"): "the agent CLI's own `auth status`",
     ("folder_dialog.py", "_popen"): "the desktop folder dialog (gdbus, zenity, kdialog) with a fixed argv",
+    ("upload_pack_wrapper.py", "main"): "the sandbox command of the mirror import, built by gitsafe.fetch_import",
 }
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may

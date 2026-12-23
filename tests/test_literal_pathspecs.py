@@ -14,6 +14,7 @@ import pytest
 
 from moshpit import privacy
 from moshpit.flow import gitio, plan, roadmap_view
+from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 
 # (name, twin the glob or magic reading of name would also reach). A directory name holds one file, `f`.
@@ -107,7 +108,7 @@ def test_failed_commit_leaves_nothing_of_ours_staged_and_the_twin_alone(repo, na
     hook = repo / ".git" / "hooks" / "pre-commit"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
-    with pytest.raises(Exception):
+    with pytest.raises(GateError):
         gitio.commit_paths(repo, [name], "note")
     assert _staged(repo) == [ft]  # our path is unstaged again; the twin's own staging is not ours to undo
     assert (repo / fn).read_text() == "name-2\n"  # the working file keeps its change
@@ -121,7 +122,7 @@ def test_failed_commit_with_nothing_else_staged_leaves_nothing_staged(repo, name
     hook = repo / ".git" / "hooks" / "pre-commit"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
-    with pytest.raises(Exception):
+    with pytest.raises(GateError):
         gitio.commit_paths(repo, [name], "note")
     assert _staged(repo) == []
 
