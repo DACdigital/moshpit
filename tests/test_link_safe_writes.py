@@ -1,4 +1,5 @@
-"""A link planted where moshpit writes leads nowhere: the acceptance, worktree and spec restore writers."""
+"""A link planted where moshpit writes or removes leads nowhere: the acceptance, worktree, spec restore, check log,
+handoff note and template writers, and the removal of old runs and scratch checkouts."""
 
 import asyncio
 import os
@@ -8,11 +9,16 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance
+from moshpit import db, sandbox
+from moshpit.flow import acceptance, checks
+from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, write_bytes_under
+from moshpit.template import write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from tests.conftest import run_git
 from tests.flow_env import PLAN
 from tests.test_acceptance import acc, to_scenario_gate  # noqa: F401  (fixture)
+from tests.test_api import client  # noqa: F401  (fixture)
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 
 
@@ -107,6 +113,35 @@ def test_an_exclude_file_that_is_no_regular_file_stops_the_create_cleanly(repo, 
     assert (outside / "exclude").read_text() == "keep\n" and not (repo / ".worktrees").exists()
 
 
+@pytest.mark.parametrize(("plant", "why"), [
+    (lambda path: path.mkdir(), "Is a directory"),
+    (lambda path: path.write_bytes(b"caf\xe9\n"), "UnicodeDecodeError"),
+], ids=["folder", "not-utf-8"])
+def test_an_exclude_file_that_cannot_be_read_is_a_409_that_names_it(client, repo, plant, why):  # noqa: F811
+    assert client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
+    task = client.post("/v1/projects/demo/tasks", json={"title": "t"}).json()["id"]
+    path = repo / ".git" / "info" / "exclude"
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    plant(path)
+    r = client.post(f"/v1/projects/demo/tasks/{task}/worktree")
+    assert r.status_code == 409, r.text
+    error = r.json()["error"]
+    assert error["code"] == "WORKTREE_FAILED" and ".git/info/exclude" in error["message"] and why in error["message"]
+    assert str(repo) not in error["message"] and not (repo / ".worktrees").exists()
+
+
+@pytest.mark.parametrize("place", ["wts", "wts/sub"])
+def test_a_worktree_folder_that_became_a_link_gets_no_worktree(repo, outside, place):
+    manager = WorktreeManager(repo, worktree_dir="wts/sub")  # its check runs here, before the link is there
+    (repo / place).parent.mkdir(exist_ok=True)
+    (repo / place).symlink_to(outside)
+    with pytest.raises(WorktreeError, match="could not make the worktree folder") as e:
+        manager.create("T-1")
+    assert str(repo) not in str(e.value)
+    assert list(outside.iterdir()) == [] and "task/T-1" not in run_git(repo, "branch")
+
+
 def evidence_run(tmp_path, command):
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir()
@@ -195,3 +230,96 @@ def test_a_linked_spec_file_is_replaced_on_withdraw(build_flow, outside):  # noq
     f.ok(f.decide(gate["id"], "withdraw", note="a mistake"))
     assert victim.read_text() == "keep"
     assert not path.is_symlink() and path.read_text() == approved
+
+
+SKIPPED = "printf '<testsuite><testcase name=\"test_s1\"><skipped/></testcase></testsuite>' > {results}"
+
+
+def test_old_runs_behind_a_linked_evidence_folder_are_not_removed(tmp_path, outside):
+    for name in ("a", "b"):
+        (outside / name).mkdir()
+        (outside / name / "result.json").write_text('{"outcome": "pass"}')
+    wt, data = tmp_path / "wt", tmp_path / "data"
+    wt.mkdir()
+    item = data / "evidence" / "demo" / "R-1"
+    item.mkdir(parents=True)
+    (item / "S1").symlink_to(outside)
+    spec = {"item": "R-1", "command": SKIPPED, "pid": "demo", "scenarios": [{"id": "S1"}]}
+    out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
+    assert out["scenarios"][0]["outcome"] == "not-run"  # nothing is written for it, only the old runs are looked at
+    assert sorted(p.name for p in outside.iterdir()) == ["a", "b"]
+
+
+class Bus:
+    def publish(self, *a, **k):
+        pass
+
+
+@pytest.fixture
+def checked(tmp_path, repo, conn):
+    """(project, task) with a worktree in tmp_path/wts, as the checks take them."""
+    wt = tmp_path / "wts" / "T-1"
+    wt.parent.mkdir()
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(wt), "main")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p',?,'p',?,?)",
+                 (db.new_uid(), str(repo), db.now()))
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, worktree_path, created_by,"
+                 " created_at) VALUES ('p','T-1',?,'ph','t','building','task/T-1',?,'t',?)",
+                 (db.new_uid(), str(wt), db.now()))
+    conn.commit()
+    return ({"id": "p", "repo_path": str(repo), "main_branch": "main", "test_command": "echo ran"},
+            dict(conn.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone()))
+
+
+def test_a_check_log_is_not_written_through_a_linked_folder(tmp_path, conn, checked, outside):
+    data = tmp_path / "data"
+    (data / "tests").mkdir(parents=True)
+    (data / "tests" / "T-1").symlink_to(outside)
+    with pytest.raises(GateError) as e:
+        checks.run_checks(conn, Bus(), *checked, data)
+    assert (e.value.status, e.value.code) == (409, "LOG_NOT_SAVED") and str(tmp_path) not in e.value.message
+    assert list(outside.iterdir()) == []
+    assert conn.execute("SELECT COUNT(*) FROM test_result").fetchone()[0] == 0
+    assert [p.name for p in (tmp_path / "wts").iterdir()] == ["T-1"]  # the scratch checkout is gone
+
+
+def test_a_check_log_is_saved_in_a_data_folder_that_does_not_exist_yet(tmp_path, conn, checked):
+    checks.run_checks(conn, Bus(), *checked, tmp_path / "new" / "data")
+    ref = conn.execute("SELECT log_ref FROM test_result").fetchone()[0]
+    assert Path(ref).parent == tmp_path / "new" / "data" / "tests" / "T-1" and "ran" in Path(ref).read_text()
+
+
+def test_the_scratch_checkout_is_not_removed_through_a_link(tmp_path, conn, checked, outside, monkeypatch):
+    def swap(cmd, **kw):  # during the run the folder of the worktrees is replaced by a link
+        kept = outside / Path(kw["cwd"]).name
+        kept.mkdir()
+        (kept / "keep").write_text("keep")
+        os.rename(tmp_path / "wts", tmp_path / "wts.old")
+        (tmp_path / "wts").symlink_to(outside)
+        return sandbox.RunResult(0, "ok", "")
+    monkeypatch.setattr(sandbox, "run_project_command", swap)
+    checks.run_checks(conn, Bus(), *checked, tmp_path / "data")
+    assert len(list(outside.glob("_test-T-1-*/keep"))) == 1
+
+
+def test_a_stale_scratch_checkout_is_not_removed_through_a_link(tmp_path, checked, outside):
+    old = outside / "_merge-T-1-dead"
+    old.mkdir()
+    (old / "keep").write_text("keep")
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    os.rename(tmp_path / "wts", tmp_path / "wts.old")
+    (tmp_path / "wts").symlink_to(outside)
+    checks.merged_with_main(*checked, timeout=30)
+    assert (old / "keep").read_text() == "keep"
+
+
+def test_the_template_writes_no_gitignore_through_a_link(repo, outside):
+    (repo / ".gitignore").symlink_to(outside / "new")
+    write_template(repo, "Demo")
+    assert list(outside.iterdir()) == [] and (repo / ".gitignore").is_symlink()
+
+
+def test_the_template_keeps_a_gitignore_that_is_there(repo):
+    (repo / ".gitignore").write_text("mine\n")
+    write_template(repo, "Demo")
+    assert (repo / ".gitignore").read_text() == "mine\n"
