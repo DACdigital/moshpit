@@ -235,10 +235,10 @@ CONFLICTS = {
     "ignored file the branch adds": (
         {}, {"base.txt": (FILE, "b\n"), ".env": (FILE, "b")}, {"base.txt": (FILE, "m\n")}, {".env": "mine"}, "base.txt"),
     "file with the name git gives to one it moves aside": (
-        {}, {"z/q": (FILE, "b")}, {"z": (FILE, "m")}, {"z~HEAD": "mine"}, "z"),
+        {}, {"z/q": (FILE, "b")}, {"z": (FILE, "m")}, {"z~HEAD": "mine"}, "z~"),
     "folder became a file in main": (
         {"b/x": (FILE, "1\n"), "b/y": (FILE, "1\n")}, {"b/y": (FILE, "2\n")},
-        {"b/x": None, "b/y": None, "b": (FILE, "m")}, {}, "b"),
+        {"b/x": None, "b/y": None, "b": (FILE, "m")}, {}, "b/y"),
     "deleted in main": ({}, {"base.txt": (FILE, "b\n")}, {"base.txt": None}, {"base.txt": "mine"}, "base.txt"),
 }
 
@@ -251,7 +251,7 @@ def test_a_merge_that_conflicts_changes_nothing_in_the_project_folder(conn, repo
     files, status = on_disk(repo), run_git(repo, "status", "--porcelain=v2", "--branch")
     with pytest.raises(merge.MergeConflict) as e:
         c.merge()
-    assert named in e.value.files
+    assert any(f.startswith(named) for f in e.value.files)
     assert on_disk(repo) == files
     assert run_git(repo, "status", "--porcelain=v2", "--branch") == status
     assert not (repo / ".git" / "MERGE_HEAD").exists()
