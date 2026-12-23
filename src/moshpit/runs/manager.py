@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models, sandbox, seats, stops
+from moshpit import audit, commands, db, models, sandbox, seats, stops
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -1032,8 +1032,11 @@ class RunManager:
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
 
     def _make_worktree(self, c, project: dict, task: dict, actor_id: str) -> dict:
-        mgr = WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"],
-                              project["setup_command"])
+        try:
+            setup = commands.runnable(c, project["id"], "setup")
+        except commands.CommandError as e:
+            raise RunError(409, e.code, e.message)
+        mgr = WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"], setup)
         try:
             wt = mgr.create(task["id"])
         except WorktreeError as e:

@@ -508,6 +508,20 @@ CREATE TABLE IF NOT EXISTS command_proposal (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS command_proposal_one_pending ON command_proposal (project_id, name) WHERE state = 'pending';
 
+-- The commands the repository offers, as the last sync read them (schema 32), replaced by each sync. It says which
+-- commands the operator still has to accept and which accepted ones the repository dropped. Nothing runs from it.
+CREATE TABLE IF NOT EXISTS repo_command (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  source_file TEXT,
+  source_commit TEXT,
+  code TEXT,  -- set when the text cannot be a command, with the reason
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, name)
+);
+
 -- Operator policy settings such as sandbox_hosts and seat_owner (schema 29), written only by the operator.
 CREATE TABLE IF NOT EXISTS project_setting (
   project_id TEXT NOT NULL REFERENCES project(id),

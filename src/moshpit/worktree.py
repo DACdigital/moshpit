@@ -64,12 +64,13 @@ class WorktreeManager:
     it only reads, and `create` and `remove` raise WorktreeError, so nothing is made or removed at the odd place."""
 
     def __init__(self, repo_path: Path | str, worktree_dir: str = DEFAULT_WORKTREE_DIR,
-                 main_branch: str = "main", setup_command: str | None = None):
+                 main_branch: str = "main", setup: list[str] | None = None):
+        """`setup` is the accepted setup command (commands.runnable)."""
         self.repo = Path(repo_path).resolve()
         self.dir_error = check_worktree_dir(self.repo, worktree_dir)
         self.root = self.repo / (DEFAULT_WORKTREE_DIR if self.dir_error else worktree_dir)
         self.main_branch = main_branch
-        self.setup_command = setup_command
+        self.setup = setup
 
     @staticmethod
     def branch_for(task_id: str) -> str:
@@ -84,7 +85,7 @@ class WorktreeManager:
         path = self.path_for(task_id)
         if path.exists():
             raise WorktreeError(f"worktree already exists: {path}")
-        if self.setup_command and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+        if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
             raise WorktreeError(f"setup command did not run: {refused}")
         self._exclude_root()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -101,9 +102,9 @@ class WorktreeManager:
 
     def run_setup(self, path: Path) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
-        if not self.setup_command:
+        if not self.setup:
             return
-        r = sandbox.run_project_command(self.setup_command, kind="setup", cwd=path, repo=self.repo,
+        r = sandbox.run_project_command(self.setup, kind="setup", cwd=path, repo=self.repo,
                                         timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
         if r.limit == "unavailable":
             raise WorktreeError(f"setup command did not run: {r.reason}")

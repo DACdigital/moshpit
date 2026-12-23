@@ -8,6 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
+from moshpit import commands
 from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
@@ -189,9 +190,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "spec-review", "Review spec", d["blocked"])
             a["item"] = d["item"]
             return a, w
-        ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'ready'",
-                                                    (pid,))]
-        ready = sum(1 for t in ready_rows if not plan.task_hold(conn, pid, t))
+        ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
+                                                    " AND status = 'ready'", (pid,))]
+        free = [t for t in ready_rows if not plan.task_hold(conn, pid, t)]
+        ready = len(free)
+        no_setup = commands.waiting(conn, pid, "setup")
+        if no_setup and any(not t["worktree_path"] for t in free):  # sending them would be refused
+            return act("accept_command", f"{_plural(ready, 'ready task is', 'ready tasks are')} waiting for you to accept "
+                       "the setup command", no_setup, "home", "Open", ready)
         if ready:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
                        "Ready tasks have no agent yet.", "home", "Send", ready)
