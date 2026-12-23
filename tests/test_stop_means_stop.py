@@ -834,3 +834,30 @@ def test_a_start_while_the_kill_is_still_stopping_workers_gets_a_new_lead(env): 
         await env.mgr.stop_all()
 
     asyncio.run(go())
+
+
+def test_kill_ends_the_runs_side_by_side(env):  # noqa: F811
+    env.sdk.behavior = hang_behavior()
+    tids = [env.task("one", "ready"), env.task("two", "ready")]
+
+    async def go():
+        for agent, tid in zip(("A-05", "A-06"), tids, strict=True):
+            await env.mgr.start_run("demo", agent, tid)
+        await env.settle()
+        entered, release = [], asyncio.Event()
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):
+            entered.append(args)
+            await release.wait()
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
+        kill = asyncio.create_task(env.mgr.kill_all())
+        try:  # one slow worker must not hold up the next: a person's start waits for the lead's end only so long
+            await env.until(lambda: len(entered) == 2, 5, "both stops asked")
+        finally:
+            release.set()
+            await kill
+
+    asyncio.run(go())
