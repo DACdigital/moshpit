@@ -30,6 +30,7 @@ QUESTIONS = [
 ]
 ANSWERS = {"Which database should we use?": "SQLite", "Which port does it listen on?": "9090"}
 DECIDE_URL = re.compile(r"/approvals/[^/]+/decide$")
+LIST_URL = re.compile(r"/approvals\?")
 
 
 @pytest.fixture
@@ -269,11 +270,111 @@ def test_a_questions_list_can_be_rejected_with_a_note(browser, serve):
         loaded(page)
         card = page.locator("article.pass").first
         card.get_by_role("button", name="Reject").click()
-        dlg = page.get_by_role("dialog", name="Reject this question")
+        dlg = page.get_by_role("dialog", name="Reject these questions")
+        assert "The agent gets your note and no answers." in dlg.inner_text()
         dlg.get_by_label("Note").fill("Not needed now")
         dlg.get_by_role("button", name="Reject").click()
         page.get_by_text("Which database should we use?").wait_for(state="detached")
         got = row(path, made["id"])
         assert got["status"] == "rejected" and got["decision_note"] == "Not needed now"
+    finally:
+        close_page(page)
+
+def test_a_pick_several_question_keeps_every_pick_and_a_second_click_removes_one(browser, serve):
+    text = "Which browsers?"
+    base_url, path, raised = serve(raises=[{"questions": [
+        {"text": text, "multi": True, "options": ["Chrome", "Firefox", "Safari, desktop"]}]}])
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        loaded(page)
+        card = page.locator("article.pass").first
+        assert "Pick one or more" in card.inner_text()
+        box = card.get_by_role("textbox")
+
+        def click(name):
+            card.get_by_role("button", name=name).click()
+
+        def pressed():
+            return card.locator("button[aria-pressed=true]").all_inner_texts()
+
+        click("Chrome")
+        click("Safari, desktop")  # an option with a comma in it stays one pick
+        click("Firefox")
+        assert box.input_value() == "Chrome, Safari, desktop, Firefox"
+        assert pressed() == ["Chrome", "Firefox", "Safari, desktop"]
+        click("Safari, desktop")
+        assert box.input_value() == "Chrome, Firefox"
+        click("Chrome")
+        assert box.input_value() == "Firefox" and pressed() == ["Firefox"]
+        click("Firefox")
+        assert box.input_value() == "" and card.get_by_role("button", name="Answer").is_disabled()
+        click("Chrome")
+        click("Firefox")
+        card.get_by_role("button", name="Answer").click()
+        page.get_by_text(text).wait_for(state="detached")
+        assert row(path, raised[0]["id"])["answer"] == {text: "Chrome, Firefox"}
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("payload", [{"questions": QUESTIONS[:1]}, {"question": "Which database?"}], ids=["list", "single"])
+def test_an_answered_card_stays_disabled_until_the_list_has_reloaded(browser, serve, payload):
+    base_url, path, raised = serve(raises=[payload])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        loaded(page)
+        card = page.locator("article.pass").first
+        card.get_by_role("textbox").fill("SQLite")
+        held, sent = [], []
+        page.route(LIST_URL, lambda route: held.append(route))  # the reload after the answer never arrives
+        page.on("request", lambda r: sent.append(r.url) if DECIDE_URL.search(r.url) else None)
+        button = card.get_by_role("button", name="Answer")
+        with page.expect_response(DECIDE_URL):
+            button.click()
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        assert button.is_disabled() and card.get_by_role("button", name="Reject").is_disabled()
+        button.click(force=True)
+        assert len(sent) == 1
+        assert row(path, raised[0]["id"])["status"] == "answered"
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("payload,text", [
+    ({"question": "Which database?"}, "The agent gets your note."),
+    ({"question": "Which database?", "suggested_answer": "SQLite"},
+     "The agent gets your note and goes on with its suggested answer."),
+], ids=["no suggestion", "suggestion"])
+def test_rejecting_one_question_promises_the_suggested_answer_only_when_there_is_one(browser, serve, payload, text):
+    base_url, _, _ = serve(raises=[payload])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        loaded(page)
+        page.locator("article.pass").first.get_by_role("button", name="Reject").click()
+        dlg = page.get_by_role("dialog", name="Reject this question")
+        assert dlg.locator("p").all_inner_texts() == [text]
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("gate,screen", [("stuck", "approvals"), ("question", "inbox")])
+def test_a_decided_card_shows_a_dict_answer_as_one_line_per_question(browser, serve, gate, screen):
+    base_url, path, _ = serve(raises=[])
+    conn = db.connect(path)
+    made = approvals.raise_gate(conn, EventBus(), DEMO_ID, gate, "Asked", payload={"questions": QUESTIONS}).approval
+    approvals.decide(conn, EventBus(), DEMO_ID, made["id"], "answer", decider_kind="human", decider_id="human",
+                     answer=ANSWERS)
+    conn.close()
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/{screen}")
+        card = page.locator("article.pass.done", has_text="Which port does it listen on?")
+        card.wait_for()
+        text = card.inner_text()
+        assert "Which database should we use?: SQLite\nWhich port does it listen on?: 9090" in text
+        assert "{" not in text
     finally:
         close_page(page)
