@@ -42,6 +42,7 @@ from moshpit import gitsafe
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
+from moshpit.safe_read import write_new_under
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -110,6 +111,7 @@ def extra_path() -> str:
 PACKAGE_DIR = Path(__file__).resolve().parent
 WRAPPER = PACKAGE_DIR / "cli_env.sh"
 _staged: dict[str, str] | None = None  # {"path", "sha256"} of the staged copy, set by stage_wrapper
+SHELL_WRAPPER = PACKAGE_DIR / "clean_shell.sh"  # the shell of a read-only role, see `clean_shell`
 # Names the SDK itself sets for the CLI (subprocess_cli.py connect()); their values come from the SDK, not from us.
 SDK_NAMES = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE",
              "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "CLAUDE_AGENT_SDK_CLIENT_APP",
@@ -136,56 +138,54 @@ def _uid() -> int:
     return os.getuid()
 
 
-def _stage_dir_ok(d: Path) -> None:
+def _stage_dir_ok(d: Path, what: str = "CLI wrapper") -> None:
     """The staging dir is a real dir (not a symlink) of this user with mode 0700, or this raises, naming the condition."""
+    where = f"the {what} dir ({d.name})"
+    # The wrapper is staged once, at server start; the clean shell at every run start.
+    again = "restart moshpit" if what == "CLI wrapper" else "start the run again"
     try:
         st = d.lstat()
     except FileNotFoundError:
-        raise RuntimeError("the CLI wrapper dir is missing") from None
+        raise RuntimeError(f"{where} is missing: {again}") from None
     if stat.S_ISLNK(st.st_mode):
-        raise RuntimeError("the CLI wrapper dir is a symlink")
+        raise RuntimeError(f"{where} is a symlink: remove it and {again}")
     if not stat.S_ISDIR(st.st_mode):
-        raise RuntimeError("the CLI wrapper dir is not a directory")
+        raise RuntimeError(f"{where} is not a directory: remove it and {again}")
     if st.st_uid != _uid():
-        raise RuntimeError("the CLI wrapper dir is not owned by this user")
+        raise RuntimeError(f"{where} is not owned by this user: remove it and {again}")
     if stat.S_IMODE(st.st_mode) != 0o700:
-        raise RuntimeError(f"the CLI wrapper dir has mode {stat.S_IMODE(st.st_mode):04o}, not 0700")
+        raise RuntimeError(f"{where} has mode {stat.S_IMODE(st.st_mode):04o}, not 0700: run `chmod 700` on it")
 
 
-def stage_wrapper(data_dir: Path | str | None = None) -> str:
-    """Copy the packaged cli_env.sh to <data dir>/cli/cli_env.sh (mode 0500, dir 0700, both this user's) and record the
-    SHA-256 of what was installed. The SDK executes this copy, never the packaged file: git checks the package file out
-    group-writable under umask 002, so its own mode proves nothing. The source must be the real file of this package
-    (no symlink, not elsewhere). Refuses a dir that exists with another owner or mode, or that is a symlink."""
-    global _staged
+def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
+    """Copy a packaged script to d/name (mode 0500, dir d 0700, both this user's) and return its path and SHA-256.
+    The source must be the real file of this package (no symlink, not elsewhere). Refuses a dir that exists with
+    another owner or mode, or that is a symlink."""
     try:
-        src_st = WRAPPER.lstat()
+        src_st = source.lstat()
     except OSError:
-        raise RuntimeError("the packaged CLI wrapper is missing") from None
+        raise RuntimeError(f"the packaged {what} is missing") from None
     if stat.S_ISLNK(src_st.st_mode):
-        raise RuntimeError("the packaged CLI wrapper is a symlink")
-    if not stat.S_ISREG(src_st.st_mode) or WRAPPER.resolve() != PACKAGE_DIR.resolve() / "cli_env.sh":
-        raise RuntimeError("the packaged CLI wrapper is not the file of the moshpit package")
-    body = WRAPPER.read_bytes()
-    base = Path(data_dir) if data_dir is not None else default_db_path().parent
-    base.mkdir(parents=True, exist_ok=True)
-    d = base / "cli"
+        raise RuntimeError(f"the packaged {what} is a symlink")
+    if not stat.S_ISREG(src_st.st_mode) or source.resolve() != PACKAGE_DIR.resolve() / source.name:
+        raise RuntimeError(f"the packaged {what} is not the file of the moshpit package")
+    body = source.read_bytes()
     try:
         os.mkdir(d, 0o700)
     except FileExistsError:
         pass
-    _stage_dir_ok(d)
-    target = d / WRAPPER.name
+    _stage_dir_ok(d, what)
+    target = d / name
     try:
         mode = target.lstat().st_mode
         if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
-            raise RuntimeError("the CLI wrapper target is not a regular file (a directory or another kind of file)")
+            raise RuntimeError(f"the {what} target is not a regular file (a directory or another kind of file)")
     except FileNotFoundError:
         pass
     # Written under a unique name in the same 0700 dir, then renamed over the target: the rename is atomic and
     # replaces an older copy (or a link in its place) without following it, so two servers on one data dir never see
     # a half-written or a missing copy and never fight over the name.
-    tmp = d / f".{WRAPPER.name}.{os.getpid()}.{uuid.uuid4().hex}"
+    tmp = d / f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
     try:
         try:
@@ -196,47 +196,104 @@ def stage_wrapper(data_dir: Path | str | None = None) -> str:
         os.rename(tmp, target)
     except OSError:
         tmp.unlink(missing_ok=True)
-        raise RuntimeError("the CLI wrapper cannot be put in place") from None
+        raise RuntimeError(f"the {what} cannot be put in place") from None
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _staged = {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
-    cli_wrapper()
-    return str(target)
+    return {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
 
 
-def cli_wrapper() -> str:
-    """The staged wrapper, after the checks that run before EVERY exec; it stages first if nothing was staged yet.
-    Fails closed, and the message names the condition: dir (symlink, owner, mode), copy (missing, symlink, not a
-    regular file, owner, mode, hash differing from the installed file)."""
-    if _staged is None:
-        stage_wrapper()
-    assert _staged is not None
-    target = Path(_staged["path"])
+def _verify(staged: dict[str, str], what: str) -> str:
+    """The checks that run before EVERY use of a staged script. Fails closed, and the message names the condition:
+    dir (symlink, owner, mode), copy (missing, symlink, not a regular file, owner, mode, hash differing)."""
+    target = Path(staged["path"])
     _stage_dir_ok(target.parent)
     try:
         fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        raise RuntimeError("the staged CLI wrapper is missing") from None
+        raise RuntimeError(f"the staged {what} is missing") from None
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise RuntimeError("the staged CLI wrapper is a symlink") from None
-        raise RuntimeError("the staged CLI wrapper cannot be opened") from None
+            raise RuntimeError(f"the staged {what} is a symlink") from None
+        raise RuntimeError(f"the staged {what} cannot be opened") from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise RuntimeError("the staged CLI wrapper is not a regular file")
+            raise RuntimeError(f"the staged {what} is not a regular file")
         if st.st_uid != _uid():
-            raise RuntimeError("the staged CLI wrapper is not owned by this user")
+            raise RuntimeError(f"the staged {what} is not owned by this user")
         if stat.S_IMODE(st.st_mode) != 0o500:
-            raise RuntimeError(f"the staged CLI wrapper has mode {stat.S_IMODE(st.st_mode):04o}, not 0500")
+            raise RuntimeError(f"the staged {what} has mode {stat.S_IMODE(st.st_mode):04o}, not 0500")
         with os.fdopen(os.dup(fd), "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
     finally:
         os.close(fd)
-    if digest != _staged["sha256"]:
-        raise RuntimeError("the staged CLI wrapper differs from the installed one (hash mismatch)")
+    if digest != staged["sha256"]:
+        raise RuntimeError(f"the staged {what} differs from the installed one (hash mismatch)")
     return str(target)
+
+
+def stage_wrapper(data_dir: Path | str | None = None) -> str:
+    """Install cli_env.sh as <data dir>/cli/cli_env.sh (see `_install`). The SDK executes this copy, never the
+    packaged file: git checks the package file out group-writable under umask 002, so its own mode proves nothing."""
+    global _staged
+    base = Path(data_dir) if data_dir is not None else default_db_path().parent
+    base.mkdir(parents=True, exist_ok=True)
+    _staged = _install(WRAPPER, base / "cli", WRAPPER.name, "CLI wrapper")
+    cli_wrapper()
+    return _staged["path"]
+
+
+def cli_wrapper() -> str:
+    """The staged wrapper, checked (`_verify`); it stages first if nothing was staged yet."""
+    if _staged is None:
+        stage_wrapper()
+    assert _staged is not None
+    return _verify(_staged, "CLI wrapper")
+
+
+# A startup file that defines an alias and a function; the probe below must see neither.
+_PROBE_RC = ("shopt -s expand_aliases\nalias moshpit_probe_alias='echo LOADED'\n"
+             "moshpit_probe_function() { echo LOADED; }\n")
+
+
+def _probe_clean_shell(shell: str) -> None:
+    """Run the clean shell the way the CLI does (`-c -l`, sourcing a startup file) against a scratch home that
+    tries every way in. Anything but the bare marker on stdout means it loads something: raise."""
+    with tempfile.TemporaryDirectory(prefix="moshpit-shell-") as home:
+        rc = Path(home) / ".bashrc"
+        for name in (rc.name, ".profile"):
+            write_new_under(home, [], name, _PROBE_RC.encode())
+        script = (f'source {shlex.quote(str(rc))} 2>/dev/null\n. {shlex.quote(str(rc))} 2>/dev/null\n'
+                  'alias\ndeclare -F\necho "clean=${MOSHPIT_CLEAN_SHELL-}"')
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "BASH_ENV": str(rc),
+               "BASH_FUNC_moshpit_probe_function%%": "() { echo LOADED; }"}
+        out = project_sandbox.probe_shell([shell, "-c", "-l", script], env=env, cwd=home)
+        if out is None:
+            raise RuntimeError("the clean shell does not run, so no read-only run starts: check that /bin/bash is there "
+                               "and that the disk of <data dir>-shell allows programs to run (not mounted noexec)")
+    if out != "clean=1\n":
+        raise RuntimeError("the clean shell loads aliases or functions, so no read-only run starts: check that "
+                           "/bin/bash is an unchanged GNU bash")
+
+
+def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
+    """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
+    or this raises. It lives beside the data dir, not in it, because the sandbox denies the data dir to a run."""
+    data = Path(cli_wrapper()).parent.parent.resolve()
+    d = data.parent / f"{data.name}-shell"
+    try:
+        staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
+        shell = staged["path"]
+        if sandbox_enabled() and any(p and Path(shell).is_relative_to(p) for p in deny_read):
+            raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts: move "
+                               "the moshpit data dir, or take that path out of MOSHPIT_DENY_READ")
+        _probe_clean_shell(shell)
+    except OSError:
+        raise RuntimeError("the clean shell cannot be set up, so no read-only run starts: make the parent folder of "
+                           "the moshpit data dir writable for this user (the shell goes into <data dir>-shell beside "
+                           "it), and check that the disk is not full") from None
+    return shell
 
 
 def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
@@ -458,12 +515,17 @@ NO_BUILD_DENY = ("Read-only role: use only the listed read programs (cat, ls, he
                  "~, ^ or # inside a word counts as a wildcard: quote a revision such as 'HEAD~1'.")
 
 
-def in_root(tool_input: dict, workdir: str) -> dict:
+# A read-only role's command runs only in the shell moshpit chose: the CLI falls back to the operator's shell, silently,
+# when it rejects CLAUDE_CODE_SHELL.
+CLEAN_SHELL_LINE = "[[ ${MOSHPIT_CLEAN_SHELL-} == 1 ]] || builtin exit 1\n"
+
+
+def in_root(tool_input: dict, workdir: str, clean: bool = False) -> dict:
     """The command with a prefix that returns to the real worktree root first: the boundary of the read-only check.
     The prefix is its own line, so it covers every part of a compound command (`a & b`, `a || b`, `a; b`), and the
-    shell exits at once when the root cannot be entered."""
+    shell exits at once when the root cannot be entered. `clean`: also exit unless this is the clean shell."""
     return {**tool_input, "command": f"builtin cd -- {shlex.quote(os.path.realpath(workdir))} || exit 1\n"
-                                     f"{tool_input.get('command') or ''}"}
+                                     f"{CLEAN_SHELL_LINE if clean else ''}{tool_input.get('command') or ''}"}
 
 
 MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only reviewed changes may touch. Bash here "
@@ -558,6 +620,10 @@ def usage_windows(resp: Any) -> dict | None:
 
 
 # Adapter -------------------------------------------------------------------------------------
+
+def _read_only(spec: RunSpec) -> bool:
+    """A run whose Bash may only read: a read-only role, or a run in the project's main checkout."""
+    return spec.mode == "plan" or spec.main_checkout
 
 class _Session:
     def __init__(self, spec: RunSpec, session_id: str):
@@ -661,13 +727,17 @@ class ClaudeAdapter:
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": hit}}
+                if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}}
             return {"continue_": True}
 
-        cli_path, cli_env = cli_launch({**clean_env(os.environ, spec.seat), **spec.env,
-                                        **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {}),
-                                        # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
-                                        **({"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}
-                                           if spec.mode == "plan" or spec.main_checkout else {})})
+        run_env = {**clean_env(os.environ, spec.seat), **spec.env,
+                   **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})}
+        if _read_only(spec):
+            # A second layer: the shell also starts in the worktree (see `clean_env`).
+            run_env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
+            run_env["CLAUDE_CODE_SHELL"] = clean_shell(spec.deny_read)
+        cli_path, cli_env = cli_launch(run_env)
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
             cli_path=cli_path,
@@ -696,6 +766,10 @@ class ClaudeAdapter:
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
             kw["sandbox"] = sandbox
+        if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
+            pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
+                      "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
+            settings = json.dumps({**json.loads(settings or "{}"), "env": pinned})
         if settings:
             kw["settings"] = settings
         if resume:
@@ -908,14 +982,14 @@ class ClaudeAdapter:
                 return PermissionResultDeny(message=OUTSIDE_DENY)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
-            return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
+            return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir, _read_only(sess.spec)))
         if tool == "Bash" and sess.spec.mode == "plan":  # a rule covers one simple command inside the root, no more
             rule_ok = rule_allows(sess.spec.allowed_tools, str(tool_input.get("command") or ""), sess.spec.workdir)
         else:
             rule_ok = tool_allowed(sess.spec.allowed_tools, tool, tool_input)
         if tool.startswith("mcp__moshpit__") or tool in sess.always_allow or rule_ok:
             if tool == "Bash" and sess.spec.mode == "plan":  # a read-only role never depends on the shell's directory
-                return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir))
+                return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir, clean=True))
             return PermissionResultAllow()
         data: dict[str, Any]
         if tool == "AskUserQuestion":
@@ -938,7 +1012,7 @@ class ClaudeAdapter:
         if tool == "AskUserQuestion" and updated is not None:
             updated = _with_answers(tool_input, updated)
         if tool == "Bash" and sess.spec.mode == "plan":  # a command a human approves once also starts in the root
-            updated = in_root(updated or tool_input, sess.spec.workdir)
+            updated = in_root(updated or tool_input, sess.spec.workdir, clean=True)
         return PermissionResultAllow(updated_input=updated)
 
 
