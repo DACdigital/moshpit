@@ -457,7 +457,10 @@ def _task_push(project: dict, cfg: dict | None, branch: str, data_dir) -> tuple[
 
     The repo's own .git/config is not trusted (an agent can write it): the push goes to the configured URL
     given on the command line (so remote.<name>.* is not read), with an explicit `<sha>:refs/heads/<branch>`
-    refspec and flags that switch off tags, submodules and push options. A url.*.insteadOf rewrite is refused."""
+    refspec and flags that switch off tags, submodules and push options. A url.*.insteadOf rewrite is refused.
+
+    REPO_LOCK covers the local checks and the read of the commit, never a network call: every writer that commits
+    waits for that lock, most of them with the database write lock held."""
     repo = project["repo_path"]
     remote = str(cfg.get("remote") or "") if cfg else ""
     if not cfg or not remote or not cfg.get("key"):
@@ -474,11 +477,12 @@ def _task_push(project: dict, cfg: dict | None, branch: str, data_dir) -> tuple[
         env = {**_env(cfg, data_dir, project["id"]), "LC_ALL": "C"}  # LC_ALL: the refusal check reads English
     except PushRefused as e:
         return "refused", str(e)
-    bad = _repo_problem(repo, remote, env)
-    if bad:
-        return "refused", bad
     ref = f"refs/heads/{branch}"
-    local = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
+    with REPO_LOCK:  # local git only
+        bad = _repo_problem(repo, remote, env)
+        if bad:
+            return "refused", bad
+        local = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
     if local.returncode != 0:
         return "failed", f"local branch '{branch}' not found"
     sha = local.stdout.strip()
@@ -513,8 +517,7 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str) -> d
             outcome, reason = "refused", "task id is not a plain name"
         else:
             cfg = config.section(config.data_dir_of(conn), project["id"], "push")
-            with REPO_LOCK:  # git only; no database lock is held across the network call
-                outcome, reason = _task_push(project, cfg, branch, config.data_dir_of(conn))
+            outcome, reason = _task_push(project, cfg, branch, config.data_dir_of(conn))
     except Exception as e:  # incl. the timeout and an unreadable integrations.yaml
         outcome, reason = "failed", _exc_text(e)
     if repo:

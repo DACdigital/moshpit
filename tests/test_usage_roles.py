@@ -7,6 +7,7 @@ from claude_agent_sdk import AssistantMessage, TextBlock
 
 from moshpit import db
 from moshpit.gates.client import EngineGate
+from moshpit.runs.manager import RunError
 from moshpit.runs.routes import usage_by_role
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
@@ -94,7 +95,7 @@ def test_summary_math_since_and_flags(env):
 def test_no_usage_gives_an_empty_summary_with_ok_flags(env):
     s = usage_by_role(env.mgr, "demo")
     assert s["roles"] == [] and s["lead_share_ok"] is True and s["lead_avg_context_ok"] is True
-    with pytest.raises(Exception):
+    with pytest.raises(RunError):
         usage_by_role(env.mgr, "demo", since="yesterday")
 
 
