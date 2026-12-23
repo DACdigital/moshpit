@@ -59,7 +59,8 @@ def _clone_refusals() -> Iterator[None]:
 
 
 # What a fetch that was killed leaves in the mirror: partial packs and objects, a pack's keep file, a ref's lock.
-_LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock")
+_LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock",
+              "refs/heads/task/*.lock")
 
 
 def _drop_leftovers(m: Path) -> None:
