@@ -56,7 +56,7 @@ export default function Audit() {
       </Guard>
       {open && (
         <Modal title="Detail" wide onClose={() => setOpen(null)}>
-          <p style={{ fontSize: 12 }}>{new Date(open.ts).toLocaleString()} · {open.actor_type} {open.actor_id} · {open.action} · {open.object_type} {open.object_id}</p>
+          <p style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{new Date(open.ts).toLocaleString()} · {open.actor_type} {open.actor_id} · {open.action} · {open.object_type} {open.object_id}</p>
           <pre className="snap">{JSON.stringify(open.detail, null, 2)}</pre>
           <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn btn-line btn-sm" onClick={() => setOpen(null)}>Close</button></div>
         </Modal>
