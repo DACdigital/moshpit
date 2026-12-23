@@ -95,6 +95,8 @@ def _seed_runs(conn, agent) -> None:
     _add_event(conn, "R-labels", 2, "tool_result", {"text": "all tests passed"}, 200)
     _add_event(conn, "R-labels", 3, "permission_request",
                {"tool": "write_file", "path": "src/report.md", "reason": "outside the sandbox"}, 100)
+    # a result whose call never arrived keeps its own row, so the tool_result label is measured too
+    _add_event(conn, "R-labels", 4, "tool_result", {"id": "tu_x", "text": "a result with no call of its own"}, 50)
 
 
 @pytest.fixture
@@ -166,18 +168,18 @@ def test_each_step_shows_its_time_and_its_duration_on_desktop(run_server, browse
     try:
         page.locator(f"{RUNLOG} .ev", has_text="Writing the report").wait_for()
         rows = page.locator(f"{RUNLOG} .ev")
-        assert rows.count() == 27, "every stored step is one row"
+        assert rows.count() == 26, "a call and its result share one row: 26 steps, 26 rows"
         # the time of the step, hour:minute:second, on every row
-        for i in range(27):
+        for i in range(26):
             clock = rows.nth(i).locator(".clock").text_content()
             assert re.match(r"^\d{2}:\d{2}:\d{2}$", clock or ""), f"row {i} has no clock: {clock!r}"
         # the duration of a step is the gap to the next one; the seeded gaps are exact
         ds = durations(page)
         assert ds[0] == "5s" and ds[22] == "5s"
         assert ds[23] == "5m 5s", f"the long step shows its duration: {ds[23]!r}"
-        assert ds[24] == "5s" and ds[25] == "50s"
+        assert ds[24] == "5s", f"the call and its result are one row, with the call's duration: {ds[24]!r}"
         # the last row of a live run is the step being worked on now: its duration keeps counting
-        assert DUR.match(ds[26] or ""), f"the current step has a duration: {ds[26]!r}"
+        assert DUR.match(ds[25] or ""), f"the current step has a duration: {ds[25]!r}"
     finally:
         ctx.close()
 
@@ -252,12 +254,12 @@ def test_the_run_page_fits_a_phone_with_times_and_durations(run_server, browser)
         page.locator(f"{RUNLOG} .ev", has_text="Writing the report").wait_for()
         width = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         assert width[0] <= width[1], f"the page scrolls sideways: {width[0]} > {width[1]}"
-        assert page.locator(f"{RUNLOG} .ev .clock").count() == 27, "every step keeps its time on a phone"
+        assert page.locator(f"{RUNLOG} .ev .clock").count() == 26, "every step keeps its time on a phone"
         now = page.locator(NOWLINE)
         now.wait_for()
         box = now.locator(".el").bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"] + 1, "the elapsed time is fully visible"
-        last = page.locator(f"{RUNLOG} .ev").nth(26).locator(".t").bounding_box()
+        last = page.locator(f"{RUNLOG} .ev").nth(25).locator(".t").bounding_box()
         assert last["x"] + last["width"] <= PHONE["width"] + 1, "the time column fits the phone"
     finally:
         ctx.close()

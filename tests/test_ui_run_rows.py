@@ -307,8 +307,8 @@ def test_a_failed_result_is_coloured_differently_from_a_passed_one(run_server, b
                 return getComputedStyle(bad || r.querySelector('.tool-sum')).color;
             }), danger];
         }""")
-        ok_color, failed_color, danger = colors[0], colors[1], colors[2]
         assert len(colors) >= 4, "the seeded rows rendered"
+        ok_color, failed_color, danger = colors[0], colors[1], colors[-1]
         assert failed_color == danger, f"the failed preview is painted in the danger colour: {failed_color!r}"
         assert ok_color != danger, f"the passed preview keeps the plain colour: {ok_color!r}"
     finally:
@@ -327,19 +327,19 @@ def test_tool_rows_fit_their_width_and_the_page_never_scrolls_sideways(run_serve
         page.locator(f"{RUNLOG} .ev", has_text="read_file").wait_for()
         width = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         assert width[0] <= width[1], f"the page scrolls sideways: {width[0]} > {width[1]}"
-        rows = page.locator(f"{RUNLOG} .ev")
+        rows = page.locator(f"{RUNLOG} .ev.toolrow")
+        assert rows.count() == 3, "the seeded calls rendered as rows"
         for i in range(rows.count()):
             row = rows.nth(i)
             sum_box = row.locator(".tool-sum").bounding_box()
-            if sum_box:
-                assert sum_box["x"] + sum_box["width"] <= viewport["width"] + 1, \
-                    f"row {i}: the preview box leaves the viewport"
+            assert sum_box, f"row {i}: the preview is on screen"
+            assert sum_box["x"] + sum_box["width"] <= viewport["width"] + 1, \
+                f"row {i}: the preview box leaves the viewport"
             styles = row.locator(".tool-sum").evaluate(
                 "el => { const s = getComputedStyle(el); return [s.whiteSpace, s.overflow, s.textOverflow] }"
-            ) if row.locator(".tool-sum").count() else None
-            if styles:
-                assert styles == ["nowrap", "hidden", "ellipsis"], \
-                    f"row {i}: the collapsed preview is cut to one line: {styles!r}"
+            )
+            assert styles == ["nowrap", "hidden", "ellipsis"], \
+                f"row {i}: the collapsed preview is cut to one line: {styles!r}"
         # an opened row keeps its result inside the row: it wraps, it does not push the page wide
         page.locator(TOOLROW).first.click()
         page.locator(TOOLROW).first.locator(".tool-res").wait_for()

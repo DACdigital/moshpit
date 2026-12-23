@@ -297,6 +297,18 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .runlog .t { text-align: right; font-size: 11px; line-height: 1.35; color: var(--text-2); white-space: nowrap; }
 .runlog .t .clock, .runlog .t .d { display: block; }
 .runlog .t .d.over { color: var(--amber); }
+/* a step still running over five minutes gets a visible warning, not only an amber number */
+.runlog .t .wl { display: block; color: var(--amber); font-weight: 700; }
+/* one collapsed row per tool call: the call and its result together, opened by click or Enter */
+.runlog .ev.toolrow { cursor: pointer; }
+.runlog .ev.toolrow:hover { background: rgba(128,128,150,.08); }
+.runlog .ev.toolrow:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.runlog .tool-body { min-width: 0; }
+.runlog .tool-body > * + * { margin-top: 3px; }
+.runlog .tool-sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runlog .tool-sum .nm { color: var(--gold); font-weight: 700; }
+.runlog .tool-sum .bad, .runlog .tool-res.bad { color: var(--danger); }
+.runlog .tool-in { color: var(--text-2); }
 /* the pinned "doing now" strip: what the agent works on and for how long, above the scrolling log */
 .nowline { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; padding: 8px 12px; border: 1.5px solid var(--seam-soft); border-radius: 6px; background: var(--well); }
 .nowline .lbl { flex: none; }
