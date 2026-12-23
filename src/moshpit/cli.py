@@ -1,4 +1,4 @@
-"""Command line: `moshpit serve` and `moshpit init <repo>`."""
+"""Command line: `moshpit serve`, `moshpit init <repo>` and `moshpit mirror trust-host <project id>`."""
 
 import argparse
 import sys
@@ -25,6 +25,10 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("repo", type=Path)
     i.add_argument("--name", default=None, help="project name (default: repo folder name)")
     i.add_argument("--db", type=Path, default=None)
+    m = sub.add_parser("mirror", help="the push mirror of a project").add_subparsers(dest="mirror_cmd", required=True)
+    t = m.add_parser("trust-host", help="pin the forge's ssh host key, after you compare its fingerprint")
+    t.add_argument("project_id")
+    t.add_argument("--db", type=Path, default=None)
     return p
 
 
@@ -44,8 +48,82 @@ def _left(wrote: bool) -> None:
         print("wrote and committed .moshpit/ but registration failed", file=sys.stderr)
 
 
+_ALIAS_NOTE = ("push.remote must name the real host: moshpit's ssh reads no ssh config, so a Host alias from "
+               "~/.ssh/config does not work")
+
+
+def _ask(prompt: str) -> str:
+    """One answer from the terminal; "" (never a yes) when it is closed or interrupted."""
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
+
+
+def _no(text: str) -> int:
+    print(f"error: {text}", file=sys.stderr)
+    return 1
+
+
+def _trust_host(pid: str, db_path: Path) -> int:
+    """Pin the host key of the project's push.remote. Needs a terminal: the person pastes the fingerprint the forge
+    publishes, and a second time when another key is already pinned. No API route and no agent tool does this."""
+    from moshpit import audit, mirror, mirror_remote
+    from moshpit.integrations import config
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return _no("trust-host needs a terminal: a person has to compare the fingerprint")
+    if not db_path.is_file():
+        return _no("no moshpit database there (see --db)")
+    conn = db.connect(db_path)
+    try:
+        data = config.data_dir_of(conn)
+        if data is None or not conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+            return _no("no such project")
+        cfg = config.section(data, pid, "push")
+        remote = cfg.get("remote") if cfg else None
+        if not remote:
+            return _no(f"the project has no push.remote in {config.FILE}")
+        try:
+            host, port = mirror_remote.remote_host(remote)
+        except mirror.MirrorUnavailable:
+            return _no(f"push.remote must be ssh://user@host/path or user@host:path; {_ALIAS_NOTE}")
+        try:
+            line = mirror_remote.scan_host_key(host, port)
+            fingerprint = mirror_remote.host_key_fingerprint(line)
+        except mirror.MirrorUnavailable:
+            return _no(f"no host key came back from {host} port {port}. Check the network; {_ALIAS_NOTE}")
+        print(f"host: {host} port {port}")
+        print(f"key: {line.split(' ')[1]} {fingerprint}")
+        print("Compare it with the fingerprint your forge publishes (its documentation or settings page).")
+        if _ask("Paste the published fingerprint (SHA256:...): ") != fingerprint:
+            return _no("the fingerprint does not match; nothing was changed")
+        old = mirror_remote.pinned_host_key(data, pid)
+        if old is not None and old[1] != fingerprint:
+            print("WARNING: a different host key is already pinned for this project.")
+            print(f"old: {old[0]} {old[1]}" if old[1] else "old: the pinned file cannot be read")
+            print(f"new: {line.split(' ')[0]} {fingerprint}")
+            if _ask("To replace it, paste the new published fingerprint again: ") != fingerprint:
+                return _no("the pinned key was kept")
+        db.begin_write(conn)  # the audit row and the file: a failed write leaves no row
+        audit.record(conn, pid, "mirror trust-host", "project", pid, {"fingerprint": fingerprint})
+        mirror_remote.trust_host(data, pid, line, confirmed_fingerprint=fingerprint)
+        conn.commit()
+        print("host key pinned")
+        return 0
+    except config.ConfigError as e:
+        return _no(str(e))
+    except mirror.MirrorUnavailable as e:
+        return _no(str(e))
+    finally:
+        conn.close()  # rolls back an open transaction
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd == "mirror":
+        return _trust_host(args.project_id, args.db or db.default_db_path())
     if args.cmd == "serve":
         import uvicorn
 
