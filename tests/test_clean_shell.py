@@ -3,6 +3,7 @@
 The end-to-end tests run the real bundled CLI with the adapter's options, a scratch HOME and a local fake model API."""
 
 import asyncio
+import errno
 import json
 import shutil
 import subprocess
@@ -335,24 +336,12 @@ def test_a_read_only_command_does_not_run_in_another_shell(tmp_path):
     assert run(claude.clean_shell()).stdout == "RAN\n"
 
 
-# The staging guards of `_install` and `_verify`: each test checks the exact message the guard names. The evidence
-# (PR body): each guard removed by hand, one at a time, its test goes red.
+# The staging guards of `_install` and `_verify`: each test checks the exact message the guard names.
 
 
-def packaged_source(tmp_path, monkeypatch):
-    """The real packaged script in a scratch package dir: `_install` refuses a source that is not the file of the
-    moshpit package, so PACKAGE_DIR points at the scratch dir (as `use_shell_body` does). Returns the source."""
-    package = tmp_path / "pkg"
-    package.mkdir()
-    source = package / "clean_shell.sh"
-    shutil.copy(claude.WRAPPER, source)
-    monkeypatch.setattr(claude, "PACKAGE_DIR", package)
-    return source
-
-
-def staged_copy(tmp_path, monkeypatch):
-    """`_install` the packaged script the way `clean_shell()` does: the staged dict of <tmp>/cli/bash."""
-    return claude._install(packaged_source(tmp_path, monkeypatch), tmp_path / "cli", "bash", "clean shell")
+def staged_copy(tmp_path):
+    """`_install` the real packaged clean shell script the way `clean_shell()` does: the staged dict of <tmp>/cli/bash."""
+    return claude._install(claude.SHELL_WRAPPER, tmp_path / "cli", "bash", "clean shell")
 
 
 def test_a_missing_packaged_script_is_named(tmp_path):
@@ -362,20 +351,18 @@ def test_a_missing_packaged_script_is_named(tmp_path):
 
 
 def test_a_copy_that_cannot_be_put_in_place_leaves_no_temp_file(tmp_path, monkeypatch):
-    source = packaged_source(tmp_path, monkeypatch)
-
     def full_disk(*args):
-        raise PermissionError("No space left on device")
+        raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(claude.os, "rename", full_disk)  # the rename over the target fails, as on a full disk
     with pytest.raises(RuntimeError) as caught:
-        claude._install(source, tmp_path / "cli", "bash", "clean shell")
+        claude._install(claude.SHELL_WRAPPER, tmp_path / "cli", "bash", "clean shell")
     assert str(caught.value) == "the clean shell cannot be put in place"
     assert list((tmp_path / "cli").iterdir()) == []  # the half-written copy is gone: no temp file stays behind
 
 
-def test_a_staged_script_that_cannot_be_opened_is_named(tmp_path, monkeypatch):
-    staged = staged_copy(tmp_path, monkeypatch)
+def test_a_staged_script_that_cannot_be_opened_is_named(tmp_path):
+    staged = staged_copy(tmp_path)
     # A name past NAME_MAX: the filesystem refuses it for every user, so the guard fires the same under root, where
     # a chmod on the file could not stop the open.
     long = tmp_path / "cli" / ("x" * 300)
@@ -384,8 +371,8 @@ def test_a_staged_script_that_cannot_be_opened_is_named(tmp_path, monkeypatch):
     assert str(caught.value) == "the staged clean shell cannot be opened"
 
 
-def test_a_staged_script_that_is_not_a_regular_file_is_named(tmp_path, monkeypatch):
-    staged = staged_copy(tmp_path, monkeypatch)
+def test_a_staged_script_that_is_not_a_regular_file_is_named(tmp_path):
+    staged = staged_copy(tmp_path)
     target = Path(staged["path"])
     target.unlink()
     target.mkdir()  # a directory in its place: a named pipe would hang the open instead
@@ -395,7 +382,7 @@ def test_a_staged_script_that_is_not_a_regular_file_is_named(tmp_path, monkeypat
 
 
 def test_a_staged_script_with_another_owner_is_named(tmp_path, monkeypatch):
-    staged = staged_copy(tmp_path, monkeypatch)
+    staged = staged_copy(tmp_path)
     real = claude._uid()
     calls = []
 
