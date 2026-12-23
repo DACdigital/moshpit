@@ -344,6 +344,8 @@ def test_the_person_moves_the_file_and_the_same_approval_merges(build_flow):
     m = f.ok(f.decide(a["id"]))["effects"]["merge"]
     assert m["outcome"] == "failed" and m["code"] == "MERGE_BLOCKED" and "add.py" in m["message"], m
     assert (f.repo / "add.py").read_text() == "mine" and f.task(tid)["status"] == "review"
+    r = f.post(f"/tasks/{tid}/merge")  # a retry while the file is still there
+    assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_BLOCKED", r.text
     (f.repo / "add.py").rename(f.repo.parent / "kept.py")
     f.ok(f.post(f"/tasks/{tid}/merge"))
     assert f.task(tid)["status"] == "done" and (f.repo / "add.py").read_text() == GOOD_ADD
