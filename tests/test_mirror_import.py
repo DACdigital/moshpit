@@ -335,3 +335,134 @@ def test_no_code_but_the_sandboxed_import_fetches():
         found += [f"{path.name}:{line} {value}" for value, line in hits if line not in allowed]
     assert found == []
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")
+
+
+# ---------------------------------------------------------------- a task branch
+
+
+TASK = "t1"
+TASK_REF = f"refs/heads/task/{TASK}"
+
+
+@pytest.fixture
+def based(data, made, clone) -> str:
+    """The mirror has the clone's first commit as its main; its sha."""
+    head = imp(data, clone)
+    assert gitsafe.run_mirror(made, "update-ref", "refs/heads/main", head).returncode == 0
+    return head
+
+
+def imp_task(data, clone, task_id=TASK, **kw) -> str:
+    return mirror_import.import_task(data, PID, task_id, "main", repo_path=clone, **kw)
+
+
+def commit(clone: Path, message: str, *extra: str) -> str:
+    run_git(clone, "commit", "-q", "--allow-empty", "-m", message, *extra)
+    return run_git(clone, "rev-parse", "HEAD")
+
+
+def task_branch(clone: Path) -> str:
+    run_git(clone, "checkout", "-q", "-b", f"task/{TASK}")
+    return commit(clone, "work")
+
+
+def task_refused(data, clone, category: str, task_id=TASK) -> None:
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        imp_task(data, clone, task_id)
+    assert e.value.category == category
+    assert str(data) not in str(e.value) and str(clone) not in str(e.value)
+
+
+@needs_sandbox
+def test_a_task_branch_lands_in_the_mirror_and_main_does_not_move(data, made, clone, based):
+    head = task_branch(clone)
+    assert imp_task(data, clone) == head
+    assert ref(made, TASK_REF) == head and ref(made, "refs/heads/main") == based
+    assert ref(made, f"refs/moshpit/incoming/{TASK}") == ""
+    assert gitsafe.run_mirror(made, "fsck", "--strict").returncode == 0
+
+
+@needs_sandbox
+def test_a_later_import_moves_the_task_ref_forward_and_a_repeat_changes_nothing(data, made, clone, based):
+    task_branch(clone)
+    imp_task(data, clone)
+    later = commit(clone, "more")
+    assert imp_task(data, clone) == later and ref(made, TASK_REF) == later
+    assert imp_task(data, clone) == later and ref(made, TASK_REF) == later
+
+
+@needs_sandbox
+def test_a_task_that_forked_before_the_newest_main_is_still_imported(data, made, clone, based):
+    head = task_branch(clone)
+    run_git(clone, "checkout", "-q", "main")
+    newer = commit(clone, "main moved")
+    assert imp_task(data, clone, TASK) == head
+    run_git(clone, "branch", "-f", "task/t2", newer)
+    imp_task(data, clone, "t2")
+    assert gitsafe.run_mirror(made, "update-ref", "refs/heads/main", newer, based).returncode == 0
+    run_git(clone, "checkout", "-q", f"task/{TASK}")
+    later = commit(clone, "after main moved")
+    assert imp_task(data, clone) == later
+
+
+@needs_sandbox
+def test_a_rewritten_task_branch_is_refused_and_the_mirror_keeps_the_old_sha(data, made, clone, based):
+    head = task_branch(clone)
+    imp_task(data, clone)
+    rewritten = commit(clone, "rewritten", "--amend")
+    task_refused(data, clone, "not_fast_forward")
+    assert ref(made, TASK_REF) == head and rewritten != head
+    assert ref(made, f"refs/moshpit/incoming/{TASK}") == ""
+
+
+@needs_sandbox
+def test_a_task_branch_with_no_history_of_main_is_refused(data, made, clone, based):
+    run_git(clone, "checkout", "-q", "--orphan", f"task/{TASK}")
+    commit(clone, "unrelated")
+    task_refused(data, clone, "no_common_history")
+    assert ref(made, TASK_REF) == ""
+
+
+def test_a_mirror_with_no_main_takes_no_task_branch(data, made, clone):
+    task_branch(clone)
+    task_refused(data, clone, "no_main")
+    assert ref(made, TASK_REF) == ""
+
+
+@needs_sandbox
+def test_a_clone_without_the_task_branch_is_refused(data, made, clone, based):
+    task_refused(data, clone, "no_task_branch")
+
+
+@pytest.mark.parametrize("bad", ["", "a/b", "../main", "-a", "_a", "a.b", "a b", "a" * 65, None])
+def test_a_task_id_that_is_not_a_plain_name_is_refused(data, made, clone, bad):
+    task_refused(data, clone, "bad_task_id", task_id=bad)
+
+
+@needs_sandbox
+def test_a_task_ref_that_cannot_be_written_is_a_refusal(data, made, clone, based):
+    task_branch(clone)
+    assert gitsafe.run_mirror(made, "update-ref", f"{TASK_REF}/x", based).returncode == 0  # blocks the ref's name
+    task_refused(data, clone, "import_failed")
+    assert ref(made, f"refs/moshpit/incoming/{TASK}") == ""
+
+
+@needs_sandbox
+def test_a_task_branch_that_points_outside_the_project_brings_nothing_in(tmp_path, data, made, clone, based):
+    other, secret = _other_repo(tmp_path / "other")
+    info = clone / ".git" / "objects" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "alternates").write_text(f"{other}/.git/objects\n")
+    task_branch(clone)
+    (clone / ".git" / "refs" / "heads" / "task" / TASK).write_text(secret + "\n")
+    task_refused(data, clone, "no_task_branch")
+    assert not has(made, secret) and ref(made, TASK_REF) == ""
+
+
+def test_merge_base_takes_two_full_shas_only():
+    sha = "a" * 40
+    gitsafe.guard_call("mirror", ["merge-base", "--is-ancestor", sha, sha])
+    gitsafe.guard_call("mirror", ["merge-base", sha, sha])
+    for args in (["--is-ancestor", sha], ["--is-ancestor", "HEAD", sha], ["main", sha], ["--all", sha, sha], [sha]):
+        with pytest.raises(gitsafe.ArgRefused):
+            gitsafe.guard_call("mirror", ["merge-base", *args])

@@ -377,6 +377,8 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "cat-file": _Sub(flags=("-p", "-t", "-s", "-e"), refs=_refs_names),
     "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat"),
                 eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names),
+    "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),
+                               (_SHA_RE, _SHA_RE))),  # the plain form: do two commits share history
     "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
                  refs=_refs_names),
     "diff": _Sub(flags=_DIFF_FLAGS, paths=True, refs=_refs_names),
