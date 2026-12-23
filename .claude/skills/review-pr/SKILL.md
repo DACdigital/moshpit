@@ -99,12 +99,15 @@ Number findings 1, 2, 3 for a later "Round N". One clear sentence each, with fil
 - **advisory**: counts as a nit. It is accepted by `moshpit_review_report`.
 
 **Fix here too.** What a review finds is fixed in the same PR by default: ask "can this be done
-here?" first. A fix that is small and in the area the PR works on (same file, same module, or
-the same kind of problem elsewhere) is fixed here, also when the problem is in older code. List
-it under **Fix here too** (H1, H2, ...), not as a numbered finding. It does not change the
-verdict and costs no extra round: the builder fixes it, with a test, together with the other
-findings, or with the nits after an approve. If that fix changes guard, sandbox, auth or push
-code, the same reviewer reads only that delta before merge.
+here?" first. This list is only for a problem the PR did not cause: in older code, or outside
+its scope. A problem in code the PR adds or changes, or one the PR causes, stays a numbered
+finding with a severity, and it sets the verdict, however small the fix is.
+
+If the fix of such a problem is small and in the area the PR works on (same file, same module,
+or the same kind of problem elsewhere), list it under **Fix here too** (H1, H2, ...), not as a
+numbered finding. It does not change the verdict and costs no extra round: the builder fixes it,
+with a test, together with the other findings, or with the nits after an approve. If that fix
+changes guard, sandbox, auth or push code, the same reviewer reads only that delta before merge.
 
 It is not fixed in this PR only when:
 
@@ -113,9 +116,10 @@ It is not fixed in this PR only when:
 - (c) it is unrelated to the PR;
 - (d) another open PR is changing that code: then it goes into that PR.
 
-For (a) to (c), it goes to, in this order: an open issue that covers it, else the parent issue,
-else a new issue. The reviewer lists it under **Fix here too** as well, marked "not here", with
-the reason in one line. A theoretical problem that nobody could reproduce gets one line in the
+The reviewer lists these under **Fix here too** as well, marked "not here", so that nothing is
+lost. For (a) to (c), give the reason in one line; the item goes to, in this order: an open issue
+that covers it, else the parent issue, else a new issue. For (d), mark it "not here: goes into
+PR <n>". A theoretical problem that nobody could reproduce gets one line in the
 review and no issue.
 
 A follow-up is fine when it makes sense. Do not hide or drop a real problem to keep the open
@@ -183,6 +187,7 @@ The lead posts a short comment on GitHub, built from your review. The repo is pu
 - Line 1 is ONLY `Round N (model): approve` or `Round N (model): changes requested`, with nothing else on it. Findings start on line 2.
 - One line per finding: severity, what is wrong, file:line, the fix in a few words.
 - Nits: one line each, or `N nits, see ledger`.
+- Fix here too: one line each (H1, H2).
 - No origin stories, class names, repro scripts, mutation lists or non-instances. No process
   words (PO, design stop, class ledger, redesign).
 - Under 600 characters. 1200 is the hard max.
