@@ -39,7 +39,14 @@ import yaml
 from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import FileMissing, ReadError, open_safe, read_bytes_safe, read_text_safe
+from moshpit.safe_read import (
+    FileMissing,
+    ReadError,
+    open_safe,
+    read_bytes_safe,
+    read_text_safe,
+    write_bytes_under,
+)
 
 log = logging.getLogger(__name__)
 
@@ -250,8 +257,8 @@ def write_scenarios(conn, bus, project: dict, item: str, raw, note: str | None, 
     uncovered = sorted(set(allowed) - {c for s in scenarios for c in s["covers"]})
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()
     rel = f".moshpit/scenarios/{item}.md"
-    (repo / ".moshpit" / "scenarios").mkdir(parents=True, exist_ok=True)
-    (repo / rel).write_text(render(item, title["title"] if title else item, scenarios, uncovered, note))
+    text = render(item, title["title"] if title else item, scenarios, uncovered, note)
+    write_bytes_under(repo, (".moshpit", "scenarios"), f"{item}.md", text.encode())
     commit = commit_paths(repo, [rel], f"Write acceptance scenarios for {item}")
     _save(conn, pid, item, status="review", scenarios=scenarios, uncovered=uncovered, no_criteria=no_criteria,
           note=(note or "").strip() or None, path=rel)
@@ -450,8 +457,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
         found.append({"id": sc["id"], "outcome": outcome, "message": msg})
     ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
-    _ingest(root, tmp, found, stamp, task_id, commit)
-    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
+        _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit)
+    finally:  # a copy that fails leaves no evidence behind in the temp folder
+        shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
         prune(root / f["id"])
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
@@ -485,20 +495,22 @@ def _evidence_files(out_dir: Path) -> list[Path]:
     return found
 
 
-def _copy_regular(src: Path, dest: Path) -> None:
+def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name: str) -> None:
     """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
-    walk and here is refused), at most MAX_EVIDENCE_BYTES."""
-    with open_safe(src, max_bytes=MAX_EVIDENCE_BYTES) as r, dest.open("xb") as w:
-        shutil.copyfileobj(r, w)
+    walk and here is refused), at most MAX_EVIDENCE_BYTES. It is read and written a chunk at a time to a temp name,
+    then renamed, with no link below `data_dir` followed."""
+    with open_safe(src, max_bytes=MAX_EVIDENCE_BYTES) as r:
+        write_bytes_under(data_dir, parts, name, r)
 
 
-def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, commit: str | None) -> None:
+def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[dict], stamp: str, task_id: str,
+            commit: str | None) -> None:
     files = _evidence_files(tmp / "out")
     for f in found:
         if f["outcome"] == "not-run":
             continue
-        dest = root / f["id"] / stamp
-        dest.mkdir(parents=True, exist_ok=True)
+        parts = ("evidence", pid, item, f["id"], stamp)  # as evidence_root
+        dest = Path(data_dir).joinpath(*parts)
         for p in files:
             if not matches(f["id"], str(p.relative_to(tmp / "out"))):
                 continue
@@ -507,10 +519,10 @@ def _ingest(root: Path, tmp: Path, found: list[dict], stamp: str, task_id: str, 
             while (dest / name).exists():
                 n += 1
                 name = f"{Path(name).stem}-{n}{p.suffix}"
-            _copy_regular(p, dest / name)
-        (dest / "result.json").write_text(json.dumps({
+            _copy_regular(p, data_dir, parts, name)
+        write_bytes_under(data_dir, parts, "result.json", json.dumps({
             "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
-            "ran_at": db.now(), "run": stamp}))
+            "ran_at": db.now(), "run": stamp}).encode())
 
 
 def prune(scenario_dir: Path, now: float | None = None) -> None:
