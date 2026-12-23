@@ -380,7 +380,7 @@ def test_the_config_of_the_clone_cannot_hide_a_key(repo, config):
     repo.commit({"side.txt": "clean\n"})
     repo.git("checkout", "-q", "task")
     repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
-    kind, prefix, rest = KEYS["gitlab"]
+    kind, prefix, rest = KEYS["gitlab glpat-"]
     merge = repo.commit({"m.txt": f"{prefix}{rest}\n"})
     repo.commit({"m.txt": None})
     assert _in_clone(repo) == (kind, merge)
@@ -391,7 +391,7 @@ def test_the_config_of_the_clone_cannot_hide_a_key(repo, config):
 
 def test_a_root_commit_in_the_clone_is_read_whatever_its_config_says(repo):
     repo.git("config", "log.showRoot", "false")
-    kind, prefix, rest = KEYS["gitlab"]
+    kind, prefix, rest = KEYS["gitlab glpat-"]
     repo.git("checkout", "-q", "--orphan", "alone")
     sha = repo.commit({"b.txt": f"{prefix}{rest}\n"})
     assert _in_clone(repo) == (kind, sha)
