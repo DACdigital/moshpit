@@ -2168,11 +2168,11 @@ class FlowService:
             c.commit()
             gate = self._reopen_merge(c, pid, tid, moved.message)
             raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
-        except merge_guard.MoshpitPaths as e:  # only the builder can change the branch
+        except merge_guard.MergeRefused as e:
             audit.record(c, pid, "merge refused", "task", tid, {"reason": e.message}, actor_type="moshpit",
                          actor_id="moshpit")
             c.commit()
-            if tasks.get(c, pid, tid)["agent_id"]:
+            if isinstance(e, merge_guard.MoshpitPaths) and tasks.get(c, pid, tid)["agent_id"]:
                 self._later(self._send_back, pid, tid, f"The merge was refused. {e.message}")
             raise
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on

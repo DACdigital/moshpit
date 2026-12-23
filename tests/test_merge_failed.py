@@ -150,20 +150,21 @@ def test_rerere_enabled_a_real_conflict_still_names_the_conflict_line_in_the_aud
     assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
 
 
-def test_a_dirty_tree_merge_reports_why_it_failed_with_no_path(build_flow, data_dir):
+def test_a_merge_with_an_untracked_file_in_the_way_reports_why_it_was_refused_with_no_path(build_flow, data_dir):
     f = build_flow
     tid, res = _merge_request(f, data_dir)
-    (f.repo / "add.py").write_text("an untracked local version\n")  # the merge would overwrite it: git refuses before merging
+    (f.repo / "add.py").write_text("an untracked local version\n")  # the merge would overwrite it
     d = f.ok(f.decide(res["approval"]["id"]))
     m = d["effects"]["merge"]
-    assert m["outcome"] == "failed" and m["code"] == "MERGE_FAILED", m
-    assert "untracked working tree files would be overwritten" in m["message"], m["message"]
+    assert m["outcome"] == "failed" and m["code"] == "MERGE_BLOCKED", m
+    assert "files that git does not track" in m["message"] and "add.py" in m["message"], m["message"]
     assert str(f.repo) not in m["message"], m["message"]
-    row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge conflict' AND object_id = ?", tid)[0]
-    output = json.loads(row["detail"])["output"]
-    assert "untracked working tree files would be overwritten" in output, output
-    assert str(f.repo) not in output, output
-    assert f.task(tid)["status"] == "stuck"
+    row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge refused' AND object_id = ?", tid)[0]
+    reason = json.loads(row["detail"])["reason"]
+    assert "files that git does not track" in reason and "add.py" in reason, reason
+    assert str(f.repo) not in reason, reason
+    assert f.task(tid)["status"] == "review"  # the person moves the file and retries
+    assert (f.repo / "add.py").read_text() == "an untracked local version\n"
     assert f.git("status", "--porcelain", "--untracked-files=no").strip() == ""  # nothing merged: tracked files untouched
 
 

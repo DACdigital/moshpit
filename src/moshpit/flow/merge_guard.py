@@ -133,11 +133,12 @@ def _untracked_at(top: bytes, path: bytes, tracked: set[bytes], submodules: set[
     return None
 
 
-class MoshpitPaths(GateError):
-    """The branch changes a path of moshpit. Nothing was merged: the builder has to change the branch."""
+class MergeRefused(GateError):
+    """The merge would replace something git does not track, or a path of moshpit. Nothing was merged."""
 
-    def __init__(self, tid: str, paths: list[str]):
-        super().__init__(409, "MERGE_HYGIENE", f"task {tid}: {moshpit_paths_message(paths)}")
+
+class MoshpitPaths(MergeRefused):
+    """The branch changes a path of moshpit: only the builder can fix it, in the branch."""
 
 
 def check(repo: Path | str, main_sha: str, sha: str, worktree_dir: str, tid: str) -> None:
@@ -146,9 +147,9 @@ def check(repo: Path | str, main_sha: str, sha: str, worktree_dir: str, tid: str
     found = changes(repo, main_sha, sha)
     paths = moshpit_paths(found, worktree_dir)
     if paths:
-        raise MoshpitPaths(tid, paths)
+        raise MoshpitPaths(409, "MERGE_HYGIENE", f"task {tid}: {moshpit_paths_message(paths)}")
     paths = in_the_way(repo, main_sha, found)
     if paths:
-        raise GateError(409, "MERGE_BLOCKED", f"task {tid}: the project folder has files that git does not track where "
-                        f"this merge writes: {', '.join(display_keys(paths))}. Nothing was merged or changed. Move them "
-                        "somewhere else, then retry the merge")
+        raise MergeRefused(409, "MERGE_BLOCKED", f"task {tid}: the project folder has files that git does not track "
+                           f"where this merge writes: {', '.join(display_keys(paths))}. Nothing was merged or changed. "
+                           "Move them somewhere else, then retry the merge")
