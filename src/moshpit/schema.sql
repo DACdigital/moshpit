@@ -463,13 +463,14 @@ CREATE TABLE IF NOT EXISTS start_stop (
   PRIMARY KEY (project_id, scope)
 );
 
--- A worker run a person stopped (schema 28): `work` is its task, or its agent when it has none.
+-- A worker a person stopped (schema 29, moshpit/stops.py): `work` is its task, or its agent when it has none.
 CREATE TABLE IF NOT EXISTS stop_work (
   project_id TEXT NOT NULL REFERENCES project(id),
   work TEXT NOT NULL,
   stopped_at TEXT NOT NULL,
   PRIMARY KEY (project_id, work)
 );
+
 
 -- Tasks a person started work on during a Kill the amps (schema 29, moshpit/stops.py): the Kill no longer holds them.
 CREATE TABLE IF NOT EXISTS stop_lift (

@@ -121,8 +121,11 @@ def _project_stop(c: sqlite3.Connection, pid: str, work: str | None, lead: bool)
 
 def refusal(c: sqlite3.Connection, pid: str, *, work: str, lead: bool) -> str | None:
     """What a caller who is not the person at the screen is told when it asks for a stopped run again, else None."""
-    at = work_stopped_at(c, pid, work) or _project_stop(c, pid, work, lead)
-    return user_only(at) if at else None
+    if at := work_stopped_at(c, pid, work):
+        return user_only(at)
+    if not (at := _project_stop(c, pid, work, lead)):
+        return None
+    return user_only(at) if lead else f"Stopped by the user at {_clock(at)}. The user must start the lead in the moshpit UI first."
 
 
 def user_only(at: str) -> str:

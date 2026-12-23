@@ -461,7 +461,7 @@ def test_the_review_a_person_retries_during_a_kill_really_starts(env):  # noqa: 
     assert env.q("SELECT agent_id FROM run ORDER BY rowid")[1]["agent_id"] != "A-05"
 
 
-def test_the_leads_review_retry_of_a_stopped_task_leaves_it_stuck_not_waiting(env):  # noqa: F811
+def test_the_lead_cannot_retry_the_review_of_work_a_person_stopped(env):  # noqa: F811
     hang(env)
     tid = env.task("stopped one", "ready")
     env.conn.execute("UPDATE project SET test_command = 'true' WHERE id = 'demo'")
@@ -483,8 +483,10 @@ def test_the_leads_review_retry_of_a_stopped_task_leaves_it_stuck_not_waiting(en
         env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
         env.conn.commit()
         await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
-        await flow.retry_review("demo", tid, by="lead", actor_id="A-01")
-        await env.until(lambda: task(env, tid)["status"] == "stuck", 30)
+        with pytest.raises(GateError) as e:
+            await flow.retry_review("demo", tid, by="lead", actor_id="A-01")
+        assert e.value.code == "START_STOPPED" and tid in e.value.message
+        assert task(env, tid)["status"] == "stuck"
         await env.settle()
 
     asyncio.run(go())

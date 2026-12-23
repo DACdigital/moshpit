@@ -4,6 +4,8 @@ fake SDK."""
 
 import asyncio
 import sqlite3
+import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +23,7 @@ from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_control_mcp import Mcp, mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
+from tests.test_runs import hang_behavior
 from tests.test_lead_run_ended import WITH_HUMAN, ask, autonomous, state
 
 LEAD_RUN = "A-01.1"
@@ -393,7 +396,7 @@ WORKER_RUN = "A-05.1"
 
 
 def stop_rows(env) -> list:
-    return env.q("SELECT 'all' AS s FROM start_stop UNION ALL SELECT 'work' FROM stop_work")
+    return env.q("SELECT scope FROM start_stop")
 
 
 async def lead_and_worker(env):
@@ -405,9 +408,10 @@ async def lead_and_worker(env):
     await env.settle()
 
 
-@pytest.mark.parametrize("how, run_id", [("kill", LEAD_RUN), ("kill", WORKER_RUN), ("stop", LEAD_RUN),
-                                         ("stop", WORKER_RUN)])
-def test_a_resume_nobody_at_the_screen_asked_for_is_refused_and_the_stop_stays(env, how, run_id):  # noqa: F811
+@pytest.mark.parametrize("how, run_id, words", [
+    ("kill", LEAD_RUN, MCP_REFUSAL), ("stop", LEAD_RUN, MCP_REFUSAL),
+    ("kill", WORKER_RUN, "The user must start the lead in the moshpit UI first.")])
+def test_a_resume_nobody_at_the_screen_asked_for_is_refused_and_the_stop_stays(env, how, run_id, words):  # noqa: F811
     async def go():
         await lead_and_worker(env)
         await (env.mgr.kill_all() if how == "kill" else env.mgr.stop("demo", run_id))
@@ -415,7 +419,7 @@ def test_a_resume_nobody_at_the_screen_asked_for_is_refused_and_the_stop_stays(e
         before = stop_rows(env)
         with pytest.raises(RunError) as e:
             await env.mgr.resume_run("demo", run_id)
-        assert e.value.code == "START_STOPPED" and MCP_REFUSAL in e.value.message
+        assert e.value.code == "START_STOPPED" and words in e.value.message
         assert stop_rows(env) == before and before
         await env.mgr.stop_all()
 
@@ -434,18 +438,6 @@ def test_without_a_stop_a_resume_works_as_before(env):  # noqa: F811
     asyncio.run(go())
     assert len(env.q("SELECT 1 FROM run WHERE agent_id = 'A-05'")) == 2
 
-
-def test_a_persons_resume_lifts_the_stop_of_that_worker(env):  # noqa: F811
-    async def go():
-        await lead_and_worker(env)
-        await env.mgr.stop("demo", WORKER_RUN)
-        await env.until(lambda: env.run(WORKER_RUN)["status"] == "interrupted")
-        await env.mgr.resume_run("demo", WORKER_RUN, manual=True)
-        await env.settle()
-        assert stop_rows(env) == []
-        await env.mgr.stop_all()
-
-    asyncio.run(go())
 
 
 @pytest.mark.parametrize("how", ["resume", "start"])
@@ -711,12 +703,143 @@ def test_an_approval_is_saved_even_when_the_stop_cannot_be_read(tmp_path, repo):
         conn.close()
 
 
-def test_a_run_moshpit_stops_itself_is_not_the_users_stop(env):  # noqa: F811
+def test_a_stopped_worker_is_the_persons_to_start_again_and_their_start_lifts_it(env):  # noqa: F811
     async def go():
         await lead_and_worker(env)
-        await env.mgr.stop("demo", WORKER_RUN, by_moshpit=True)
+        await env.mgr.stop("demo", WORKER_RUN)
         await env.until(lambda: env.run(WORKER_RUN)["status"] == "interrupted")
-        assert stop_rows(env) == []
+        with pytest.raises(RunError) as e:
+            await env.mgr.resume_run("demo", WORKER_RUN)
+        assert e.value.code == "START_STOPPED" and MCP_REFUSAL in e.value.message
+        await env.mgr.resume_run("demo", WORKER_RUN, manual=True)
+        await env.settle()
+        assert stop_rows(env) == [] and env.q("SELECT * FROM stop_work") == []
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_persons_start_with_the_lead_already_up_lifts_a_leftover_stop(env):  # noqa: F811
+    from moshpit import stops  # here: the file must import on the base, so its tests fail there for real
+
+    hang(env)
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo")
+        await env.settle()
+        with db.connect(env.db_path) as c:
+            stops.stop(c, "demo", stops.LEAD)
+        assert await lead.ensure("demo", manual=True) == (LEAD_RUN, False)
+        assert env.mgr.stopped_line("demo") is None
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+# what the button is told --------------------------------------------------------------
+
+@pytest.mark.parametrize("case, state, reason", [
+    ("free", "running", None), ("no slot", "queued", None), ("no login", "failed", "not logged in")])
+def test_the_lead_route_says_what_became_of_the_start(tmp_path, repo, monkeypatch, case, state, reason):
+    e = Env(tmp_path, repo, monkeypatch)
+    hang(e)
+    if case == "no slot":
+        e.conn.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")
+        e.conn.commit()
+    app = create_app(e.db_path)
+    app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, case == "no login"
+
+    async def check(seat):
+        return AuthStatus(False, None, "not logged in")
+
+    e.mgr.adapter.check = check
+    try:
+        with TestClient(app) as http:
+            body = http.post("/v1/projects/demo/lead").json()
+            assert body["state"] == state, body
+            assert (reason in body["reason"]) if reason else body["reason"] is None, body
+    finally:
+        e.close()
+
+
+# a Kill while a build's checks run ------------------------------------------------------
+
+@pytest.mark.parametrize("then", ["still stopped", "lead started again"])
+def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa: F811
+    hang(env)
+    tid = env.task("built", "ready")
+    env.conn.execute("UPDATE project SET test_command = 'sleep 3' WHERE id = 'demo'")  # the Kill lands meanwhile
+    env.conn.commit()
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        first = await env.mgr.start_run("demo", "A-05", tid)  # makes the worktree
+        await env.settle()
+        worktree = Path(env.q("SELECT worktree_path FROM task WHERE id = ?", tid)[0]["worktree_path"])
+        (worktree / "work.txt").write_text("done\n")
+        for args in (("add", "."), ("commit", "-qm", "work")):
+            subprocess.run(["git", *args], cwd=worktree, check=True)
+        await env.mgr.stop("demo", first["id"])
+        await env.until(lambda: env.run(first["id"])["status"] == "interrupted")
+        env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        env.conn.commit()
+        await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
+        await flow.retry_review("demo", tid)
+        await env.until(lambda: flow.checking, 30)
+        await env.mgr.kill_all()
+        if then == "lead started again":
+            await wire(env).ensure("demo", manual=True)
+        await env.until(lambda: not flow.background, 60)
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert env.q("SELECT status FROM task WHERE id = ?", tid)[0]["status"] == "review"
+    assert env.q("SELECT 1 FROM audit_event WHERE action = 'review not started'")
+    assert [r["agent_id"] for r in env.q("SELECT agent_id FROM run WHERE agent_id != 'A-01'")] == ["A-05"]
+
+
+def test_a_persons_start_of_a_worker_leaves_the_kill_in_place(env):  # noqa: F811
+    async def go():
+        await lead_and_worker(env)
+        await env.mgr.kill_all()
+        await env.until(lambda: env.run(WORKER_RUN)["status"] == "interrupted")
+        await env.mgr.resume_run("demo", WORKER_RUN, manual=True)
+        await env.settle()
+        assert env.mgr.stopped_line("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_start_while_the_kill_is_still_stopping_workers_gets_a_new_lead(env):  # noqa: F811
+    env.sdk.behavior = hang_behavior()  # turns end on the interrupt: no stop waits out its grace and races the start
+    tid = env.task("one", "ready")
+
+    async def go():
+        lead = wire(env)
+        await env.mgr.start_run("demo", "A-05", tid)  # live before the lead: the Kill ends it first
+        await lead.ensure("demo")
+        await env.settle()
+        entered, release = asyncio.Event(), asyncio.Event()
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):
+            entered.set()
+            await release.wait()
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
+        kill = asyncio.create_task(env.mgr.kill_all())
+        await entered.wait()  # the Kill waits on the worker; the lead's turn has not come
+        start = asyncio.create_task(lead.ensure("demo", manual=True))
+        await env.settle()
+        release.set()
+        await kill
+        run_id, started = await start
+        await env.settle()
+        assert started and run_id != LEAD_RUN
+        assert env.run(run_id)["status"] == "running" and env.run(LEAD_RUN)["status"] == "interrupted"
         await env.mgr.stop_all()
 
     asyncio.run(go())

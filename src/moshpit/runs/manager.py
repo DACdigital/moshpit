@@ -1560,6 +1560,13 @@ class RunManager:
                 stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
             c.commit()
 
+    def lift_for_live_lead(self, pid: str) -> None:
+        """A person asked for the lead and it is up already: the stop left over from before goes."""
+        if any((lv := self.live[k]).handle and lv.exit_reason is None for k in self.lead_runs(pid) if k in self.live):
+            with self._db() as c:
+                stops.lift(c, pid)
+                c.commit()
+
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
         with self._db() as c:
@@ -2544,8 +2551,10 @@ class RunManager:
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
             self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
-        for (pid, rid), lv in list(self.live.items()):
+        runs = list(self.live.items())
+        for _, lv in runs:  # all before the first await: a lead whose turn comes later is not up for a person either
             lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
+        for (pid, rid), lv in runs:
             if lv.handle:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")

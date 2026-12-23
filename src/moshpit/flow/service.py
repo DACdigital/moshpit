@@ -1180,7 +1180,13 @@ class FlowService:
         if out["passed"]:
             try:
                 await self.start_review(pid, tid)
-            except GateError as e:
+            except (GateError, RunError) as e:
+                if e.code == stops.STOPPED:  # a Kill came during the checks: not a failed review, the task waits
+                    with self.conn() as c:
+                        audit.record(c, pid, "review not started", "task", tid, {"why": "stopped by you"},
+                                     actor_type="moshpit", actor_id="moshpit")
+                        c.commit()
+                    return
                 if e.code not in start_queue.BUSY_CODES:
                     raise  # not a busy refusal: the one place a failed review step goes
                 self.park_start(pid, tid, "review", "reviewer", {}, e)
@@ -1202,6 +1208,8 @@ class FlowService:
                 raise GateError(409, "REVIEW_RUNNING", f"the review of {tid} is already running")
             if not retry.review_step_stuck(c, pid, tid):
                 raise GateError(409, "NOT_STUCK_REVIEW", f"{tid} is not stuck on its review step: only that is retried")
+            if lead and (at := stops.work_stopped_at(c, pid, tid)):  # before the task moves: a clear answer
+                raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             if lead and retry.lead_retries(c, pid, tid) >= retry.LEAD_CAP:
                 raise GateError(409, "RETRY_LIMIT", f"the lead already retried the review of {tid} "
                                 f"{retry.LEAD_CAP} times; a person decides now")

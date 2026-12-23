@@ -21,7 +21,7 @@ from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.project_types import DEFAULT_TYPES, as_list, dump_stored, parse_stored
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under, write_new_under
 
 # key: (title, required). Keys are unique across both documents.
 BRIEF = {
@@ -48,7 +48,35 @@ MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_SECTION_CHARS = 20_000
 GATE_TITLE = "Sign the brief and architecture"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-OWNER_RE = re.compile(r"\bowner\b\s*[:=-]?\s*\S+", re.I)
+# An @owner is a handle: at the start of the line, after a space, "(" or "[" — dots may sit inside the
+# name ("@jan.nowak"); not an email (the @ sits inside a word) and not a package name ("@types/node").
+# The word forms carry their value so a placeholder ("owner: TBD") does not count as an owner.
+OWNER_RE = re.compile(r"(?:^|[\s(\[])@([\w-]+(?:\.[\w-]+)*)(?![\w/-])"
+                      r"|\b(?:owners?|owned by|owns)\b\s*[:=-]?\s*([^,\n]+)", re.I)
+# A value is an owner only under a positive rule: it starts with "-", "–", "—" or "?" and is no owner;
+# leading wrapping characters (space, brackets, quotes, markup) are dropped; what remains must start
+# with a letter or "@" (a date is no owner) and must not start with a placeholder word — the word ends
+# there or is followed by a non-letter, so "Tbdowski" and "Nonet team" are owners.
+NOT_AN_OWNER_START = ("-", "–", "—", "?")
+OWNER_LEAD_DROP = " [(<{'\"'*_`;"
+PLACEHOLDER_OWNERS = ("tbd", "tbc", "none", "n/a", "to be decided", "no owner yet", "@tbd")
+# A line is settled only by a status marker — no list of excluded words:
+#   start: after the bullet/number and an optional id, "[CLOSED]"/"[decided]" — then end of line, a
+#          space or one of ". : ( – —"; or CLOSED/DECIDED followed by end of line or one of ": . ( – —"
+#          with no space, or ". - – — (" after a space (a bare hyphen needs the space: "closed-source"
+#          is a compound); "Decided on YYYY-MM-DD" likewise (":" "." or end). "," "!" "?" do not settle.
+#   label: "Closed:"/"Decided:" right after ". ", "; " or " - ".
+#   end:   the word CLOSED/DECIDED (optional date, optional final ".") after ". ; - – —" and a space,
+#          or a trailing bracket holding only that word and an optional date.
+SETTLED_START_RE = re.compile(
+    r"^(?:[-*+]|\d+[.)])?\s*(?:[A-Z]{1,3}-\d+[:.-]?\s*)?"
+    r"(?:\[(?:closed|decided)\](?=$|[\s.(:–—])"
+    r"|(?:closed|decided)\b(?=$|[.(:–—]|\s+[.:\-–—(])"
+    r"|\bdecided\s+on\s+\d{4}-\d{2}-\d{2}(?=$|[.:]))", re.I)
+SETTLED_LABEL_RE = re.compile(r"(?:\.\s|;\s|\s-\s)(?:closed|decided):", re.I)
+SETTLED_END_RE = re.compile(r"[.;\-–—]\s+(?:closed|decided)(?:\s+\(?\d{4}-\d{2}-\d{2}\)?)?\s*\.?\s*$", re.I)
+SETTLED_END_BRACKET_RE = re.compile(r"[\[(](?:closed|decided)(?:\s+\d{4}-\d{2}-\d{2})?[\])]\s*\.?\s*$", re.I)
+D_REF_RE = re.compile(r"\bD-\d+\b")  # points at a recorded decision (D-n); its owner and date live there
 EXISTING_RE = re.compile(r"existing[ -]systems?|greenfield|from scratch|nothing (?:exists|to reuse)|no (?:legacy|current) system", re.I)
 TASK_ID_RE = re.compile(r"\b[A-Za-z]+\d*-T\d+\b")
 
@@ -63,8 +91,16 @@ def ddir(repo: Path | str) -> Path:
     return Path(repo) / ".moshpit" / "discovery"
 
 
+PARTS = (".moshpit", "discovery")
+
+
 def rel(*parts: str) -> str:
-    return "/".join((".moshpit", "discovery", *parts))
+    return "/".join((*PARTS, *parts))
+
+
+def _write(repo: Path, name: str, text: str) -> None:
+    """Replace one Discovery file. No link below the repo is followed."""
+    write_bytes_under(repo, PARTS, name, text.encode())
 
 
 @contextmanager
@@ -156,13 +192,11 @@ def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -
 
 
 def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
-    d = ddir(repo)
-    d.mkdir(parents=True, exist_ok=True)
     parts = [f"# {doc.capitalize()}\n"]
     for key, (title, _) in DOCS[doc].items():
         if sections.get(key):
             parts.append(f"## {title}\n\n{sections[key].strip()}\n")
-    (d / f"{doc}.md").write_text(scrub_paths("\n".join(parts)))
+    _write(repo, f"{doc}.md", scrub_paths("\n".join(parts)))
 
 
 def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, text: str | None = None,
@@ -177,23 +211,27 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     if text is not None and (not text.strip() or len(text) > MAX_SECTION_CHARS):
         raise GateError(422, "BAD_SECTION_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
     pid, repo = project["id"], Path(project["repo_path"])
-    sections = read_sections(repo, doc)
     title = DOCS[doc][section][0]
     commit = None
-    if text is not None:
-        sections[section] = text.strip()
-        with _saving(repo, f"{doc}.md"):
-            _write_doc(repo, doc, sections)
-            commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}")
+    if text is None:
+        sections = read_sections(repo, doc)
+    else:
+        with REPO_LOCK:  # read, change and write as one step: a second writer must see this one's text
+            sections = read_sections(repo, doc)
+            sections[section] = text.strip()
+            with _saving(repo, f"{doc}.md"):
+                _write_doc(repo, doc, sections)
+                commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}")
     if not sections.get(section):
         raise GateError(409, "SECTION_EMPTY", f"section '{section}' has no text yet")
     ts = db.now()
-    row = conn.execute("SELECT complete FROM brief_section WHERE project_id = ? AND section = ?", (pid, section)).fetchone()
-    flag = int(complete) if complete is not None else (row["complete"] if row else 0)
+    given = None if complete is None else int(complete)  # None keeps the stored flag, decided inside the statement
     conn.execute(
         "INSERT INTO brief_section (project_id, section, doc, uid, complete, updated_at, created_at)"
-        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = excluded.complete,"
-        " updated_at = excluded.updated_at", (pid, section, doc, db.new_uid(), flag, ts, ts))
+        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = COALESCE(?, complete),"
+        " updated_at = excluded.updated_at", (pid, section, doc, db.new_uid(), given or 0, ts, ts, given))
+    flag = conn.execute("SELECT complete FROM brief_section WHERE project_id = ? AND section = ?",
+                        (pid, section)).fetchone()["complete"]
     audit.record(conn, pid, "updated discovery section", doc, section,
                  {"complete": bool(flag), "text_changed": text is not None, "commit": commit},
                  actor_type=actor_type, actor_id=actor_id)
@@ -353,8 +391,7 @@ def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_t
     est = normalize_estimate(raw)
     repo = Path(project["repo_path"])
     with _saving(repo, "estimate.yaml"):
-        ddir(repo).mkdir(parents=True, exist_ok=True)
-        estimate_path(repo).write_text(yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
+        _write(repo, "estimate.yaml", yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
         commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
     view = estimate_view(conn, project)
     assert view is not None  # the estimate was written just above
@@ -420,17 +457,17 @@ def write_challenge(conn: sqlite3.Connection, bus, project: dict, role: str, tex
     if not text.strip() or len(text) > MAX_SECTION_CHARS:
         raise GateError(422, "BAD_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
     repo = Path(project["repo_path"])
-    cur = read_challenge(repo)
-    cur[key] = {"verdict": verdict, "text": text.strip()}
-    parts = ["# Challenge\n"]
-    for k in CHALLENGES:
-        entry = cur[k]
-        if entry:
-            parts.append(f"## {k}\n\nVerdict: {entry['verdict']}\n\n{entry['text']}\n")
-    with _saving(repo, "challenge.md"):
-        ddir(repo).mkdir(parents=True, exist_ok=True)
-        (ddir(repo) / "challenge.md").write_text(scrub_paths("\n".join(parts)))
-        commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
+    with REPO_LOCK:  # read, change and write as one step: the other role's entry must not be lost
+        cur = read_challenge(repo)
+        cur[key] = {"verdict": verdict, "text": text.strip()}
+        parts = ["# Challenge\n"]
+        for k in CHALLENGES:
+            entry = cur[k]
+            if entry:
+                parts.append(f"## {k}\n\nVerdict: {entry['verdict']}\n\n{entry['text']}\n")
+        with _saving(repo, "challenge.md"):
+            _write(repo, "challenge.md", scrub_paths("\n".join(parts)))
+            commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
     flag = "ba_challenged" if role == "analyst" else "architect_challenged"
     set_state(conn, project, bus, **{flag: True})
     audit.record(conn, project["id"], "wrote challenge", "challenge", key, {"verdict": verdict, "commit": commit},
@@ -449,9 +486,10 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
     repo = Path(project["repo_path"])
     body = (f"# Verdict\n\n## best_we_can_ship\n\n{'yes' if v['best'] else 'no'}: {v['summary']}\n\n"
             "## tradeoffs\n\n" + ("\n".join(f"- {t}" for t in tradeoffs) or "none") + "\n")
+    # The database write lock, then the repo lock. Held until set_state commits, so the file and the row are one writer's.
+    db.begin_write(conn)
     with _saving(repo, "verdict.md"):
-        ddir(repo).mkdir(parents=True, exist_ok=True)
-        (ddir(repo) / "verdict.md").write_text(scrub_paths(body))
+        _write(repo, "verdict.md", scrub_paths(body))
         commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
     set_state(conn, project, bus, verdict=v)
     audit.record(conn, project["id"], "wrote verdict", "verdict", "verdict", {"best": v["best"], "commit": commit},
@@ -465,6 +503,56 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
 def _lines(text: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines()
             if re.match(r"^\s*(?:[-*+]|\d+[.)]|OD-\d+|[A-Z]{1,3}-\d+)", ln)]
+
+
+def _word_before(text: str, idx: int) -> str:
+    """The last word before text[idx]: brackets and punctuation removed, lowercased."""
+    head = text[:idx].replace("(", " ").replace(")", " ").rstrip(".,;:!? \t-")
+    return head.rsplit(None, 1)[-1].lower() if head.strip() else ""
+
+
+def _strip_markup(ln: str) -> str:
+    """Markdown emphasis and code markup removed before matching: "**", "__" and backticks."""
+    return ln.replace("**", "").replace("__", "").replace("`", "")
+
+
+def _is_owner_value(val: str) -> bool:
+    """True when the value names a real owner — the positive rule: a value starting with "-", "–", "—"
+    or "?" is no owner; leading wrapping characters are dropped; what remains must start with a letter
+    or "@" (a date is no owner) and must not start with a placeholder word unless a letter follows it."""
+    v = val.strip()
+    if v[:1] in NOT_AN_OWNER_START:
+        return False
+    v = v.lstrip(OWNER_LEAD_DROP)
+    if not v or not (v[0].isalpha() or v[0] == "@"):
+        return False
+    low = v.lower()
+    return not any(low.startswith(p) and (len(low) == len(p) or not low[len(p)].isalpha()) for p in PLACEHOLDER_OWNERS)
+
+
+def _is_settled(ln: str) -> bool:
+    """True only for a status marker (see the SETTLED_* regexes); the word anywhere else keeps the line open."""
+    ln = _strip_markup(ln)
+    if SETTLED_START_RE.match(ln):
+        return True
+    if SETTLED_LABEL_RE.search(ln):
+        return True
+    return SETTLED_END_RE.search(ln) is not None or SETTLED_END_BRACKET_RE.search(ln) is not None
+
+
+def _has_owner(ln: str) -> bool:
+    """True when the line names a real owner: an @handle, or a word form whose value is not a placeholder.
+    "no owner yet" is a negation and names nobody."""
+    ln = _strip_markup(ln)
+    for m in OWNER_RE.finditer(ln):
+        if m.lastindex == 2 and _word_before(ln, m.start()) == "no":
+            continue
+        # A bare handle arrives without its "@": put it back, so a digit-first handle ("@4dam") is an
+        # owner just like "owner: @4dam" is, and "@tbd" stays a refused placeholder.
+        val = f"@{m.group(1)}" if m.lastindex == 1 else m.group(2)
+        if _is_owner_value(val):
+            return True
+    return False
 
 
 def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
@@ -505,18 +593,22 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
                f"blocker tasks do not exist: {', '.join(missing_blockers)}"))
     add("unknowns_handled", ok, detail)
 
-    add("out_of_scope", bool(sec["out_of_scope"]["text"]), "out of scope is listed" if sec["out_of_scope"]["text"] else "out_of_scope is empty")
+    add("out_of_scope", bool(sec["out_of_scope"]["text"]), "out of scope is listed" if sec["out_of_scope"]["text"] else "out of scope is empty")
     add("extras_listed", bool(sec["extras"]["text"]), "extras are listed" if sec["extras"]["text"] else "no optional extras listed",
         warning=True)
 
     lines = _lines(sec["open_decisions"]["text"]) + _lines(sec["prework"]["text"])
-    bad = [ln[:40] for ln in lines if not (OWNER_RE.search(ln) and DATE_RE.search(ln))]
+    # a line that carries a status marker, or that points at a recorded D-n decision, is no longer open: skip it
+    open_lines = [ln for ln in lines if not (_is_settled(ln) or D_REF_RE.search(ln))]
+    bad = [ln[:40] for ln in open_lines if not (_has_owner(ln) and DATE_RE.search(ln))]
     add("owners_dates", not bad, "every open decision and pre-work line has an owner and a date" if not bad
-        else f"{len(bad)} line(s) without owner or date, first: {bad[0]}")
+        else f"{len(bad)} line(s) without owner or date: {'; '.join(bad)}"
+             " | a line counts as settled when it starts with CLOSED: or Decided: or ends with . CLOSED "
+             "or (CLOSED); write the owner as owner: <name> or @name")
 
     cs = sec["current_state"]["text"]
     add("existing_system", bool(EXISTING_RE.search(cs)),
-        "the existing-system check is written" if EXISTING_RE.search(cs) else "current_state does not mention the existing-system check")
+        "the existing-system check is written" if EXISTING_RE.search(cs) else "current state does not mention the existing-system check")
 
     from moshpit.flow import sources  # sources imports this module
     srcs = sources.list_sources(repo)
@@ -565,19 +657,19 @@ def save_material(project: dict, filename: str, data: bytes) -> dict:
         raise GateError(413, "FILE_TOO_LARGE", f"attachments are limited to {MAX_ATTACHMENT // (1024 * 1024)} MB")
     if not data:
         raise GateError(422, "EMPTY_FILE", "the file is empty")
-    d = ddir(project["repo_path"]) / "material"
-    d.mkdir(parents=True, exist_ok=True)
     name = safe_name(filename)
-    target = d / name
-    n = 1
-    while target.exists():  # never overwrite an earlier attachment
-        n += 1
-        stem, dot, ext = name.rpartition(".")
-        target = d / (f"{stem}-{n}.{ext}" if dot else f"{name}-{n}")
-    if target.resolve().parent != d.resolve():
-        raise GateError(422, "BAD_FILE_NAME", "the file name is not allowed")
-    target.write_bytes(data)
-    return {"name": target.name, "size": len(data), "path": rel("material", target.name)}
+    stem, dot, ext = name.rpartition(".")
+    target, n = name, 1
+    while True:  # never overwrite an earlier attachment: the create fails when anything holds the name
+        try:
+            write_new_under(Path(project["repo_path"]), (*PARTS, "material"), target, data)
+            break
+        except FileExistsError:
+            n += 1
+            target = f"{stem}-{n}.{ext}" if dot else f"{name}-{n}"
+        except ReadError:  # a link or a file in place of a folder
+            raise GateError(422, "DISCOVERY_FILE_UNREADABLE", "material is a link or cannot be written") from None
+    return {"name": target, "size": len(data), "path": rel("material", target)}
 
 
 # question bank --------------------------------------------------------------------------------------

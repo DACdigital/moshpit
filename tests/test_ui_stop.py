@@ -11,6 +11,7 @@ import pytest
 
 from moshpit import db
 from moshpit.gates import approvals
+from moshpit.workers.base import AuthStatus
 from tests.fakes import init_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
@@ -31,6 +32,10 @@ def server(tmp_path, repo, monkeypatch):
 
     e = Env(tmp_path, repo, monkeypatch)
     crash = threading.Event()  # set: the lead run fails
+    logged_out = threading.Event()  # set: the seat login check fails
+
+    async def check(seat):
+        return AuthStatus(False, None, "not logged in") if logged_out.is_set() else AuthStatus(True, "ok")
 
     async def behavior(client, text):
         yield init_msg()
@@ -42,7 +47,8 @@ def server(tmp_path, repo, monkeypatch):
 
     e.sdk.behavior = behavior
     app = create_app(e.db_path, lead_auto=True, ui_dist=DIST)
-    app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, False  # no real Claude behind the app
+    e.mgr.adapter.check = check
+    app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, True  # no real Claude behind the app
     app.state.lead.restart_base_s = BACKOFF_S
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -51,7 +57,7 @@ def server(tmp_path, repo, monkeypatch):
     t = threading.Thread(target=srv.run, daemon=True)
     t.start()
     until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
-    yield f"http://127.0.0.1:{port}", e, crash
+    yield f"http://127.0.0.1:{port}", e, crash, logged_out
     crash.set()
     srv.should_exit = True
     t.join(timeout=5)
@@ -59,7 +65,7 @@ def server(tmp_path, repo, monkeypatch):
 
 
 def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # noqa: F811
-    base, e, crash = server
+    base, e, crash, logged_out = server
     one, two = e.task("one"), e.task("two")
     e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")  # the home screen lists tasks
     e.conn.commit()
@@ -124,6 +130,12 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         crash.clear()  # the lead started now stays up
         start = page.get_by_role("button", name="Start the lead")
         page.goto(f"{base}/#/p/demo")
+        logged_out.set()  # a start that fails says why, and the stop stays
+        start.click()
+        page.get_by_text("The lead did not start: seat login failed: not logged in").wait_for()
+        banner.wait_for()
+        page.screenshot(path=str(tmp_path / "login-failed.png"))
+        logged_out.clear()
         for name, size in (("desktop", {"width": 1440, "height": 900}), ("phone", {"width": 390, "height": 844})):
             if name == "phone":  # stop again, then the same at phone width
                 page.get_by_role("button", name="Kill the amps").click()

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from moshpit import db
 from moshpit import seat, stops
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
@@ -234,9 +235,17 @@ async def resume(pid: str, rid: str, request: Request, body: ResumeRun | None = 
 
 @router.post("/projects/{pid}/lead", status_code=201)
 async def start_lead(pid: str, request: Request):
-    """Start the lead agent (a long-lived run with the project digest as its first prompt), if not running."""
+    """Start the lead agent (a long-lived run with the project digest as its first prompt), if not running. `state`
+    says what became of it: a start can also be queued or fail, then with the `reason`."""
     run_id, started = await request.app.state.lead.ensure(pid, manual=True)
-    return {"run_id": run_id, "started": started}
+    mgr = _mgr(request)
+    state, reason = mgr.get_run(pid, run_id)["state"], None
+    if state == "failed":
+        with closing(db.connect(request.app.state.db_path)) as c:
+            row = c.execute("SELECT a.step FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                            " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
+        reason = row["step"] if row else None
+    return {"run_id": run_id, "started": started, "state": state, "reason": reason}
 
 
 @router.get("/projects/{pid}/lead/digest")
