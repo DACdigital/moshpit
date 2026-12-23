@@ -147,7 +147,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq  # libatomic1: Playwright's node; jq: the agent-review workflow tests
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
             apt-get update
@@ -240,7 +240,6 @@ jobs:
             tests/test_flow_templates.py::test_the_template_is_read_only[acceptance]: root can write to read-only files and directories
             tests/test_gitio_restore.py::test_restore_file_keeps_the_file_when_snapshot_fails: root reads any file
             tests/test_live_smoke.py::test_live_start_gate_done: set MOSHPIT_LIVE=1 to run
-            tests/test_mirror_trust_host.py::test_real_sshd_the_pinned_key_works_and_a_changed_key_is_refused: no sshd on this host
             tests/test_pathguard.py::test_a_folder_that_cannot_be_read_is_a_plain_refusal: root ignores directory permissions
             tests/test_readonly.py::test_an_unreadable_programs_file_is_refused: root reads any file
             tests/test_safe_read.py::test_an_unreadable_file_is_an_error_without_the_path: root can read any file
