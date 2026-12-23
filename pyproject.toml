@@ -140,16 +140,99 @@ ignored_imports = [
 
 [tool.mypy]
 python_version = "3.12"
-ignore_missing_imports = true
 # Check the bodies of untyped defs too, and keep the config honest: an ignore that no longer
 # silences anything, or a cast that adds nothing, is reported instead of rotting.
 check_untyped_defs = true
+# Every function carries annotations. The modules that had untyped defs when the flag went on are exempt in the
+# list below (59 in src, plus tests.fakes and tests.run_env, which mypy follows through the TYPE_CHECKING pin in
+# src/moshpit/workers/base.py); their bodies are still checked (check_untyped_defs). A new module must be fully
+# typed from day one: do not add entries to that list, remove one when its module is typed. A module outside the
+# list fails the type check on one untyped def.
+disallow_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 
-# The protocol pin in src/moshpit/workers/base.py imports tests.run_env under TYPE_CHECKING. Under
-# the global ignore_missing_imports a moved or renamed module would read as Any and the pin would
-# pass silently, so for tests.* a missing module is an error.
 [[tool.mypy.overrides]]
-module = ["tests.*"]
-ignore_missing_imports = false
+module = [
+    "moshpit.api",
+    "moshpit.audit",
+    "moshpit.compare",
+    "moshpit.control_mcp",
+    "moshpit.db",
+    "moshpit.digest",
+    "moshpit.flow.acceptance",
+    "moshpit.flow.advisor",
+    "moshpit.flow.checks",
+    "moshpit.flow.design",
+    "moshpit.flow.discovery",
+    "moshpit.flow.discovery_next",
+    "moshpit.flow.dispatcher",
+    "moshpit.flow.forge_flow",
+    "moshpit.flow.gitio",
+    "moshpit.flow.hygiene",
+    "moshpit.flow.merge",
+    "moshpit.flow.mobilecheck",
+    "moshpit.flow.mockup_server",
+    "moshpit.flow.next_action",
+    "moshpit.flow.plan",
+    "moshpit.flow.po",
+    "moshpit.flow.render_driver",
+    "moshpit.flow.roadmap_view",
+    "moshpit.flow.routes",
+    "moshpit.flow.service",
+    "moshpit.flow.stall",
+    "moshpit.flow.start_queue",
+    "moshpit.folder_dialog",
+    "moshpit.fs_routes",
+    "moshpit.gates.approvals",
+    "moshpit.gates.autonomy",
+    "moshpit.gates.client",
+    "moshpit.gates.phases",
+    "moshpit.gates.questions",
+    "moshpit.gates.routes",
+    "moshpit.gates.routing",
+    "moshpit.gates.tasks",
+    "moshpit.gitsafe",
+    "moshpit.handoff",
+    "moshpit.integrations.forge",
+    "moshpit.integrations.forge_config",
+    "moshpit.integrations.gitlab",
+    "moshpit.integrations.plane",
+    "moshpit.integrations.push",
+    "moshpit.integrations.review_post",
+    "moshpit.lead",
+    "moshpit.loader",
+    "moshpit.privacy",
+    "moshpit.runs.manager",
+    "moshpit.runs.routes",
+    "moshpit.sandbox",
+    "moshpit.stops",
+    "moshpit.sync",
+    "moshpit.template",
+    "moshpit.workers.claude",
+    "moshpit.workers.connectors",
+    "moshpit.workers.mcp",
+    "moshpit.workers.readonly",
+    "tests.fakes",
+    "tests.run_env",
+]
+disallow_untyped_defs = false
+
+# The test modules the Forge pin in src/moshpit/integrations/forge.py pulls into the type check (through its
+# TYPE_CHECKING imports of the two FakeForge test modules and what they import). Their own errors are
+# pre-existing and not about annotations; ignore_errors keeps `mypy src` green while the pin still fails when a
+# fake diverges from Forge - that error is reported in forge.py, not in these modules.
+[[tool.mypy.overrides]]
+module = [
+    "tests.conftest",
+    "tests.decide_failures",
+    "tests.flow_env",
+    "tests.forge_helpers",
+    "tests.git_isolation",
+    "tests.test_control_mcp",
+    "tests.test_exception_decisions",
+    "tests.test_flow",
+    "tests.test_review_post",
+    "tests.test_review_post_flow",
+]
+ignore_errors = true

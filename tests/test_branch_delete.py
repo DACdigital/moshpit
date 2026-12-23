@@ -7,7 +7,7 @@ import yaml
 
 from moshpit.flow import merge, po
 from moshpit.integrations import push
-from tests.conftest import run_git
+from tests.conftest import fake_push_files, run_git
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixtures and helper)
 from tests.test_flow import flow  # noqa: F401
 from tests.test_push import env  # noqa: F401
@@ -31,8 +31,9 @@ def merged_flow(f, tmp_path, *, push_on, project_yaml=None, decisions=None, wron
     branch = f.task(tid)["branch"]
     run_git(f.repo, "push", "-q", "origin", branch)  # the task branch exists on the remote
     if push_on:
+        key = fake_push_files(tmp_path, tmp_path, "demo")
         (tmp_path / "integrations.yaml").write_text(yaml.safe_dump(
-            {"demo": {"push": {"remote": str(tmp_path / "wrong.git") if wrong_remote else str(bare), "key": "~/.ssh/k", "branches": ["main"]}}}))
+            {"demo": {"push": {"remote": str(tmp_path / "wrong.git") if wrong_remote else str(bare), "key": key, "branches": ["main"]}}}))
     if decisions:
         (f.repo / ".moshpit" / "decisions.md").write_text(decisions)
     if project_yaml:
