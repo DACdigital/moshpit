@@ -106,6 +106,29 @@ def test_system_prompt_is_the_one_a_run_gets(api):
     assert d["session"]["run_id"] == "A-05.1" and d["session"]["started_at"]
 
 
+def _sql(api, query, *args):
+    conn = db.connect(api.app.state.db_path)
+    try:
+        conn.execute(query, args)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_every_configuration_text_is_cleaned(api):
+    secret = "API_TOKEN=fakevalue"
+    _sql(api, "UPDATE role SET name = ?, purpose = ? WHERE id = 'backend-dev'", secret, secret)
+    setup = {"tools": {"allow": [f"Bash({secret} curl*)"], "deny": [f"Read({HOME}/private)"]}, "mcp_servers": [secret],
+             "model": secret}
+    _sql(api, "UPDATE agent SET setup = ?, task_id = 'T-1' WHERE id = 'A-05'", json.dumps(setup))
+    api.post("/v1/projects/demo/tasks", json={"title": "Add add()"})
+    _sql(api, "UPDATE task SET branch = ?, worktree_path = '/srv/elsewhere/T-1' WHERE id = 'T-1'", secret)
+    d = detail(api)
+    text = json.dumps(d)
+    assert "fakevalue" not in text and HOME not in text and "/srv/" not in text
+    assert d["worktree"]["path"] == "T-1"  # outside the repo: the folder name only
+
+
 @pytest.mark.parametrize(("config", "seat"), [
     ({"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}, "API key"),
     ({"auth": {"mode": "nonsense"}}, "unknown: integrations.yaml needs a fix"),
@@ -119,14 +142,9 @@ def test_seat_follows_the_auth_setting_and_never_shows_the_key(api, monkeypatch,
 
 
 def test_a_local_model_is_named_with_its_endpoint(api):
-    conn = db.connect(api.app.state.db_path)
-    try:
-        conn.execute("UPDATE agent SET model = 'local:box/qwen' WHERE project_id = 'demo' AND id = 'A-05'")
-        conn.commit()
-    finally:
-        conn.close()
+    _sql(api, "UPDATE agent SET model = 'local:box/qwen' WHERE project_id = 'demo' AND id = 'A-05'")
     d = detail(api)
-    assert d["seat"] == "Local model on box" and d["runs_on"] == "local:box"
+    assert d["seat"] == "Local model on box" and d["runs_on"] == "local:box" and d["model"] == "local:box/qwen"
 
 
 @pytest.mark.parametrize(("url", "code"), [("/v1/projects/demo/agents/A-99", "AGENT_NOT_FOUND"),

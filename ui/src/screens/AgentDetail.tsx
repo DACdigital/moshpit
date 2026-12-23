@@ -40,7 +40,7 @@ function Config({ a }: { a: Detail }) {
         </Row>
       </dl>
       <h4>Prompt</h4>
-      <p>Secrets and local paths are hidden.</p>
+      <p>Secrets and local paths that moshpit recognises are hidden.</p>
       <Text name="System prompt added to Claude Code" text={a.prompt.system} />
       <Text name="Role file" text={a.prompt.role} />
       <Text name="Agent additions" text={a.prompt.additions} />
