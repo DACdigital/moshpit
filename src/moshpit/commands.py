@@ -358,7 +358,6 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
 def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> None:
     """The operator takes an accepted command back. When the repository still offers one, it waits for the operator
     again, so the command stays required."""
-    check_name(name)
     by = _actor(by)
     _lock(conn)
     argv = get(conn, project_id, name)

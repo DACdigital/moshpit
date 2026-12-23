@@ -190,6 +190,10 @@ def test_without_a_setup_command_the_task_starts(f):
     assert [s["task_id"] for s in f.ok(f.post("/build/dispatch"))["started"]] == [tid]
 
 
+def _next(events):
+    return None if events.empty() else events.get_nowait()
+
+
 def test_accepting_the_setup_command_starts_the_waiting_task_at_once(build_api, monkeypatch):
     """The dispatcher hears of the operator's change: it has no tick in tests."""
     client, f = build_api(dispatch_auto=True)
@@ -211,7 +215,10 @@ def test_accepting_the_setup_command_starts_the_waiting_task_at_once(build_api, 
             "SELECT detail FROM audit_event WHERE action = 'dispatch waits' AND object_id = ?", tid)], "the task waits")
         assert ran == []
         [p] = f.ok(f.get("/commands", headers=ui))["proposals"]
+        events = f.c.portal.call(f.c.app.state.bus.subscribe)
         f.ok(f.post("/commands/adopt", {"name": "setup", "sha256": p["sha256"]}, headers=ui))
+        heard = f.until(lambda: next((e for e in [_next(events)] if e and e["kind"] == "commands"), None), "the event")
+        assert f.c.app.state.flow.dispatcher.wants(heard)  # any other event could wake it too
         f.until(lambda: f.task(tid)["status"] != "ready", "the task started")
         assert ran == [["make", "setup"]]
 

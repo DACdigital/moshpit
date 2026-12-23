@@ -402,6 +402,18 @@ def test_the_write_lock_is_taken_before_the_first_read(store, step):
     assert seen[0] == "BEGIN IMMEDIATE"
 
 
+def test_remove_takes_the_write_lock_before_the_first_read(store):
+    commands.set(store, "p", "test", ["pytest"], by="local")
+    store.commit()
+    seen: list[str] = []
+    store.set_trace_callback(seen.append)
+    commands.remove(store, "p", "test", by="local")
+    store.set_trace_callback(None)
+    assert seen[0] == "BEGIN IMMEDIATE"
+    store.rollback()
+    assert commands.get(store, "p", "test") == ["pytest"]  # nothing is committed until the caller commits
+
+
 def test_adopt_stores_nothing_when_the_proposal_cannot_be_marked_adopted(store):
     propose(store, "test", "pytest")
     store.execute("CREATE TEMP TRIGGER stuck BEFORE UPDATE ON command_proposal BEGIN SELECT RAISE(IGNORE); END")
