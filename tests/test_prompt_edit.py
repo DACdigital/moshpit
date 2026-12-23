@@ -3,6 +3,7 @@
 Every secret here is made up. The project is a real git repository in a temporary folder."""
 
 import json
+import resource
 import sqlite3
 import threading
 from pathlib import Path
@@ -311,13 +312,20 @@ def test_a_failed_commit_leaves_the_file_and_the_prompt_as_they_were(api, block)
 
 
 def test_a_failed_write_changes_nothing(api):
-    base, folder = view(api)["base"], api.repo / ".moshpit" / "roles"
-    folder.chmod(0o555)
+    """A file size limit makes the write fail half way, also for root, who ignores folder permissions."""
+    base, old = view(api)["base"], (api.repo / ROLE_FILE).read_bytes()
+    text = "€" * TEXT_CAP  # 3 bytes each: the file is larger than anything git or SQLite writes here
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (50_000, limits[1]))
     try:
-        refused(save(api, "My text.", base=base), 409, "PROMPT_NOT_SAVED")
+        r = save(api, text, base=base)
     finally:
-        folder.chmod(0o755)
-    assert run_git(api.repo, "status", "--porcelain") == "" and audit_rows(api) == []
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    refused(r, 409, "PROMPT_NOT_SAVED")
+    assert "File too large" in r.json()["error"]["message"]  # the write failed, not a later step
+    assert (api.repo / ROLE_FILE).read_bytes() == old
+    assert run_git(api.repo, "status", "--porcelain") == "" and audit_rows(api) == []  # and no temp file
+    assert save(api, text, base=base).status_code == 200  # nothing left behind stops the next save
 
 
 def test_after_a_failed_database_write_a_sync_loads_the_committed_text(api):
