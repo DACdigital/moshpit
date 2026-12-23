@@ -209,7 +209,7 @@ def _verify(staged: dict[str, str], what: str) -> str:
     target = Path(staged["path"])
     _stage_dir_ok(target.parent)
     try:
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a named pipe must not block here
     except FileNotFoundError:
         raise RuntimeError(f"the staged {what} is missing") from None
     except OSError as e:

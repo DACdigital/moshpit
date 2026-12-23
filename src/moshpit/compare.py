@@ -33,6 +33,9 @@ def _conn(request: Request) -> Iterator[sqlite3.Connection]:
         c.close()
 
 
+Conn = Depends(_conn)
+
+
 def _minutes(start: str, end: str) -> float:
     return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 60
 
@@ -79,7 +82,7 @@ def _agent_row(c: sqlite3.Connection, pid: str, a: sqlite3.Row) -> dict:
 
 
 @router.get("/compare")
-def compare(pid: str, request: Request, role: str | None = None, c: sqlite3.Connection = Depends(_conn)):
+def compare(pid: str, request: Request, role: str | None = None, c: sqlite3.Connection = Conn):
     """One row per agent of a role. Without `role`, the build role with the most agents is used.
     `roles` lists the role ids that have two or more agents, for a picker."""
     if not c.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():

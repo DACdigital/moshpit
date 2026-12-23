@@ -32,7 +32,7 @@ from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
-from moshpit.privacy import scrub_paths, short_reason
+from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -916,7 +916,7 @@ class RunManager:
             try:
                 await self.send_message(live.project_id, new_id, m["text"])
             except Exception as ex:
-                self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
+                self._event(live, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
                 return
             live.outbox.remove(m)
             self._event(live, None, "system", {"event": "message_carried", "ids": [m["id"]]})
@@ -1653,7 +1653,7 @@ class RunManager:
         try:
             return await self.gate.request_decision(point, live.role_id, action, ctx)
         except Exception as ex:
-            return Decision(False, f"gate error: {type(ex).__name__}: {ex}")
+            return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         finally:
             live.waiting -= 1
             if not live.waiting and not live.paused:
@@ -1875,7 +1875,7 @@ class RunManager:
                 except Exception as ex:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
                     lv.entry.refs = [r for r in lv.entry.refs if r not in given]
-                    self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
+                    self._event(lv, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
@@ -2304,7 +2304,7 @@ class RunManager:
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
             live.entry.refs = [r for r in live.entry.refs if r not in given]
-            self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]})
+            self._event(live, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
             return
         except BaseException:  # cancelled while sending (the run ends): keep them, the finish reports them
             live.outbox = items + live.outbox

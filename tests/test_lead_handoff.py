@@ -954,7 +954,7 @@ def test_no_more_than_three_handoffs_an_hour(env):
         lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
-        for i in range(6):
+        for _ in range(6):
             env.now += 301
             await lead.tick()
             await env.until(lambda: len(env.mgr.lead_runs("demo")) == 1)
@@ -2018,7 +2018,7 @@ def test_a_start_that_fails_outside_a_switch_scrubs_and_cuts_the_reason(env, mon
 
 def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypatch):
     crew = Crew(env)
-    home, reason = long_home_reason()
+    reason = long_path_reason()
 
     async def send(live, text):
         raise RuntimeError(reason)
@@ -2038,7 +2038,7 @@ def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypat
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    assert message.startswith("broke at <path>: xx xx") and len(message) == 300
 
 
 def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, monkeypatch):
@@ -2924,9 +2924,15 @@ def test_a_fresh_run_whose_event_stream_breaks_at_once_is_reported_once_by_the_s
 
 # messages that cannot be forwarded or resumed ------------------------------------------------------------
 
+def long_path_reason():
+    """A home path and, after it, more text than the event keeps."""
+    home = long_home_reason()[0]
+    return f"broke at {home}/.claude/projects/demo: " + "xx " * 200
+
+
 def test_a_message_that_cannot_be_forwarded_to_the_fresh_run_scrubs_and_cuts_the_reason(env, monkeypatch):
     crew = Crew(env)  # noqa: F841
-    home, reason = long_home_reason()
+    reason = long_path_reason()
 
     async def send_message(pid, run_id, text):
         raise RuntimeError(reason)
@@ -2946,12 +2952,12 @@ def test_a_message_that_cannot_be_forwarded_to_the_fresh_run_scrubs_and_cuts_the
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert home not in message and "~/.claude/projects/demo" in message and len(message) <= 300
+    assert message.startswith("broke at <path>: xx xx") and len(message) == 300
 
 
 def test_a_message_that_cannot_be_sent_at_the_resume_of_a_cut_turn_scrubs_and_cuts_the_reason(env, monkeypatch):
     crew = Crew(env)
-    home, reason = long_home_reason()
+    reason = long_path_reason()
     seen = {}
 
     async def go():
@@ -2971,4 +2977,4 @@ def test_a_message_that_cannot_be_sent_at_the_resume_of_a_cut_turn_scrubs_and_cu
     asyncio.run(go())
     (err,) = seen["errors"]
     assert err["kind"] == "message_send"
-    assert home not in err["message"] and "~/.claude/projects/demo" in err["message"] and len(err["message"]) <= 300
+    assert err["message"].startswith("broke at <path>: xx xx") and len(err["message"]) == 300
