@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -211,6 +212,20 @@ DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 _protected: list[Path] = []  # moshpit data dirs: set once at start by the app (and by tests)
 _seat_dbs: list[Path] = []   # moshpit databases, read at each call for the seats' config dirs
+
+
+def probe_shell(argv: Sequence[str], *, env: Mapping[str, str], cwd: str, timeout: float = 10) -> str | None:
+    """The stdout of moshpit's own shell running its own probe script (workers/claude.clean_shell), or None when it
+    cannot run. Not for a project command. stdin is a socket, as under the agent CLI: bash then takes itself for a
+    remote shell and reads ~/.bashrc unless it is told not to."""
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        ours.shutdown(socket.SHUT_WR)
+        try:
+            return subprocess.run(list(argv), env=dict(env), cwd=cwd, capture_output=True, text=True,
+                                  timeout=timeout, stdin=theirs.fileno()).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
 
 
 def protect(data_dir: Path | str, db_path: Path | str | None = None) -> None:

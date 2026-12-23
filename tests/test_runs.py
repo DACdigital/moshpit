@@ -320,7 +320,7 @@ def test_a_rejected_command_without_build_characters_still_goes_to_the_human_gat
         await env.until(lambda: env.run("A-01.1")["status"] != "running")
 
     run(go())
-    assert env.client().out == {"continue_": True}
+    assert env.client().out["hookSpecificOutput"] == {"hookEventName": "PreToolUse", "permissionDecision": "ask"}
     assert env.q("SELECT 1 FROM audit_event WHERE action = 'denied shell command'") == []
 
 
