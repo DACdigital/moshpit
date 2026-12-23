@@ -487,6 +487,15 @@ CREATE TABLE IF NOT EXISTS held_step (
   PRIMARY KEY (project_id, step, args)
 );
 
+-- Why a task was sent back to its builder (schema 31): every builder start reads it, so a start that a stop or a
+-- pause dropped does not take the note with it. Gone when the task moves on to review or done.
+CREATE TABLE IF NOT EXISTS builder_note (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  note TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id)
+);
+
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

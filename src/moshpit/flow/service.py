@@ -134,8 +134,8 @@ class FlowService:
         self._watch_q = None
         self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
         self._just_failed: set[tuple[str, str, str]] = set()  # rows the last drain counted a failure for
-        self._stall_lock = asyncio.Lock()
-        self._held_lock = asyncio.Lock()  # one stalled pass at a time
+        self._stall_lock = asyncio.Lock()  # one stalled pass at a time
+        self._held_lock = asyncio.Lock()  # one replay of the held steps at a time
         self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
@@ -752,9 +752,15 @@ class FlowService:
         for role, key in (("analyst", "architect_on_brief"), ("architect", "ba_on_architecture")):
             v = ch[key]
             if v:
-                await self._deliver(pid, role, (
-                    f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):\n\n"
-                    f"{v['text']}\n\nUpdate your document if the challenge is right. Answer it once in this round. {line}"))
+                try:
+                    await self._deliver(pid, role, (
+                        f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):"
+                        f"\n\n{v['text']}\n\nUpdate your document if the challenge is right. Answer it once in this round. "
+                        f"{line}"))
+                except GateError as e:
+                    if e.code not in stops.CODES:
+                        raise
+                    # its agent may not start now: the lead is still asked, and says if it cannot be
         try:
             silent = await self._ask_lead(pid, lead_text)
         except GateError as e:
@@ -1469,6 +1475,7 @@ class FlowService:
         with self.conn() as c:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
                                          note="sent back to the builder", via="checks")
+            c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
             c.commit()
             tasks.publish_task(self.bus, pid, out)
             builder = t["agent_id"]
