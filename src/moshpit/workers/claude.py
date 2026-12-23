@@ -344,6 +344,11 @@ def read_target(tool: str, tool_input: dict) -> str:
     return path
 
 
+# The CLI's own words for a command it could not put in its sandbox. A command's output starts with "Exit code".
+_SANDBOX_DOWN = re.compile(r"Sandbox is (?:required|enabled) "
+                           r"(?:but failed to initialize|\(sandbox\.failIfUnavailable\) and stopped being available)")
+
+
 class SandboxUnavailable(RuntimeError):
     pass
 
@@ -570,7 +575,8 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")
     domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
     # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
-    return ({"enabled": True, "autoAllowBashIfSandboxed": False, "allowUnsandboxedCommands": False,
+    return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
+             "allowUnsandboxedCommands": False,
              "network": {"allowedDomains": domains, "allowUnixSockets": [], "allowLocalBinding": False}}, settings)
 
 
@@ -943,6 +949,9 @@ class ClaudeAdapter:
                 if isinstance(b, ToolResultBlock):
                     self._emit(sess, "tool_result", id=b.tool_use_id, ok=not b.is_error,
                                summary=_summary(b.content))
+                    if b.is_error and _SANDBOX_DOWN.match(_summary(b.content)):  # ends the run, see _run_turn
+                        raise SandboxUnavailable("the Bash sandbox did not start, so the run was stopped: check that "
+                                                 "bubblewrap and socat work, and keep the data dir path short")
         elif isinstance(msg, RateLimitEvent):
             self._emit(sess, "rate_limit", **rate_limit_data(msg.rate_limit_info))
         elif isinstance(msg, ResultMessage):
