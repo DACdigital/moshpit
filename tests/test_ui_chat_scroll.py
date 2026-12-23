@@ -88,12 +88,17 @@ DOC = re.compile(rf"/v1/projects/{DEMO_ID}/discovery$")  # the discovery documen
 
 def open_chat(browser, base_url):
     """Open the Discovery chat and wait until it has its final height. The messages draw first; the roles and agents
-    (a second request) add a role tag to every row a moment later, which makes the chat taller."""
+    (a second request) add a role tag to every row a moment later, which makes the chat taller. The webfonts land
+    after the tags on a slow machine: until they do, every row is drawn in a fallback face, and when they land every
+    row changes height — a reflow that moves a chat held near the bottom. Wait for the fonts too, like
+    open_chat_with_the_messages_first does."""
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
-    page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
+    page.locator(f"{LOG} .rl").first.wait_for()
+    page.evaluate("() => document.fonts.ready")  # no late text reflow may move the chat after the test looks
+    next_frames(page)
     return ctx, page
 
 
