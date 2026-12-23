@@ -1,0 +1,282 @@
+"""The card on a project's home where the operator reviews and adopts commands.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import socket
+import threading
+from pathlib import Path
+
+import pytest
+
+from moshpit import commands, db
+from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+PENDING_LINE = "Adopting saves it; setup and tests still use the old value for now"
+CHANGED = "This proposal changed since you opened it"
+BLOCKED = "Agents run without the sandbox, so commands cannot be accepted. Start moshpit with the sandbox on."
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("command-review")
+    path = tmp / "m.db"
+    seed_demo(path, tmp / "repo")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    app = create_app(path, ui_dist=DIST)
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    until(lambda: srv.started, "the test server started")
+    yield f"http://127.0.0.1:{port}", path, app
+    srv.should_exit = True
+    t.join(timeout=5)
+
+
+def change(path, *statements, propose=()):
+    """Start from an empty store, then run `statements` and propose the (name, text) pairs."""
+    conn = db.connect(path)
+    conn.execute("DELETE FROM command_proposal")
+    conn.execute("DELETE FROM project_command")
+    conn.execute("UPDATE project SET setup_command = NULL, test_command = NULL")
+    conn.execute("UPDATE role SET eval_command = NULL")
+    for sql, args in statements:
+        conn.execute(sql, args)
+    for name, text in propose:
+        commands.propose(conn, DEMO_ID, name, text, ".moshpit/project.yaml", "0123456789abcdef", "migrated: not approved")
+    conn.commit()
+    conn.close()
+
+
+def something_happened(server):
+    """A project event of any kind: the open page loads its data again."""
+    server[2].state.bus.publish({"kind": "project", "project_id": DEMO_ID})
+
+
+def stored(path, name):
+    conn = db.connect(path)
+    try:
+        return commands.get(conn, DEMO_ID, name)
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def open_home(server, browser):  # noqa: F811
+    pages = []
+
+    def go(width=1280):
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        pages.append(page)
+        page.goto(f"{server[0]}/#/p/{DEMO_ID}/")
+        return page, page.get_by_role("region", name="Commands to review")
+
+    yield go
+    for page in pages:
+        close_page(page)
+
+
+def test_a_proposal_shows_its_line_and_what_would_be_stored(server, open_home):
+    change(server[1], propose=[("setup", 'uv sync "--group  dev"'), ("test", "make a && make b")])
+    _, card = open_home()
+    setup = card.get_by_role("group", name="Proposed command setup")
+    assert setup.locator(".cmd-line").inner_text() == 'uv sync "--group  dev"'  # both spaces kept
+    assert setup.locator(".cmd-argv li").all_inner_texts() == ["uv", "sync", "--group  dev"]
+    assert "project.yaml" in setup.inner_text() and "0123456789" in setup.inner_text()
+    test = card.get_by_role("group", name="Proposed command test")
+    assert test.locator(".cmd-argv li").all_inner_texts() == ["sh", "-c", "make a && make b"]
+    assert "shell" in test.inner_text()
+    assert PENDING_LINE in card.inner_text()
+
+
+def test_hidden_and_direction_characters_are_shown_and_nothing_is_reordered(server, open_home):
+    text = "run\u202e abc\u200b\u00a0\t\u2066x\ufe0f\u3164 <b>y</b> \u05d0\u05d1\u05d2"
+    change(server[1], propose=[("setup", text)])
+    _, card = open_home()
+    line = card.locator(".cmd-line")
+    line.wait_for()
+    assert line.inner_text() == ("run[U+202E] abc[U+200B][U+00A0][U+0009][U+2066]x[U+FE0F][U+3164] <b>y</b> "
+                                 "\u05d0[U+05D0]\u05d1[U+05D1]\u05d2[U+05D2]")
+    assert line.locator("b").count() == 0  # repository text is never markup
+    # right-to-left letters stay where they are in the line: the first one is the leftmost
+    left = line.evaluate("""el => [...el.childNodes].filter(n => /^[\\u05d0-\\u05d2]$/.test(n.textContent)).map(n => {
+        const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect().x })""")
+    assert len(left) == 3
+    assert left == sorted(left)
+
+
+def test_every_character_outside_printable_ascii_is_marked(server, open_home):
+    # the same shape as ASCII, a blank that is not a space, marks that change the letter before, wider forms
+    seen = ["\u0430", "\u2010", "\u2044", "\u037e", "\ufffc", "\U0001d159", "\uff0d", "\u2800"]  # shown, then named
+    only_named = ["\u0335", "\u0338", "\U00016fe4", "\u007f"]  # these would change or hide their neighbour
+    ascii_ = "~!{x}"
+    change(server[1], propose=[("setup", ascii_ + "".join("a" + c for c in seen + only_named))])
+    _, card = open_home()
+    line = card.locator(".cmd-line")
+    line.wait_for()
+    assert line.inner_text() == ascii_ + "".join(f"a{c}[U+{ord(c):04X}]" for c in seen) \
+        + "".join(f"a[U+{ord(c):04X}]" for c in only_named)
+
+
+def test_adopting_stores_the_command_and_clears_the_proposal(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    _, card = open_home()
+    card.get_by_role("button", name="Adopt setup").click()
+    card.get_by_text("Saved setup.").wait_for()
+    assert stored(server[1], "setup") == ["uv", "sync"]
+    assert card.get_by_role("group", name="Proposed command setup").count() == 0
+
+
+def test_a_proposal_that_changed_under_the_operator_is_not_stored(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, card = open_home()
+    card.locator(".cmd-line").wait_for()
+    page.route("**/commands/adopt", lambda route: (
+        change(server[1], propose=[("setup", "curl example.invalid")]), route.continue_()))
+    card.get_by_role("button", name="Adopt setup").click()
+    card.get_by_role("alert").filter(has_text="changed since it was shown").wait_for()
+    card.get_by_text(CHANGED).wait_for()
+    assert card.locator(".cmd-line").inner_text() == "uv sync"
+    assert card.get_by_role("button", name="Adopt setup").is_disabled()
+    card.get_by_role("button", name="Show the new setup").click()
+    assert card.locator(".cmd-line").inner_text() == "curl example.invalid"
+    assert stored(server[1], "setup") is None
+
+
+def test_the_shown_text_stays_until_the_operator_asks_for_the_newer_one(server, open_home):
+    change(server[1], propose=[("setup", "uv sync"), ("test", "make test")])
+    page, card = open_home()
+    setup = card.get_by_role("group", name="Proposed command setup")
+    adopt = setup.get_by_role("button", name="Adopt setup")
+    adopt.wait_for()
+    assert CHANGED not in card.inner_text()
+
+    def sync_brings(text):
+        change(server[1], propose=[("setup", text), ("test", "make test")])
+        with page.expect_response("**/commands"):
+            something_happened(server)
+
+    for shown, texts in (("uv sync", ["curl one.invalid", "curl two.invalid"]),  # two changes, no click between
+                         ("curl two.invalid", ["curl three.invalid"])):  # and it asks again after a click
+        for text in texts:
+            sync_brings(text)
+            setup.get_by_text(CHANGED).wait_for()
+            assert setup.locator(".cmd-line").inner_text() == shown
+            assert setup.locator(".cmd-argv li").all_inner_texts() == shown.split()
+            assert adopt.is_disabled()
+        assert card.get_by_role("button", name="Adopt test").is_enabled()
+        setup.get_by_role("button", name="Show the new setup").click()
+        assert setup.locator(".cmd-line").inner_text() == texts[-1]
+        assert adopt.is_enabled() and CHANGED not in card.inner_text()
+    assert stored(server[1], "setup") is None
+    adopt.click()
+    card.get_by_text("Saved setup.").wait_for()
+    assert stored(server[1], "setup") == ["curl", "three.invalid"]
+
+
+def test_a_proposal_after_the_operators_own_adoption_is_shown_as_it_is(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    _, card = open_home()
+    card.get_by_role("button", name="Adopt setup").click()
+    card.get_by_role("group", name="Proposed command setup").wait_for(state="detached")
+    change(server[1], propose=[("setup", "make")])
+    something_happened(server)
+    card.locator(".cmd-line").wait_for()
+    assert card.locator(".cmd-line").inner_text() == "make"
+    assert CHANGED not in card.inner_text()
+    change(server[1])  # withdrawn, then another text: that one did change under the reader
+    something_happened(server)
+    card.locator(".cmd-line").wait_for(state="detached")
+    change(server[1], propose=[("setup", "curl example.invalid")])
+    something_happened(server)
+    card.get_by_text(CHANGED).wait_for()
+    assert card.locator(".cmd-line").inner_text() == "make"
+
+
+def test_another_project_does_not_count_as_a_change(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    conn = db.connect(server[1])
+    conn.execute("INSERT OR IGNORE INTO project (id, uid, name, repo_path, created_at)"
+                 " VALUES ('other', 'u-other', 'Other', '/nowhere', '2026-01-01T00:00:00Z')")
+    commands.propose(conn, "other", "setup", "make", None, None, "r")
+    conn.commit()
+    conn.close()
+    page, card = open_home()
+    card.locator(".cmd-line").wait_for()
+    page.evaluate("location.hash = '#/p/other/'")
+    until(lambda: card.locator(".cmd-line").all_inner_texts() == ["make"], "the other project", pump=pump(page))
+    assert CHANGED not in card.inner_text()
+    assert card.get_by_role("button", name="Adopt setup").is_enabled()
+
+
+def test_adopt_is_off_while_a_save_is_on_its_way(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, card = open_home()
+    held = []
+    page.route("**/commands/adopt", held.append)
+    button = card.get_by_role("button", name="Adopt setup")
+    button.click()
+    until(lambda: held, "the request", pump=pump(page))
+    assert button.is_disabled()
+    held[0].continue_()
+    card.get_by_text("Saved setup.").wait_for()
+
+
+def test_old_values_that_cannot_be_a_command_are_named_as_skipped(server, open_home):
+    change(server[1], ("UPDATE project SET test_command = ?", ("pytest {nope}\u200b",)))
+    _, card = open_home()
+    skipped = card.get_by_role("group", name="Skipped command test")
+    assert "pytest {nope}[U+200B]" in skipped.inner_text()
+    assert "unknown placeholder {nope}" in skipped.inner_text()
+    assert card.get_by_role("button").count() == 0
+    assert PENDING_LINE not in card.inner_text()  # nothing to adopt
+
+
+def test_with_the_sandbox_off_the_card_says_why_and_cannot_adopt(server, open_home, monkeypatch):
+    change(server[1], propose=[("setup", "uv sync")])
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    _, card = open_home()
+    card.get_by_text(BLOCKED).wait_for()
+    assert card.get_by_role("button", name="Adopt setup").is_disabled()
+    assert card.locator(".cmd-line").inner_text() == "uv sync"
+
+
+def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, _ = open_home()
+    page.route("**/commands", lambda route: route.fulfill(
+        status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}}))
+    page.reload()
+    page.get_by_role("alert").filter(has_text="Could not load the commands to review. loopback only").wait_for()
+
+
+def test_with_nothing_to_review_there_is_no_card(server, open_home):
+    change(server[1])
+    page, card = open_home()
+    page.get_by_role("heading", name="Dispatcher").wait_for()
+    with page.expect_response("**/commands"):
+        page.reload()
+    page.get_by_role("heading", name="Dispatcher").wait_for()
+    assert card.count() == 0
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_long_commands_fit_the_screen_and_the_button_can_be_tapped(server, open_home, width):
+    change(server[1], propose=[("setup", "uv run " + "x" * 300)])
+    page, card = open_home(width)
+    button = card.get_by_role("button", name="Adopt setup")
+    button.wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    if width < 480:
+        assert button.bounding_box()["height"] >= 44
