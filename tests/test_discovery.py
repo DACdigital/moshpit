@@ -60,7 +60,7 @@ def test_one_message_runs_discovery_to_a_signed_gate(flow):
     assert "# Brief" in next(t for role, t in ch if role == "architect")
     assert "E1-T1" in next(t for role, t in ch if role == "analyst")                # the analyst sees the estimate
     cross = [(role, t) for role, t in calls if "challenged your document" in t]
-    assert sorted(role for role, _ in cross) == ["analyst", "architect"] and all("only round" in t for _, t in cross)
+    assert sorted(role for role, _ in cross) == ["analyst", "architect"] and all("Answer it once in this round." in t for _, t in cross)
     lead = [t for role, t in calls if role == "lead"]
     assert len(lead) == 1 and "Discovery verdict" in lead[0] and "The brief is testable." in lead[0] \
         and "goal_metric_owner" in lead[0] and "Estimate totals" in lead[0]
