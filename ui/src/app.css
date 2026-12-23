@@ -140,6 +140,13 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .m.stuck { border: 2px solid var(--danger); background: rgba(255,90,69,.10); }
 .m.se { outline: 2px solid var(--seam-soft); }
 .m .ln { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+.m .open { font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.m .open::after { content: ''; position: absolute; inset: 0; }  /* the whole card is the target */
+.agentview dl { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0 16px; font-size: 14px; }
+.agentview dt { color: var(--card-text-2); }
+.agentview dd { margin: 0; overflow-wrap: anywhere; }
+.agentview summary { cursor: pointer; padding: 8px 0; font-weight: 700; }
+.agentview pre { margin: 0 0 8px; padding: 10px; background: var(--card-2); border-radius: 6px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* backstage passes (approvals) */
 .pass { position: relative; display: grid; grid-template-columns: 38px 1fr; background: var(--card); color: var(--card-text); border-radius: 7px; border: 2px solid var(--ink-hard); box-shadow: 0 3px 0 rgba(0,0,0,.45); overflow: hidden; }

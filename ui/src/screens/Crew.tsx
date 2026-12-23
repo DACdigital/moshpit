@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Navigate } from 'react-router-dom'
+import type { Agent } from '../api'
 import { AddAgent } from './AddAgent'
+import { AgentDetail } from './AgentDetail'
 import { Avatar, Icon, RoleTag, specFor } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, ErrorBox, Loading, PageHead } from '../ui'
@@ -10,6 +12,8 @@ export default function Crew() {
   const { pid, detail, detailError, reload } = useProject()
   const [adding, setAdding] = useState(false)
   const [state, setState] = useState<CrewState>('All')
+  const [open, setOpen] = useState<Agent | null>(null)
+  const close = useCallback(() => setOpen(null), [])  // stable: the dialog takes the focus again when it changes
   if (!pid) return <Navigate to="/" replace />
   if (detailError) return <ErrorBox error={detailError} what="Could not load the crew." />
   if (!detail) return <Loading />
@@ -21,6 +25,7 @@ export default function Crew() {
       <PageHead title="Crew" sub="The band">
         <button className="btn btn-line" onClick={() => setAdding(true)}><Icon name="userplus" />Add agent</button>
       </PageHead>
+      {open && <AgentDetail pid={pid} aid={open.id} name={open.stage_name} onClose={close} />}
       {adding && <AddAgent d={detail} onClose={() => setAdding(false)} onCreated={() => { setAdding(false); reload() }} />}
       <div className="note" style={{ marginBottom: 14 }}>Agents are defined in <code>.moshpit/agents/</code> and roles in <code>.moshpit/roles/</code> in the project repo. Every agent shows its job label (BACKEND, QA...) next to its stage name.</div>
       {crew.length === 0
@@ -33,7 +38,7 @@ export default function Crew() {
             </div>
             {shown.length === 0
               ? <Empty icon="users" title="No agents in this state">Pick All to see the whole crew.</Empty>
-              : <div className="crewgrid">{shown.map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>}
+              : <div className="crewgrid">{shown.map((a) => <CrewCard key={a.id} a={a} d={detail} onOpen={setOpen} />)}</div>}
           </>}
       <h2 className="sec">Roles <small>the jobs</small></h2>
       <div className="grid cards">

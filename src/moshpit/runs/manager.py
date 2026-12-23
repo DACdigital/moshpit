@@ -103,6 +103,21 @@ def build_system_prompt(role_prompt: str, additions: str, rules: list[str]) -> s
     return "\n\n".join([role_prompt, additions, *rules]).strip() + RULES_FOOTER
 
 
+def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
+    """(id, text) of the rule sets a run gets."""
+    if not rule_sets:
+        return []
+    marks = ",".join("?" * len(rule_sets))
+    return [(r["id"], r["body"]) for r in c.execute(
+        f"SELECT id, body FROM rule_set WHERE project_id = ? AND id IN ({marks})", (pid, *rule_sets))]
+
+
+def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
+    """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
+    return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
+        + bash_hint(list(setup["tools"].get("allow", [])))
+
+
 def bash_hint(allow: list[str]) -> str:
     """One line on Bash use, from the role's allow list. Agents that probe with pwd or ls waste turns
     on refused gate requests (usage test, 2026-12-07)."""
@@ -1398,9 +1413,7 @@ class RunManager:
             repo = Path(project["repo_path"])
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
-            rules = [r["body"] for r in c.execute(
-                f"SELECT body FROM rule_set WHERE project_id = ? AND id IN ({','.join('?' * len(setup['rule_sets']))})",
-                (e.project_id, *setup["rule_sets"]))] if setup["rule_sets"] else []
+            rules = rule_bodies(c, e.project_id, setup["rule_sets"])
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1431,8 +1444,7 @@ class RunManager:
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
             workdir=task["worktree_path"] if task else project["repo_path"],
-            system_append=build_system_prompt(role["prompt"], agent["prompt_additions"], rules)
-            + bash_hint(list(setup["tools"].get("allow", []))),
+            system_append=system_append(role, agent, setup, rules),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
             max_turns=budget.get("max_turns"), budget=Budget(max_usd=budget.get("usd_per_task")),
