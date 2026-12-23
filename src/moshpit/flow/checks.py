@@ -212,16 +212,16 @@ def failed_runs(conn, pid: str, task_id: str) -> int:
                         " AND outcome != 'pass'", (pid, task_id)).fetchone()["n"]
 
 
-def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
+def passing(conn, project: dict, task: dict, head: str | None = None) -> tuple[bool, str]:
     """True when the latest results pass on the branch's current commit and the eval (if any) passed too, each one from
-    the command that is accepted now."""
+    the command that is accepted now. `head` is the commit to judge when the caller has pinned one."""
     pid = project["id"]
     res = latest(conn, pid, task["id"])
     try:
         need = commands_for(conn, pid, task)
     except GateError as e:
         return False, e.message
-    cur = branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None  # main repo's refs
+    cur = head or (branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None)  # main repo's refs
     for kind, argv in need:
         r = res.get(kind)
         if not r:
