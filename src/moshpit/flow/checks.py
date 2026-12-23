@@ -91,12 +91,12 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
     return out
 
 
-def merged_with_main(project: dict, task: dict, *, test: list[str] | None = None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
+def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
                      data_dir: Path | None = None, mobile_spec: dict | None = None,
                      main_sha: str | None = None, head_sha: str | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
-    `test` is the accepted test command (see `runnable`); without one only the merge is checked.
+    `test` is the accepted test command (see `commands_for`); None checks only the merge.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same.
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
@@ -213,16 +213,16 @@ def failed_runs(conn, pid: str, task_id: str) -> int:
 
 
 def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
-    """True when the latest results pass on the branch's current commit and the eval (if any) passed too."""
+    """True when the latest results pass on the branch's current commit and the eval (if any) passed too, each one from
+    the command that is accepted now."""
     pid = project["id"]
     res = latest(conn, pid, task["id"])
     try:
-        runnable(conn, pid, "test")  # a result from before says nothing about a command that waits for the operator
-        need = ["tests"] + (["eval"] if eval_for(conn, pid, task) else [])
+        need = commands_for(conn, pid, task)
     except GateError as e:
         return False, e.message
     cur = branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None  # main repo's refs
-    for kind in need:
+    for kind, argv in need:
         r = res.get(kind)
         if not r:
             return False, f"no {kind} result yet"
@@ -230,4 +230,6 @@ def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
             return False, f"the latest {kind} run did not pass"
         if cur and r["commit_sha"] != cur:
             return False, f"the {kind} result is for an older commit; run it again"
+        if r["command"] != shlex.join(argv):
+            return False, f"the {kind} result is from another command; run it again"
     return True, ""

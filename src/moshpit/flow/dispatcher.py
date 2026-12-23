@@ -140,7 +140,9 @@ class Dispatcher:
             "SELECT id, owns FROM task WHERE project_id = ? AND status IN ('building', 'review')", (pid,))]
         gated = {r["task_id"] for r in c.execute(
             "SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND task_id IS NOT NULL", (pid,))}
-        no_setup = commands.waiting(c, pid, "setup")
+        no_setup = commands.refusal(c, pid, "setup")
+        if commands.waiting(c, pid, "setup"):
+            no_setup = "waiting for you to accept the setup command"
         taken: set[str] = set()
         out = []
         for t in [dict(r) for r in c.execute(
@@ -155,7 +157,7 @@ class Dispatcher:
                 row["reason"] = f"held by {h['by']}: {h['reason']}"
                 continue
             if no_setup and not t["worktree_path"]:  # a new worktree needs the setup command
-                row["reason"] = "waiting for you to accept the setup command"
+                row["reason"] = no_setup
                 continue
             held = plan.task_hold(c, pid, t)
             if held:

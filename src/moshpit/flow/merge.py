@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
-from moshpit.flow import hygiene, po
+from moshpit.flow import checks, hygiene, po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
 from moshpit.gates import approvals, tasks
@@ -104,6 +104,18 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     return sha
 
 
+def _require_checks(conn, project: dict, task: dict, approval: dict) -> None:
+    """The commands can change while the gate is open. A gate reopened for a new commit says that the checks did not
+    run on it, so there the person decides without results, but not without accepted commands."""
+    try:
+        checks.commands_for(conn, project["id"], task)
+        ok, why = (True, "") if approval["payload"].get("reopened") else checks.passing(conn, project, task)
+    except GateError as e:
+        ok, why = False, e.message
+    if not ok:
+        raise GateError(409, "CHECKS_REQUIRED", f"task {task['id']}: {why}")
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
@@ -127,6 +139,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     except Exception:
         keep = False
     sha = _approved_commit(repo, main, task, approval)
+    _require_checks(conn, project, task, approval)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             sha, check=False)

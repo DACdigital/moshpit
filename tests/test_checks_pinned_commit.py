@@ -80,7 +80,7 @@ def test_passing_is_false_for_a_forged_head_in_a_repointed_worktree(env, conn):
     def add(sha):
         conn.execute("DELETE FROM test_result")
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
-                     " log_ref, ran_at) VALUES ('p',?,'T-1','tests','c',?,'pass',0,'l',?)", (db.new_uid(), sha, db.now()))
+                     " log_ref, ran_at) VALUES ('p',?,'T-1','tests','fake-test',?,'pass',0,'l',?)", (db.new_uid(), sha, db.now()))
         conn.commit()
     add(forged)
     assert checks.passing(conn, project, task)[0] is False

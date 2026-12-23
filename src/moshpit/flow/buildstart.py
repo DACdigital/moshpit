@@ -10,6 +10,7 @@ from moshpit import commands
 from moshpit.flow.plan import DEFAULT_ROLE, NOT_BUILDERS
 
 FIX = "Set test_command in project.yaml"
+ACCEPT = "accept it on the project home page, then retry the review"  # a retry before that is refused
 REBASE = "rebase the task branch on main"
 # What the shell or python itself prints when the command cannot start; exit 127 is checked apart. Anchored to the
 # start of a line and to the program's name, so a test that prints "cannot open display" does not match.
@@ -35,8 +36,8 @@ def fix_text(c: sqlite3.Connection, pid: str) -> str:
         return why.rstrip(".")
     role = writer_role(c, pid)
     if role:
-        return f"{FIX} (role: {role}), then retry the review"
-    return f"{FIX}. The crew has no role that can write files, so set it yourself, then retry the review"
+        return f"{FIX} (role: {role}), {ACCEPT}"
+    return f"{FIX}. The crew has no role that can write files, so set it yourself, {ACCEPT}"
 
 
 def setup_text(c: sqlite3.Connection, pid: str) -> str | None:

@@ -1856,7 +1856,7 @@ class FlowService:
                 open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
                 if open_gate:
                     return {"outcome": "pending", "approval": open_gate}
-                merged = checks.merged_with_main(p, t, test=checks.runnable(c, pid, "test"), timeout=self.check_timeout,
+                merged = checks.merged_with_main(p, t, test=dict(checks.commands_for(c, pid, t))["tests"], timeout=self.check_timeout,
                                                  acceptance_spec=acc_spec,
                                                  data_dir=self.get_mgr().data_dir,
                                                  mobile_spec=mobilecheck.plan(c, p, t),
