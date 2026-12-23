@@ -44,13 +44,13 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
         {saved && <div className="note" role="status">Saved {saved}.</div>}
         {d.proposals.map((p) => {
-          const changed = p.name in seen && seen[p.name] !== p.sha256
+          const changed = seen[p.name] !== p.sha256
           return (
           <div key={p.name} role="group" aria-label={`Proposed command ${p.name}`}>
             <h3>{p.name}</h3>
             {changed && (
               <div className="errbox" role="alert"><Icon name="alert" /><div>This proposal changed since you opened it.{' '}
-                <button className="btn" onClick={() => setSeen({ ...seen, [p.name]: p.sha256 })}>I have read the new {p.name}</button>
+                <button className="btn btn-line btn-sm" onClick={() => setSeen({ ...seen, [p.name]: p.sha256 })}>I have read the new {p.name}</button>
               </div></div>
             )}
             <code className="cmd-line"><Exact text={p.text} /></code>
