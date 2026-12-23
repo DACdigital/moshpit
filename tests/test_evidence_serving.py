@@ -1,13 +1,16 @@
 """GET /evidence/{item}/{scenario}/{run}/{name} (moshpit.flow.routes) serves files that a project's test command made."""
 
 import os
+import sqlite3
 from pathlib import Path
+from urllib.parse import quote
 
 import anyio
 import pytest
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
+from moshpit.flow import acceptance
 from moshpit.flow.acceptance import MAX_EVIDENCE_BYTES
 
 URL = "/v1/projects/demo/evidence"
@@ -106,14 +109,15 @@ def test_only_evidence_kinds_are_served(client, folder, name, url):
     _refused(client, f"R-1/S1/run1/{url}")
 
 
+@pytest.mark.parametrize("name", [".hidden", "S1\n"])
 @pytest.mark.parametrize("at", [2, 3, 4], ids=["item", "scenario", "run"])
-def test_a_folder_with_a_name_moshpit_does_not_make_is_not_served(client, data, at):
+def test_a_folder_with_a_name_moshpit_does_not_make_is_not_served(client, data, at, name):
     parts = list(PARTS)
-    parts[at] = ".hidden"
+    parts[at] = name
     f = data.joinpath(*parts)
     f.mkdir(parents=True)
     (f / "a.png").write_bytes(SECRET)
-    _refused(client, "/".join(parts[2:]) + "/a.png")
+    _refused(client, quote("/".join(parts[2:])) + "/a.png")
 
 
 @pytest.mark.parametrize("header,start,body", [("bytes=2-4", 2, b"234"), ("bytes=7-", 7, b"789"),
@@ -206,3 +210,44 @@ def test_a_big_file_is_streamed_and_its_descriptor_is_closed(client, folder, end
         assert sum(chunks) == 8 * 1024 * 1024
     else:
         assert len(chunks) == 1
+
+
+@pytest.fixture
+def shown(client, tmp_path):
+    """The screenshot links that the outcome page of the item gets."""
+    with sqlite3.connect(tmp_path / "db" / "api.db") as c:
+        c.execute("INSERT INTO scenario_set (project_id, item_id, status, scenarios, uncovered, updated_at)"
+                  " VALUES ('demo', 'R-1', 'approved', '[{\"id\": \"S1\"}]', '[]', '2026-01-01')")
+    c.close()
+
+    def get():
+        r = client.get("/v1/projects/demo/acceptance/items/R-1")
+        assert r.status_code == 200, r.text
+        return r.json()["scenarios"][0]["evidence"]["screenshot"]
+    return get
+
+
+def test_evidence_with_a_name_that_is_not_utf8_is_listed_and_opens(client, data, shown, tmp_path):
+    long = "n" * 250  # with one bad byte and the suffix: the longest name there is
+    (tmp_path / "wt").mkdir()
+    make = "; ".join(f"echo {i} > \"$(printf '%s/test-s1/{n}.png' {{evidence}})\""
+                     for i, n in enumerate(("a\\377", "a\\376", long + "\\377")))
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}], "command": "mkdir {evidence}/test-s1; " + make}
+    acceptance.run({}, spec, tmp_path / "wt", data, task_id="T-1", commit=None, timeout=20)
+    links = shown()
+    assert sorted(client.get(u).content for u in links) == [b"0\n", b"1\n", b"2\n"]
+
+
+def test_a_stored_file_that_has_no_link_does_not_break_the_view(client, folder, shown):
+    """A run stored before names were made valid."""
+    (folder / "result.json").write_text('{"outcome": "pass", "ran_at": "x", "message": "", "task_id": "T-1"}')
+    (folder / "good.png").write_bytes(b"good")
+    (folder / os.fsdecode(b"bad\xff.png")).write_bytes(b"bad")
+    (link,) = shown()
+    assert client.get(link).content == b"good"
+
+
+def test_a_scenario_id_with_a_newline_is_refused():
+    """The id is a folder name and a part of the evidence link."""
+    with pytest.raises(acceptance.GateError, match="a unique id like S1"):
+        acceptance.clean_scenarios([{"id": "S1\n", "title": "t", "given": "g", "when": "w", "then": "t", "covers": [1]}], [1])
