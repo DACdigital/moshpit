@@ -64,6 +64,20 @@ def test_a_test_that_fails_on_base_and_passes_on_head_is_good(repo, capsys):
     assert "test_old" not in out  # unchanged tests are not checked
 
 
+def test_the_test_runs_use_one_temp_folder_that_is_deleted_afterwards(repo, tmp_path, monkeypatch, capsys):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    monkeypatch.setenv("PREPUSH_TMP_BASE", str(disk))
+    seen = tmp_path / "seen"
+    test = f"\n\ndef test_where(tmp_path):\n    open({str(seen)!r}, 'a').write(f'{{tmp_path}}\\n')\n    assert add(1, 2) == 3\n"
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    used = seen.read_text().split()
+    assert len(used) == 2 and all(Path(line).is_relative_to(disk) for line in used)  # on base and on head
+    assert list(disk.iterdir()) == []
+
+
 def test_a_test_that_passes_on_base_is_suspect_and_fails_the_check(repo, capsys):
     commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + BAD})
     code, out = check(repo, capsys)

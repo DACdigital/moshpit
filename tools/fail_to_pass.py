@@ -30,8 +30,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script, `tools` is not importable
+from tools import tmpfolder  # noqa: E402
 
 EXEMPT_RE = re.compile(r"^\s*fail-to-pass exempt:\s*(\S+?):\s+(\S.*?)\s*$", re.MULTILINE)
 IMPORT_RE = re.compile(r"cannot import name|No module named")
@@ -119,36 +123,39 @@ def case_to_id(classname: str, name: str) -> str:
     return "/".join(mod) + ".py::" + "::".join(cls + [name.split("[")[0]])
 
 
-def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
+def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None, temp: Path) -> dict[str, tuple[str, str]]:
     """One pytest run per test file, so a file that does not import cannot stop the others."""
     out: dict[str, tuple[str, str]] = {}
     for f in dict.fromkeys(i.split("::")[0] for i in ids):
-        out.update(run_pytest_file(cwd, [i for i in ids if i.split("::")[0] == f], pythonpath))
+        out.update(run_pytest_file(cwd, [i for i in ids if i.split("::")[0] == f], pythonpath, temp))
     return out
 
 
-def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None) -> dict[str, tuple[str, str]]:
+def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None, temp: Path) -> dict[str, tuple[str, str]]:
     """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, import, error or "error (hang)"."""
     timeout = file_timeout()
     env = dict(os.environ)
     if pythonpath is not None:
         env["PYTHONPATH"] = str(pythonpath) + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # no __pycache__ in the checked repository
-    with tempfile.TemporaryDirectory(prefix="fail-to-pass-xml-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="x", dir=temp) as tmp:
         xml = Path(tmp) / "result.xml"
         # Own process group: on timeout the whole group is killed, so a child of a test does not outlive the run.
-        proc = subprocess.Popen([sys.executable, "-m", "pytest", *PYTEST, f"--junitxml={xml}", *ids],
+        proc = subprocess.Popen([sys.executable, "-m", "pytest", *PYTEST, f"--basetemp={tmp}/pt",
+                                 f"--junitxml={xml}", *ids],
                                 cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=True)
         try:
             proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
             return {i: (HANG, f"no result after {timeout} s") for i in ids}
+        finally:  # still running: the time ran out, or the tool is being stopped
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
         if not xml.exists():
             raise ToolError("pytest wrote no result file")
         return parse_result(xml, ids)
@@ -246,11 +253,12 @@ def check(root: Path, base: str, head: str, body: str) -> tuple[str, int]:
         return build_report(mb, [], {}, "Result: nothing to check. `src/` changed but no test was added or changed. "
                                          "The reviewer decides whether that is acceptable.\n\n" + LIMITS)
     exempt = exemptions(body)
-    with tempfile.TemporaryDirectory(prefix="fail-to-pass-") as tmp:
-        scratch = Path(tmp)
+    with tmpfolder.folder() as temp:
+        scratch = temp / "g"
+        scratch.mkdir()
         prepare_base_tree(root, mb, head, scratch)
-        on_base = run_pytest(scratch, ids, scratch / "src")
-    on_head = run_pytest(root, ids, root / "src")
+        on_base = run_pytest(scratch, ids, scratch / "src", temp)
+        on_head = run_pytest(root, ids, root / "src", temp)
     rows = [{"id": i, "base": on_base[i], "head": on_head[i]} for i in ids]
     return build_report(mb, rows, exempt)
 
@@ -264,6 +272,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"), help="append the report here")
     ap.add_argument("--repo", default=".", help="the repository to check")
     a = ap.parse_args(argv)
+
+    def stop(signum: int, _frame: object) -> None:  # end the test run and delete the temp folder on the way out
+        signal.signal(signum, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) != signal.SIG_IGN:
+                signal.signal(signum, stop)
     body = ""
     try:
         if a.pr_body_file:
