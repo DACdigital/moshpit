@@ -45,6 +45,7 @@ def test_approving_the_design_gate_without_a_test_command_raises_the_card_and_te
     flow.approve_design()  # the gate path into Build
     card = flow.get("/next").json()["action"]
     assert card["kind"] == "setup" and FIX in card["detail"] and "devops" in card["detail"]
+    assert "accept it on the project home page, then retry the review" in card["detail"]  # a retry is refused before
     assert card["screen"] is None  # shown on home, so no button to home
     told = flow.until(lambda: _lead_texts(flow), "notice to the lead")
     assert "devops" in told[0]

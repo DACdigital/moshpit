@@ -147,7 +147,7 @@ def test_a_stale_test_scratch_worktree_is_cleaned_and_a_young_one_stays(repo, tm
     old = stale.stat().st_mtime - 10_000  # the directory's own clock, no wall-clock read
     os.utime(stale, (old, old))
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    res = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, timeout=30)
+    res = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, test=None, timeout=30)
     assert res["ok"], res
     listed = run_git(repo, "worktree", "list")
     assert not stale.exists() and "_test-T-1-dead" not in listed
@@ -193,7 +193,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
     wts = tmp_path / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": None}
+    project = {"repo_path": str(repo), "main_branch": "main"}
     real_run = subprocess.run
     guard = threading.Lock()
     state = {"in_flight": 0, "most": 0, "ops": 0}
@@ -214,7 +214,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
 
     monkeypatch.setattr(gitsafe.subprocess, "run", slow_run)
     res = []
-    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, test=None, timeout=30))) for _ in range(2)]
     for t in ts:
         t.start()
     for t in ts:
