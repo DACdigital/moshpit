@@ -2927,7 +2927,7 @@ def test_a_fresh_run_whose_event_stream_breaks_at_once_is_reported_once_by_the_s
 def long_path_reason():
     """A home path and, after it, more text than the event keeps."""
     home = long_home_reason()[0]
-    return f"broke at {home}/.claude/projects/demo: " + "x" * 400
+    return f"broke at {home}/.claude/projects/demo: " + "xx " * 200
 
 
 def test_a_message_that_cannot_be_forwarded_to_the_fresh_run_scrubs_and_cuts_the_reason(env, monkeypatch):

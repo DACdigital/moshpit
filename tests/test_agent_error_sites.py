@@ -150,11 +150,33 @@ UV_REASON = ("× No solution found when resolving dependencies: ╰─▶ Becaus
              "unsatisfiable.")
 
 
+# `uv` wraps its message at about 80 columns, also inside a path with spaces
+UV_BROKEN_WHEEL = """  × Failed to read `broken @
+  │ file:///srv/My%20Data/alex/broken-1.0-py3-none-any.whl`
+  ├─▶ Failed to read metadata:
+  │   `/srv/uploads of the whole team/My Data/alex/secret
+  │   plans/broken-1.0-py3-none-any.whl`
+  ├─▶ Failed to read from zip file
+  ╰─▶ unable to locate the end of central directory record
+"""
+UV_WHEEL_REASON = ("× Failed to read `broken @ <path>` ├─▶ Failed to read metadata: `<path>` ├─▶ Failed to read from "
+                   "zip file ╰─▶ unable to locate the end of central directory record")
+
+
 @pytest.mark.parametrize("output, expected", [
     (UV_NOT_FOUND, UV_REASON),
+    (UV_BROKEN_WHEEL, UV_WHEEL_REASON),
+    ('error: cannot read the build settings file: "/srv/uploads/Client Alpha/secret\nplans/build settings.toml"',
+     'error: cannot read the build settings file: "<path>"'),
+    ("error: cannot read the build settings file: /srv/uploads/Client Alpha/secret\nplans/build settings.toml",
+     "error: cannot read the build settings file: <path>"),
+    ("error: cannot open /srv/My\nData/alex/x", "error: cannot open <path>"),
+    ("error: bad token glpat-" + "a" * 20, "error: bad token <secret>"),
+    ("error: Failed to fetch: `http://127.0.0.1:9/simple/?key=abc123`\n  Caused by: refused",
+     "error: Failed to fetch: `http://127.0.0.1:9/simple/` Caused by: refused"),
     (f"warning: secret line\nerror: cannot open {LEAK}\n  caused by: denied", "error: cannot open <path> caused by: denied"),
     ("secret line\ndid not run: no network", "did not run: no network"),
-    ("error: bad token ghp_" + "a" * 36, "error: bad token ***"),
+    ("error: bad token ghp_" + "a" * 36, "error: bad token <secret>"),
     ("error: " + "word " * 200, ("error: " + "word " * 200)[:300]),
 ])
 def test_a_failed_install_keeps_the_error_block(flow, monkeypatch, output, expected):

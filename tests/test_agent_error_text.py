@@ -10,7 +10,7 @@ from claude_agent_sdk import PermissionResultDeny
 from moshpit.control_mcp import guarded
 from moshpit.flow.gitio import git
 from moshpit.gates.errors import GateError
-from moshpit.privacy import short_reason
+from moshpit.privacy import safe_text, short_reason
 from moshpit.runs.manager import RunError
 from moshpit.workers.mcp import build_tools
 from moshpit.worktree import WorktreeError
@@ -134,3 +134,26 @@ def test_a_gate_that_crashes_denies_without_a_path(tmp_path, repo, monkeypatch):
     finally:
         env.close()
     assert isinstance(out, PermissionResultDeny) and out.message == "gate error: PermissionError: Permission denied", out
+
+
+@pytest.mark.parametrize("text, options, expected", [
+    # unwrap before the paths are hidden
+    ('cannot read "/srv/My Data/secret\n  │ plans/a b.toml"', {"wrapped": True}, 'cannot read "<path>"'),
+    ("first: one\n\nsecond\n  ╰─▶ third", {"wrapped": True}, "first: one\n\nsecond\n╰─▶ third"),
+    # tokens of every known shape, and the query of a URL
+    ("a glpat-abc b sk-ant-api03-xyz c xoxb-1-2 d ghp_abc", {}, "a <secret> b <secret> c <secret> d <secret>"),
+    ("get https://host.example/simple/?key=abc123 failed", {}, "get https://host.example/simple/ failed"),
+    # a long run is a secret only where the caller asks: a tool error keeps file and tool names
+    ("run moshpit_advisor_report", {}, "run moshpit_advisor_report"),
+    ("key " + "A1" * 20, {"long_tokens": True}, "key <secret>"),
+    # paths are hidden before the cut, so no tail of one is left
+    ("open /srv/leak/" + "a" * 90, {"limit": 20, "tail": True}, "open <path>"),
+    ("x" * 30, {"limit": 10}, "x" * 10),
+])
+def test_safe_text_unwraps_hides_and_then_cuts(text, options, expected):
+    assert safe_text(text, **options) == expected
+
+
+def test_a_tool_error_hides_a_token_and_a_url_query():
+    error = ValueError("push to https://host.example/r.git?private_token=abc with glpat-abc failed")
+    assert reply(raising(error)) == "ValueError: push to https://host.example/r.git with <secret> failed"
