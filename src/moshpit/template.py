@@ -194,7 +194,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     if not (repo / ".git").exists():
         raise TemplateError(f"{repo} is not a git repository")
     target = repo / ".moshpit"
-    if target.exists():
+    if target.exists() or target.is_symlink():  # a link that leads nowhere does not "exist"
         raise TemplateError(f"{target} already exists")
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")

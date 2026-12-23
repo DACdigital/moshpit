@@ -301,7 +301,7 @@ def test_the_scratch_checkout_is_not_removed_through_a_link(tmp_path, repo, conn
     monkeypatch.setattr(sandbox, "run_project_command", swap)
     checks.run_checks(conn, Bus(), *checked, tmp_path / "data")
     assert len(list(outside.glob("_test-T-1-*/keep"))) == 1
-    assert "scratch checkout was not removed" in caplog.text and str(repo) not in caplog.text
+    assert "scratch checkout cleanup skipped" in caplog.text and str(repo) not in caplog.text
 
 
 def test_a_stale_scratch_checkout_is_not_removed_through_a_link(repo, checked, outside, caplog):
@@ -313,7 +313,7 @@ def test_a_stale_scratch_checkout_is_not_removed_through_a_link(repo, checked, o
     (repo / "wts").symlink_to(outside)
     checks.merged_with_main(*checked, timeout=30)
     assert (old / "keep").read_text() == "keep"
-    assert "scratch checkout was not removed" in caplog.text
+    assert "scratch checkout cleanup skipped" in caplog.text
 
 
 def test_a_scratch_checkout_outside_the_repo_stays_and_the_log_says_so(tmp_path, repo, checked, caplog):
@@ -323,7 +323,7 @@ def test_a_scratch_checkout_outside_the_repo_stays_and_the_log_says_so(tmp_path,
     os.utime(old, (1_000_000_000, 1_000_000_000))
     task = {**task, "worktree_path": str(old.parent / "T-1")}
     assert checks.merged_with_main(project, task, timeout=30)["ok"]
-    assert old.exists() and "scratch checkout was not removed" in caplog.text
+    assert old.exists() and "scratch checkout cleanup skipped" in caplog.text
 
 
 def test_a_stale_scratch_checkout_goes_when_a_folder_above_the_repo_cannot_be_listed(repo, checked):

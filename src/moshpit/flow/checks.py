@@ -1,6 +1,6 @@
 """Run the project's test command (and the role's eval command) in a task worktree and store the results."""
 
-import contextlib
+import logging
 import secrets
 import threading
 import time
@@ -11,6 +11,8 @@ from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
+
+log = logging.getLogger(__name__)
 
 branch_sha = gitsafe.branch_sha  # pinned: no git is started in an agent's worktree to find a commit
 
@@ -53,14 +55,19 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     finally:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
-        _remove_scratch(scratch)
+        _remove_scratch(repo, scratch)
 
 
-def _remove_scratch(path: Path) -> None:
-    """Remove what git left of a scratch checkout. The path is moshpit's own, made from the resolved repo path, so a
-    link anywhere in it was put there later: then nothing is removed."""
-    with contextlib.suppress(ReadError):
-        rmtree_under("/", path.parent.parts[1:], path.name)
+def _remove_scratch(repo: Path | str, path: Path) -> None:
+    """Remove what git left of a scratch checkout. No link below the repo is followed: with one on the way, or for a
+    path outside the repo, nothing is removed and the log says so."""
+    root = Path(repo).resolve()
+    try:
+        rmtree_under(root, path.parent.relative_to(root).parts, path.name)
+    except ReadError as e:
+        log.warning("scratch checkout cleanup skipped: %s", e)
+    except ValueError:  # relative_to: its text holds both paths
+        log.warning("scratch checkout cleanup skipped: it is outside the repo")
 
 
 def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, cwd: Path, commit: str,
@@ -116,7 +123,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
-        _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
+        _remove_stale(repo, base, task["id"], timeout + 300, git)  # margin for a slow merge
         r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
@@ -186,7 +193,7 @@ def _repo_lock(repo) -> threading.Lock:
         return _repo_locks.setdefault(key, threading.Lock())
 
 
-def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
+def _remove_stale(repo: Path | str, base: Path, tid: str, max_age_s: float, git) -> None:
     """Delete scratch worktrees of this task (merge checks and test runs) left by a crash. A running check is younger
     than the timeout, so it stays. A test run holds up to two commands (tests, then eval): its age limit is double."""
     now = time.time()
@@ -196,7 +203,7 @@ def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
         try:
             if old.is_dir() and old.stat().st_mtime < now - age:
                 git("worktree", "remove", "--force", str(old))
-                _remove_scratch(old)
+                _remove_scratch(repo, old)
         except OSError:
             continue
     git("worktree", "prune")
