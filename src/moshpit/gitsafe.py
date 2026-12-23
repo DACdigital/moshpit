@@ -31,6 +31,7 @@ import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
@@ -153,11 +154,19 @@ class GitTooOld(RunnerError):
 
 
 class MirrorRefused(RunnerError):
-    """The mirror fails its check: no host call runs on it."""
+    """The mirror fails its check: no host call runs on it. `category` is a fixed word (symlink, owner_or_mode,
+    commondir, alternates, grafts, shallow, attributes, replace, missing, unreadable): callers use it and never parse
+    the message."""
+
+    def __init__(self, message: str, category: str | None = None):
+        super().__init__(message)
+        self.category = category
 
 
 class HostKeyNotTrusted(RunnerError):
     """No pinned known_hosts file for this remote: no network call runs."""
+
+    category = "host_key"
 
 
 class SandboxUnavailable(RunnerError):
@@ -236,7 +245,7 @@ def fixed_options(protocols: Sequence[str] = ()) -> list[str]:
 # Every pattern below is a grammar of what may appear (a name is dotted segments, a dot never first, last or doubled,
 # and a name never starts with `-`): there is no "except" clause anywhere, so a spelling nobody thought of is refused.
 _SHA = r"[0-9a-f]{40}"
-_SEG = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*"   # one name segment: a ref part, a task id
+_SEG = branchname.SEG                                                   # one name segment: a ref part, a task id
 _PSEG = r"\.?[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*"                    # one path segment (`.git` fine, `..` no)
 _WORD = rf"{_SEG}(?:/{_SEG})*/?"
 _TASK_ID = _SEG
@@ -470,17 +479,18 @@ def require_git() -> None:
     _version_ok = True
 
 
-_FORBIDDEN_IN_MIRROR = ("commondir", "objects/info/alternates", "info/grafts", "shallow", "info/attributes")
+_FORBIDDEN_IN_MIRROR = {"commondir": "commondir", "objects/info/alternates": "alternates", "info/grafts": "grafts",
+                        "shallow": "shallow", "info/attributes": "attributes"}
 
 
 def _own_private_dir(p: Path, what: str) -> None:
     st = os.lstat(p)
     if not stat.S_ISDIR(st.st_mode):
-        raise MirrorRefused(f"{what} is not a directory")
+        raise MirrorRefused(f"{what} is not a directory", "unreadable")
     if st.st_uid != os.getuid():
-        raise MirrorRefused(f"{what} has the wrong owner")
+        raise MirrorRefused(f"{what} has the wrong owner", "owner_or_mode")
     if stat.S_IMODE(st.st_mode) != 0o700:
-        raise MirrorRefused(f"{what} has the wrong mode (0700 is required)")
+        raise MirrorRefused(f"{what} has the wrong mode (0700 is required)", "owner_or_mode")
 
 
 def _check_packed_refs(path: Path) -> None:
@@ -492,14 +502,14 @@ def _check_packed_refs(path: Path) -> None:
         return
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise MirrorRefused("the mirror has a symlinked packed-refs") from None
+            raise MirrorRefused("the mirror has a symlinked packed-refs", "symlink") from None
         raise
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise MirrorRefused("the mirror's packed-refs is not a regular file")
+            raise MirrorRefused("the mirror's packed-refs is not a regular file", "unreadable")
         for line in f:
             if line.split(b" ", 1)[-1].startswith(b"refs/replace/"):
-                raise MirrorRefused("the mirror has refs/replace in packed-refs")
+                raise MirrorRefused("the mirror has refs/replace in packed-refs", "replace")
 
 
 def check_mirror(mirror: Path | str) -> Path:
@@ -508,32 +518,32 @@ def check_mirror(mirror: Path | str) -> Path:
     replace ref. Raises MirrorRefused. (Its config hash is the mirror module's own check.)"""
     p = Path(mirror)
     if not p.is_absolute():
-        raise MirrorRefused("the mirror path is not absolute")
+        raise MirrorRefused("the mirror path is not absolute", "unreadable")
     cur = Path(p.anchor)
     for part in p.parts[1:]:
         cur = cur / part
         try:
             if stat.S_ISLNK(os.lstat(cur).st_mode):
-                raise MirrorRefused("the mirror path goes through a symlink")
+                raise MirrorRefused("the mirror path goes through a symlink", "symlink")
         except FileNotFoundError:
-            raise MirrorRefused("the mirror does not exist") from None
+            raise MirrorRefused("the mirror does not exist", "missing") from None
         except OSError as e:
-            raise MirrorRefused(f"the mirror cannot be read: {e.strerror}") from None
+            raise MirrorRefused(f"the mirror cannot be read: {e.strerror}", "unreadable") from None
     try:
         _own_private_dir(p.parent, "the mirrors dir")
         _own_private_dir(p, "the mirror")
-        for rel in _FORBIDDEN_IN_MIRROR:
+        for rel, category in _FORBIDDEN_IN_MIRROR.items():
             if os.path.lexists(p / rel):
-                raise MirrorRefused(f"the mirror has {rel}")
+                raise MirrorRefused(f"the mirror has {rel}", category)
         replace = p / "refs" / "replace"
         if os.path.lexists(replace):
             if not replace.is_dir() or replace.is_symlink():
-                raise MirrorRefused("the mirror has refs/replace")
+                raise MirrorRefused("the mirror has refs/replace", "replace")
             for entry in os.scandir(replace):
-                raise MirrorRefused(f"the mirror has refs/replace/{entry.name}")
+                raise MirrorRefused(f"the mirror has refs/replace/{entry.name}", "replace")
         _check_packed_refs(p / "packed-refs")
     except OSError as e:
-        raise MirrorRefused(f"the mirror cannot be read: {e.strerror}") from None
+        raise MirrorRefused(f"the mirror cannot be read: {e.strerror}", "unreadable") from None
     return p
 
 
