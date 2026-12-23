@@ -455,6 +455,14 @@ CREATE TABLE IF NOT EXISTS start_queue (
   PRIMARY KEY (project_id, task_id, kind)
 );
 
+-- A person's stop (schema 28, moshpit/stops.py): scope 'project' is Kill the amps, 'lead' a stopped lead run.
+CREATE TABLE IF NOT EXISTS start_stop (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  scope TEXT NOT NULL CHECK (scope IN ('project','lead')),
+  stopped_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, scope)
+);
+
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

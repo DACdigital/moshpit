@@ -35,6 +35,7 @@ class _Session:
     t0: float
     merged: int = 0
     ctx_mark: int | None = None  # context size of a consumed context trigger: only a larger one is a new event
+STOPPING_WAIT_S = 10.0  # longer than a stop waits for the turn to end
 
 
 class LeadAgent:
@@ -78,7 +79,17 @@ class LeadAgent:
             conn.close()
         self._restarts[project_id] = [*recent, now]
         await asyncio.sleep(self.restart_base_s * 2 ** len(recent))
-        new_id, started = await self.ensure(project_id)
+        ensured = await self._ensure_unasked(project_id)
+        if ensured is None:  # stopped during the backoff, or before it
+            conn = db.connect(self.db_path)
+            try:
+                audit.record(conn, project_id, "did not restart lead", "run", run_id, {"why": "stopped"},
+                             actor_type="moshpit", actor_id="moshpit")
+                conn.commit()
+            finally:
+                conn.close()
+            return False
+        new_id, started = ensured
         conn = db.connect(self.db_path)
         try:
             audit.record(conn, project_id, "restarted lead", "run", new_id,
@@ -98,14 +109,34 @@ class LeadAgent:
         finally:
             conn.close()
 
-    async def ensure(self, project_id: str) -> tuple[str, bool]:
-        """Return (run id, started) of the lead run, starting one with a fresh digest if none is live."""
+    async def ensure(self, project_id: str, manual: bool = False) -> tuple[str, bool]:
+        """Return (run id, started) of the lead run, starting one with a fresh digest if none is live. `manual`: a
+        person asked, which also lifts a stop."""
         mgr = self.get_mgr()
+        if manual:  # a lead a stop is ending is not a lead: wait for its end, then start a fresh one
+            loop = asyncio.get_running_loop()
+            end = loop.time() + STOPPING_WAIT_S
+            while mgr.lead_stopping(project_id):
+                if loop.time() > end:
+                    raise RunError(409, "LEAD_STOPPING", "the lead is still stopping, try again")
+                await asyncio.sleep(self.poll_s)
         live = mgr.lead_runs(project_id)
         if live:
+            if manual:
+                mgr.lift_for_live_lead(project_id)
             return live[0][1], False
-        run = await mgr.start_lead(project_id)
+        run = await mgr.start_lead(project_id, manual=manual)
         return run["id"], True
+
+    async def _ensure_unasked(self, project_id: str) -> tuple[str, bool] | None:
+        """`ensure` for a start nobody asked for: None when a stop refuses it."""
+        try:
+            return await self.ensure(project_id)
+        except RunError as e:
+            if e.code != "START_STOPPED":
+                raise
+            self.escalate_run_ended(project_id, dropped=True)  # no lead will come: the person has its questions
+            return None
 
     # approvals -------------------------------------------------------------------------------
 
@@ -148,7 +179,7 @@ class LeadAgent:
         if not mgr.lead_runs(project_id):
             if not self.auto_start:
                 return
-            await self.ensure(project_id)
+            await self._ensure_unasked(project_id)
             return
         conn = db.connect(self.db_path)
         try:
@@ -170,7 +201,7 @@ class LeadAgent:
             if not runs:  # the lead ended: a fresh one gets the digest, which lists what is open
                 self._pending[project_id].clear()
                 if self.auto_start:
-                    await self.ensure(project_id)
+                    await self._ensure_unasked(project_id)
                 return
             text = "\n\n".join(self._pending[project_id])
             try:

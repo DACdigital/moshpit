@@ -12,6 +12,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from moshpit import db
 from moshpit import seat
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
@@ -47,7 +48,7 @@ async def start_run(pid: str, body: StartRun, request: Request):
     if wrong:
         raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
     return await _mgr(request).start_run(pid, body.agent_id, body.task_id, body.prompt,
-                                         actor_id=request.app.state.actor)
+                                         actor_id=request.app.state.actor, manual=True)
 
 
 def _k(n: int) -> str:
@@ -228,14 +229,22 @@ async def stop(pid: str, rid: str, request: Request):
 
 @router.post("/projects/{pid}/runs/{rid}/resume", status_code=201)
 async def resume(pid: str, rid: str, request: Request, body: ResumeRun | None = None):
-    return await _mgr(request).resume_run(pid, rid, body.prompt if body else None)
+    return await _mgr(request).resume_run(pid, rid, body.prompt if body else None, manual=True)
 
 
 @router.post("/projects/{pid}/lead", status_code=201)
 async def start_lead(pid: str, request: Request):
-    """Start the lead agent (a long-lived run with the project digest as its first prompt), if not running."""
-    run_id, started = await request.app.state.lead.ensure(pid)
-    return {"run_id": run_id, "started": started}
+    """Start the lead agent (a long-lived run with the project digest as its first prompt), if not running. `state`
+    says what became of it: a start can also be queued or fail, then with the `reason`."""
+    run_id, started = await request.app.state.lead.ensure(pid, manual=True)
+    mgr = _mgr(request)
+    state, reason = mgr.get_run(pid, run_id)["state"], None
+    if state == "failed":
+        with closing(db.connect(request.app.state.db_path)) as c:
+            row = c.execute("SELECT a.step FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                            " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
+        reason = row["step"] if row else None
+    return {"run_id": run_id, "started": started, "state": state, "reason": reason}
 
 
 @router.get("/projects/{pid}/lead/digest")
