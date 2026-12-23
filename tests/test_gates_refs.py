@@ -216,10 +216,9 @@ def test_two_concurrent_reopens_raise_exactly_one_gate(build_flow, monkeypatch):
 
     def both_have_read_git(*args, **kw):
         out = real(*args, **kw)
-        try:
-            gate.wait()  # both callers have looked at git; neither has written yet
-        except threading.BrokenBarrierError:
-            pass
+        gate.wait()  # both callers have looked at git; neither has written yet.
+        # A broken barrier means the overlap never happened and the test proves nothing: the error
+        # must surface, it is not swallowed
         return out
 
     monkeypatch.setattr(hygiene, "dependency_files", both_have_read_git)
