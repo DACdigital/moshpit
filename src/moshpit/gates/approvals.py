@@ -11,7 +11,6 @@ import sqlite3
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, UTC
-from pathlib import Path
 from typing import Any, Callable
 
 from moshpit import audit, db
@@ -21,6 +20,7 @@ from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
 from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_question
 from moshpit.privacy import git_env
+from moshpit.safe_read import write_bytes_under
 
 log = logging.getLogger(__name__)
 
@@ -374,12 +374,13 @@ def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) 
             conn.execute("UPDATE spec SET body = ?, status = 'approved', approved_commit = ? WHERE project_id = ?"
                          " AND item_id = ?", (prev["body"], prev["approved_commit"], pid, p["item_id"]))
             repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
-            rel = f".moshpit/specs/{p['item_id']}.md"
+            name = f"{p['item_id']}.md"
+            rel = f".moshpit/specs/{name}"
 
             def after() -> None:
                 from moshpit.flow.gitio import commit_paths
                 try:
-                    (Path(repo) / rel).write_text(prev["body"])
+                    write_bytes_under(repo, (".moshpit", "specs"), name, prev["body"].encode())
                     commit_paths(repo, [rel], f"Restore spec {p['item_id']} (changed spec withdrawn)")
                 except Exception:  # the database is already right; the file or git step can be redone by hand
                     log.exception("could not restore %s after withdrawing %s", rel, a["id"])
