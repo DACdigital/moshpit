@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from moshpit.flow import merge
+from moshpit import push_scan
 from tests.flow_env import PLAN, commit_in
 from tests.test_flow import manual  # noqa: F401  (fixture)
 from tests.test_merge_stall import PID, _ask, _lead_notices, _stuck_cause, ready  # noqa: F401  (fixture)
@@ -44,14 +44,14 @@ def test_a_key_in_any_commit_sticks_the_task_and_starts_no_builder(ready, commit
     f, flow, tid = ready
     sha = _plant(f, tid, commits)
     main = f.git("rev-parse", "main")
-    runs = len(f.sql("SELECT id FROM run"))
+    builds = [role for role, _ in f.script.calls].count("backend-dev")
     _ask(f, flow, tid)
     cause = _stuck_cause(f, tid)
     _refusal_is_complete(cause, tid, sha)
     assert ("seat token value" if SEAT in str(commits) else "GitLab token") in cause
     f.until(lambda: _lead_notices(f, tid), "the lead is told")
     assert len(_lead_notices(f, tid)) == 1
-    assert not f.sql("SELECT id FROM run WHERE task_id = ? AND rowid > ?", tid, runs)
+    assert [role for role, _ in f.script.calls].count("backend-dev") == builds
     assert not f.approvals("merge") and f.git("rev-parse", "main") == main
     assert f.post(f"/tasks/{tid}/retry-review").status_code == 409  # another review cannot help
     assert not f.get("/next").json()["action"].get("retry_task")
@@ -89,7 +89,11 @@ def test_a_fake_key_built_from_parts_is_merged(ready):  # noqa: F811
 
 def test_commits_that_cannot_be_read_stop_the_merge(ready, monkeypatch):  # noqa: F811
     f, flow, tid = ready
-    monkeypatch.setattr(merge.push_scan, "MAX_COMMITS", 0)
+
+    def too_large(*a, **k):
+        raise push_scan.ScanFailed(push_scan.ScanFailed.TOO_LARGE)
+
+    monkeypatch.setattr(push_scan, "find_in_clone", too_large)
     _ask(f, flow, tid)
     assert "too large to be checked for credentials" in _stuck_cause(f, tid)
     assert not f.approvals("merge")
@@ -109,6 +113,8 @@ def test_the_two_steps_the_refusal_names_start_the_work_on_a_new_branch(ready): 
         await tools.plan_write(again)
 
     f.script.on["planner"] = planner
+    for run in f.sql("SELECT id, agent_id FROM run WHERE agent_id IN (SELECT id FROM agent WHERE role_id = 'planner')"):
+        f.post(f"/runs/{run['id']}/stop")  # the first planner of this fake crew never ends its run
     f.ok(f.post("/planning/start", {"note": f"Do the work of {tid} again as a new task with a new title."}), 201)
     f.until(lambda: len(f.get("/tasks").json()["items"]) == 2, "the new task")
     new = f.get("/tasks").json()["items"][1]
