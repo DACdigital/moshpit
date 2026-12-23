@@ -152,3 +152,34 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
             page.screenshot(path=str(tmp_path / f"{name}-after-button.png"))
     finally:
         close_page(page)
+
+
+def test_a_stopped_worker_is_started_again_from_its_run_page(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    tid = e.task("one")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+
+    def runs() -> list[tuple[str, str]]:
+        items = page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]
+        return sorted((r["id"], r["status"]) for r in items)
+
+    try:
+        first = page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": "A-05", "task_id": tid}).json()["id"]
+        until(lambda: runs() == [(first, "running")], "the worker runs", observe=runs)
+        page.goto(f"{base}/#/p/demo/runs/{first}")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        resume = page.get_by_role("button", name="Resume run")
+        resume.wait_for()
+        assert runs() == [(first, "interrupted")]  # the run end started nothing by itself
+        page.screenshot(path=str(tmp_path / "worker-stopped-desktop.png"))
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload()
+        resume.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "worker-stopped-phone.png"))
+        resume.click()
+        until(lambda: [s for _, s in runs()] == ["interrupted", "running"], "the worker runs again", observe=runs)
+        page.get_by_role("heading", name=re.compile(f"Run (?!{re.escape(first)}$)A-05")).wait_for()
+        page.screenshot(path=str(tmp_path / "worker-resumed-phone.png"))
+    finally:
+        close_page(page)
