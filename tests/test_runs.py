@@ -665,6 +665,7 @@ def test_resuming_runs_go_before_new_ones(env):
 def test_queue_when_seat_utilization_high_then_drain_on_reset(env):
     env.sdk.behavior = finish_behavior()
     t1 = env.task("a")
+    env.task("b")
     env.mgr.seats["default"] = {"windows": {"five_hour": {"utilization": 0.9, "resets_at": env.now + 100},
                                             "seven_day": {"utilization": 0.3, "resets_at": env.now + 9000}}}
 
@@ -1056,6 +1057,7 @@ def test_crash_marks_run_failed(env):
 
 
 def test_recover_marks_leftover_runs_interrupted(env):
+    env.task()
     env.conn.execute(
         "INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
         " VALUES ('demo', 'A-05.9', 'u9', 'A-05', 'build', 'running', 'x', 'x')")
