@@ -1,5 +1,8 @@
 """No run starts when the system cannot make the sandbox that agent commands need."""
 
+import subprocess
+import sys
+
 import pytest
 
 from moshpit import sandbox
@@ -46,3 +49,14 @@ def test_a_system_with_nothing_to_check_with_is_not_refused_by_this_check(tmp_pa
     monkeypatch.setenv("PATH", str(tmp_path))  # no bwrap, no unshare: the missing tool has its own refusal
 
     assert nested_available() == (True, "")
+
+
+def test_the_start_check_passes_for_root_where_the_cli_runs_as_root():
+    """The CLI keeps one capability for root; without it the check would refuse every run of a root user."""
+    as_root = ["bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--bind", "/", "/",
+               "--dev-bind", "/dev", "/dev", "--proc", "/proc", "--"]
+    code = "from moshpit.sandbox import nested_available; print(nested_available())"
+
+    r = subprocess.run([*as_root, sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+
+    assert r.stdout.strip() == "(True, '')", r.stdout + r.stderr
