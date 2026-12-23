@@ -363,7 +363,7 @@ def test_adopt_refusals(store, case, code):
     assert (proposals(store), commands.get(store, "p", "test")) == before
 
 
-@pytest.mark.parametrize("step", ["set", "propose_again", "adopt"])
+@pytest.mark.parametrize("step", ["set", "propose_again", "adopt", "withdraw"])
 def test_the_write_lock_is_taken_before_the_first_read(store, step):
     """The check and the write after it are one step: no other writer can get in between."""
     propose(store, "test", "pytest")
