@@ -115,17 +115,18 @@ def test_a_questions_list_approval_is_one_card_answered_with_one_dict_per_questi
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
         loaded(page)
         cards = page.locator("article.pass")
-        assert cards.count() == 1  # one card for the whole list: every question inside it
+        until(lambda: cards.count() == 1, "one card for the whole list", pump=pump(page))  # every question inside it
         card = cards.first
         assert card.get_attribute("aria-label").startswith("Questions")
         text = card.inner_text()
         for q in QUESTIONS:
             assert q["text"] in text
-        assert card.get_by_role("button", name="SQLite").count() == 1  # the options of the first question
-        assert card.get_by_role("button", name="Postgres").count() == 1
+        # the options of the first question
+        until(lambda: card.get_by_role("button", name="SQLite").count() == 1, "one SQLite option", pump=pump(page))
+        until(lambda: card.get_by_role("button", name="Postgres").count() == 1, "one Postgres option", pump=pump(page))
         assert "Needs you because: not classified" in text  # the same reason line a single question shows
         boxes = card.get_by_role("textbox")
-        assert boxes.count() == 2  # one answer box per question
+        until(lambda: boxes.count() == 2, "one answer box per question", pump=pump(page))
         answer = card.get_by_role("button", name="Answer")
         assert answer.is_disabled()  # one answer each: nothing is sent before every question has one
         card.get_by_role("button", name="SQLite").click()  # an option fills its question's box
@@ -162,7 +163,7 @@ def test_the_approvals_screen_points_a_questions_list_to_the_one_list(browser, s
         link.click()
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
         loaded(page)
-        assert page.locator("article.pass").count() == 1  # the card lands on the one list
+        until(lambda: page.locator("article.pass").count() == 1, "the card lands on the one list", pump=pump(page))
     finally:
         close_page(page)
 
@@ -184,20 +185,25 @@ def test_degenerate_questions_payloads_are_not_answered_as_questions(browser, se
         page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
         page.get_by_role("heading", name="Open questions", exact=True).wait_for()
         loaded(page)
-        assert page.locator("article.pass").count() == 3  # the two payloads without questions are not cards here
+        # the two payloads without questions are not cards here
+        until(lambda: page.locator("article.pass").count() == 3, "three cards", pump=pump(page))
         only = page.locator("article.pass", has_text="Only text question?")
-        assert only.get_by_role("textbox").count() == 1
-        assert only.get_by_role("button").count() == 2  # Answer and Reject: options that are not a list give none
+        until(lambda: only.get_by_role("textbox").count() == 1, "one answer box in that card", pump=pump(page))
+        # Answer and Reject: options that are not a list give none
+        until(lambda: only.get_by_role("button").count() == 2, "two buttons", pump=pump(page))
         real = page.locator("article.pass", has_text="Real question?")
-        assert real.get_by_role("textbox").count() == 1  # the blank question gets no box of its own
+        # the blank question gets no box of its own
+        until(lambda: real.get_by_role("textbox").count() == 1, "one answer box", pump=pump(page))
         blank = page.locator('article.pass[aria-label="Questions"]')
-        assert blank.count() == 1
-        assert blank.get_by_role("textbox").count() == 0
+        until(lambda: blank.count() == 1, "the blank card", pump=pump(page))
+        assert blank.get_by_role("textbox").count() == 0  # the card above is the proof it is on the screen
         assert blank.get_by_role("button", name="Answer").is_disabled()
         # the two payloads without questions keep their own pass on Approvals, with their own answer box
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
-        page.get_by_role("textbox", name="Your answer").first.wait_for()
-        assert page.get_by_role("textbox").count() == 2
+        # the note only exists on the Approvals screen: it proves the questions screen is gone before counting,
+        # because the stale questions screen also has exactly two answer boxes
+        page.get_by_text("3 agent questions wait for your answer in Open questions").wait_for()
+        until(lambda: page.get_by_role("textbox").count() == 2, "the two answer boxes", pump=pump(page))
         assert raised[0]["status"] == "open" and raised[1]["status"] == "open"
     finally:
         close_page(page)
