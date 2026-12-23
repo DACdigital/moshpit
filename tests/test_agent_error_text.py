@@ -149,6 +149,7 @@ def test_a_gate_that_crashes_denies_without_a_path(tmp_path, repo, monkeypatch):
     # paths are hidden before the cut, so no tail of one is left
     ("open /srv/leak/" + "a" * 90, {"limit": 20, "tail": True}, "open <path>"),
     ("x" * 30, {"limit": 10}, "x" * 10),
+    ("abcdefghij", {"limit": 3, "tail": True}, "hij"),
 ])
 def test_safe_text_unwraps_hides_and_then_cuts(text, options, expected):
     assert safe_text(text, **options) == expected

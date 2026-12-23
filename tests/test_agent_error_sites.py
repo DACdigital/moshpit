@@ -172,6 +172,7 @@ UV_WHEEL_REASON = ("× Failed to read `broken @ <path>` ├─▶ Failed to read
      "error: cannot read the build settings file: <path>"),
     ("error: cannot open /srv/My\nData/alex/x", "error: cannot open <path>"),
     ("error: bad token glpat-" + "a" * 20, "error: bad token <secret>"),
+    ("error: bad key " + "Ab1" * 10, "error: bad key <secret>"),  # a key of no known shape
     ("error: Failed to fetch: `http://127.0.0.1:9/simple/?key=abc123`\n  Caused by: refused",
      "error: Failed to fetch: `http://127.0.0.1:9/simple/` Caused by: refused"),
     (f"warning: secret line\nerror: cannot open {LEAK}\n  caused by: denied", "error: cannot open <path> caused by: denied"),
