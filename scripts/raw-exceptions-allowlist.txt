@@ -69,3 +69,5 @@ src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handof
 src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason
 src/moshpit/runs/routes.py :: problem = e.problems[0] if isinstance(e, LoadError) else str(e) :: response
 src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}")) :: event; scrubbed by short_reason
+src/moshpit/worktree.py :: raise WorktreeError(f"could not make the worktree folder: {e}") from None :: response; a ReadError names the failing part only, never a path
+src/moshpit/worktree.py :: raise WorktreeError(f"could not add the worktree folder to .git/info/exclude: {e}") from None :: response; a ReadError names the file only, never a path
