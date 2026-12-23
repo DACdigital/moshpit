@@ -36,7 +36,7 @@ def set_owner(env, uid):
 
 
 def set_seat(env, uid, agents=None):
-    sql = "UPDATE agent SET seat_user_id = ?" + (" WHERE id IN (%s)" % ",".join("?" * len(agents)) if agents else "")
+    sql = "UPDATE agent SET seat_user_id = ?" + (f" WHERE id IN ({','.join('?' * len(agents))})" if agents else "")
     env.conn.execute(sql, (uid, *(agents or [])))
     env.conn.commit()
 

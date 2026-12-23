@@ -292,7 +292,7 @@ def test_a_review_start_refused_for_a_reason_that_is_not_busy_after_a_build_is_s
 
 def _give_up_three_times(f, tid):
     flow = f.c.app.state.flow
-    for n in (1, 2):
+    for _ in (1, 2):
         f.c.portal.call(flow.drain_start_queue)
         # the stored last error is cleaned too, not only the card and the notice
         assert "/opt/leakydir" not in f.sql("SELECT last_error FROM start_queue")[0]["last_error"]
