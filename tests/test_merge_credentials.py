@@ -103,6 +103,7 @@ def test_the_two_steps_the_refusal_names_start_the_work_on_a_new_branch(ready): 
     f, flow, tid = ready
     _plant(f, tid, PLANTS["in the final diff"])
     _ask(f, flow, tid)
+    assert f.task(tid)["status"] == "stuck"
     f.ok(f.post(f"/tasks/{tid}/transition", {"to": "cancelled"}))
     again = copy.deepcopy(PLAN)
     again["milestones"][0]["items"][0]["tasks"][0]["title"] = "Implement add() again"
