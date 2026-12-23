@@ -88,6 +88,52 @@ def test_each_seat_pattern_in_an_added_line_is_found_and_not_echoed(repo, text, 
     assert repo.scan() == (pattern, sha)
 
 
+# Every key is FAKE and joined here, so this file has none. (kind, prefix, the shortest rest that is a key)
+KEYS = {
+    "private key": ("private key", "-----BEGIN ", "PRIVATE KEY-----"),
+    "private key rsa": ("private key", "-----BEGIN RSA ", "PRIVATE KEY-----"),
+    "private key openssh": ("private key", "-----BEGIN OPENSSH ", "PRIVATE KEY-----"),
+    "private key pgp": ("private key", "-----BEGIN PGP ", "PRIVATE KEY BLOCK-----"),
+    **{f"github {p}": ("GitHub token", p, "a1" * 15) for p in ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")},
+    "gitlab": ("GitLab token", "glpat-", "a-" * 10),
+    "slack": ("Slack token", "xoxb-", "12345-" * 5),
+    "aws": ("AWS access key", "AKIA", "A1" * 8),
+    "aws session": ("AWS access key", "ASIA", "A1" * 8),
+    "google": ("Google API key", "AIza", "a-" * 15),
+    "stripe": ("Stripe live key", "sk_live_", "a1" * 10),
+    "stripe restricted": ("Stripe live key", "rk_live_", "a1" * 10),
+    "api": ("API key (sk-)", "sk-", "a1" * 10),
+    "api project": ("API key (sk-)", "sk-" + "proj-x-", "a_" * 10),
+}
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_each_key_shape_is_found_from_its_shortest_length_on(repo, kind, prefix, rest):
+    clean = f"x = '{prefix}'\ny = '{prefix}{rest[:-1]}'\nz = r'{prefix}[A-Za-z0-9]{{36}}'\n"
+    repo.commit({"b.txt": clean})
+    assert repo.scan() is None
+    sha = repo.commit({"b.txt": f"{clean}k = '{prefix}{rest}'\n"})
+    repo.commit({"b.txt": clean})
+    assert repo.scan() == (kind, sha)
+
+
+def test_a_key_in_the_message_or_a_file_name_is_found(repo):
+    _, prefix, rest = KEYS["gitlab"]
+    sha = repo.commit({}, message=f"use {prefix}{rest}")
+    assert repo.scan() == ("GitLab token", sha)
+    repo.git("reset", "-q", "--hard", repo.first)
+    sha = repo.commit({f"{prefix}{rest}.txt": "x\n"})
+    assert repo.scan() == ("GitLab token", sha)
+
+
+def test_normal_source_text_has_no_key(repo):
+    repo.commit({"b.txt": "\n".join([
+        "import sklearn  # sk-learn", "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20,
+        "password = os.environ['DB_PASSWORD']", "token: ${{ secrets.DEPLOY }}", "sha512-" + "Ab1" * 28 + "==",
+        "f" * 40, "-----BEGIN " + "PUBLIC KEY-----", "-----BEGIN " + "CERTIFICATE-----", "A" * 5000]) + "\n"})
+    assert repo.scan() is None
+
+
 def test_a_credential_that_a_later_commit_removes_is_found(repo):
     sha = repo.commit({"b.txt": f"{FAKE_TOKEN}\n"})
     repo.commit({"b.txt": None})
