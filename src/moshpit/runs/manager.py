@@ -2750,7 +2750,9 @@ class _Tools:
         reply = ask_reply(task.result())
         self.late_answers = {**getattr(self, "late_answers", {}), question: reply}
         text = self._late_text(question, reply)
-        asyncio.get_running_loop().create_task(self.m.deliver(lv.project_id, lv.run_id, text))
+        t = asyncio.create_task(self.m.deliver(lv.project_id, lv.run_id, text))
+        lv.gate_tasks.add(t)
+        t.add_done_callback(lv.gate_tasks.discard)
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
                      blocking: bool, kind: str | None = None) -> str:
