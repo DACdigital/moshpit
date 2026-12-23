@@ -24,7 +24,7 @@ from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import ReadError, read_text_safe, unlink_under, write_bytes_under
+from moshpit.safe_read import ReadError, unlink_under, write_bytes_under
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/projects/{pid}")
@@ -161,11 +161,11 @@ def _siblings(conn: sqlite3.Connection, pid: str, kind: str, target: str) -> tup
     return ("milestone" if kind == "milestone" else "roadmap_item"), ids, mid
 
 
-def _yaml_text(path: Path, kind: str, new_order: list[str], mid: str | None) -> str:
+def _yaml_text(repo: Path, kind: str, new_order: list[str], mid: str | None) -> str:
     try:
-        doc = yaml.safe_load(read_text_safe(path))
+        doc = yaml.safe_load(plan.read_roadmap(repo) or "")
         milestones = doc["milestones"]
-    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+    except (ValueError, KeyError, TypeError, yaml.YAMLError):
         raise GateError(409, "ROADMAP_FILE_UNREADABLE", plan.ROADMAP_UNREADABLE)
     rank = {i: n for n, i in enumerate(new_order)}
     if kind == "milestone":
@@ -266,13 +266,12 @@ def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id:
     except BaseException:
         conn.rollback()
         raise
-    path = repo / ".moshpit" / "roadmap.yaml"
     rels = [".moshpit/roadmap.yaml", po.FILE]
     with REPO_LOCK:
         saved: dict[Path, bytes | None] = {}
         commit: str | None = None
         try:
-            text = _yaml_text(path, body.kind, new, mid)  # read inside the lock: no change lands between read and write
+            text = _yaml_text(repo, body.kind, new, mid)  # read inside the lock: no change lands between read and write
             try:
                 saved = {repo / rel: snapshot(repo, rel) for rel in rels}  # a linked file is refused, never copied
                 write_bytes_under(repo, (".moshpit",), "roadmap.yaml", text.encode())

@@ -10,12 +10,12 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import REPO_LOCK, clean_error, commit_paths
+from moshpit.flow.gitio import REPO_LOCK, clean_error, commit_paths, snapshot
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
-from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.safe_read import FileTooLarge, NotARegularFile, ReadError, read_text_safe, write_bytes_under
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
@@ -534,6 +534,17 @@ ROADMAP_UNREADABLE = ("roadmap.yaml cannot be read, so the order was not changed
                       "Ask the planner to write the plan again.")
 
 
+def read_roadmap(repo: Path) -> str | None:
+    """roadmap.yaml as text, or None when there is none. No link below the repo is followed."""
+    try:
+        data = snapshot(repo, ".moshpit/roadmap.yaml")
+        return None if data is None else data.decode()
+    except (NotARegularFile, FileTooLarge, UnicodeDecodeError):  # the file itself
+        raise GateError(409, "ROADMAP_FILE_UNREADABLE", ROADMAP_UNREADABLE) from None
+    except ReadError as e:  # a folder above it, most often a link
+        raise refused("roadmap.yaml", e, "ROADMAP_WRITE_FAILED") from None
+
+
 def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str,
               guard: Callable[[sqlite3.Connection, set[str]], None] | None = None) -> dict:
     """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits.
@@ -551,12 +562,8 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
               {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
-    path = repo / ".moshpit" / "roadmap.yaml"
     with REPO_LOCK:  # read, write and commit as one step; the database write lock is already held (lock order)
-        try:
-            doc = yaml.safe_load(read_text_safe(path, default=""))
-        except ReadError:  # the UPDATE above is rolled back when the request's connection closes
-            raise GateError(409, "ROADMAP_FILE_UNREADABLE", ROADMAP_UNREADABLE)
+        doc = yaml.safe_load(read_roadmap(repo) or "")  # a refusal rolls the UPDATE above back with the connection
         if doc:
             for m in doc.get("milestones") or []:
                 for node in ([m] if kind == "milestone" and m.get("id") == target else
