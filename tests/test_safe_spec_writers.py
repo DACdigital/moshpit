@@ -1,6 +1,7 @@
 """A link planted where the spec and roadmap writers write leads nowhere: plan write, hold, reorder and its undo."""
 
 import os
+import resource
 
 import pytest
 
@@ -71,7 +72,8 @@ def test_a_plan_write_into_a_linked_specs_folder_is_refused_with_no_path(conn, p
     (repo / ".moshpit" / "specs").symlink_to(outside, target_is_directory=True)
     with pytest.raises(GateError) as e:
         write(conn, project)
-    assert e.value.code == "PLAN_NOT_SAVED" and str(repo) not in e.value.message
+    assert (e.value.status, e.value.code) == (409, "PLAN_NOT_SAVED") and str(repo) not in e.value.message
+    assert_says_what_to_fix(e.value.message, "specs")
     assert list(outside.iterdir()) == []
 
 
@@ -79,7 +81,34 @@ def test_a_plan_write_over_a_folder_at_a_spec_name_is_refused_with_no_path(conn,
     (repo / ".moshpit" / "specs" / "R-1.md").mkdir(parents=True)
     with pytest.raises(GateError) as e:
         write(conn, project)
-    assert e.value.code == "PLAN_NOT_SAVED" and str(repo) not in e.value.message
+    assert (e.value.status, e.value.code) == (500, "PLAN_NOT_SAVED") and str(repo) not in e.value.message
+
+
+def assert_says_what_to_fix(message, part):
+    assert part in message and "not a link" in message and "try again" in message, message
+    assert "ReadError" not in message, message
+
+
+def hold(conn, project):
+    return plan.set_after(conn, project, "item", "R-2", ["R-1"], actor_id="t")
+
+
+@pytest.mark.parametrize("change", [hold, reorder])
+def test_a_roadmap_write_the_disk_refuses_is_a_server_error(conn, project, repo, change):
+    write(conn, project)
+    path = repo / ".moshpit" / "roadmap.yaml"
+    before = path.read_text() + f"note: {'x' * 1_000_000}\n"  # kept by both changes: the new file is over the limit
+    path.write_text(before)
+    # A file size limit fails the write for root too. Python ignores SIGXFSZ, so the write raises OSError.
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (900_000, limits[1]))
+    try:
+        with pytest.raises(GateError) as e:
+            change(conn, project)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert (e.value.status, e.value.code) == (500, "ROADMAP_WRITE_FAILED") and str(repo) not in e.value.message
+    assert path.read_text() == before
 
 
 def test_a_hold_does_not_write_into_a_hard_linked_roadmap(conn, project, repo, outside):
@@ -91,13 +120,15 @@ def test_a_hold_does_not_write_into_a_hard_linked_roadmap(conn, project, repo, o
     assert other.read_bytes() == before and "after" in path.read_text()
 
 
-def test_a_hold_through_a_linked_project_folder_is_refused(conn, project, repo, outside):
+@pytest.mark.parametrize("change", [hold, reorder])
+def test_a_change_through_a_linked_project_folder_is_refused_and_says_what_to_fix(conn, project, repo, outside, change):
     write(conn, project)
     target = move_out_and_link(repo / ".moshpit", outside)
     before = files(target)
     with pytest.raises(GateError) as e:
-        plan.set_after(conn, project, "item", "R-2", ["R-1"], actor_id="t")
-    assert e.value.code == "ROADMAP_WRITE_FAILED" and str(repo) not in e.value.message
+        change(conn, project)
+    assert (e.value.status, e.value.code) == (409, "ROADMAP_WRITE_FAILED") and str(repo) not in e.value.message
+    assert_says_what_to_fix(e.value.message, ".moshpit")
     assert files(target) == before
 
 
@@ -111,23 +142,14 @@ def test_a_reorder_does_not_write_through_a_link_at_the_old_temporary_name(conn,
     assert not path.is_symlink() and path.read_text().index("R-2") < path.read_text().index("R-1")
 
 
-def test_a_reorder_through_a_linked_project_folder_changes_nothing(conn, project, repo, outside):
-    write(conn, project)
-    target = move_out_and_link(repo / ".moshpit", outside)
-    before = files(target)
-    with pytest.raises(GateError) as e:
-        reorder(conn, project)
-    assert e.value.code == "REORDER_FAILED"
-    assert files(target) == before
-
-
 def test_a_reorder_refuses_a_linked_decisions_file_and_leaves_it_as_it_is(conn, project, repo, outside):
     write(conn, project)
     victim = victim_file(outside)
     (repo / ".moshpit" / "decisions.md").symlink_to(victim)
     with pytest.raises(GateError) as e:
         reorder(conn, project)
-    assert e.value.code == "REORDER_FAILED"
+    assert (e.value.status, e.value.code) == (409, "ROADMAP_WRITE_FAILED")
+    assert_says_what_to_fix(e.value.message, "decisions.md")
     assert (repo / ".moshpit" / "decisions.md").is_symlink() and victim.read_text() == "keep"
 
 
