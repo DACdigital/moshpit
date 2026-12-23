@@ -331,6 +331,11 @@ def test_tool_rows_fit_their_width_and_the_page_never_scrolls_sideways(run_serve
         assert rows.count() == 3, "the seeded calls rendered as rows"
         for i in range(rows.count()):
             row = rows.nth(i)
+            box = row.bounding_box()
+            assert box, f"row {i}: the row is on screen"
+            if mobile:
+                assert box["height"] >= 44, \
+                    f"row {i}: a tool row is a tap target, at least 44 px tall on a phone: {box['height']}"
             sum_box = row.locator(".tool-sum").bounding_box()
             assert sum_box, f"row {i}: the preview is on screen"
             assert sum_box["x"] + sum_box["width"] <= viewport["width"] + 1, \
@@ -377,6 +382,42 @@ def test_a_very_long_result_opens_inside_the_row_not_beyond_it(run_server, brows
         wraps = res.evaluate("el => [el.scrollWidth, el.clientWidth, getComputedStyle(el).whiteSpace]")
         assert wraps[0] <= wraps[1] + 1, f"the result does not overflow its column: {wraps!r}"
         assert wraps[2] == "pre-wrap", f"the result wraps inside the row: {wraps!r}"
+        width = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
+        assert width[0] <= width[1], "the page still does not scroll sideways"
+    finally:
+        ctx.close()
+
+
+def test_a_very_long_input_and_result_are_capped_inside_the_row(run_server, browser, tmp_path):
+    """Huge input and result are capped, so one call cannot fill the page: the collapsed row shows the first line of
+    the result capped, and the opened row shows a capped input and result, each ending in an ellipsis."""
+    ctx, page = open_run(browser, run_server, "R-rows", DESKTOP, mobile=False)
+    try:
+        conn = db.connect(tmp_path / "m.db")
+        try:
+            _add_event(conn, "R-rows", 11, "tool_call",
+                       {"id": "tu_6", "name": "bash", "input": {"command": "x" * 700}}, 40)
+            _add_event(conn, "R-rows", 12, "tool_result",
+                       {"id": "tu_6", "ok": True, "summary": "y" * 300 + "\n" + "z" * 5000}, 35)
+            conn.commit()
+        finally:
+            conn.close()
+        rows = page.locator(f"{RUNLOG} .ev")
+        until(lambda: rows.count() == 6, "the new call and its result land as one row",
+              observe=lambda: rows.count())
+        row = page.locator(TOOLROW).last
+        sum_text = row.locator(".tool-sum").text_content() or ""
+        assert sum_text == "bash · " + "y" * 160 + "…", \
+            f"the collapsed row shows the first line of the result, capped at 160: {sum_text[:30]!r} ({len(sum_text)} chars)"
+        row.click()
+        tin = row.locator(".tool-in")
+        tin.wait_for()
+        in_text = tin.text_content() or ""
+        assert len(in_text) == 601 and in_text.endswith("…"), \
+            f"the opened input is capped at 600 characters plus an ellipsis: {len(in_text)} chars"
+        res_text = row.locator(".tool-res").text_content() or ""
+        assert len(res_text) == 4001 and res_text.endswith("…"), \
+            f"the opened result is capped at 4000 characters plus an ellipsis: {len(res_text)} chars"
         width = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         assert width[0] <= width[1], "the page still does not scroll sideways"
     finally:

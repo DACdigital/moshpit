@@ -338,7 +338,7 @@ export function RunView() {
                         <div className="tool-body">
                           <pre className="tool-sum"><span className="nm">{toolName(e)}</span>{preview ? <span className={failed ? ' bad' : ''}> · {preview}</span> : null}</pre>
                           {open && <>
-                            {input && <pre className="tool-in">{input.slice(0, 600)}</pre>}
+                            {input && <pre className="tool-in">{input.length > 600 ? `${input.slice(0, 600)}…` : input}</pre>}
                             {row.result != null && <pre className={`tool-res${failed ? ' bad' : ''}`}>{full.length > 4000 ? `${full.slice(0, 4000)}…` : full}</pre>}
                           </>}
                         </div>
