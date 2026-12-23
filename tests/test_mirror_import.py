@@ -339,7 +339,8 @@ def test_the_upload_operation_runs_upload_pack_on_the_clone_and_nothing_else():
 
 def test_only_moshpits_own_passing_refs_can_be_deleted():
     sha = "a" * 40
-    for name in ("refs/moshpit/incoming/main", "refs/moshpit/holding/main", "refs/moshpit/forge/main"):
+    for name in ("refs/moshpit/incoming/main", "refs/moshpit/holding/main", "refs/moshpit/forge/main",
+                 "refs/moshpit/seen/main"):
         gitsafe.guard_call("mirror", ["update-ref", "-d", name])
     for name in ("refs/heads/main", "refs/moshpit/holding/other", "refs/moshpit/incoming/a/b"):
         with pytest.raises(gitsafe.ArgRefused):
@@ -427,7 +428,7 @@ def fetches(source: str, name: str) -> list[str]:
 
 @pytest.mark.parametrize("source", [
     'gitsafe.run(r, "fetch", "origin")', 'gitio.git(r, "fetch", "origin")', 'git(r, "pull")', 'anything(r, "clone", url)',
-    'gitsafe.run(r, *("fetch", "origin"))', 'gitsafe.run(r, "remote", "update")', 'git(r, "submodule", "update")',
+    'gitsafe.run(r, *("fetch", "origin"))', '_run(m, ("fetch", "--no-tags"), words)', 'gitsafe.run(r, "remote", "update")', 'git(r, "submodule", "update")',
     'argv = ["fetch", url]', 'argv = ["git", "-C", r, "fetch"]', 'argv = ["git", "remote", "update"]',
     'argv = ["x", "--upload-pack=y"]',
 ])
@@ -443,9 +444,8 @@ def test_the_fetch_detector_leaves_other_code_alone(source):
     assert not fetches(source, "new.py")
 
 
-# The forge's fetch (`mirror_remote.fetch_main`, over `run_remote`, which takes one URL and one refspec:
-# tests/test_mirror_setup.py) passes its words as a tuple, which the detector does not see.
-def test_no_code_but_the_sandboxed_import_fetches():
+def test_no_code_but_the_sandboxed_import_and_the_forge_fetch_fetches():
+    """`fetch_import` reads the agent repo; `mirror_remote.fetch_main` reads the forge, over `run_remote`."""
     found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")

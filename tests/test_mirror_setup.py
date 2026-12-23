@@ -8,6 +8,7 @@ import json
 import os
 import pty
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import cli, db, gitsafe, mirror, mirror_remote, sandbox
+from moshpit import audit, cli, db, gitsafe, mirror, mirror_remote, sandbox
 from tests.conftest import init_repo, run_git
 from tests.test_mirror_trust_host import SSHD, Sshd, Typed, _key, _keygen
 
@@ -27,6 +28,7 @@ HOST = "forge.example"
 REMOTE = f"git@{HOST}:org/toy.git"
 BLOB, FPR = _key()
 HOLDING = "refs/moshpit/holding/main"
+SEEN = "refs/moshpit/seen/main"
 MAIN = "refs/heads/main"
 
 
@@ -110,6 +112,22 @@ def project(tmp_path, monkeypatch) -> Project:
     return Project(tmp_path, monkeypatch)
 
 
+def created() -> tuple:
+    return ("mirror create", "human", {"source": "new", "main": None})
+
+
+def imported(sha: str) -> tuple:
+    return ("mirror import", "human", {"outcome": "imported", "sha": sha})
+
+
+def fetched(sha: str) -> tuple:
+    return ("mirror fetch", "human", {"main": sha, "old": None})
+
+
+def confirmed(sha: str, forge_sha: str | None) -> tuple:
+    return ("mirror confirm", "human", {"sha": sha, "forge_sha": forge_sha})
+
+
 def confirm(project: Project, monkeypatch, sha: str) -> int:
     monkeypatch.setattr(sys, "stdin", Typed(""))
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
@@ -131,8 +149,7 @@ def test_a_clone_that_is_equal_or_behind_takes_the_forge_main(project, capsys, f
     assert f"main is set to {theirs}" in capsys.readouterr().out
     assert project.ref(MAIN) == theirs and project.ref(HOLDING) == ""
     assert project.ref("refs/moshpit/forge/main") == ""
-    assert project.audit() == [("mirror create", "human", {}), ("mirror import", "human", {"sha": mine}),
-                               ("mirror fetch", "human", {"sha": theirs})]
+    assert project.audit() == [created(), imported(mine), fetched(theirs)]
     assert gitsafe.run_mirror(project.mirror, "fsck", "--strict").returncode == 0
 
 
@@ -160,7 +177,7 @@ def test_local_commits_wait_for_a_person_who_sees_them(project, monkeypatch, cap
     assert project.ref(MAIN) == "" and project.ref(HOLDING) == sha
     assert confirm(project, monkeypatch, sha) == 0
     assert project.ref(MAIN) == sha and project.ref(HOLDING) == ""
-    assert project.audit()[-1] == ("mirror confirm", "human", {"sha": sha})
+    assert project.audit()[-1] == confirmed(sha, project.head(project.forge))
     rows = project.audit()
     assert confirm(project, monkeypatch, sha) == 0
     assert project.audit() == rows
@@ -175,18 +192,200 @@ def test_a_diverged_clone_shows_only_what_the_forge_lacks(project, capsys):
     assert project.ref(MAIN) == "" and project.ref(HOLDING) == sha
 
 
-def test_setup_again_keeps_the_shown_sha_until_the_forge_has_it(project, capsys):
-    sha = project.commit(project.clone, "one.txt")
+def test_setup_again_offers_the_clone_main_of_now_and_the_old_sha_is_refused(project, monkeypatch, capsys):
+    base = project.head()
+    old = project.commit(project.clone, "one.txt", "not wanted")
     assert project.setup() == 0
-    project.commit(project.clone, "two.txt", "made after the first look")
+    run_git(project.clone, "reset", "-q", "--hard", base)
+    new = project.commit(project.clone, "two.txt", "wanted")
     capsys.readouterr()
     assert project.setup() == 0
     out = capsys.readouterr().out
-    assert sha in out and "made after the first look" not in out
-    run_git(project.clone, "push", "-q", str(project.forge), f"{sha}:refs/heads/main")
+    assert f"The commit that waits is {new}" in out and "wanted" in out and "not wanted" not in out
+    assert project.ref(HOLDING) == new and project.ref(MAIN) == ""
+    assert project.audit() == [created(), imported(old), imported(new)]
+    assert confirm(project, monkeypatch, old) == 1
+    assert project.ref(MAIN) == ""
+    assert confirm(project, monkeypatch, new) == 0
+    assert project.ref(MAIN) == new
+
+
+def test_setup_again_with_the_same_clone_main_writes_no_second_row(project):
+    sha = project.commit(project.clone, "one.txt")
     assert project.setup() == 0
-    assert project.ref(MAIN) == sha and project.ref(HOLDING) == ""
-    assert [a for a, _, _ in project.audit()] == ["mirror create", "mirror import", "mirror fetch"]
+    assert project.setup() == 0
+    assert project.ref(HOLDING) == sha and project.audit() == [created(), imported(sha)]
+
+
+def test_after_a_confirm_a_reset_clone_changes_nothing(project, monkeypatch):
+    base = project.head()
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    assert confirm(project, monkeypatch, sha) == 0
+    rows = project.audit()
+    run_git(project.clone, "reset", "-q", "--hard", base)
+    project.commit(project.clone, "two.txt")
+    assert project.setup() == 0
+    assert project.ref(MAIN) == sha and project.ref(HOLDING) == "" and project.audit() == rows
+
+
+def test_a_second_import_that_fails_leaves_nothing_to_confirm(project, monkeypatch, capsys):
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    run_git(project.clone, "branch", "-m", "main", "other")
+    capsys.readouterr()
+    assert project.setup() == 1
+    assert "has no main branch" in capsys.readouterr().err
+    assert project.ref(HOLDING) == ""
+    assert confirm(project, monkeypatch, sha) == 1
+    assert "no commit waits" in capsys.readouterr().err
+    assert project.ref(MAIN) == ""
+
+
+def test_a_held_commit_that_cannot_be_dropped_stops_setup(project, monkeypatch, capsys):
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    real = gitsafe.run_mirror
+
+    def stuck(m, *args, **kw):
+        if args == ("update-ref", "-d", HOLDING):
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return real(m, *args, **kw)
+
+    monkeypatch.setattr(gitsafe, "run_mirror", stuck)
+    capsys.readouterr()
+    assert project.setup() == 1
+    assert "git could not be run" in capsys.readouterr().err
+    assert project.ref(HOLDING) == sha
+
+
+def test_a_commit_too_large_to_list_can_be_replaced(project, monkeypatch, capsys):
+    base = project.head()
+    (project.tmp / "msg").write_text("x" * (5 * 1024 * 1024))
+    run_git(project.clone, "commit", "-q", "--allow-empty", "-F", str(project.tmp / "msg"))
+    assert project.setup() == 1
+    run_git(project.clone, "reset", "-q", "--hard", base)
+    new = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    assert project.ref(HOLDING) == new
+
+
+# ---------------------------------------------------------------- the record of the forge's main
+
+
+def test_the_confirm_row_holds_the_forge_main_the_person_compared_against(project, monkeypatch):
+    theirs = project.forge_commit("theirs.txt")
+    sha = project.commit(project.clone, "mine.txt")
+    assert project.setup() == 0
+    assert project.ref(SEEN) == theirs
+    assert confirm(project, monkeypatch, sha) == 0
+    assert project.audit()[-1] == confirmed(sha, theirs)
+
+
+def test_a_forge_taken_out_of_the_config_leaves_no_forge_sha(project, monkeypatch):
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    project.configure(None, key=None)
+    assert project.setup() == 0
+    assert project.ref(SEEN) == ""
+    assert confirm(project, monkeypatch, sha) == 0
+    assert project.audit()[-1] == confirmed(sha, None)
+
+
+# ---------------------------------------------------------------- an audit row that cannot be written
+
+
+def failing_audit(monkeypatch, action: str):
+    """The write of one kind of row fails, as with a database another writer holds. Returns the undo."""
+    real = audit.record
+
+    def record(conn, pid, name, *args, **kw):
+        if name == action:
+            raise sqlite3.OperationalError("FAKE database is locked")
+        return real(conn, pid, name, *args, **kw)
+
+    monkeypatch.setattr(audit, "record", record)
+    return lambda: monkeypatch.setattr(audit, "record", real)
+
+
+def actions(project: Project) -> list[str]:
+    return [a for a, _, _ in project.audit()]
+
+
+@pytest.mark.parametrize("lost", ["mirror create", "mirror import", "mirror fetch"])
+def test_a_setup_row_that_was_not_written_is_written_by_the_next_run(project, monkeypatch, capsys, lost):
+    mine = project.head()
+    theirs = project.forge_commit("b.txt")
+    works = failing_audit(monkeypatch, lost)
+    assert project.setup() == 1
+    err = capsys.readouterr().err
+    assert "audit log" in err and ("main is set" in err) == (lost == "mirror fetch")
+    errors_name_nothing(project, err)
+    works()
+    assert project.setup() == 0
+    assert project.ref(MAIN) == theirs and project.ref(HOLDING) == ""
+    assert sorted(project.audit()) == sorted([created(), imported(mine), fetched(theirs)])
+
+
+@pytest.mark.parametrize("again", ["confirm-main", "setup"])
+def test_a_confirm_row_that_was_not_written_is_written_by_the_next_run(project, monkeypatch, capsys, again):
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    works = failing_audit(monkeypatch, "mirror confirm")
+    capsys.readouterr()
+    assert confirm(project, monkeypatch, sha) == 1
+    assert "main is set but the audit log could not be written" in capsys.readouterr().err
+    assert project.ref(MAIN) == sha and "mirror confirm" not in actions(project)
+    works()
+    for _ in range(2):
+        assert (confirm(project, monkeypatch, sha) if again == "confirm-main" else project.setup()) == 0
+    assert project.audit()[-1] == confirmed(sha, project.head(project.forge))
+    assert actions(project).count("mirror confirm") == 1 and project.ref(HOLDING) == ""
+
+
+def test_a_refused_import_whose_row_cannot_be_written_is_not_called_a_set_main(project, monkeypatch, capsys):
+    monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", 10)
+    failing_audit(monkeypatch, "mirror import")
+    assert project.setup() == 1
+    err = capsys.readouterr().err
+    assert "audit log" in err and "main is set" not in err
+    assert project.ref(MAIN) == ""
+
+
+# ---------------------------------------------------------------- the forge's side
+
+
+def test_a_forge_commit_that_fails_the_object_check_sets_nothing(project, capsys):
+    tree = run_git(project.forge, "rev-parse", "main^{tree}")
+    parent = run_git(project.forge, "rev-parse", "main")
+    bad = (f"tree {tree}\nparent {parent}\nauthor FAKE <f@example.invalid> 1 +0000\n"
+           "committer FAKE no-mail 1 +0000\n\nbad\n")
+    sha = subprocess.run(["git", "-C", str(project.forge), "hash-object", "-t", "commit", "-w", "--literally",
+                          "--stdin"], input=bad, check=True, capture_output=True, text=True).stdout.strip()
+    run_git(project.forge, "update-ref", "refs/heads/main", sha)
+    assert project.setup() == 1
+    assert "nothing was set" in capsys.readouterr().err
+    assert project.ref(MAIN) == "" and project.ref(HOLDING) == ""
+
+
+def test_a_forge_ref_left_over_with_other_history_does_not_block_setup(project):
+    mirror.create(project.data, PID, "main", repo_path=project.clone)
+    blob = gitsafe.run_mirror(project.mirror, "hash-object", "--no-filters", "-w", "--stdin", input="")
+    assert blob.returncode == 0
+    other = init_repo(project.tmp / "other")
+    project.commit(other, "unrelated.txt")
+    run_git(other, "push", "-q", str(project.mirror), "HEAD:refs/moshpit/forge/main")
+    assert project.setup() == 0
+    assert project.ref(MAIN) == project.head()
+
+
+def test_ctrl_c_during_setup_is_a_plain_line(project, monkeypatch, capsys):
+    def stop(*args, **kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mirror_remote, "fetch_main", stop)
+    assert project.setup() == 1
+    assert capsys.readouterr().err == "error: stopped; run the command again to check\n"
 
 
 def test_without_a_forge_every_commit_waits_for_confirmation(tmp_path, monkeypatch, capsys):
@@ -267,7 +466,7 @@ def left_lock(project: Project, name: str) -> Path:
     return lock
 
 
-@pytest.mark.parametrize("name", [HOLDING, "refs/moshpit/forge/main", MAIN, "HEAD"])
+@pytest.mark.parametrize("name", [HOLDING, "refs/moshpit/forge/main", SEEN, MAIN, "HEAD"])
 def test_a_lock_a_crash_left_does_not_block_a_setup_that_takes_the_forge_main(project, name):
     lock = left_lock(project, name)
     assert project.setup() == 0
@@ -481,7 +680,7 @@ def test_an_import_over_the_size_cap_is_stopped_recorded_and_leaves_nothing(proj
     errors_name_nothing(project, err)
     assert project.ref(MAIN) == "" and project.ref(HOLDING) == "" and project.ref("refs/moshpit/incoming/main") == ""
     assert not list((project.mirror / "objects").rglob("tmp_*"))
-    assert project.audit()[-1] == ("mirror import", "human", {"refused": "too_large"})
+    assert project.audit()[-1] == ("mirror import", "human", {"outcome": "refused", "category": "too_large"})
     monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", cap)
     assert project.setup() == 0
     assert project.ref(HOLDING) == project.head()
