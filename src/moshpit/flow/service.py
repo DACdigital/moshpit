@@ -785,7 +785,7 @@ class FlowService:
             try:
                 run = await self._deliver(pid, role, text)
             except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
-                run, why = None, {"reason": short_reason(f"{type(e).__name__}: {e}")}
+                run, why = None, {"reason": short_reason(e.message)}
             if run is None:  # not delivered: the stage line says so and the human decides
                 with self.conn() as c:
                     audit.record(c, pid, "fix note not delivered", "discovery", role,
