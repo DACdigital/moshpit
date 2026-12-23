@@ -36,6 +36,20 @@ export function NotBuilt({ what, error }: { what: string; error?: unknown }) {
   )
 }
 
+/** A unified diff, as git gives it. Lines above the first @@ of a file are its header and get no colour. */
+export function Diff({ text }: { text: string }) {
+  let body = false
+  return (
+    <pre className="diff">
+      {text.split('\n').map((l, i) => {
+        if (l.startsWith('@@')) body = true
+        else if (l.startsWith('diff ')) body = false
+        return <span key={i} className={body && l.startsWith('+') ? 'add' : body && l.startsWith('-') ? 'del' : ''}>{l}{'\n'}</span>
+      })}
+    </pre>
+  )
+}
+
 export function Loading({ text = 'Tuning up' }: { text?: string }) {
   return <div className="spin" role="status">{text}...</div>
 }
