@@ -161,7 +161,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:
             return act("send_back", "Send Discovery back to fix",
-                       "The verdict says this is not the best we can ship yet. Send it back with a note, or sign anyway.",
+                       f"The lead says not yet: {st['verdict'].get('summary', '')[:300]} Send it back with a note, or sign anyway.",
                        "discovery", "Review", 0)
         if phase == "discovery" and st["stage"] == "ready":
             return act("sign", discovery.GATE_TITLE, "Discovery is ready. Read both documents, then sign.", "discovery", "Sign", 0)
