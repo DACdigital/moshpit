@@ -10,7 +10,6 @@ src/moshpit/api.py :: problem = str(e) :: stored field
 src/moshpit/api.py :: raise ApiError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/handoff.py :: raise ConfigError(str(e)) from None :: response
 src/moshpit/handoff.py :: raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e :: response
-src/moshpit/lead.py :: msg = f"{type(e).__name__}: {e}"[:300] :: stored field
 src/moshpit/lead.py :: if self._once(project_id, f"model:{err}"): :: comparison
 src/moshpit/loader.py :: raise LoadError([f"{name}: invalid YAML: {e}"]) from e :: response
 src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
@@ -18,8 +17,6 @@ src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None 
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
 src/moshpit/seat.py :: return str(e) # the run is refused and the dispatcher waits, with this reason shown :: response
-src/moshpit/flow/design.py :: warning = str(e) :: response
-src/moshpit/flow/design.py :: errors.append(f"{label}: {e}") :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
@@ -58,20 +55,16 @@ src/moshpit/integrations/push.py :: problem = str(e) :: response; PushRefused ho
 src/moshpit/integrations/push.py :: return "refused", str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]): :: comparison; a branch name, not an exception
 src/moshpit/integrations/push.py :: return "refused", f"push.branches is invalid: {e}" :: response
-src/moshpit/integrations/review_post.py :: return forge.clean(f"{type(e).__name__}: {e}")[:300] :: response
+src/moshpit/integrations/review_post.py :: return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}")) :: stored field; scrubbed by agent_text and safe_reason
 src/moshpit/runs/manager.py :: problem = str(e) :: stored field
-src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: return f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
-src/moshpit/runs/manager.py :: return Decision(False, f"gate error: {type(ex).__name__}: {ex}") :: response; fixed in its own change
-src/moshpit/runs/manager.py :: self._event(lv, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
+src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or str(e)) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason
 src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason
-src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "message_send", "message": scrub_paths(str(ex))[:300]}) :: event; fixed in its own change
 src/moshpit/runs/routes.py :: problem = e.problems[0] if isinstance(e, LoadError) else str(e) :: response
 src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}")) :: event; scrubbed by short_reason
-src/moshpit/workers/mcp.py :: return _text(f"{type(e).__name__}: {e}", is_error=True) :: response

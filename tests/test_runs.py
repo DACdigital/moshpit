@@ -1617,12 +1617,13 @@ def test_failed_flush_keeps_the_queue_and_says_so(env):
         await env.mgr.send_message("demo", "A-05.1", "keep me")
 
         async def broken(live, text):
-            raise RuntimeError("send failed")
+            raise RuntimeError("send failed: cannot write /srv/My Data/alex/s.jsonl")
         env.mgr._send = broken
         await env.mgr._flush_outbox(lv)
         assert [m["text"] for m in env.mgr.outbox("demo", "A-05.1")] == ["keep me"]
         assert not [e for e in env.events("A-05.1", "system") if e["event"] == "message_delivered"]
-        assert any(e.get("kind") == "message_send" for e in env.events("A-05.1", "error"))
+        errors = env.events("A-05.1", "error")
+        assert [e["message"] for e in errors if e.get("kind") == "message_send"] == ["send failed: cannot write <path>"]
         del env.mgr._send
         await env.mgr.stop("demo", "A-05.1")
     run(go())
