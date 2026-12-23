@@ -29,6 +29,7 @@ src/moshpit/flow/mobilecheck.py :: res = {"viewport": a.viewport, "findings": [_
 src/moshpit/flow/mobilecheck.py :: return {"status": "fail", "message": str(e), "findings": [], "start_failed": True} :: response
 src/moshpit/flow/service.py :: {"error": short_reason(f"{type(e).__name__}: {e}")}, :: event; scrubbed by short_reason
 src/moshpit/flow/service.py :: raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None :: response
+src/moshpit/flow/plan.py :: return GateError(409, code, f"{name} could not be written: {e}. Make that a real file or folder, not a link, " :: response; a ReadError names the failing part only, never a path
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}") :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) :: response
