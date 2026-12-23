@@ -150,6 +150,8 @@ def test_a_gate_that_crashes_denies_without_a_path(tmp_path, repo, monkeypatch):
     # paths are hidden before the cut, so no tail of one is left
     ("open /srv/leak/" + "a" * 90, {"last": 20}, "open <path>"),
     ("abcdefghij", {"last": 3}, "hij"),
+    # a long input is cut before it is cleaned: `last` keeps its end
+    ("a " * 30_000 + "end", {"last": 3}, "end"),
 ])
 def test_safe_text_unwraps_hides_and_then_cuts(text, options, expected):
     assert safe_text(text, **options) == expected
@@ -173,6 +175,13 @@ def test_many_wrapped_lines_are_joined_in_linear_time():
 
 def test_only_the_start_of_a_long_error_block_is_cleaned():
     assert error_block("error: " + '"file:///a ' * 400_000).startswith('error: "<path> "<path>')
+
+
+# Three inputs that are slow to clean, each at the sandbox's 4 MB: only the start of a long text is cleaned.
+@pytest.mark.parametrize("clean", [agent_text, short_reason, error_block])
+@pytest.mark.parametrize("part", ['"file:///a ', ".", "git a "])
+def test_a_slow_input_is_cut_before_it_is_cleaned(clean, part):
+    assert 0 < len(clean(part * (4_000_000 // len(part)))) <= 20_000
 
 
 def test_many_url_starts_without_an_end_are_read_in_linear_time():
