@@ -293,7 +293,7 @@ def test_a_folder_that_cannot_be_made_says_what_to_do_and_no_path(tmp_path):
 
 def test_a_first_start_with_no_scratch_folder_yet_warns_of_nothing(env, caplog):
     restart(env)
-    assert not [r for r in caplog.records if "scratch" in r.getMessage()]
+    assert not [r for r in caplog.records if "folder" in r.getMessage()]
     assert not scratch_root(env).exists()
 
 
