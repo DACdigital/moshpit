@@ -64,7 +64,7 @@ def test_the_runner_itself_is_exempt():
 
 
 # ssh is already strict: a second ssh command could offer the user's own keys.
-SSH_PROGRAMS = {"ssh", "/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh"}
+SSH_PROGRAMS = {"ssh", "/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh", "ssh-keyscan", "/usr/bin/ssh-keyscan"}
 SSH_ENV_NAMES = {"GIT_SSH_COMMAND", "GIT_SSH"}
 
 
