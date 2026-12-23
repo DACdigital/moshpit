@@ -33,12 +33,21 @@ def roadmap_text(doc: dict) -> str:
 
 
 def _save(repo: Path, rel: str, text: str, code: str) -> None:
-    """Replace one repo file. No link below the repo is followed. The error holds no path."""
+    """Replace one repo file. No link below the repo is followed. The error holds no path: a refused link is a 409,
+    a failure of the disk or the system a 500."""
     *parts, name = rel.split("/")
     try:
         write_bytes_under(repo, parts, name, text.encode())
-    except (ReadError, OSError) as e:
-        raise GateError(409, code, f"{name} could not be written: {clean_error(e, repo)}") from None
+    except ReadError as e:
+        raise refused(name, e, code) from None
+    except OSError as e:
+        raise GateError(500, code, f"{name} could not be written: {clean_error(e, repo)}") from None
+
+
+def refused(name: str, e: ReadError, code: str) -> GateError:
+    """The answer to a link or a wrong kind of entry. The ReadError text names only the failing part."""
+    return GateError(409, code, f"{name} could not be written: {e}. Make that a real file or folder, not a link, "
+                     "then try again.")
 
 
 def criteria_numbers(spec: str) -> list[int]:

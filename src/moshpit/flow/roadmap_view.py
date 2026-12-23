@@ -273,9 +273,11 @@ def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id:
         commit: str | None = None
         try:
             text = _yaml_text(path, body.kind, new, mid)  # read inside the lock: no change lands between read and write
-            saved = {repo / rel: snapshot(repo, rel) for rel in rels}  # a linked file is refused, never copied
             try:
+                saved = {repo / rel: snapshot(repo, rel) for rel in rels}  # a linked file is refused, never copied
                 write_bytes_under(repo, (".moshpit",), "roadmap.yaml", text.encode())
+            except ReadError as e:
+                raise plan.refused("roadmap.yaml", e, "ROADMAP_WRITE_FAILED") from None
             except OSError:
                 raise GateError(500, "ROADMAP_WRITE_FAILED", "roadmap.yaml could not be written, so the order was not changed")
             for n, i in enumerate(new, 1):
