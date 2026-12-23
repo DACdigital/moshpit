@@ -110,6 +110,8 @@ def sweep(data_dir: Path | str) -> None:
         log.warning("the run scratch folder cannot be listed: %s", type(ex).__name__)
         return
     for name in names:
+        if not name.startswith(PREFIX):  # not locked, not opened: a new- folder is one a run is still making
+            continue
         p = r / name
         try:
             try:

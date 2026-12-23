@@ -644,8 +644,7 @@ class _Session:
 
 class ClaudeAdapter:
     name = "claude"
-    # The CLI puts the sockets of its sandbox under the run's TMPDIR. With a longer path they cannot be made and the
-    # CLI goes on without a sandbox (seen with CLI 2.1.357: 72 bytes work, 75 do not).
+    # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
     max_scratch_bytes = 72
 
     def __init__(self, client_factory: Callable[[ClaudeAgentOptions], Any] = ClaudeSDKClient,
