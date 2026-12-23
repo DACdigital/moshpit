@@ -40,6 +40,8 @@ Open http://127.0.0.1:8765 in a browser.
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
+Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start.
+
 Main settings, all optional:
 
 | Variable | Meaning |
