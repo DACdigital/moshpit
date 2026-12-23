@@ -154,6 +154,15 @@ def test_an_agent_is_not_written_through_a_linked_folder(api, repo, tmp_path):
     assert sorted(f.name for f in outside.iterdir()) == before
 
 
+def test_an_agent_refused_by_the_definitions_leaves_no_file(api, repo):
+    client, role = api
+    (repo / ".moshpit" / "agents" / "A-90.md").write_text("no header\n")
+    before = sorted(f.name for f in (repo / ".moshpit" / "agents").iterdir())
+    r = create_agent(client, role, "Refused")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION", r.text
+    assert sorted(f.name for f in (repo / ".moshpit" / "agents").iterdir()) == before
+
+
 def test_an_upload_commits_its_own_file_only(api, repo):
     client, _ = api
     material = repo / ".moshpit" / "discovery" / "material"
