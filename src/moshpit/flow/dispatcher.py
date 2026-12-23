@@ -151,6 +151,9 @@ class Dispatcher:
                 h = holds[t["id"]]
                 row["reason"] = f"held by {h['by']}: {h['reason']}"
                 continue
+            if stopped := stops.blocked(c, pid, task_id=t["id"], agent_id="", lead=False, person=False, handoff=False):
+                row["reason"] = stopped[1]  # a stopped task takes no slot and no agent from the ones behind it
+                continue
             held = plan.task_hold(c, pid, t)
             if held:
                 row["reason"] = f"waits for {', '.join(held)}"
@@ -367,8 +370,10 @@ class Dispatcher:
 
     def resume(self, pid: str, by: str, reason: str) -> dict:
         r = self._reason(reason, "resume")
-        return self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid,
-                            {"reason": r}, by)
+        out = self._change(pid, "DELETE FROM dispatch_state WHERE project_id = ?", (pid,), "resumed dispatch", pid,
+                           {"reason": r}, by)
+        self.flow.dispatch_resumed()
+        return out
 
     def hold(self, pid: str, tid: str, by: str, reason: str) -> dict:
         r = self._reason(reason, "hold")

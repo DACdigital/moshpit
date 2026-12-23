@@ -117,6 +117,7 @@ def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
     async def hold(client, text, tools):
         starts.append(text)
         await hold_open(release)
+        raise RuntimeError("the builder died")  # its end is the last run end; a person's stop would set the task aside
 
     f.script.on["backend-dev"] = hold
     tid = ready_task(f)[0]
@@ -126,7 +127,6 @@ def test_a_stalled_builder_is_restarted_once_and_then_marked_stuck(flow):
     f.until(lambda: len(starts) == 1, "restarted once")
     assert "restarted stalled task" in [a["action"] for a in f.get("/audit").json()["items"]]
     release.set()
-    stop_live_runs(f)  # a fake run waits for more messages when its turn is over; its end is the last run end
     t = f.wait_task(tid, "stuck")  # the pass that comes with it finds the task stalled again
     assert len(starts) == 1  # not restarted a second time
     notes = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'changed task status'", tid)]

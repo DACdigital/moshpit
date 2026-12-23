@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -161,7 +161,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
     v28 adds start_stop (a new table only).
     v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
-    v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again)."""
+    v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again).
+    v31 adds stop_work, stop_lift and held_step (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
