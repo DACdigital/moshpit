@@ -119,7 +119,7 @@ def parse_line(text: str) -> list[str]:
     return argv
 
 
-def check_argv(argv) -> list[str]:
+def check_argv(argv: object) -> list[str]:
     """A stored argv: a non-empty list of strings, a program, no NUL, known placeholders only, at most MAX_LINE."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise CommandError("BAD_ARGV", "argv must be a non-empty list of strings")
@@ -174,7 +174,7 @@ def get(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | Non
     return json.loads(row["argv"]) if row else None
 
 
-def _store(conn, project_id: str, name: str, argv: list[str], by: str) -> list[str] | None:
+def _store(conn: sqlite3.Connection, project_id: str, name: str, argv: list[str], by: str) -> list[str] | None:
     previous = get(conn, project_id, name)
     ts = now()
     conn.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at) VALUES (?,?,?,?,?,?)"
@@ -198,7 +198,7 @@ def _adoptable(text: str, argv_json: str | None) -> list[str]:
     return json.loads(argv_json) if argv_json is not None else ["sh", "-c", text]
 
 
-def _supersede(conn, project_id: str, name: str, actor_type: str, actor_id: str) -> None:
+def _supersede(conn: sqlite3.Connection, project_id: str, name: str, actor_type: str, actor_id: str) -> None:
     row = conn.execute("SELECT id, sha256 FROM command_proposal WHERE project_id = ? AND name = ? AND state = 'pending'",
                        (project_id, name)).fetchone()
     if row:
