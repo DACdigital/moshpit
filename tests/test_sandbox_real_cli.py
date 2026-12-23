@@ -68,7 +68,10 @@ def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_p
     events, ran = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX], path_front=broken)
 
     assert ran == []
-    assert [e.data["ok"] for e in events if e.kind == "tool_result"] == [False]
+    results = [e.data for e in events if e.kind == "tool_result"]
+    assert [r["ok"] for r in results] == [False]
+    # The CLI itself holds the rule, also before moshpit has stopped the run.
+    assert results[0]["summary"].startswith("Sandbox is required"), results
     errors = [e.data for e in events if e.kind == "error"]
     assert len(errors) == 1 and "sandbox did not start" in errors[0]["message"], errors
     assert events[-1].kind == "finished" and events[-1].data["exit_reason"] == "crashed"
