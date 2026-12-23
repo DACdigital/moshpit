@@ -215,7 +215,7 @@ def clean_scenarios(raw, allowed: list[int]) -> list[dict]:
         if not isinstance(s, dict):
             raise GateError(422, "BAD_SCENARIOS", "each scenario is an object {id, title, covers, given, when, then}")
         sid = str(s.get("id", ""))
-        if not ID_RE.match(sid) or norm(sid) in seen:
+        if not ID_RE.fullmatch(sid) or norm(sid) in seen:
             raise GateError(422, "BAD_SCENARIOS", f"scenario id '{sid}': a unique id like S1 (letters, digits, -)")
         seen.add(norm(sid))
         for k in ("title", "given", "when", "then"):
@@ -498,6 +498,11 @@ def _evidence_files(out_dir: Path) -> list[Path]:
     return found
 
 
+def _utf8(name: str) -> str:
+    """`name` with a `?` for each byte that is not UTF-8 (never longer), so that a link can hold it."""
+    return name.encode("utf-8", "replace").decode()
+
+
 def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name: str) -> None:
     """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
     walk and here is refused), at most MAX_EVIDENCE_BYTES. It is read and written a chunk at a time to a temp name,
@@ -519,6 +524,7 @@ def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[di
                 continue
             vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
+            name = _utf8(name)
             while (dest / name).exists():
                 n += 1
                 name = f"{Path(name).stem}-{n}{p.suffix}"
@@ -560,7 +566,8 @@ def _runs(root: Path, scenario: str) -> list[dict]:
         except (OSError, ValueError):
             continue
         r["run"] = p.name
-        r["files"] = sorted(f.name for f in p.iterdir() if f.is_file() and f.name != "result.json")
+        r["files"] = sorted(f.name for f in p.iterdir() if f.is_file() and f.name != "result.json"
+                            and f.name == _utf8(f.name))  # an older run may hold a name that no link can carry
         out.append(r)
     return out
 
@@ -630,7 +637,7 @@ def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: 
     no link below the data folder is followed. The size limit is the one of the storage: what is stored can be opened."""
     media = next((m for ext, m in MEDIA_TYPES.items() if name.lower().endswith(ext)), None)
     try:
-        if media and all(SEG_RE.match(x) for x in (item, scenario, run)):
+        if media and all(SEG_RE.fullmatch(x) for x in (item, scenario, run)):
             f, size = open_under(data_dir, ("evidence", pid, item, scenario, run), name, max_bytes=MAX_EVIDENCE_BYTES)
             return f, size, media
     except ReadError:  # missing, a link, a FIFO, a folder, too large: one answer for all
