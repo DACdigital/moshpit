@@ -1,0 +1,341 @@
+"""A merge never replaces files that git does not track. Real repositories; each refusal leaves every file as it was."""
+
+import json
+import os
+import subprocess
+
+import pytest
+
+from moshpit import db
+from moshpit.flow import merge
+from moshpit.gates.errors import GateError
+from tests.conftest import run_git
+from tests.flow_env import GOOD_ADD, builder, commit_in
+from tests.test_flow import build_flow, build_one, flow, manual  # noqa: F401  (fixtures and helper)
+from tests.test_gates_changed import _raw_merge_gate
+
+FILE, LINK, SUBMODULE = "100644", "120000", "160000"
+IGNORED = ".env\n/cache/\n/.worktrees/\n/build/\n/blocked\n/link\n*.log\n"
+
+
+class Bus:
+    def publish(self, *a, **k):
+        pass
+
+
+def commit(repo, ref, base, entries):
+    """Point `ref` at a commit on top of `base` with `entries`: {path: (mode, content) or None to delete}. Made with a
+    scratch index, so the checkout does not change and any path or type is possible."""
+    env = os.environ | {"GIT_INDEX_FILE": str(repo / ".git" / "scratch-index")}
+
+    def git(*args, data=None):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], env=env,
+                              input=data, capture_output=True, check=True).stdout.strip()
+
+    git("read-tree", base)
+    lines = b""
+    for path, entry in entries.items():
+        name = path if isinstance(path, bytes) else path.encode()
+        if entry is None:
+            lines += b"0 " + b"0" * 40 + b"\t" + name + b"\0"
+            continue
+        mode, body = entry
+        sha = git("rev-parse", base) if mode == SUBMODULE else git("hash-object", "-w", "--stdin", data=body.encode())
+        lines += mode.encode() + b" " + sha + b"\t" + name + b"\0"
+    git("update-index", "-z", "--index-info", data=lines)
+    sha = git("commit-tree", git("write-tree").decode(), "-p", base, "-m", "work").decode()
+    git("update-ref", ref, sha)
+    return sha
+
+
+def on_disk(repo):
+    """Everything in the project folder but .git: {path: link target, file content, or None for a folder}."""
+    out = {}
+    for top, dirs, files in os.walk(os.fsencode(repo)):
+        if top == os.fsencode(repo):
+            dirs.remove(b".git")
+        for name in dirs + files:
+            p = os.path.join(top, name)
+            if os.path.islink(p):
+                out[p] = os.readlink(p)
+            elif os.path.isdir(p):
+                out[p] = None
+            else:
+                with open(p, "rb") as f:
+                    out[p] = f.read()
+    return out
+
+
+class Case:
+    """One task in review with an approved gate for the commit on its branch."""
+
+    def __init__(self, conn, repo, *, main=None, branch=None, main_later=None, worktree_dir=".worktrees"):
+        self.conn, self.repo = conn, repo
+        commit(repo, "refs/heads/main", "HEAD", {".gitignore": (FILE, IGNORED), "base.txt": (FILE, "base\n"),
+                                                 "d/tracked": (FILE, "t\n"), **(main or {})})
+        fork = run_git(repo, "rev-parse", "main")
+        self.head = commit(repo, "refs/heads/task/T-1", fork, branch)
+        if main_later:
+            commit(repo, "refs/heads/main", fork, main_later)
+        run_git(repo, "reset", "-q", "--hard", "main")
+        now = db.now()
+        conn.execute("INSERT INTO project (id, uid, name, repo_path, worktree_dir, created_at) VALUES ('p',?,'p',?,?,?)",
+                     (db.new_uid(), str(repo), worktree_dir, now))
+        conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, created_by, created_at)"
+                     " VALUES ('p','T-1',?,'ph','t','review','task/T-1','t',?)", (db.new_uid(), now))
+        conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode,"
+                     " status, decider_kind, created_at) VALUES ('p','A-1',?,'merge','m','T-1',?,'human','human',"
+                     "'approved','human',?)", (db.new_uid(), json.dumps({"head": self.head}), now))
+        conn.commit()
+
+    def merge(self):
+        project = dict(self.conn.execute("SELECT * FROM project WHERE id = 'p'").fetchone())
+        return merge.merge_task(self.conn, Bus(), project, self.task(), actor_type="human", actor_id="po")
+
+    def task(self):
+        return dict(self.conn.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone())
+
+    def refused(self, code, *shown):
+        """The merge is refused, names the paths and changes nothing: no file, no commit, no task state."""
+        files, main = on_disk(self.repo), run_git(self.repo, "rev-parse", "main")
+        with pytest.raises(GateError) as e:
+            self.merge()
+        assert e.value.code == code, e.value.message
+        for name in shown:
+            assert name in e.value.message, e.value.message
+        assert str(self.repo) not in e.value.message
+        assert on_disk(self.repo) == files
+        assert run_git(self.repo, "rev-parse", "main") == main
+        assert run_git(self.repo, "status", "--porcelain", "--untracked-files=no") == ""
+        assert self.task()["status"] == "review"
+        return e.value.message
+
+
+def put(repo, files):
+    """The person's own files: {path: text, or a Path to link to}."""
+    for name, body in files.items():
+        p = os.path.join(os.fsencode(repo), name if isinstance(name, bytes) else name.encode())
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if isinstance(body, str):
+            with open(p, "w") as f:
+                f.write(body)
+        else:
+            os.symlink(body, p)
+
+
+# moshpit's own paths: refused by name, also when nothing is there yet ---------------------------------------------
+
+OWN = {
+    "link over the worktree folder": (".worktrees", ".worktrees", (LINK, "elsewhere")),
+    "file in the worktree folder": (".worktrees", ".worktrees/T-9/x", (FILE, "x")),
+    "worktree folder in other letters": (".worktrees", ".WorkTrees", (LINK, "elsewhere")),
+    "submodule as the worktree folder": (".worktrees", ".worktrees", (SUBMODULE, "")),
+    "link over the configured folder": ("build/wt", "build/wt", (LINK, "elsewhere")),
+    "file in the configured folder": ("build/wt", "build/wt/x", (FILE, "x")),
+    "file as the parent of the configured folder": ("build/wt", "build", (FILE, "x")),
+    "default folder when another is configured": ("build/wt", ".worktrees", (LINK, "elsewhere")),
+    "link as the definition folder": (".worktrees", ".moshpit", (LINK, "elsewhere")),
+    "submodule as the definition folder": (".worktrees", ".moshpit", (SUBMODULE, "")),
+    "definition folder in other letters": (".worktrees", ".Moshpit/gates.yaml", (FILE, "x")),
+}
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["nothing there", "worktree there"])
+@pytest.mark.parametrize("case", OWN)
+def test_a_branch_that_changes_a_path_of_moshpit_is_refused(conn, repo, case, there):
+    worktree_dir, path, entry = OWN[case]
+    c = Case(conn, repo, worktree_dir=worktree_dir, branch={path: entry})
+    if there:
+        run_git(repo, "worktree", "add", "-q", "--detach", str(repo / worktree_dir / "T-2"), "main")
+        put(repo, {f"{worktree_dir}/T-2/unsaved.txt": "not committed"})
+    message = c.refused("MERGE_HYGIENE", path)
+    assert "remove them from the branch" in message
+
+
+def test_a_branch_that_deletes_a_file_in_the_worktree_folder_is_refused(conn, repo):
+    Case(conn, repo, main={".worktrees/x": (FILE, "x")}, branch={".worktrees/x": None}).refused("MERGE_HYGIENE")
+
+
+# files of the person -----------------------------------------------------------------------------------------------
+
+IN_THE_WAY = {
+    # name: (files of the person, what the branch writes, the path the refusal names)
+    "ignored file": ({".env": "mine"}, {".env": (FILE, "b")}, ".env"),
+    "same content": ({".env": "b"}, {".env": (FILE, "b")}, ".env"),
+    "untracked file": ({"notes.txt": "mine"}, {"notes.txt": (FILE, "b")}, "notes.txt"),
+    "file in an ignored folder": ({"cache/a/b": "mine"}, {"cache/a/b": (FILE, "b")}, "cache/a/b"),
+    "ignored folder replaced by a file": ({"cache/a/b": "mine"}, {"cache": (FILE, "b")}, "cache/a/b"),
+    "ignored folder replaced by a link": ({"cache/a/b": "mine"}, {"cache": (LINK, "d")}, "cache/a/b"),
+    "ignored file replaced by a folder": ({"blocked": "mine"}, {"blocked/x": (FILE, "b")}, "blocked"),
+    "ignored file replaced by a submodule": ({"blocked": "mine"}, {"blocked": (SUBMODULE, "")}, "blocked"),
+    "tracked folder with an ignored file": ({"d/x.log": "mine"}, {"d/tracked": None, "d": (FILE, "b")}, "d/x.log"),
+    "name that is not UTF-8": ({b"cache/\xff": "mine"}, {b"cache/\xff": (FILE, "b")}, "cache/"),
+}
+
+
+@pytest.mark.parametrize("case", IN_THE_WAY)
+def test_a_merge_that_would_replace_a_file_of_the_person_is_refused(conn, repo, case):
+    mine, branch, shown = IN_THE_WAY[case]
+    c = Case(conn, repo, branch=branch)
+    put(repo, mine)
+    message = c.refused("MERGE_BLOCKED", shown)
+    assert "retry the merge" in message
+
+
+@pytest.mark.parametrize("target", ["file", "folder", "nothing"])
+@pytest.mark.parametrize("path", ["link", "link/x"])
+def test_an_ignored_link_of_the_person_is_not_replaced(conn, repo, tmp_path, path, target):
+    c = Case(conn, repo, branch={path: (FILE, "b")})
+    outside = tmp_path / "outside"
+    if target == "file":
+        outside.write_text("mine")
+    elif target == "folder":
+        outside.mkdir()
+    put(repo, {"link": outside})
+    c.refused("MERGE_BLOCKED", "link")
+    assert target != "folder" or list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("branch", [{"s": (FILE, "b")}, {"s": None, "s/x": (FILE, "b")}], ids=["file", "folder"])
+def test_files_in_a_submodule_folder_are_not_replaced(conn, repo, branch):
+    c = Case(conn, repo, main={"s": (SUBMODULE, "")}, branch=branch)
+    put(repo, {"s/mine": "mine"})
+    c.refused("MERGE_BLOCKED", "s")
+
+
+def test_a_submodule_that_git_is_told_to_ignore_is_still_seen(conn, repo):
+    modules = '[submodule "s"]\n\tpath = s\n\turl = ./s\n\tignore = all\n'
+    c = Case(conn, repo, main={".gitmodules": (FILE, modules)}, branch={"blocked": (SUBMODULE, "")})
+    run_git(repo, "config", "diff.ignoreSubmodules", "all")
+    put(repo, {"blocked": "mine"})
+    c.refused("MERGE_BLOCKED", "blocked")
+
+
+def test_a_merge_that_conflicts_does_not_take_an_ignored_file_with_it(conn, repo):
+    c = Case(conn, repo, branch={"base.txt": (FILE, "b\n"), ".env": (FILE, "b")}, main_later={"base.txt": (FILE, "m\n")})
+    put(repo, {".env": "mine"})
+    c.refused("MERGE_BLOCKED", ".env")
+
+
+def test_the_name_git_gives_to_a_file_it_moves_aside_is_checked_too(conn, repo):
+    c = Case(conn, repo, branch={"z/q": (FILE, "b")}, main_later={"z": (FILE, "m")})
+    run_git(repo, "config", "core.excludesFile", str(repo / ".git" / "more"))
+    (repo / ".git" / "more").write_text("z~*\n")
+    put(repo, {"z~HEAD": "mine"})
+    c.refused("MERGE_BLOCKED", "z~HEAD")
+
+
+def test_a_rename_onto_an_ignored_file_is_refused(conn, repo):
+    c = Case(conn, repo, branch={"base.txt": None, ".env": (FILE, "base\n")})
+    put(repo, {".env": "mine"})
+    c.refused("MERGE_BLOCKED", ".env")
+
+
+def test_a_path_that_cannot_be_looked_up_is_refused(conn, repo):
+    Case(conn, repo, branch={"n" * 300: (FILE, "b")}).refused("MERGE_BLOCKED")
+
+
+def test_a_folder_that_cannot_be_read_is_refused(conn, repo):
+    c = Case(conn, repo, branch={"cache": (FILE, "b")})
+    (repo / "cache").mkdir()
+    (repo / "cache").chmod(0)
+    try:
+        c.refused("MERGE_BLOCKED", "cache")
+    finally:
+        (repo / "cache").chmod(0o700)
+
+
+def test_a_merge_git_cannot_work_out_is_refused(conn, repo):
+    c = Case(conn, repo, branch={"base.txt": (FILE, "b\n")}, main_later={"base.txt": (FILE, "m\n")})
+    blob = run_git(repo, "rev-parse", "main~1:base.txt")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()  # the common version of the file is gone
+    c.refused("MERGE_CHECK_ERROR")
+
+
+# merges that keep working ------------------------------------------------------------------------------------------
+
+FINE = {
+    "add, change, delete, rename": ({}, {"new/a": (FILE, "a"), "base.txt": (FILE, "b\n"), "d/tracked": None,
+                                         "d2/tracked": (FILE, "t\n")}, {}),
+    "definition files": ({}, {".moshpit/specs/I-1.md": (FILE, "spec")}, {}),
+    "tracked folder becomes a file": ({}, {"d/tracked": None, "d": (FILE, "b")}, {}),
+    "tracked file becomes a folder": ({}, {"base.txt": None, "base.txt/x": (FILE, "b")}, {}),
+    "tracked link becomes a folder": ({"l": (LINK, "d")}, {"l": None, "l/x": (FILE, "b")}, {}),
+    "submodule gets a new commit": ({"s": (SUBMODULE, "")}, {"s": (SUBMODULE, "")}, {"s/mine": "mine"}),
+    "submodule goes away": ({"s": (SUBMODULE, "")}, {"s": None}, {"s/mine": "mine"}),
+    "empty submodule becomes a folder": ({"s": (SUBMODULE, "")}, {"s": None, "s/x": (FILE, "b")}, {}),
+    "new file next to ignored ones": ({}, {"cache/new": (FILE, "b")}, {"cache/mine": "mine", ".env": "mine"}),
+    "delete next to an ignored file": ({}, {"d/tracked": None}, {"d/x.log": "mine"}),
+}
+
+
+@pytest.mark.parametrize("case", FINE)
+def test_a_merge_with_nothing_in_the_way_goes_through(conn, repo, case):
+    main, branch, mine = FINE[case]
+    c = Case(conn, repo, main=main, branch=branch)
+    put(repo, mine)
+    assert c.merge()["task"]["status"] == "done"
+    assert run_git(repo, "rev-parse", "main^2") == c.head
+    assert run_git(repo, "status", "--porcelain", "--untracked-files=no") == ""
+    for name, body in mine.items():
+        assert (repo / name).read_text() == body
+
+
+def test_a_file_next_to_the_configured_worktree_folder_merges(conn, repo):
+    c = Case(conn, repo, worktree_dir="build/wt", branch={"build/other": (FILE, "b")})
+    assert c.merge()["task"]["status"] == "done"
+
+
+# the flow: who is told ---------------------------------------------------------------------------------------------
+
+def test_the_merge_request_sends_a_path_of_moshpit_back_before_anyone_approves(manual):
+    f = manual
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post(f"/tasks/{ids[0]}/assign"), 201)
+    f.wait_task(ids[0], "review")
+    (f.repo / ".worktrees" / ids[0] / ".worktrees").symlink_to("elsewhere")
+    run_git(f.repo / ".worktrees" / ids[0], "add", "-f", ".worktrees")
+    run_git(f.repo / ".worktrees" / ids[0], "commit", "-q", "-m", "more")
+    f.ok(f.post(f"/tasks/{ids[0]}/checks/run"))
+    r = f.post(f"/tasks/{ids[0]}/merge-request")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_HYGIENE", r.text
+    assert ".worktrees" in r.json()["error"]["message"]
+    assert f.approvals("merge") == []
+
+
+def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_flow):
+    f = build_flow
+    tid = build_one(f)[0]
+    wt = f.repo / ".worktrees" / tid
+    (wt / ".worktrees").symlink_to("elsewhere")
+    run_git(wt, "add", "-f", ".worktrees")
+    run_git(wt, "commit", "-q", "-m", "more")
+    told = []
+
+    async def again(client, text, tools):
+        told.append(text)
+
+    f.script.on["backend-dev"] = again
+    a = _raw_merge_gate(f, tid)  # no head: approving it opens a gate for the branch as it is now
+    f.ok(f.decide(a["id"]))
+    m = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    assert m["outcome"] == "failed" and m["code"] == "MERGE_HYGIENE", m
+    f.until(lambda: told, "the builder is told")
+    assert ".worktrees" in told[0] and "remove them from the branch" in told[0]
+    assert wt.is_dir() and not (f.repo / ".worktrees").is_symlink()
+
+
+def test_the_person_moves_the_file_and_the_same_approval_merges(build_flow):
+    f = build_flow
+    tid = build_one(f)[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    (f.repo / "add.py").write_text("mine")
+    m = f.ok(f.decide(a["id"]))["effects"]["merge"]
+    assert m["outcome"] == "failed" and m["code"] == "MERGE_BLOCKED" and "add.py" in m["message"], m
+    assert (f.repo / "add.py").read_text() == "mine" and f.task(tid)["status"] == "review"
+    (f.repo / "add.py").rename(f.repo.parent / "kept.py")
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    assert f.task(tid)["status"] == "done" and (f.repo / "add.py").read_text() == GOOD_ADD
