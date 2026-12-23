@@ -263,7 +263,7 @@ def test_a_long_option_value_is_split_once():
 
 
 def test_word_and_component_caps_still_allow_normal_commands():
-    assert read_only_bash("cat " + " ".join("f%d" % i for i in range(200)))
+    assert read_only_bash("cat " + " ".join(f"f{i}" for i in range(200)))
     assert read_only_bash("cat " + "a/" * 40 + "b")
 
 
@@ -401,7 +401,7 @@ def test_html_text_tool_replaces_bad_bytes_and_reports_an_unreadable_file_withou
 def _symlink_tree(root, n=2040, reps=20):
     os.symlink(".", os.path.join(root, "B"))
     os.symlink("B/" * n, os.path.join(root, "A"))
-    return "cat " + " ".join("A/%d=A/%d" % (i, i + 1) for i in range(reps - 1))
+    return "cat " + " ".join(f"A/{i}=A/{i + 1}" for i in range(reps - 1))
 
 
 def test_a_symlink_tree_is_resolved_with_bounded_work(tmp_path):
@@ -419,7 +419,7 @@ def test_the_bounded_walk_still_resolves_normal_links(tmp_path):
     os.symlink("/", tmp_path / "out")
     assert _ro.read_only_bash("cat ok/f", str(tmp_path))
     assert not _ro.read_only_bash("cat out/etc/passwd", str(tmp_path))
-    assert not _ro.read_only_bash("cat " + " ".join("f%d" % i for i in range(600)), str(tmp_path))
+    assert not _ro.read_only_bash("cat " + " ".join(f"f{i}" for i in range(600)), str(tmp_path))
 
 
 @pytest.mark.parametrize("cmd,classes", [
@@ -460,9 +460,9 @@ def test_command_shape_keeps_no_text():
 
 
 def test_more_than_max_paths_candidates_within_the_word_limit_is_gated(tmp_path):
-    ok = "cat " + " ".join("a%d=b%d=c%d" % (i, i, i) for i in range(127))  # 508 candidates
+    ok = "cat " + " ".join(f"a{i}=b{i}=c{i}" for i in range(127))  # 508 candidates
     assert len(ok.split()) <= _ro.MAX_WORDS and _ro.read_only_bash(ok, str(tmp_path))
-    bad = "cat " + " ".join("a%d=b%d=c%d" % (i, i, i) for i in range(129))  # 516 candidates
+    bad = "cat " + " ".join(f"a{i}=b{i}=c{i}" for i in range(129))  # 516 candidates
     assert len(bad.split()) <= _ro.MAX_WORDS and not _ro.read_only_bash(bad, str(tmp_path))
 
 
@@ -856,7 +856,7 @@ SPELLINGS = ["python3.12", "python3", "perl5.36", "PYTHON", "SH", "Bash", "Pytho
 @pytest.mark.parametrize("name", ESCAPES + SPELLINGS)
 def test_a_shell_escape_or_interpreter_is_never_listed_in_any_spelling(name, tmp_path):
     assert _ro.program_refusal(name), name
-    (tmp_path / _ro.PROGRAMS_FILE).write_text('{"added": ["%s"]}' % name)
+    (tmp_path / _ro.PROGRAMS_FILE).write_text(f'{{"added": ["{name}"]}}')
     programs, problem = _ro.load_programs(tmp_path)
     assert programs == _ro.DEFAULT_PROGRAMS and problem, name
     assert not _ro.listed_only(f"{name} x", _ro.DEFAULT_PROGRAMS | {name}), name

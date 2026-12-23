@@ -21,7 +21,7 @@ from pathlib import Path
 from moshpit import sandbox
 from moshpit.flow.mockup_server import is_plain_name
 from moshpit.flow.render_driver import PAGE, SHOT
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import safe_text
 from moshpit.safe_read import ReadError, read_bytes_safe, read_bytes_under, unlink_under, write_bytes_under
 
 DESKTOP = (1440, 900)
@@ -120,8 +120,8 @@ def _run_in_sandbox(chrome: str, body: bytes, name: str, repo: Path, size: tuple
         if picture:
             return picture
         # the log tail is user-visible: the profile and repo dirs are replaced by name (they may be outside
-        # home, where scrub_paths does nothing), then scrub_paths takes the home prefix
+        # home) before safe_text hides the other paths
         text = str(res.get("log", ""))
         for d, label in ((profile, "<profile>"), (str(repo.resolve()), "<repo>"), (str(repo), "<repo>")):
             text = text.replace(d, label)  # before the cut, so a path is not split in half
-        raise RenderError(f"Chrome made no screenshot: {scrub_paths(text[-200:])}")
+        raise RenderError(f"Chrome made no screenshot: {safe_text(text, last=200)}")
