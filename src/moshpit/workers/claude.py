@@ -138,20 +138,21 @@ def _uid() -> int:
     return os.getuid()
 
 
-def _stage_dir_ok(d: Path) -> None:
+def _stage_dir_ok(d: Path, what: str = "CLI wrapper") -> None:
     """The staging dir is a real dir (not a symlink) of this user with mode 0700, or this raises, naming the condition."""
+    where = f"the {what} dir ({d.name})"
     try:
         st = d.lstat()
     except FileNotFoundError:
-        raise RuntimeError("the CLI wrapper dir is missing") from None
+        raise RuntimeError(f"{where} is missing: start the run again") from None
     if stat.S_ISLNK(st.st_mode):
-        raise RuntimeError("the CLI wrapper dir is a symlink")
+        raise RuntimeError(f"{where} is a symlink: remove it and start the run again")
     if not stat.S_ISDIR(st.st_mode):
-        raise RuntimeError("the CLI wrapper dir is not a directory")
+        raise RuntimeError(f"{where} is not a directory: remove it and start the run again")
     if st.st_uid != _uid():
-        raise RuntimeError("the CLI wrapper dir is not owned by this user")
+        raise RuntimeError(f"{where} is not owned by this user: remove it and start the run again")
     if stat.S_IMODE(st.st_mode) != 0o700:
-        raise RuntimeError(f"the CLI wrapper dir has mode {stat.S_IMODE(st.st_mode):04o}, not 0700")
+        raise RuntimeError(f"{where} has mode {stat.S_IMODE(st.st_mode):04o}, not 0700: run `chmod 700` on it")
 
 
 def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
@@ -171,7 +172,7 @@ def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
         os.mkdir(d, 0o700)
     except FileExistsError:
         pass
-    _stage_dir_ok(d)
+    _stage_dir_ok(d, what)
     target = d / name
     try:
         mode = target.lstat().st_mode
@@ -731,10 +732,9 @@ class ClaudeAdapter:
         run_env = {**clean_env(os.environ, spec.seat), **spec.env,
                    **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})}
         if _read_only(spec):
-            # A read the CLI allows by itself still starts in the worktree (see `clean_env`).
+            # A second layer: the shell also starts in the worktree (see `clean_env`).
             run_env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
             run_env["CLAUDE_CODE_SHELL"] = clean_shell(spec.deny_read)
-            run_env.pop("CLAUDE_CODE_SHELL_PREFIX", None)  # it would run around the shell
         cli_path, cli_env = cli_launch(run_env)
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
@@ -766,7 +766,7 @@ class ClaudeAdapter:
             kw["sandbox"] = sandbox
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
-                      "CLAUDE_ENV_FILE": ""}
+                      "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
             settings = json.dumps({**json.loads(settings or "{}"), "env": pinned})
         if settings:
             kw["settings"] = settings
