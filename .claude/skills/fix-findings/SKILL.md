@@ -7,7 +7,7 @@ description: Use when you are the fix worker answering a review round on a pull 
 
 You got a review round. Your job: fix the **class** of each finding, prove it with tests,
 and answer every finding by number. Do not widen the scope.
-Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need). Here the goal is the findings.
+Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need). Here the goal is the findings, the nits and the **Fix here too** items.
 **Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
 
 Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before you
@@ -20,6 +20,11 @@ do the checklist step in [the brief template](../../../docs/worker-brief-templat
 - Read the "Class ledger" section in the PR body. Each row has: class, instances, guard,
   closing test.
 - For each finding, find its class. Check if the class is already in the ledger.
+
+**Fix here too** items (H1, H2, ...) are part of the round, also in older code: fix each one with
+a test, except those marked "not here". In the finish-task hunk map, H1 counts like a finding
+number. If a fix changes guard, sandbox, auth or push code, say so in your `[done]` message: the
+reviewer reads that delta before merge.
 
 ## 2. Stop conditions
 
@@ -74,7 +79,7 @@ test is too weak: fix the test.
 
 ## 8. Answer in the PR body
 
-Add a "Round N" section. It answers **every** finding by number:
+Add a "Round N" section. It answers **every** finding and **Fix here too** item by number:
 
 ```
 ## Round 2
