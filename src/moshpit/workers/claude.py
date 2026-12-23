@@ -573,6 +573,10 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     usable, why = project_sandbox.available()
     if not usable:
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")
+    usable, why = project_sandbox.nested_available()
+    if not usable:
+        raise SandboxUnavailable("the Bash sandbox cannot run here: this system does not let bubblewrap make a sandbox "
+                                 f"inside a sandbox, which agent commands need. No run starts without it ({why})")
     domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
     # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
     return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,

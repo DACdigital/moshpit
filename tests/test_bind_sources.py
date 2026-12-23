@@ -257,8 +257,8 @@ def test_no_bind_source_is_a_symlink_to_home_or_a_secret(world, monkeypatch, cal
 
 
 BIND_FLAGS = {"--bind", "--ro-bind", "--bind-try", "--ro-bind-try", "--dev-bind", "--dev-bind-try"}
-# The only functions that may write a path bind: the fixed system dirs, and the probe that binds /.
-PATH_BIND_FUNCS = {"_bind_system", "available"}
+# The only functions that may write a path bind: the fixed system dirs, and the two probes that bind / to run `true`.
+PATH_BIND_FUNCS = {"_bind_system", "available", "nested_available"}
 
 
 def test_no_path_bind_outside_the_fixed_system_dirs():

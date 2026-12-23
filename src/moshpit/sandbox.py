@@ -323,6 +323,23 @@ def available() -> tuple[bool, str]:
     return (True, "") if why is None else (False, why)
 
 
+def nested_available() -> tuple[bool, str]:
+    """(True, "") when a sandbox can be made inside a bubblewrap sandbox here, else (False, why). Agent commands need
+    it: the CLI runs each one that way. One harmless command, with the CLI's namespace flags; the result is kept."""
+    bwrap, unshare = shutil.which("bwrap"), shutil.which("unshare")
+    if sys.platform != "linux" or not bwrap or not unshare:
+        return True, ""  # nothing to check with; a missing bwrap has its own refusal
+    key = f"nested {bwrap}"
+    if key not in _probe:
+        r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
+                            "--unshare-pid", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
+                            "/proc", "--", unshare, "--user", "--map-root-user", "--mount", "--pid", "--fork", "true"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        _probe[key] = None if r.returncode == 0 else short_reason(r.stderr)
+    why = _probe[key]
+    return (True, "") if why is None else (False, why)
+
+
 def _inside(p: Path, roots: Sequence[Path]) -> bool:
     return any(p == r or p.is_relative_to(r) for r in roots)
 

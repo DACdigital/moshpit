@@ -18,7 +18,7 @@ def a_bwrap(where, script: str) -> None:
 
 @pytest.mark.parametrize("script, can", [("exit 0", True), ("echo 'denied by policy' >&2; exit 1", False)])
 def test_the_start_check_runs_a_sandbox_inside_a_sandbox(tmp_path, monkeypatch, script, can):
-    a_bwrap(tmp_path / "bin", f'case "$*" in *"-- unshare "*) {script};; esac; exit 1')
+    a_bwrap(tmp_path / "bin", f'case "$*" in *"unshare --user "*) {script};; esac; exit 3')
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
 
     usable, why = nested_available()
