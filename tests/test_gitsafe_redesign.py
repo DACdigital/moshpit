@@ -212,7 +212,7 @@ SUB_ROWS = (
                              "mktree", "commit-tree", "update-ref", "merge-tree", "gc", "for-each-ref", "symbolic-ref",
                              "fsck")]
     + [("remote", "ls-remote"), ("remote", "push"), ("agent:read_head", "rev-parse"), ("agent:worktree", "worktree"),
-       ("agent:worktree", "branch")]
+       ("agent:worktree", "branch"), ("agent:upload", "upload-pack")]
 )
 
 

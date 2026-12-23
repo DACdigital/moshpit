@@ -16,17 +16,20 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
 - `mirror` and `remote` run on the host and only on the moshpit-owned mirror, which is checked on every call
   (`check_mirror`); `remote` also reaches the network through one pinned ssh (`ssh_command`);
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
+  `fetch_import`, the one fetch, keeps that rule: its upload side runs in the same sandbox;
 - git older than 2.40 is refused.
 """
 
 import contextlib
 import errno
+import json
 import os
 import re
 import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -34,7 +37,7 @@ from pathlib import Path
 from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import git_env
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import read_text_safe, write_new_under
 
 NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
 
@@ -277,6 +280,7 @@ _MESSAGE = re.compile(r"[ -,.-~][ -~]{0,199}")   # printable ASCII, not starting
 _SHA_RE = re.compile(_SHA)
 _REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
 _LOCAL_REF = re.compile(r"refs/(?:heads|moshpit)/" + _WORD)
+_INCOMING = re.compile(rf"refs/moshpit/incoming/{_SEG}")
 _HEAD = re.compile(r"HEAD")
 _PRUNE = re.compile(r"(?:now|[0-9]{1,3}\.(?:days?|hours?|minutes?)\.ago)")
 _USER = r"[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"
@@ -375,14 +379,17 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "write-tree": _Sub(refs=_refs_none),
     "mktree": _Sub(refs=_refs_none),
     "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}, refs=_refs_names),
-    "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE)),  # its words only: no refs slot
+    "update-ref": _Sub(shapes=(  # these words only: no refs slot
+        (_LOCAL_REF, _SHA_RE), (_LOCAL_REF, _SHA_RE, _SHA_RE),
+        (re.compile("-d"), _INCOMING),  # the import's scratch ref is the only one deleted
+    )),
     "merge-tree": _Sub(flags=("--write-tree", "-z"), refs=_refs_names),
     "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}),
     "for-each-ref": _Sub(eq={"--format": _REF_FORMAT}, refs=_refs_names),
     "symbolic-ref": _Sub(words=(_HEAD,)),
     "fsck": _Sub(flags=("--strict",)),
     # No fetch, no clone, no pull: host git never reads an agent repo (an upload-pack on it follows its alternates).
-    # Agent commits come in through the sandboxed upload-pack of the import, which is a later slice's row.
+    # Agent commits come in only through `fetch_import`, whose upload side runs in the sandbox.
 }
 _SUBS_REMOTE: dict[str, _Sub] = {
     "ls-remote": _Sub(flags=("--refs",), refs=_refs_ls_remote),
@@ -399,6 +406,9 @@ _SUBS_AGENT: dict[str, dict[str, _Sub]] = {
             (re.compile("remove"), _ABS_PATH),
         ), refs=_refs_none),
         "branch": _Sub(shapes=((re.compile("-D"), _BRANCH),), refs=_refs_none),
+    },
+    "upload": {  # the upload side of an import, on the clone's own git dir and no other
+        "upload-pack": _Sub(shapes=((re.compile("--strict"), re.compile(r"\.git")),)),
     },
 }
 OPERATIONS = tuple(_SUBS_AGENT)
@@ -634,12 +644,13 @@ def _limits(timeout: float, max_output: int) -> None:
 
 
 def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes | None, timeout: float,
-           max_output: int) -> subprocess.CompletedProcess:
+           max_output: int, pass_fds: Sequence[int] = ()) -> subprocess.CompletedProcess:
     """Start `argv` in its own process group; at the timeout or the cap the whole group is killed. Raises
     RunnerTimeout, OutputTooLarge or RunnerError: constant text, never the argv or the output."""
     data = input.encode() if isinstance(input, str) else input
     try:
-        r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=data)
+        r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=data,
+                                   pass_fds=pass_fds)
     except OSError:
         raise RunnerError("git could not be started") from None
     if r.limit == "timeout":
@@ -716,7 +727,7 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
 def agent_mounts(operation: str, repo: Path) -> dict:
     """What the sandbox shows for an agent-mode `operation` (spec 4.1 table): `cwd_rw`, and the `ro` and `rw` trees.
     The caller names the operation and nothing else: a read gets nothing writable."""
-    if operation == "read_head":
+    if operation in ("read_head", "upload"):
         return {"cwd_rw": False, "ro": [repo], "rw": []}
     if operation == "worktree":
         return {"cwd_rw": True, "ro": [repo], "rw": [repo / ".git"]}
@@ -778,3 +789,56 @@ def scan_host_keys(host: str, port: int, *, timeout: float = 30) -> str:
     with _scratch_dir(None) as sc:
         env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(sc), "TMPDIR": str(sc)}
         return _spawn(argv, env, sc, None, timeout, 65536).stdout
+
+
+# ---------------------------------------------------------------- the import from the agent repo
+
+IMPORT_URL = "file:///moshpit-agent-repo"  # names no repo: what is read is decided by the upload command alone
+_UPLOAD_WRAPPER = Path(__file__).resolve().with_name("upload_pack_wrapper.py")
+
+
+def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, data_dir: Path | str,
+                 timeout: float = 300) -> subprocess.CompletedProcess:
+    """Fetch exactly the commit `sha` of the agent repo `repo` into the mirror's `dest` (`refs/moshpit/incoming/<id>`).
+    The only fetch moshpit's host git makes, and no caller chooses its URL or upload command. The upload side runs
+    `upload-pack` inside the project-command sandbox (operation `upload`: the repo read-only, no network, the data dir
+    hidden), so whatever the repo's links, alternates or config name, only what an agent could read itself comes out.
+    Every received object is checked. A failed fetch is a non-zero return code, not an exception.
+    Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout and
+    OutputTooLarge."""
+    _limits(timeout, MAX_OUTPUT)
+    if not _SHA_RE.fullmatch(sha) or not _INCOMING.fullmatch(dest):
+        raise ArgRefused("an import takes a full commit sha and an incoming ref")
+    require_git()
+    m = check_mirror(mirror)
+    ok, why = sandbox.available()
+    if not ok:
+        raise SandboxUnavailable(why)
+    try:
+        gitdir, common = _locate(repo)
+    except ValueError:  # its text holds host paths
+        raise AgentRepoRefused from None
+    root = Path(repo).resolve()
+    upload = _build("/usr/bin/git", "agent", ["upload-pack", "--strict", ".git"], (), (), (), "upload")
+    at = upload.index("upload-pack")
+    upload[at:at] = ["-c", "uploadpack.allowAnySHA1InWant=true"]  # the one commit is asked for by its sha
+    env = fixed_env("agent", gitdir, "/tmp", common_dir=common)
+    inner = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *upload]
+    fds: list[int] = []
+    try:
+        try:
+            boxed = sandbox.build_bwrap(inner, cwd=root, kind="git", data_dir=Path(data_dir), fds=fds, repo=root,
+                                        **agent_mounts("upload", root))
+        except (sandbox.BindRefused, ValueError):
+            raise AgentRepoRefused from None
+        with _scratch_dir(None) as sc, _scratch_dir(None) as plan:  # HOME stays empty; the command sits beside it
+            write_new_under(plan, (), "upload.json", json.dumps(boxed).encode())
+            wrapper = shlex.join([sys.executable, "-I", str(_UPLOAD_WRAPPER), str(plan / "upload.json")])
+            argv = ["git", *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
+                    "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
+                    "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
+                    IMPORT_URL, f"{sha}:{dest}"]
+            return _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+    finally:
+        for fd in fds:
+            os.close(fd)
