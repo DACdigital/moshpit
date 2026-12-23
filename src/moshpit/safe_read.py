@@ -229,8 +229,8 @@ def plain_files_under(root: Path | str, parts: Sequence[str]) -> list[str]:
 
 def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes | BinaryIO) -> None:
     """Write `data` (bytes, or an open binary reader that is copied a chunk at a time, so a big file is never held
-    in memory; an error of its read is raised as it is) as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
-    to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
+    in memory; an error of its read is raised as it is) as `root/parts.../name`, making missing folders.
+    No link below `root` is followed: the bytes go to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
     puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
     name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
     A link or a non-folder in the folder chain raises ReadError; a failure of the write itself (a folder at `name`,
@@ -242,7 +242,7 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
     else:  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
         chunks = iter((memoryview(data),))
     dfd = _walk(root, parts, create=True)
-    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    tmp = f".{secrets.token_hex(8)}.tmp"  # without `name`: any name the file system takes can be written
     try:
         # O_EXCL and O_NOFOLLOW are defence in depth: the name is random and made in a folder we hold open, so
         # nothing can already stand there; they only matter if that ever stops being true.
