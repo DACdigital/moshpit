@@ -232,3 +232,12 @@ def test_everything_runs_on_a_database_without_the_old_columns(tmp_path, repo, m
         run = f.ok(f.post(f"/tasks/{tid}/checks/run"))
         assert [(r["kind"], r["outcome"]) for r in run["results"]] == [("tests", "pass"), ("eval", "pass")]
         assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["outcome"] == "pending"
+
+
+def test_the_project_view_does_not_show_the_old_values(f):
+    """They stay in an upgraded database, and would read as the commands that run."""
+    with store(f) as c:
+        c.execute("UPDATE project SET setup_command = 'stale-value', test_command = 'stale-value'")
+        c.execute("UPDATE role SET eval_command = 'stale-value'")
+    r = f.c.get("/v1/projects/demo")
+    assert r.status_code == 200 and "stale-value" not in r.text and "test_command" not in r.json()

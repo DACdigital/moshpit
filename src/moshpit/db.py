@@ -226,6 +226,10 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
 MIGRATED_REASON = "migrated: not approved"
 
 
+# Still in the tables, but nothing writes them since v32 and only the migrations read them.
+OLD_COMMAND_COLUMNS = ("setup_command", "test_command", "eval_command")
+
+
 def _old_commands(conn: sqlite3.Connection) -> list[tuple[str, str, str, str, str | None]]:
     """The values in the command columns that sync wrote before schema 32: project.setup_command, project.test_command
     and role.eval_command, as (project, name, text, file, synced commit). Only the migrations read them; blank ones

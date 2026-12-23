@@ -121,7 +121,7 @@ def _load(value):
 
 
 def _row(row: sqlite3.Row, json_cols: tuple[str, ...] = ()) -> dict:
-    d = dict(row)
+    d = {k: v for k, v in dict(row).items() if k not in db.OLD_COMMAND_COLUMNS}
     for c in json_cols:
         if c in d and d[c] is not None:
             d[c] = _load(d[c])
