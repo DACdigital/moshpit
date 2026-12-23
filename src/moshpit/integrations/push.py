@@ -10,14 +10,13 @@ import hashlib
 import logging
 import os
 import re
-import shlex
 import sqlite3
 import stat
 import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe, mirror_remote
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.integrations import config
 from moshpit.privacy import git_env, scrub_paths
@@ -301,14 +300,31 @@ def _repo_problem(repo, remote, env) -> str | None:
     return None
 
 
-def _env(cfg) -> dict:
-    """The non-interactive env: git never prompts, ssh uses only the configured key."""
-    key = str(Path(str(cfg["key"])).expanduser())
+HOST_NOT_CONFIRMED = ("the forge host key is not confirmed: a person must compare its fingerprint with the one the "
+                      "forge publishes and confirm it; moshpit never trusts a host by itself")
+
+
+def _env(cfg, data_dir=None, pid: str = "") -> dict:
+    """The non-interactive env: git never prompts. Without `data_dir` it is for local git and ssh cannot run. With it,
+    for a call that reaches the network, ssh is gitsafe's one command, with the configured key and the project's
+    confirmed host key file; raises PushRefused (a plain reason, no path) before any network call."""
     # No identity or GIT_CONFIG_* variables, and no forge or product tokens: git and ssh never need them.
     base = {k: v for k, v in git_env().items()
             if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_")) and not _dropped_var(k)}
-    return {**base, "GIT_SSH_COMMAND": f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes", "GIT_TERMINAL_PROMPT": "0",
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}  # only the repo config is read, and vetted
+    base.update(gitsafe.no_ssh_env(), GIT_TERMINAL_PROMPT="0",
+                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")  # only the repo config is read, and vetted
+    if data_dir is None:
+        return base
+    key = Path(str(cfg["key"])).expanduser()
+    hosts = mirror_remote.known_hosts_path(data_dir, pid)
+    try:
+        gitsafe.check_key_file(key)
+        gitsafe.check_known_hosts(hosts)
+        return {**base, **gitsafe.ssh_env(key, hosts)}
+    except gitsafe.HostKeyNotTrusted:
+        raise PushRefused(HOST_NOT_CONFIRMED) from None
+    except (gitsafe.KeyFileRefused, gitsafe.SshPathRefused) as e:
+        raise PushRefused(str(e)) from None
 
 
 def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit: str, *, actor_type: str,
@@ -352,7 +368,10 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
         return refuse("push config needs remote and key")
     if not branch_allowed(allowed, branch):
         return refuse(f"branch '{branch}' is not in the allow list")
-    env = _env(cfg)
+    try:
+        env = _env(cfg, config.data_dir_of(conn), pid)
+    except PushRefused as e:
+        return refuse(str(e))
     # The repo config is not trusted: only known keys, and every push URL must be the configured remote.
     bad = _repo_problem(repo, remote, env)
     if bad:
@@ -394,12 +413,16 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
               or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]):
             problem = f"'{branch}' is a protected branch"
         else:
-            problem = _repo_problem(repo, remote, _env(cfg))
+            try:
+                env = _env(cfg, config.data_dir_of(conn), pid)
+                problem = _repo_problem(repo, remote, env)
+            except PushRefused as e:
+                problem = str(e)
         if problem:
             outcome, action, detail = "refused", "remote branch delete refused", {**detail, "reason": problem}
         else:
             r = _git(repo, *_net_opts(), "push", "origin", "--delete", f"refs/heads/{branch}",
-                     env={**_env(cfg), "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
+                     env={**env, "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
             err = (r.stderr or r.stdout).strip()
             if r.returncode == 0:
                 outcome, action = "deleted", "remote branch deleted"
@@ -424,12 +447,7 @@ def _valid_task_id(task_id: str) -> bool:
             and not task_id.endswith((".", ".lock")))
 
 
-def _task_env(cfg) -> dict:
-    """The env of the task push: no repo-external git config, English output, no forge or product tokens."""
-    return {**_env(cfg), "LC_ALL": "C"}
-
-
-def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
+def _task_push(project: dict, cfg: dict | None, branch: str, data_dir) -> tuple[str, str]:
     """The guarded push of one task branch, no database. Returns (outcome, reason).
 
     The repo's own .git/config is not trusted (an agent can write it): the push goes to the configured URL
@@ -447,7 +465,10 @@ def _task_push(project: dict, cfg: dict | None, branch: str) -> tuple[str, str]:
         return "refused", f"push.branches is invalid: {e}"
     if not allowed:
         return "skipped", "branch not allowed"
-    env = _task_env(cfg)
+    try:
+        env = {**_env(cfg, data_dir, project["id"]), "LC_ALL": "C"}  # LC_ALL: the refusal check reads English
+    except PushRefused as e:
+        return "refused", str(e)
     bad = _repo_problem(repo, remote, env)
     if bad:
         return "refused", bad
@@ -488,7 +509,7 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str) -> d
         else:
             cfg = config.section(config.data_dir_of(conn), project["id"], "push")
             with REPO_LOCK:  # git only; no database lock is held across the network call
-                outcome, reason = _task_push(project, cfg, branch)
+                outcome, reason = _task_push(project, cfg, branch, config.data_dir_of(conn))
     except Exception as e:  # incl. the timeout and an unreadable integrations.yaml
         outcome, reason = "failed", _exc_text(e)
     if repo:
