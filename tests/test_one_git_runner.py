@@ -98,6 +98,13 @@ def ssh_builders(source: str, rel: str) -> list[str]:
     'c = "ssh -i " + key',
     'argv = ["-c", f"core.sshCommand={x}"]',
     'argv = [gitsafe.SSH, "-F", "/dev/null"]',
+    'env.update(GIT_SSH_COMMAND=f"{SSH} -i {key}")',
+    'env = dict(GIT_SSH_COMMAND=x)',
+    'env = dict(os.environ, GIT_SSH=x)',
+    'from moshpit.gitsafe import SSH\nargv = [SSH, "-F", "/dev/null"]',
+    'from .gitsafe import SSH as S',
+    'argv = ["config", "core.sshCommand", x]',
+    'argv = ["config", "core.SSHCommand", x]',
 ])
 def test_each_way_to_build_an_ssh_command_is_seen(source):
     assert ssh_builders(source, "x.py")

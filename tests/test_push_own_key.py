@@ -102,6 +102,20 @@ def test_ssh_is_given_the_configured_key_and_nothing_of_the_users(sx, tmp_path, 
     assert path == str(key) and kind != "-1"
 
 
+@pytest.mark.parametrize("call", NETWORK.values(), ids=NETWORK.keys())
+def test_a_key_under_the_home_folder_is_given_by_its_absolute_path(sx, tmp_path, monkeypatch, call):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    key = real_key(home / "keys")
+    sx.use("~/keys/push.key")
+    call(sx)
+    [words] = sx.calls()
+    assert options(words)[:2] == ["-F", "/dev/null"]
+    assert [line for line in real_ssh(words, "-G").splitlines() if line.startswith("identityfile ")] == [
+        f"identityfile {key}"]
+
+
 def _missing(tmp_path):
     return tmp_path / "none" / "push.key"
 
@@ -129,7 +143,8 @@ def test_a_local_git_env_runs_no_ssh_and_takes_none_from_the_caller(monkeypatch)
 
 
 BAD_KEYS = {"missing": _missing, "directory": _folder, "unreadable": lambda t: _file(t, 0o000),
-            "open-to-others": lambda t: _file(t, 0o644), "symlink": _symlink, "relative": lambda t: "keys/push.key"}
+            "open-to-others": lambda t: _file(t, 0o644), "symlink": _symlink, "relative": lambda t: "keys/push.key",
+            "unknown-user": lambda t: "~no-such-user-fake/k", "nul-in-user": lambda t: "~a\0b/k"}
 
 
 @pytest.mark.parametrize("call", NETWORK.values(), ids=NETWORK.keys())
@@ -151,12 +166,17 @@ def test_a_key_path_ssh_cannot_take_is_refused_without_showing_it(sx, tmp_path, 
 
 
 @pytest.mark.parametrize("call", NETWORK.values(), ids=NETWORK.keys())
-@pytest.mark.parametrize("state", ["missing", "open-to-others", "symlink"])
+@pytest.mark.parametrize("state", ["missing", "open-to-others", "symlink", "folder-open-to-others", "folder-symlink"])
 def test_an_unconfirmed_host_key_is_refused_and_never_trusted(sx, tmp_path, state, call):
     sx.use(real_key(tmp_path / "keys"))
     kh = sx.dir / "known_hosts" / "p"
     if state == "open-to-others":
         kh.chmod(0o644)
+    elif state == "folder-open-to-others":
+        kh.parent.chmod(0o777)
+    elif state == "folder-symlink":
+        kh.parent.rename(tmp_path / "moved")
+        kh.parent.symlink_to(tmp_path / "moved")
     else:
         kh.unlink()
     if state == "symlink":
