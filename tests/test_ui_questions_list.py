@@ -1,0 +1,273 @@
+"""The Open questions screen with an approval that carries a questions list (the AskUserQuestion shape): one card
+for the whole list, every question with its options and one answer box each; Answer sends one dict through the
+existing decide call and the agent gets one recorded decision per question. The Approvals screen points to that one
+list and has no second answer box of its own.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import json
+import re
+import shutil
+import socket
+import threading
+from pathlib import Path
+
+import pytest
+
+from moshpit import db
+from moshpit.events import EventBus
+from moshpit.gates import approvals
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+# The shape an AskUserQuestion tool call stores (workers/claude.py _questions): text, multi, options. The second
+# question has no options, so a question without any works like one with them.
+QUESTIONS = [
+    {"text": "Which database should we use?", "multi": False, "options": ["SQLite", "Postgres"]},
+    {"text": "Which port does it listen on?", "multi": False, "options": []},
+]
+ANSWERS = {"Which database should we use?": "SQLite", "Which port does it listen on?": "9090"}
+DECIDE_URL = re.compile(r"/approvals/[^/]+/decide$")
+
+
+@pytest.fixture
+def serve(tmp_path):
+    """serve(raises=None) -> (base_url, db path, the raised approvals). Every call is a new app and database.
+    `raises` is the list of payloads; the default is the one questions-list approval the other tests answer."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    servers: list = []
+
+    def make(raises=None, role="backend-dev"):
+        tmp = tmp_path / f"s{len(servers)}"
+        path = tmp / "m.db"
+        seed_demo(path, tmp / "repo")
+        conn = db.connect(path)
+        conn.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")  # leave only our questions
+        conn.commit()
+        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? LIMIT 1",
+                             (DEMO_ID, role)).fetchone()["id"]
+        made = [approvals.raise_gate(conn, EventBus(), DEMO_ID, "stuck", "Question: ask", role=role, agent_id=agent,
+                                     payload=p).approval for p in (raises if raises is not None else [{"questions": QUESTIONS}])]
+        conn.close()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
+        t = threading.Thread(target=server.run, daemon=True)
+        t.start()
+        until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+        servers.append((server, t))
+        return f"http://127.0.0.1:{port}", path, made
+
+    yield make
+    for server, t in servers:
+        server.should_exit = True
+        t.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            if not chrome:
+                pytest.skip("no browser for playwright")
+            try:
+                b = p.chromium.launch(executable_path=chrome)
+            except Exception as e:
+                pytest.skip(f"cannot start a browser: {e}")
+        yield b
+        b.close()
+
+
+def loaded(page):
+    """The list is on screen and has settled. The screen asks for the list twice while it opens (the second time
+    250 ms after the first, and the first answer is dropped): a card shown before that is replaced and loses what
+    was typed into it."""
+    page.wait_for_function("performance.getEntriesByType('resource').filter(e => /\\/approvals\\?/.test(e.name)).length >= 2")
+    page.locator("article.pass").first.wait_for()
+
+
+def row(path, aid):
+    conn = db.connect(path)
+    try:
+        return approvals.get(conn, DEMO_ID, aid)
+    finally:
+        conn.close()
+
+
+def test_a_questions_list_approval_is_one_card_answered_with_one_dict_per_question(browser, serve):
+    base_url, path, raised = serve()
+    made = raised[0]
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        loaded(page)
+        cards = page.locator("article.pass")
+        assert cards.count() == 1  # one card for the whole list: every question inside it
+        card = cards.first
+        assert card.get_attribute("aria-label").startswith("Questions")
+        text = card.inner_text()
+        for q in QUESTIONS:
+            assert q["text"] in text
+        assert card.get_by_role("button", name="SQLite").count() == 1  # the options of the first question
+        assert card.get_by_role("button", name="Postgres").count() == 1
+        assert "Needs you because: not classified" in text  # the same reason line a single question shows
+        boxes = card.get_by_role("textbox")
+        assert boxes.count() == 2  # one answer box per question
+        answer = card.get_by_role("button", name="Answer")
+        assert answer.is_disabled()  # one answer each: nothing is sent before every question has one
+        card.get_by_role("button", name="SQLite").click()  # an option fills its question's box
+        assert boxes.nth(0).input_value() == "SQLite"
+        assert answer.is_disabled()  # the second question still has no answer
+        boxes.nth(1).fill("9090")
+        assert not answer.is_disabled()
+        sent = []
+        page.on("request", lambda r: sent.append(r) if DECIDE_URL.search(r.url) else None)
+        answer.click()
+        page.get_by_text("Which database should we use?").wait_for(state="detached")
+        assert len(sent) == 1  # one decide call for the whole list
+        body = json.loads(sent[0].post_data)
+        assert body["outcome"] == "answer"
+        assert body["answer"] == ANSWERS  # one dict: every question text to its own answer
+        got = row(path, made["id"])
+        assert got["status"] == "answered" and got["answer"] == ANSWERS
+        # the agent gets both: one recorded decision per question, each with its own answer
+        items = page.request.get(f"{base_url}/v1/projects/{DEMO_ID}/decisions").json()["items"]
+        mine = sorted((d["question"], d["answer"]) for d in items if d.get("approval_id") == made["id"])
+        assert mine == sorted(ANSWERS.items())
+    finally:
+        close_page(page)
+
+
+def test_the_approvals_screen_points_a_questions_list_to_the_one_list(browser, serve):
+    base_url, _, _ = serve()
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
+        link = page.get_by_text("1 agent question waits for your answer in Open questions")
+        link.wait_for()  # the screen says where the question is answered instead of showing an answer box of its own
+        assert page.get_by_role("textbox").count() == 0  # no second answer box here
+        link.click()
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        loaded(page)
+        assert page.locator("article.pass").count() == 1  # the card lands on the one list
+    finally:
+        close_page(page)
+
+
+def test_degenerate_questions_payloads_are_not_answered_as_questions(browser, serve):
+    """A questions payload that is not a list of questions is not a questions card: an empty list or a wrong type
+    keeps its own pass on Approvals. Inside a list: options that are not a list give no option buttons, a blank
+    question text gets no box, and a card with nothing to answer cannot be answered."""
+    base_url, _, raised = serve(raises=[
+        {"questions": []},  # an empty list: no questions
+        {"questions": "not a list"},  # a wrong type: no questions
+        {"questions": [{"text": "Only text question?", "multi": False, "options": "no"}]},  # options not a list
+        {"questions": [{"text": "", "multi": False, "options": []},
+                       {"text": "Real question?", "multi": False, "options": ["Yes"]}]},  # one blank question
+        {"questions": [{"text": "", "multi": False, "options": []}]},  # only a blank question
+    ])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        loaded(page)
+        assert page.locator("article.pass").count() == 3  # the two payloads without questions are not cards here
+        only = page.locator("article.pass", has_text="Only text question?")
+        assert only.get_by_role("textbox").count() == 1
+        assert only.get_by_role("button").count() == 2  # Answer and Reject: options that are not a list give none
+        real = page.locator("article.pass", has_text="Real question?")
+        assert real.get_by_role("textbox").count() == 1  # the blank question gets no box of its own
+        blank = page.locator('article.pass[aria-label="Questions"]')
+        assert blank.count() == 1
+        assert blank.get_by_role("textbox").count() == 0
+        assert blank.get_by_role("button", name="Answer").is_disabled()
+        # the two payloads without questions keep their own pass on Approvals, with their own answer box
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
+        page.get_by_role("textbox", name="Your answer").first.wait_for()
+        assert page.get_by_role("textbox").count() == 2
+        assert raised[0]["status"] == "open" and raised[1]["status"] == "open"
+    finally:
+        close_page(page)
+
+
+def test_a_refused_list_answer_stays_on_the_screen_with_the_reason(browser, serve):
+    base_url, _, _ = serve()
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        loaded(page)
+        page.route(DECIDE_URL, lambda route: route.fulfill(
+            status=409, headers={"content-type": "application/json"},
+            body='{"error": {"code": "ALREADY_DECIDED", "message": "Already decided."}}'))
+        card = page.locator("article.pass").first
+        card.get_by_role("button", name="SQLite").click()
+        card.get_by_role("textbox").nth(1).fill("9090")
+        card.get_by_role("button", name="Answer").click()
+        alert = page.get_by_role("alert")
+        alert.wait_for()
+        assert alert.inner_text().strip().endswith("Already decided. The list is refreshed.")
+        card.get_by_role("button", name="SQLite").wait_for()  # the card and what was typed stay on the screen
+        assert card.get_by_role("textbox").nth(0).input_value() == "SQLite"
+    finally:
+        close_page(page)
+
+
+def test_a_list_answer_is_not_sent_twice(browser, serve):
+    base_url, path, raised = serve()
+    made = raised[0]
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        loaded(page)
+        held, sent = [], []
+        page.route(DECIDE_URL, lambda route: held.append(route))
+        page.on("request", lambda r: sent.append(r.url) if DECIDE_URL.search(r.url) else None)
+        card = page.locator("article.pass").first
+        card.get_by_role("button", name="SQLite").click()
+        card.get_by_role("textbox").nth(1).fill("9090")
+        button = card.get_by_role("button", name="Answer")
+        button.click()
+        until(lambda: held, "the answer request is on its way", pump=pump(page))
+        assert button.is_disabled() and card.get_by_role("button", name="Reject").is_disabled()
+        button.click(force=True)  # a second click on a disabled button sends nothing
+        held[0].continue_()
+        page.get_by_text("Which database should we use?").wait_for(state="detached")
+        assert len(sent) == 1
+        assert row(path, made["id"])["answer"] == ANSWERS
+    finally:
+        close_page(page)
+
+
+def test_a_questions_list_can_be_rejected_with_a_note(browser, serve):
+    base_url, path, raised = serve()
+    made = raised[0]
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/questions")
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        loaded(page)
+        card = page.locator("article.pass").first
+        card.get_by_role("button", name="Reject").click()
+        dlg = page.get_by_role("dialog", name="Reject this question")
+        dlg.get_by_label("Note").fill("Not needed now")
+        dlg.get_by_role("button", name="Reject").click()
+        page.get_by_text("Which database should we use?").wait_for(state="detached")
+        got = row(path, made["id"])
+        assert got["status"] == "rejected" and got["decision_note"] == "Not needed now"
+    finally:
+        close_page(page)
