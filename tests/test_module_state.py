@@ -36,6 +36,7 @@ ALLOWED = {
     ("moshpit/flow/roadmap_view.py", "_locks"): "project -> [lock, users]; removed when the last user leaves",
     ("moshpit/gates/engine.py", "_SEGMENT_SEARCHES"): "cumulative str.find count; a test reads it to prove a bound and resets it first",
     ("moshpit/gitsafe.py", "_version_ok"): "the host git version is checked once per process",
+    ("moshpit/mirror.py", "_open"): "the lock files this thread holds, so a second open in one thread is refused, not a hang",
     ("moshpit/privacy.py", "_warned"): "log each problem once; cleared between tests by conftest",
     ("moshpit/runs/routes.py", "_load_warned"): "log each problem once; cleared between tests by conftest",
     ("moshpit/sandbox.py", "_protected"): "moshpit data dirs: appended once at start by protect(), read at each sandbox call",
