@@ -34,7 +34,7 @@ jobs:
         # The tests run with CI=true: a missing tool fails them. Same step as in tests.yml.
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap passt
+          sudo apt-get install -y bubblewrap socat passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           pasta --version
           bwrap --version
