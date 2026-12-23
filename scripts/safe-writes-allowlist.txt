@@ -7,15 +7,10 @@
 # A line that matches no site is a warning: remove it. A site that is not listed fails the check.
 
 # pending: write sites (spec, roadmap, material, agents, evidence, worktrees), moved in later parts
-src/moshpit/flow/acceptance.py:write_scenarios:write: pending: write part 4 (open-PR files)
-src/moshpit/flow/acceptance.py:_ingest:write: pending: write part 4 (open-PR files)
-src/moshpit/flow/acceptance.py:_copy_regular:write: pending: write part 4 (open-PR files); copies one evidence file, opened with mode x, into the data folder
 src/moshpit/flow/acceptance.py:run:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:prune:write: pending: write part 4 (open-PR files)
-src/moshpit/worktree.py:_exclude_root:write: pending: write part 4 (open-PR files); writes the checkout's .git/info/exclude
 src/moshpit/worktree.py:create:write: pending: write part 4 (open-PR files); the base is .worktrees or worktree_dir of the checkout. check_worktree_dir checks it at one moment; part 4 walks the base with a descriptor
 src/moshpit/flow/checks.py:_remove_stale:write: pending: write part 4 (open-PR files); removes scratch worktrees under that same checkout base
-src/moshpit/gates/approvals.py:after:write: pending: write part 4 (open-PR files)
 src/moshpit/template.py:write_template:write: pending: write part 4 (open-PR files); writes .gitignore of an existing checkout and follows a link that is already there
 src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR files); removes the scratch checkout under the worktree base
 src/moshpit/flow/checks.py:_run_cmds:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder

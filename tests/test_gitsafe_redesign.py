@@ -210,7 +210,7 @@ REFS_TAKERS = {
 SUB_ROWS = (
     [("mirror", n) for n in ("rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "hash-object", "write-tree",
                              "mktree", "commit-tree", "update-ref", "merge-tree", "gc", "for-each-ref", "symbolic-ref",
-                             "fsck")]
+                             "fsck", "merge-base")]
     + [("remote", "ls-remote"), ("remote", "push"), ("agent:read_head", "rev-parse"), ("agent:worktree", "worktree"),
        ("agent:worktree", "branch"), ("agent:upload", "upload-pack")]
 )
