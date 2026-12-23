@@ -51,7 +51,8 @@ SECRETS = [
     ("`API_TOKEN`: fakeword16", "fakeword16"), ("password:\n  fakeword17", "fakeword17"),
     ("run --password fakeword18", "fakeword18"), ("run --token fakeword19", "fakeword19"),
     ("Authorization: Basic fakeword20", "fakeword20"), ("Authorization: token fakeword21", "fakeword21"),
-    ("sk_live_FAKEFAKEFAKEFAKE0000", "FAKEFAKEFAKEFAKE0000"), ("rk_live_FAKEFAKEFAKEFAKE0001", "FAKEFAKE0001"),
+    ("sk_" + "live_" + "FAKE" * 4 + "0000", "FAKE" * 4 + "0000"),  # in parts: no literal for the secret scan
+    ("rk_" + "live_" + "FAKE" * 4 + "0001", "FAKEFAKE0001"),
     ("ASIAFAKEFAKEFAKE0002", "ASIAFAKEFAKEFAKE0002"), ("AIza" + "FAKE" * 8, "AIza" + "FAKE" * 8),
     ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakepgpbody\n-----END PGP PRIVATE KEY BLOCK-----", "fakepgpbody"),
     # a home path after _ - > <
