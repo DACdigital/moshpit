@@ -4,7 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from moshpit import audit
+from moshpit import audit, commands
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.loader import Definition, LoadError, load_definition
@@ -144,6 +144,7 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
                  "ON CONFLICT(project_id) DO UPDATE SET project_type = excluded.project_type",
                  (p.id, dump_stored(p.discovery.type if p.discovery else ["generic"]), ts))
     _sync_roles(conn, d, ts)
+    _propose_commands(conn, d, commit)
     conn.execute("DELETE FROM rule_set WHERE project_id = ?", (p.id,))
     for rid, body in d.rule_sets.items():
         conn.execute("INSERT INTO rule_set (project_id, id, uid, body, created_at) VALUES (?,?,?,?,?)",
@@ -211,6 +212,31 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
              dumps(r.rule_sets), dumps(r.context.model_dump()),
              dumps({k: v.model_dump(exclude_none=True) for k, v in r.gates.items()}), r.prompt, ts),
         )
+
+
+def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None) -> None:
+    """Offer the repository's commands to the operator. Text that cannot be a command is audited once per text."""
+    pid = d.project.id
+    project_file = ".moshpit/project.yaml"
+    found = {"setup": (d.project.setup_command, project_file), "test": (d.project.test_command, project_file),
+             "acceptance": (d.project.acceptance_command, project_file),
+             **{f"eval:{r.id}": (r.eval_command, f".moshpit/roles/{r.id}.md") for r in d.roles.values()}}
+    wanted = {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
+    for p in commands.pending(conn, pid):
+        if p["name"] != "mobile_start" and p["name"] not in wanted:  # sync does not read mobile_start
+            commands.withdraw(conn, pid, p["name"])
+    for name, (text, source) in wanted.items():
+        try:
+            commands.propose(conn, pid, name, text, source_file=source, source_commit=commit,
+                             reason="from the repository")
+        except commands.CommandError as e:
+            commands.withdraw(conn, pid, name)
+            detail = {"name": name, "code": e.code, "sha256": commands.text_sha256(text), "source_file": source}
+            last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'command.refused'"
+                                " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, name)).fetchone()
+            if not last or json.loads(last["detail"]).get("sha256") != detail["sha256"]:
+                audit.record(conn, pid, "command.refused", "command", name, detail,
+                             actor_type="moshpit", actor_id="sync")
 
 
 def _sync_agents(conn, d: Definition, ts: str) -> None:
