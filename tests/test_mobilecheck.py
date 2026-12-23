@@ -141,28 +141,62 @@ def site(tmp_path_factory):
 
 @pytest.fixture
 def redirect_sites(tmp_path_factory):
-    """Two servers that both serve GOOD at /dest.html; the first 302-redirects /go/<urlencoded url> to that url.
-    The second listens on 127.0.0.2: a reachable host that is not 127.0.0.1 or localhost."""
+    """Two servers. Both serve GOOD at /dest.html. The first (127.0.0.1) sends the browser to the second
+    (127.0.0.2, a reachable host that is not 127.0.0.1 or localhost) in every way a page can: /go/<urlencoded url>
+    is a 302; /meta is a meta refresh; /refresh answers with an HTTP Refresh header; /script redirects with a script;
+    /round is a 302 to the second server, whose /return sends the browser back (there and back). /loopback-script
+    redirects with a script to the first server's own /dest.html. The pages are built at request time because the
+    second server's port is only known once both servers are up."""
     root = tmp_path_factory.mktemp("redirect")
     (root / "dest.html").write_text(GOOD)
+    addrs: dict[str, str] = {}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a, **k):
             pass
 
+        def _html(self, body: str, extra: dict | None = None):
+            raw = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _redirect(self, location: str):
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.end_headers()
+
         def do_GET(self):
+            target = addrs["second"] + "/dest.html"
             if self.path.startswith("/go/"):
-                self.send_response(302)
-                self.send_header("Location", unquote(self.path[len("/go/"):]))
-                self.end_headers()
-                return
-            super().do_GET()
+                self._redirect(unquote(self.path[len("/go/"):]))
+            elif self.path == "/meta":
+                self._html(GOOD.replace("</head>", f'<meta http-equiv="refresh" content="0; url={target}"></head>'))
+            elif self.path == "/refresh":
+                self._html(GOOD, {"Refresh": f"0; url={target}"})
+            elif self.path == "/script":
+                self._html(GOOD.replace("<p>Hello there</p>", f"<script>location.replace('{target}')</script><p>x</p>"))
+            elif self.path == "/loopback-script":
+                self._html(GOOD.replace("<p>Hello there</p>",
+                                         f"<script>location.replace('{addrs['first']}/dest.html')</script><p>x</p>"))
+            elif self.path == "/round":
+                self._redirect(addrs["second"] + "/return")
+            elif self.path == "/return":
+                self._redirect(addrs["first"] + "/dest.html")
+            else:
+                super().do_GET()
 
     servers = [http.server.ThreadingHTTPServer((host, 0), functools.partial(Handler, directory=str(root)))
                for host in ("127.0.0.1", "127.0.0.2")]
+    addrs["first"] = f"http://{servers[0].server_address[0]}:{servers[0].server_address[1]}"
+    addrs["second"] = f"http://{servers[1].server_address[0]}:{servers[1].server_address[1]}"
     for srv in servers:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield [f"http://{srv.server_address[0]}:{srv.server_address[1]}" for srv in servers]
+    yield [addrs["first"], addrs["second"]]
     for srv in servers:
         srv.shutdown()
 
@@ -261,12 +295,17 @@ def test_load_problems_are_findings_not_skips(site):
     assert down["findings"][0]["kind"] == "page-load-failed" and "page did not load" in down["findings"][0]["detail"]
 
 
-def test_a_redirect_to_another_host_is_a_finding(redirect_sites):
+@pytest.mark.parametrize("kind", ["302", "meta-refresh", "refresh-header", "script", "there-and-back"])
+def test_a_redirect_to_another_host_is_a_finding(redirect_sites, kind):
+    """A redirect of any kind that reaches another host is a finding, and the remote page is not checked: a 302,
+    a meta refresh, an HTTP Refresh header, a script redirect, and a chain that left loopback and came back."""
     pytest.importorskip("playwright")
     if not find_chrome():
         pytest.skip("no browser")
     first, second = redirect_sites
-    res = mobilecheck.check_pages([f"{first}/go/{quote(second + '/dest.html', safe='')}"], "phone")
+    pages = {"302": f"{first}/go/{quote(second + '/dest.html', safe='')}", "meta-refresh": f"{first}/meta",
+             "refresh-header": f"{first}/refresh", "script": f"{first}/script", "there-and-back": f"{first}/round"}
+    res = mobilecheck.check_pages([pages[kind]], "phone")
     assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"]
     assert "127.0.0.2" in res["findings"][0]["detail"]
 
@@ -277,7 +316,8 @@ def test_a_redirect_that_stays_on_loopback_is_not_a_finding(redirect_sites):
         pytest.skip("no browser")
     first, _second = redirect_sites
     alias = first.replace("//127.0.0.1", "//localhost")
-    res = mobilecheck.check_pages([f"{first}/go/{quote(alias + '/dest.html', safe='')}"], "phone")
+    res = mobilecheck.check_pages([f"{first}/go/{quote(alias + '/dest.html', safe='')}",
+                                   f"{first}/loopback-script"], "phone")
     assert res["findings"] == []
 
 
@@ -511,10 +551,20 @@ def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, mo
 
 
 def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
+    """A path is refused when it is an absolute URL, or when it resolves to another host. A backslash or a control
+    character in a path is refused: browsers read those differently (a backslash is a slash, a tab or a newline is
+    removed), so " //other.host\\@127.0.0.1/x" reads as loopback in Python but opens another host in a browser.
+    Spaces are stripped before the "//" check, so a path that hides an absolute URL behind a space is refused too."""
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     for cfg in ({"url": "http://example.org:{port}/"}, {"url": "http://127.0.0.1:{port}/", "paths": ["http://x.test/"]},
                 {"url": "http://127.0.0.1:{port}/", "paths": ["//x.test/"]},
-                {"url": "http://127.0.0.1:{port}/", "paths": ["foo:bar"]}):
+                {"url": "http://127.0.0.1:{port}/", "paths": ["foo:bar"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": [" //other.host\\@127.0.0.1/x"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": ["\\other.host/x"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": ["\t/other.host/x"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": ["\n/other.host/x"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": [" //x.test/"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": [" //x.test@127.0.0.1/x"]}):
         r = mobilecheck.run_project({"config": {"start_command": "true", **cfg}, "viewports": ["phone"]}, tmp_path)
         assert r["status"] == "fail" and "mobile_check" in r["message"]
 
