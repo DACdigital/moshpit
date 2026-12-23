@@ -197,6 +197,13 @@ def test_an_ignored_link_of_the_person_is_not_replaced(conn, repo, tmp_path, pat
     assert target != "folder" or list(outside.iterdir()) == []
 
 
+def test_a_link_to_an_empty_folder_counts_as_a_file_of_the_person(conn, repo, tmp_path):
+    c = Case(conn, repo, branch={"cache": (FILE, "b")})
+    (tmp_path / "empty").mkdir()
+    put(repo, {"cache/link": tmp_path / "empty"})
+    c.refused("MERGE_BLOCKED", "cache/link")
+
+
 @pytest.mark.parametrize("branch", [{"s": (FILE, "b")}, {"s": None, "s/x": (FILE, "b")}], ids=["file", "folder"])
 def test_files_in_a_submodule_folder_are_not_replaced(conn, repo, branch):
     c = Case(conn, repo, main={"s": (SUBMODULE, "")}, branch=branch)
@@ -205,7 +212,7 @@ def test_files_in_a_submodule_folder_are_not_replaced(conn, repo, branch):
 
 
 def test_a_submodule_that_git_is_told_to_ignore_is_still_seen(conn, repo):
-    modules = '[submodule "s"]\n\tpath = s\n\turl = ./s\n\tignore = all\n'
+    modules = '[submodule "blocked"]\n\tpath = blocked\n\turl = ./s\n\tignore = all\n'
     c = Case(conn, repo, main={".gitmodules": (FILE, modules)}, branch={"blocked": (SUBMODULE, "")})
     run_git(repo, "config", "diff.ignoreSubmodules", "all")
     put(repo, {"blocked": "mine"})

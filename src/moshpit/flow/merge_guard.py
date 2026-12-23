@@ -122,7 +122,7 @@ def _untracked_at(top: bytes, path: bytes, tracked: set[bytes], submodules: set[
             return folder
         for name, is_dir in entries:
             p = os.path.join(folder, name)
-            if folder in submodules or not (is_dir or p in tracked):
+            if not (is_dir or p in tracked):
                 return p
             if is_dir:
                 todo.append(p)
