@@ -141,16 +141,18 @@ def _uid() -> int:
 def _stage_dir_ok(d: Path, what: str = "CLI wrapper") -> None:
     """The staging dir is a real dir (not a symlink) of this user with mode 0700, or this raises, naming the condition."""
     where = f"the {what} dir ({d.name})"
+    # The wrapper is staged once, at server start; the clean shell at every run start.
+    again = "restart moshpit" if what == "CLI wrapper" else "start the run again"
     try:
         st = d.lstat()
     except FileNotFoundError:
-        raise RuntimeError(f"{where} is missing: start the run again") from None
+        raise RuntimeError(f"{where} is missing: {again}") from None
     if stat.S_ISLNK(st.st_mode):
-        raise RuntimeError(f"{where} is a symlink: remove it and start the run again")
+        raise RuntimeError(f"{where} is a symlink: remove it and {again}")
     if not stat.S_ISDIR(st.st_mode):
-        raise RuntimeError(f"{where} is not a directory: remove it and start the run again")
+        raise RuntimeError(f"{where} is not a directory: remove it and {again}")
     if st.st_uid != _uid():
-        raise RuntimeError(f"{where} is not owned by this user: remove it and start the run again")
+        raise RuntimeError(f"{where} is not owned by this user: remove it and {again}")
     if stat.S_IMODE(st.st_mode) != 0o700:
         raise RuntimeError(f"{where} has mode {stat.S_IMODE(st.st_mode):04o}, not 0700: run `chmod 700` on it")
 

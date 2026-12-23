@@ -289,6 +289,14 @@ def test_a_refused_shell_folder_is_named_with_the_next_step(tmp_path, monkeypatc
         claude._stage_dir_ok(tmp_path / "data-shell", "clean shell")
 
 
+@pytest.mark.parametrize("make", [lambda d: None, lambda d: d.symlink_to(d.parent), lambda d: d.write_text("")],
+                         ids=["missing", "symlink", "file"])
+def test_the_cli_wrapper_folder_asks_for_a_restart(tmp_path, make):
+    make(tmp_path / "cli")  # staged once, at server start: a new run does not make it again
+    with pytest.raises(RuntimeError, match=r"CLI wrapper dir \(cli\) .*restart moshpit$"):
+        claude._stage_dir_ok(tmp_path / "cli")
+
+
 def test_staging_names_the_clean_shell_folder(tmp_path):
     (tmp_path / "data-shell").mkdir(mode=0o755)
     with pytest.raises(RuntimeError, match=r"clean shell dir \(data-shell\)"):
