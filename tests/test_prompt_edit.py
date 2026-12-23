@@ -15,6 +15,7 @@ from moshpit import db
 from moshpit.api import create_app
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.privacy import TEXT_CAP
+from moshpit.prompt_edit import save_prompt
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from tests.conftest import run_git
@@ -250,6 +251,21 @@ def test_the_view_and_the_preview_wait_for_the_repo_lock(api):
     assert seen[0].json()["text"].endswith("First.") and "-First." in diffs[0].json()["diff"]
 
 
+def test_a_view_that_waited_for_a_save_shows_it_whole(api):
+    """The save ends after the view found the row and before it reads the file: no notice about an older text."""
+    base, polls = view(api)["base"], []
+    conn = db.connect(api.app.state.db_path)
+    project = conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()
+    with REPO_LOCK:
+        t, seen = in_thread(api, lambda: api.get(ROLE))
+        until(lambda: polls.append(1) or seen or len(polls) >= 100, "the view waits")
+        assert not seen
+        save_prompt(conn, project, "role", "backend-dev", "My text.", base, "meanwhile", actor_id="me")
+    conn.close()
+    t.join(timeout=30)
+    assert (seen[0].json()["text"], seen[0].json()["problem"]) == ("My text.", None)
+
+
 def test_a_sync_cannot_put_back_a_text_older_than_the_last_save(api):
     """A sync keeps the database write lock from before it reads the files, so a save comes before or after it whole."""
     base = view(api)["base"]
@@ -329,6 +345,16 @@ def test_ordinary_text_is_no_secret(api):
     assert save(api, text, reason="Call /v1/users, set DEBUG=true").status_code == 200
     v = view(api)
     assert v["text"] == text and v["problem"] is None and v["history"][0]["text"] == text  # shown as it is
+
+
+def test_the_refusal_of_a_home_folder_says_which_paths_count(api):
+    """/home/settings can be a route: the person must see why the line is refused, to word it another way."""
+    r = api.post(f"{ROLE}/preview", json={"text": "Open /home/settings"})
+    refused(r, 422, "PROMPT_HAS_SECRET")
+    assert "/home/" in r.json()["error"]["message"] and "/Users/" in r.json()["error"]["message"]
+    r = save(api, "My text.", reason="see /home/settings")
+    refused(r, 422, "BAD_REASON")
+    assert "/home/" in r.json()["error"]["message"] and "/Users/" in r.json()["error"]["message"]
 
 
 def test_a_real_secret_is_refused_and_its_line_is_named(api):
