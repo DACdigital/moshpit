@@ -79,6 +79,7 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
             return held
         try:
             sha = _claimed_head(repo_path, main_branch, data_dir)
+            _drop_leftovers(m)  # a crash can leave the ref's lock, which also stops the delete below
             _drop_incoming(m)  # one left by a crash would refuse the fetch as a non-fast-forward
             try:
                 _fetch(m, repo_path, sha, data_dir, timeout)
