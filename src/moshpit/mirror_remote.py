@@ -22,7 +22,7 @@ import stat
 from collections.abc import Sequence
 from pathlib import Path
 
-from moshpit import gitsafe, mirror
+from moshpit import gitsafe, mirror, mirror_import
 from moshpit.mirror import _data, _project_id, _read_small, _real_dir
 
 log = logging.getLogger(__name__)
@@ -259,6 +259,7 @@ def fetch_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str,
     _remote_ok(remote)
     kh = known_hosts_file(data_dir, pid)
     with mirror.opened(data_dir, pid, main_branch) as m:
+        mirror_import.drop_leftovers(m)  # a crash can leave the ref's lock, or a partial pack
         gitsafe.run_mirror(m, "update-ref", "-d", FORGE)  # a left-over one could refuse the fetch
         _run(m, ("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc",
                  "--no-auto-maintenance"), [remote, f"refs/heads/{main_branch}:{FORGE}"], key, kh, timeout)

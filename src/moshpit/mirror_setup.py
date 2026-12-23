@@ -76,6 +76,7 @@ def setup(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_branch:
         with mirror.opened(data_dir, pid, main_branch) as m:
             main = _value(m, f"refs/heads/{main_branch}")
             if main:
+                mirror_import.drop_leftovers(m, main_branch)
                 _drop_holding(m, main)
                 return Outcome("ready", main)
     if remote:
@@ -95,6 +96,7 @@ def setup(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_branch:
     if not held:
         _record(conn, pid, "mirror import", {"sha": sha})
     with mirror.opened(data_dir, pid, main_branch) as m:
+        mirror_import.drop_leftovers(m, main_branch)  # a crash while main was written leaves its lock
         taken = forge if forge and _ancestor(m, sha, forge) else None
         if taken:
             _set_main(m, main_branch, taken)
@@ -113,6 +115,7 @@ def confirm_main(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_
     main is never replaced."""
     try:
         with mirror.opened(data_dir, pid, main_branch) as m:
+            mirror_import.drop_leftovers(m, main_branch)
             main = _value(m, f"refs/heads/{main_branch}")
             if main:
                 if main != sha:

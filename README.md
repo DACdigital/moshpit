@@ -165,13 +165,30 @@ my-project:
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
-  - Push also needs the forge host key confirmed; nothing in the app does that yet.
+  - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
+  - Every push is refused for now: it will run from the mirror, and that step is not built yet.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.
   - A milestone becomes a module, a roadmap item a work item, and a task a sub work item. Task states map to Plane states.
   - Only an allow list of Plane tools is called. Each call must carry the configured project id.
   - The Plane token is passed to the MCP server process only. It is never logged.
+
+### Push mirror
+
+The mirror is moshpit's own bare copy of a project, in the data dir, where agents cannot write. Set it up from a terminal. No API route or agent tool runs these commands.
+
+```
+uv run moshpit mirror trust-host <project id>          # pin the forge's ssh host key: paste the fingerprint the forge publishes
+uv run moshpit mirror setup <project id>               # make the mirror and give it its main branch
+uv run moshpit mirror confirm-main <project id> <sha>  # take the commit that `setup` showed as main
+```
+
+Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
+
+- `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
+- `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again.
+- One import of your clone may send at most 2 GiB (compressed).
 
 ## Lead and reviews
 
