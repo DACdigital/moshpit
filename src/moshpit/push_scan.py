@@ -1,4 +1,5 @@
-"""The credential scan of the commits a task push would send: every commit in `base..sha`, read in the mirror. `base`
+"""The credential scan of the commits a task push would send: every commit in `base..sha`, read in the mirror
+(`find_credential`), and of the commits a merge would bring to main, read in the project's clone (`find_in_clone`). `base`
 is a commit seen on the server's main, never the mirror's own main: that one can hold commits the server lacks.
 
 A push cannot be taken back, so each commit is read on its own: a credential that a later commit removes would still
@@ -13,8 +14,9 @@ encoded, compressed or split over lines. A scan that cannot finish raises `ScanF
 
 import re
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 from moshpit import gitsafe
 from moshpit.flow.hygiene import seat_credential_hits
@@ -39,7 +41,30 @@ class ScanFailed(Exception):
     TOO_LARGE = "the commits are too large to be checked for credentials"
 
 
-def _git(mirror: Path, *args: str, refs: list[str], max_output: int) -> str:
+class _Git(Protocol):
+    """A git call in one repo: its output, never cut. Raises ScanFailed."""
+
+    def __call__(self, *args: str, refs: list[str], max_output: int) -> str: ...
+
+
+# The agent can write the clone's config, so each setting that leaves something out of a log is overruled here.
+_FULL_LOG = ("--no-textconv", "--no-ext-diff", "--no-show-signature", "--diff-merges=separate")
+
+
+def _clone_git(repo: Path | str, *args: str, refs: list[str], max_output: int) -> str:
+    sub, *rest = args
+    try:
+        r = gitsafe.run(repo, "-c", "log.showRoot=true", sub, *rest, *(_FULL_LOG if sub == "log" else ()), *refs, text=False)
+    except (gitsafe.RunnerError, OSError, ValueError):  # ValueError: not the main checkout of a repo
+        raise ScanFailed(ScanFailed.TEXT) from None
+    if r.returncode != 0:
+        raise ScanFailed(ScanFailed.TEXT)
+    if len(r.stdout) > max_output:
+        raise ScanFailed(ScanFailed.TOO_LARGE)
+    return r.stdout.decode("utf-8", errors="replace")
+
+
+def _mirror_git(mirror: Path, *args: str, refs: list[str], max_output: int) -> str:
     try:
         r = gitsafe.run_mirror(mirror, *args, refs=refs, max_output=max_output)
     except gitsafe.OutputTooLarge:
@@ -94,11 +119,21 @@ def find_credential(mirror: Path, base: str | None, sha: str, *, max_output: int
                     max_commits: int = MAX_COMMITS) -> Hit | None:
     """The first credential in the commits of `base..sha` (two full shas), or None. Raises ScanFailed, also over a
     limit. What `base` holds is not read, so it must be a commit the server has; None reads the whole history."""
+    return _find(partial(_mirror_git, mirror), base, sha, max_output, max_commits)
+
+
+def find_in_clone(repo: Path | str, base: str, sha: str, *, max_output: int = MAX_OUTPUT,
+                  max_commits: int = MAX_COMMITS) -> Hit | None:
+    """`find_credential` for a merge: the commits of the task branch that main does not have."""
+    return _find(partial(_clone_git, repo), base, sha, max_output, max_commits)
+
+
+def _find(git: _Git, base: str | None, sha: str, max_output: int, max_commits: int) -> Hit | None:
     for given in (sha,) if base is None else (sha, base):  # a name can move, a range or a tree reads less: "no hit"
-        if not _SHA.fullmatch(given) or _git(mirror, "cat-file", "-t", refs=[given], max_output=max_output) != "commit\n":
+        if not _SHA.fullmatch(given) or git("cat-file", "-t", refs=[given], max_output=max_output) != "commit\n":
             raise ScanFailed(ScanFailed.TEXT)
     # -m: without it git prints no diff for a merge commit. --text: else a NUL byte hides a file's content.
-    log = _git(mirror, "log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
+    log = git("log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
                refs=[sha if base is None else f"{base}..{sha}"], max_output=max_output)
     parents: dict[str, int] = {}
     found: dict[str, list[_Found]] = {}
@@ -110,7 +145,7 @@ def find_credential(mirror: Path, base: str | None, sha: str, *, max_output: int
     left = max_output  # for all the commit objects together
     for commit, count in parents.items():
         # cat-file gives the bytes as stored; log cuts a message at a NUL and converts it from its declared encoding.
-        stored = _git(mirror, "cat-file", "-p", refs=[commit], max_output=max(left, 1))
+        stored = git("cat-file", "-p", refs=[commit], max_output=max(left, 1))
         left -= len(stored)
         for pattern in _hits(stored):
             return Hit(pattern, commit)
