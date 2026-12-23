@@ -79,10 +79,20 @@ def _unwrap(text: str) -> str:
     return "\n".join(" ".join(parts) for parts in lines)
 
 
+def _cap(text: str, *, last: bool = False) -> str:
+    """The start of a long text (`last`: its end), cut before any pattern runs: the cost of some grows with the
+    square of the input. No trailing spaces are left at the cut."""
+    if len(text) <= 20_000:
+        return text
+    return text[-20_000:] if last else text[:20_000].rstrip()
+
+
 def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False) -> str:
     """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
     URL queries, hide paths, and only then cut, so no cut or line break leaves a piece of a path or a key.
-    `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools."""
+    `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools.
+    Only 20,000 characters of the input are cleaned and kept."""
+    text = _cap(text, last=bool(last))
     if wrapped:
         text = _unwrap(text)
     text = _TOKEN.sub("<secret>", _URL.sub(lambda url: url[0].partition("?")[0], text))
@@ -97,8 +107,7 @@ def error_block(text: str) -> str:
     characters. With no such line, the last line."""
     lines = text.strip().splitlines() or [""]
     start = next((i for i, line in enumerate(lines) if line.strip().startswith(("error:", "×"))), len(lines) - 1)
-    # only the start is cleaned: 300 characters are kept, and the cost of a rule grows with the input
-    block = safe_text("\n".join(lines[start:])[:20_000], wrapped=True, long_tokens=True)
+    block = safe_text("\n".join(lines[start:]), wrapped=True, long_tokens=True)
     return " ".join(block.split())[:300]
 
 
@@ -110,7 +119,7 @@ def _cut_output(text: str) -> str:
 def agent_text(text: str) -> str:
     """Error text that an agent may read: no git or setup output, no quoted file lines, no absolute or home path.
     Relative paths and the other lines stay: the agent needs them to act."""
-    return safe_text(cut_file_quotes(_cut_output(text)))
+    return safe_text(cut_file_quotes(_cut_output(_cap(text))))
 
 
 def agent_error(e: BaseException) -> str:
@@ -124,7 +133,7 @@ def short_reason(text: str) -> str:
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
     lead = _LEAD.match(line)
     head, line = (lead.group(0), line[lead.end():]) if lead and _exception_name(lead.group(1)) else ("", line)
-    line = safe_text(_cut_output(line), long_tokens=True)
+    line = safe_text(_cut_output(_cap(line)), long_tokens=True)
     return (head + re.sub(r"\S*/\S*", "<path>", line))[:200]  # every path, also a relative one
 
 
