@@ -166,6 +166,19 @@ def _fresh_load_warning_dedup():
     privacy._warned.clear()
 
 
+def fake_push_files(folder, data_dir, pid):
+    """What a push needs before it may reach the network: a fake deploy key in `folder` and the project's confirmed
+    host key file in the data dir. Returns the key path."""
+    key = folder / "fake_deploy"
+    key.write_text("FAKE")
+    key.chmod(0o600)
+    hosts = data_dir / "known_hosts"
+    hosts.mkdir(mode=0o700, exist_ok=True)
+    (hosts / pid).write_text("fake.invalid ssh-ed25519 FAKE\n")
+    (hosts / pid).chmod(0o600)
+    return str(key)
+
+
 def init_repo(path):
     """A git repo on branch main with one commit."""
     path.mkdir()

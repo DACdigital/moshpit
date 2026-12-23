@@ -63,6 +63,58 @@ def test_the_runner_itself_is_exempt():
     assert violations('a = ["git", "x"]', "gitsafe.py") == []
 
 
+# ssh is already strict: a second ssh command could offer the user's own keys.
+SSH_PROGRAMS = {"ssh", "/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh"}
+SSH_ENV_NAMES = {"GIT_SSH_COMMAND", "GIT_SSH"}
+
+
+def ssh_builders(source: str, rel: str) -> list[str]:
+    """Every place in `source` that can build an ssh command: an argv or a command line that starts with ssh, the env
+    variables and the git setting that name one, and the runner's program path."""
+    if rel == RUNNER:
+        return []
+    bad = []
+    for n in ast.walk(ast.parse(source)):
+        hit = False
+        if isinstance(n, (ast.List, ast.Tuple)) and n.elts and isinstance(n.elts[0], ast.Constant):
+            hit = n.elts[0].value in SSH_PROGRAMS
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):  # an f-string's text parts are constants too
+            text = n.value
+            hit = (text in SSH_ENV_NAMES or text.lower().startswith("core.sshcommand=")
+                   or any(text.startswith(f"{p} ") for p in SSH_PROGRAMS))
+        elif isinstance(n, ast.Attribute):
+            hit = n.attr == "SSH" and ast.unparse(n.value).endswith("gitsafe")
+        if hit:
+            bad.append(f"{rel}:{n.lineno}")
+    return bad
+
+
+@pytest.mark.parametrize("source", [
+    'cmd = ["ssh", "-i", key]',
+    'cmd = ("/usr/bin/ssh", "-F", "/dev/null")',
+    'env["GIT_SSH_COMMAND"] = x',
+    'env = {"GIT_SSH": x}',
+    'c = f"ssh -i {key} -o IdentitiesOnly=yes"',
+    'c = "ssh -i " + key',
+    'argv = ["-c", f"core.sshCommand={x}"]',
+    'argv = [gitsafe.SSH, "-F", "/dev/null"]',
+])
+def test_each_way_to_build_an_ssh_command_is_seen(source):
+    assert ssh_builders(source, "x.py")
+
+
+@pytest.mark.parametrize("source", ['p = ["-c", "protocol.ssh.allow=always"]', 'x = "ssh"', 'm = "the ssh client"'])
+def test_other_mentions_of_ssh_are_not_a_second_builder(source):
+    assert not ssh_builders(source, "x.py")
+
+
+def test_only_the_runner_builds_an_ssh_command():
+    bad = []
+    for p in sorted(SRC.rglob("*.py")):
+        bad += ssh_builders(p.read_text(), str(p.relative_to(SRC)))
+    assert not bad, "an ssh command built outside gitsafe.py:\n" + "\n".join(bad)
+
+
 def test_every_file_in_src_is_listed_as_clean_or_warned():
     bad = []
     for p in sorted(SRC.rglob("*.py")):
