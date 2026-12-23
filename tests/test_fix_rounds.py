@@ -150,7 +150,7 @@ def test_a_failed_write_opens_no_round(flow):
     fill_docs(f)
     set_verdict_stage(f)
     (f.repo / ".git" / "index.lock").write_text("")
-    with pytest.raises(Exception):
+    with pytest.raises(GateError):
         verdict(f)
     assert not rounds(f) and disc(f)["stage"] == "verdict" and disc(f)["verdict"] is None
     (f.repo / ".git" / "index.lock").unlink()
