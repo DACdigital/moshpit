@@ -29,6 +29,12 @@ class Site:
         self.url, self.repo, self.sdk = url, repo, sdk
         self.http = httpx.Client(base_url=url, headers={"origin": url}, timeout=30)
 
+    def save(self, text, reason):
+        url = "/v1/projects/demo/prompts/role/backend-dev"
+        base = self.http.get(url).json()["base"]
+        r = self.http.put(url, json={"text": text, "base": base, "reason": reason})
+        assert r.status_code == 200, r.text
+
     def next_prompt(self, agent):
         """The system prompt text the next run of `agent` gets."""
         before = len(self.sdk.clients)
@@ -115,6 +121,7 @@ def test_edit_the_role_text_then_go_back(site, page):
     field = dialog.get_by_label("Role text")
     old = field.input_value()
     assert old.startswith("You are the backend developer")
+    expect(field).to_be_focused()
     expect(dialog.get_by_role("button", name="Show the difference")).to_be_disabled()  # nothing typed yet
     field.fill("Play the riff.\n<b>Loud</b>")
     dialog.get_by_role("button", name="Show the difference").click()
@@ -129,9 +136,14 @@ def test_edit_the_role_text_then_go_back(site, page):
     expect(dialog.get_by_role("status")).to_be_in_viewport()
     expect(dialog.locator(".versions li").first).to_contain_text("louder")
     assert "Play the riff." in site.next_prompt("A-05")
+    dialog.get_by_role("button", name="Back to the configuration").click()
+    dialog.get_by_text("Role file", exact=True).click()
+    expect(dialog.locator("details[open] pre")).to_contain_text("Play the riff.")  # the configuration was loaded again
+    dialog.get_by_role("button", name="Edit the role text").click()
 
     dialog.get_by_role("button", name="Go back to this text").click()  # one click: the old text and its difference
     expect(field).to_have_value(old)
+    expect(field).to_be_focused()
     expect(dialog.locator("pre.diff .del").first).to_have_text("-Play the riff.\n")
     expect(dialog.locator("pre.diff")).to_be_in_viewport()  # it is above the button that was clicked
     dialog.get_by_role("button", name="Save", exact=True).click()
@@ -141,6 +153,49 @@ def test_edit_the_role_text_then_go_back(site, page):
     dialog.get_by_role("button", name="Back to the configuration").click()
     dialog.get_by_text("Role file", exact=True).click()
     expect(dialog.locator("details[open] pre")).to_contain_text("You are the backend developer")
+
+
+def test_text_typed_after_the_difference_needs_a_new_one(site, page):
+    from playwright.sync_api import expect
+
+    dialog = open_editor(page, site)
+    field, save = dialog.get_by_label("Role text"), dialog.get_by_role("button", name="Save", exact=True)
+    field.fill("Shown text.")
+    dialog.get_by_label("Why this change").fill("louder")
+    dialog.get_by_role("button", name="Show the difference").click()
+    expect(save).to_be_enabled()
+    field.fill("Text never shown.")
+    expect(save).to_have_count(0)
+    expect(dialog.locator("pre.diff")).to_have_count(0)
+    dialog.get_by_role("button", name="Show the difference").click()
+    expect(dialog.locator("pre.diff .add")).to_have_text(["+Text never shown.\n"])
+
+
+def test_every_answer_is_in_view_where_the_person_clicked(site, page):
+    """With a long text and many versions the answer is far from the button."""
+    from playwright.sync_api import expect
+
+    long = "\n".join(f"Rule {n}." for n in range(60))
+    for n in range(10):
+        site.save(f"Version {n}.\n{long}", f"try {n}")
+    f = site.repo / ROLE_FILE
+    f.write_text(f.read_text() + "Outside line.\n")
+    run_git(site.repo, "commit", "-q", "-m", "outside", "--", ROLE_FILE)
+    dialog = open_editor(page, site)
+    again = dialog.get_by_role("button", name="Save this text again")
+    expect(again).to_be_visible()
+    committed = f.read_text()
+    f.write_text(committed + "half done\n")  # every call is refused from now on
+    oldest = dialog.get_by_role("button", name="Go back to this text").last
+    error = dialog.locator(".errbox")
+    for button in (again, dialog.get_by_role("button", name="Use the moshpit template text"), oldest):
+        button.click()
+        expect(button).to_be_enabled()  # the answer is here
+        expect(error).to_contain_text("not committed")
+        expect(error).to_be_in_viewport()
+    f.write_text(committed)
+    oldest.click()
+    expect(dialog.locator("pre.diff")).to_be_in_viewport()
 
 
 def test_a_change_made_meanwhile_is_shown_and_the_typed_text_stays(site, page):
@@ -206,6 +261,7 @@ def test_a_text_that_cannot_be_edited_says_why(site, page):
     f.write_text(f.read_text() + "half done\n")
     dialog = open_editor(page, site)
     expect(dialog.get_by_role("alert")).to_contain_text("not committed")
+    expect(dialog.get_by_role("alert")).to_be_focused()  # there is no text field
     expect(dialog.get_by_label("Role text")).to_have_count(0)
 
 
