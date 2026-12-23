@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 
 import pytest
@@ -49,20 +50,22 @@ def commit(repo, ref, base, entries):
 
 
 def on_disk(repo):
-    """Everything in the project folder but .git: {path: link target, file content, or None for a folder}."""
+    """Everything in the project folder but .git: {path: link target, file content, or None for a folder}. It walks by
+    folder descriptor, so a path longer than the system takes is no problem."""
     out = {}
-    for top, dirs, files in os.walk(os.fsencode(repo)):
-        if top == os.fsencode(repo):
+    root = os.fsencode(repo)
+    for top, dirs, files, fd in os.fwalk(root):
+        if top == root:
             dirs.remove(b".git")
         for name in dirs + files:
-            p = os.path.join(top, name)
-            if os.path.islink(p):
-                out[p] = os.readlink(p)
-            elif os.path.isdir(p):
-                out[p] = None
+            mode = os.lstat(name, dir_fd=fd).st_mode
+            if stat.S_ISLNK(mode):
+                out[os.path.join(top, name)] = os.readlink(name, dir_fd=fd)
+            elif stat.S_ISDIR(mode):
+                out[os.path.join(top, name)] = None
             else:
-                with open(p, "rb") as f:
-                    out[p] = f.read()
+                with open(os.open(name, os.O_RDONLY, dir_fd=fd), "rb") as f:
+                    out[os.path.join(top, name)] = f.read()
     return out
 
 
@@ -244,13 +247,18 @@ def test_a_path_that_cannot_be_looked_up_is_refused(conn, repo):
 
 
 def test_a_folder_that_cannot_be_read_is_refused(conn, repo):
+    """Folders in folders until the path is too long to open: this fails for every user, root too (chmod does not).
+    They hold no file, so only the failed read can refuse the merge."""
     c = Case(conn, repo, branch={"cache": (FILE, "b")})
     (repo / "cache").mkdir()
-    (repo / "cache").chmod(0)
-    try:
-        c.refused("MERGE_BLOCKED", "cache")
-    finally:
-        (repo / "cache").chmod(0o700)
+    fd = os.open(repo / "cache", os.O_RDONLY)
+    for _ in range(20):  # 20 names of 250 bytes: over the limit of 4096 bytes for a path
+        os.mkdir("n" * 250, dir_fd=fd)
+        below = os.open("n" * 250, os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = below
+    os.close(fd)
+    c.refused("MERGE_BLOCKED", "cache/nnn")
 
 
 def test_a_merge_git_cannot_work_out_is_refused(conn, repo):
