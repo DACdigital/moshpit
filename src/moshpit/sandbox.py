@@ -331,8 +331,9 @@ def nested_available() -> tuple[bool, str]:
         return True, ""  # nothing to check with; a missing bwrap has its own refusal
     key = f"nested {bwrap}"
     if key not in _probe:
+        kept = ["--cap-add", "CAP_SETFCAP"] if os.geteuid() == 0 else []  # as the CLI does, to map root again
         r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
-                            "--unshare-pid", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
+                            "--unshare-pid", "--cap-drop", "ALL", *kept, "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
                             "/proc", "--", unshare, "--user", "--map-root-user", "--mount", "--pid", "--fork", "true"],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
         _probe[key] = None if r.returncode == 0 else short_reason(r.stderr)
