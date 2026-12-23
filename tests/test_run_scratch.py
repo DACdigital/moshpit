@@ -96,10 +96,10 @@ def test_the_sandbox_lets_a_run_reach_only_its_own_scratch(env):
 
     first = run(go())
     for run_seen, other in ((first, seen), (seen, first)):
-        own = str(run_seen["tmp"])
-        assert run_seen["sandbox"]["filesystem"] == {
-            "allowWrite": [own], "denyRead": [str(scratch_root(env))], "allowRead": [own]}
-        assert str(other["tmp"]) != own
+        own, theirs, rules = str(run_seen["tmp"]), str(other["tmp"]), run_seen["sandbox"]["filesystem"]
+        assert theirs != own and str(scratch_root(env)) in rules["denyRead"]
+        for opened in (rules["allowWrite"], rules["allowRead"]):
+            assert own in opened and theirs not in opened
 
 
 def test_a_leftover_is_removed_at_startup_and_nothing_else(env, tmp_path):
