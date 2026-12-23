@@ -215,19 +215,24 @@ def withdraw(conn: sqlite3.Connection, project_id: str, name: str, actor_type: s
     _supersede(conn, project_id, name, actor_type, actor_id)
 
 
-def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, source_file: str | None,
-            source_commit: str | None, reason: str, actor_type: str = "moshpit", actor_id: str = "sync") -> dict | None:
-    """Record repository text as a proposal for this command. Returns the new proposal, or None when nothing was
-    added: the text is the pending proposal already, or it splits to the argv in the store (then a pending proposal
-    for another text is superseded). A new text supersedes the pending one. Nothing runs a proposal."""
-    check_name(name)
+def offer(text: str) -> tuple[list[str] | None, list[str]]:
+    """The argv the line splits to (None when it needs a shell) and what adopt would store. Refuses the rest."""
     try:
         argv: list[str] | None = parse_line(text)
     except CommandError as e:
         if e.code != "SHELL_SYNTAX":
             raise
         argv = None
-    offered = check_argv(argv if argv is not None else ["sh", "-c", text])  # what adopt would store
+    return argv, check_argv(argv if argv is not None else ["sh", "-c", text])
+
+
+def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, source_file: str | None,
+            source_commit: str | None, reason: str, actor_type: str = "moshpit", actor_id: str = "sync") -> dict | None:
+    """Record repository text as a proposal for this command. Returns the new proposal, or None when nothing was
+    added: the text is the pending proposal already, or it splits to the argv in the store (then a pending proposal
+    for another text is superseded). A new text supersedes the pending one. Nothing runs a proposal."""
+    check_name(name)
+    argv, offered = offer(text)
     digest = text_sha256(text)
     _lock(conn)
     current = conn.execute("SELECT sha256 FROM command_proposal WHERE project_id = ? AND name = ? AND state = 'pending'",
