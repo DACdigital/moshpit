@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react'
-import { api } from '../api'
+import { api, type Commands } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, useAction } from '../ui'
@@ -18,21 +18,29 @@ function Exact({ text }: { text: string }) {
   return <>{parts}</>
 }
 
+type Proposal = Commands['proposals'][number]
+
 /** Commands from the repository that wait for the operator, and old values that cannot be one. */
 export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
   const act = useAction()
-  const [saved, setSaved] = useState<string | null>(null)
+  const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
   const d = q.data
-  // The sha256 the operator has seen under each name. A reload that brings another keeps Adopt off until they say so.
-  const [seen, setSeen] = useState<Record<string, string>>({})
-  const first = d?.proposals.filter((p) => !(p.name in seen)) ?? []
-  if (first.length) setSeen({ ...seen, ...Object.fromEntries(first.map((p) => [p.name, p.sha256])) })
+  // The proposal on screen under each name. A reload never replaces it: only the operator's click does, so Adopt
+  // always sends what they read.
+  const [held, setHeld] = useState<Record<string, Proposal>>({})
+  const first = d?.proposals.filter((p) => !(p.name in held)) ?? []
+  if (first.length) setHeld({ ...held, ...Object.fromEntries(first.map((p) => [p.name, p])) })
+  // Their own adoption is done once the list no longer has it: what comes next under that name is shown as it is.
+  if (saved && held[saved.name]?.sha256 === saved.sha256 && d && !d.proposals.some((p) => p.name === saved.name)) {
+    const { [saved.name]: _, ...rest } = held
+    setHeld(rest)
+  }
   if (q.error && !d) return <ErrorBox error={q.error} what="Could not load the commands to review." />
   if (!d || (!d.proposals.length && !d.skipped.length && !saved)) return null
-  const adopt = async (name: string, sha256: string) => {
+  const adopt = async (p: Proposal) => {
     setSaved(null)
-    if (await act.run(() => api.adoptCommand(pid, name, sha256)) !== undefined) setSaved(name)
+    if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256)) !== undefined) setSaved(p)
     q.reload()
   }
   return (
@@ -42,15 +50,16 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
         {d.proposals.length > 0 && <div className="note">Adopting saves it; setup and tests still use the old value for now</div>}
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
-        {saved && <div className="note" role="status">Saved {saved}.</div>}
-        {d.proposals.map((p) => {
-          const changed = seen[p.name] !== p.sha256
+        {saved && <div className="note" role="status">Saved {saved.name}.</div>}
+        {d.proposals.map((latest) => {
+          const p = held[latest.name] ?? latest
+          const changed = p.sha256 !== latest.sha256
           return (
           <div key={p.name} role="group" aria-label={`Proposed command ${p.name}`}>
             <h3>{p.name}</h3>
             {changed && (
               <div className="errbox" role="alert"><Icon name="alert" /><div>This proposal changed since you opened it.{' '}
-                <button className="btn btn-line btn-sm" onClick={() => setSeen({ ...seen, [p.name]: p.sha256 })}>I have read the new {p.name}</button>
+                <button className="btn btn-line btn-sm" onClick={() => setHeld({ ...held, [p.name]: latest })}>Show the new {p.name}</button>
               </div></div>
             )}
             <code className="cmd-line"><Exact text={p.text} /></code>
@@ -60,7 +69,7 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
               <Exact text={p.reason} />
             </div>
-            <button className="btn btn-go cmd-adopt" disabled={act.busy || !!d.blocked || changed} onClick={() => adopt(p.name, p.sha256)}>
+            <button className="btn btn-go cmd-adopt" disabled={act.busy || !!d.blocked || changed} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {p.name}
             </button>
           </div>

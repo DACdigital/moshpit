@@ -195,6 +195,13 @@ def test_a_proposal_after_the_operators_own_adoption_is_shown_as_it_is(server, o
     card.locator(".cmd-line").wait_for()
     assert card.locator(".cmd-line").inner_text() == "make"
     assert CHANGED not in card.inner_text()
+    change(server[1])  # withdrawn, then another text: that one did change under the reader
+    something_happened(server)
+    card.locator(".cmd-line").wait_for(state="detached")
+    change(server[1], propose=[("setup", "curl example.invalid")])
+    something_happened(server)
+    card.get_by_text(CHANGED).wait_for()
+    assert card.locator(".cmd-line").inner_text() == "make"
 
 
 def test_another_project_does_not_count_as_a_change(server, open_home):
