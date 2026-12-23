@@ -5,6 +5,7 @@ It talks to a WorkerAdapter and a GateClient only. See docs/spec/worker-adapter.
 """
 
 import asyncio
+import collections
 import contextlib
 import dataclasses
 import json
@@ -33,7 +34,7 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
-from moshpit.runs import scratch, transcript
+from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
@@ -492,6 +493,8 @@ class RunManager:
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
+        self._cache_lock = asyncio.Lock()  # a prune never runs while a run takes its task's uv cache
+        self._cache_users: collections.Counter[str] = collections.Counter()  # cache folder name -> live runs
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
@@ -1539,9 +1542,16 @@ class RunManager:
     async def _drive(self, live: _Live) -> None:
         e = live.entry
         tmp: Path | None = None
+        cache: Path | None = None
         try:
             tmp = scratch.create(self.data_dir)
-            live.spec = dataclasses.replace(live.spec, scratch=str(tmp))
+            closed = scratch.private_root(uvcache.root(self.data_dir))
+            if live.task_id:
+                async with self._cache_lock:
+                    cache = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
+                    self._cache_users[cache.name] += 1
+            live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
+                                            closed_roots=(str(closed),))
             if e.resume_session_id:
                 live.turn_active = bool(live.spec.prompt)
                 live.handle = await self.adapter.resume(SessionRef(e.resume_session_id, live.spec.workdir), live.spec)
@@ -1575,6 +1585,37 @@ class RunManager:
             finally:
                 if tmp:  # the CLI process is gone by now
                     await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
+                if cache:
+                    self._cache_users -= collections.Counter([cache.name])
+                    await self.prune_caches()
+
+    def _kept_caches(self) -> set[str]:
+        """The cache names of the tasks that are not over: merged (done) and cancelled tasks lose theirs."""
+        with self._db() as c:
+            return {uvcache.name(r["project_id"], r["id"]) for r in
+                    c.execute("SELECT project_id, id FROM task WHERE status NOT IN ('done', 'cancelled')")}
+
+    async def prune_caches(self) -> None:
+        """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
+        async with self._cache_lock:
+            try:
+                await asyncio.to_thread(uvcache.prune, self.data_dir, keep=self._kept_caches(),
+                                        busy=set(self._cache_users))
+            except (OSError, sqlite3.Error) as ex:
+                log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
+
+    async def watch_tasks(self) -> None:
+        """Prune when a task is merged or cancelled. A missed event is made up at the next run end or start."""
+        if not self.bus:
+            return
+        q = self.bus.subscribe()
+        try:
+            while True:
+                ev = await q.get()
+                if ev.get("kind") == "task" and ev.get("status") in ("done", "cancelled"):
+                    await self.prune_caches()
+        finally:
+            self.bus.unsubscribe(q)
 
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no
@@ -2548,6 +2589,10 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.data_dir)
+        try:
+            uvcache.prune(self.data_dir, keep=self._kept_caches(), busy=())
+        except (OSError, sqlite3.Error) as ex:
+            log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.

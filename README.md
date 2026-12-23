@@ -42,6 +42,8 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start.
 
+The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+
 Main settings, all optional:
 
 | Variable | Meaning |
