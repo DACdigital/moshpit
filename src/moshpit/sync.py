@@ -99,14 +99,14 @@ def _role_file(role_id: str) -> str:
     return f".moshpit/roles/{role_id}.md"
 
 
-def _as_committed(repo: Path, commit: str | None, paths: list[str]) -> set[str]:
-    """The files whose working text is what `commit` holds: only a proposal from one of these may name it."""
+def _as_committed(repo: Path, commit: str | None, d: Definition) -> set[str]:
+    """The command files whose loaded text is what `commit` holds: only a proposal from one of these may name it."""
     same = set()
-    for path in paths:
+    for path in [PROJECT_FILE] + [_role_file(r.id) for r in d.roles.values() if r.eval_command]:
         try:  # a file the commit lacks shows as empty text
-            if git(repo, "show", f"{commit}:{path}", check=False).stdout == read_text_safe(repo / path):
+            if git(repo, "show", f"{commit}:{path}", check=False).stdout == d.source_texts.get(path):
                 same.add(path)
-        except (UnicodeDecodeError, ReadError):  # one side is not readable text: they are not the same
+        except UnicodeDecodeError:  # the committed file is not text, so it is not what was loaded
             pass
     return same
 
@@ -133,8 +133,7 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     main_branch = pinned or p.main_branch
     ts = now()
     commit = head_commit(repo)
-    committed_files = _as_committed(repo, commit, [PROJECT_FILE] + [_role_file(r.id) for r in d.roles.values()
-                                                                    if r.eval_command])
+    committed_files = _as_committed(repo, commit, d)
     uncommitted = bool(committed and committed[0] is not None and _working_gates(repo) != committed[0])
     row = conn.execute("SELECT repo_path, gates_uncommitted FROM project WHERE id = ?", (p.id,)).fetchone()
     created = row is None
