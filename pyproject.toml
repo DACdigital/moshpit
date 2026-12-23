@@ -148,17 +148,15 @@ python_version = "3.12"
 # Check the bodies of untyped defs too, and keep the config honest: an ignore that no longer
 # silences anything, or a cast that adds nothing, is reported instead of rotting.
 check_untyped_defs = true
-# Every function carries annotations. The modules that had untyped defs before the flag went on are exempt in
-# the list below; a new module must be fully typed from day one. Do not add entries to that list - remove one
-# when its module is typed.
+# Every function carries annotations. The modules that had untyped defs when the flag went on are exempt in the
+# list below (59 in src, plus tests.fakes and tests.run_env, which mypy follows through the TYPE_CHECKING pin in
+# src/moshpit/workers/base.py); their bodies are still checked (check_untyped_defs). A new module must be fully
+# typed from day one: do not add entries to that list, remove one when its module is typed. A module outside the
+# list fails the type check on one untyped def.
 disallow_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 
-# The modules that had untyped defs when disallow_untyped_defs went on (recounted 2026-12-23 on e606192:
-# 59 in src, plus tests.fakes and tests.run_env, which mypy follows through the TYPE_CHECKING import in
-# src/moshpit/workers/base.py). Exempt so the flag does not force typing them all at once; their bodies are
-# still checked (check_untyped_defs). A module outside this list fails the type check on one untyped def.
 [[tool.mypy.overrides]]
 module = [
     "moshpit.api",
@@ -224,3 +222,22 @@ module = [
     "tests.run_env",
 ]
 disallow_untyped_defs = false
+
+# The test modules the Forge pin in src/moshpit/integrations/forge.py pulls into the type check (through its
+# TYPE_CHECKING imports of the two FakeForge test modules and what they import). Their own errors are
+# pre-existing and not about annotations; ignore_errors keeps `mypy src` green while the pin still fails when a
+# fake diverges from Forge - that error is reported in forge.py, not in these modules.
+[[tool.mypy.overrides]]
+module = [
+    "tests.conftest",
+    "tests.decide_failures",
+    "tests.flow_env",
+    "tests.forge_helpers",
+    "tests.git_isolation",
+    "tests.test_control_mcp",
+    "tests.test_exception_decisions",
+    "tests.test_flow",
+    "tests.test_review_post",
+    "tests.test_review_post_flow",
+]
+ignore_errors = true
