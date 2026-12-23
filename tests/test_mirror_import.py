@@ -443,9 +443,9 @@ def test_the_fetch_detector_leaves_other_code_alone(source):
     assert not fetches(source, "new.py")
 
 
+# The forge's fetch (`mirror_remote.fetch_main`, over `run_remote`, which takes one URL and one refspec:
+# tests/test_mirror_setup.py) passes its words as a tuple, which the detector does not see.
 def test_no_code_but_the_sandboxed_import_fetches():
-    """Of the agent repo. The one other fetch, the forge's (`mirror_remote.fetch_main`, over `run_remote`, which takes
-    one URL and one refspec: tests/test_mirror_setup.py), passes its words as a tuple, which this does not see."""
     found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")

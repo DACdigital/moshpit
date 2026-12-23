@@ -391,6 +391,8 @@ def test_a_database_that_cannot_be_read_is_a_plain_error(project, capsys):
     ["rev-list", "a" * 40], ["rev-list", "--all", "--count", "a" * 40],
     ["update-ref", "-d", "refs/moshpit/holding/other"], ["update-ref", "-d", "refs/heads/main"]])
 def test_the_new_mirror_rows_take_their_fixed_shape_only(args):
+    gitsafe.guard_call("mirror", ["rev-list", "--count", "a" * 40])
+    gitsafe.guard_call("mirror", ["update-ref", "-d", HOLDING])
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.guard_call("mirror", args)
 
@@ -406,6 +408,7 @@ SPEC = "refs/heads/main:refs/moshpit/forge/main"
     (FETCH, [URL, "refs/heads/main:refs/heads/main"]), (FETCH, [URL]), (FETCH, [URL, SPEC, SPEC]),
     (FETCH, ["file:///a.git", SPEC])], ids=["flag-missing", "extra", "force", "into-main", "no-spec", "two", "file"])
 def test_the_forge_fetch_is_one_branch_into_the_forge_ref_and_nothing_else(args, refs):
+    gitsafe.guard_call("remote", FETCH, refs=[URL, SPEC])
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.guard_call("remote", args, refs=refs)
 
