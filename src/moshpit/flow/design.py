@@ -587,11 +587,13 @@ def get_design(conn, project: dict) -> dict:
     return {"current": current_version(conn, pid), "accepted": accepted_version(conn, pid), "versions": versions}
 
 
-def asset_path(project: dict, version: int, name: str) -> Path:
-    """A file of a version, by name only (html or png). No path traversal."""
-    if not re.match(r"^[a-z0-9][a-z0-9_.-]*\.(html|png)$", name):
+def read_asset(project: dict, version: int, name: str) -> bytes:
+    """A file of a version, by name only (html or png). An agent writes these files, so no link below the
+    repository root is followed and the size is capped at what the renderer accepts."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*\.(html|png)", name):
         raise GateError(404, "FILE_NOT_FOUND", "no such file")
-    p = vdir(project["repo_path"], version) / name
-    if not p.is_file():
-        raise GateError(404, "FILE_NOT_FOUND", "no such file")
-    return p
+    cap = render.MAX_HTML_BYTES if name.endswith(".html") else render.MAX_PNG_BYTES
+    try:
+        return read_bytes_under(project["repo_path"], vparts(version), name, max_bytes=cap)
+    except ReadError:  # missing, a link, a FIFO, a folder, too large: one answer for all
+        raise GateError(404, "FILE_NOT_FOUND", "no such file") from None

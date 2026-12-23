@@ -30,7 +30,6 @@ src/moshpit/runs/manager.py:handoff:write: pending: write part 4 (open-PR files)
 src/moshpit/runs/manager.py:_switch_locked:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 
 # pending: serve sites, moved in the serve parts
-src/moshpit/flow/routes.py:design_file:serve: pending: serve part 1 (design files)
 src/moshpit/flow/routes.py:evidence_file:serve: pending: serve part 2 (evidence files)
 
 # the UI bundle: files of the operator's build, not written by an agent
