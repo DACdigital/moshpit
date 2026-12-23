@@ -9,6 +9,7 @@ import sqlite3
 import pytest
 from claude_agent_sdk import PermissionResultDeny
 
+from moshpit import sandbox
 from moshpit.runs.manager import deny_read
 from moshpit.workers.claude import ClaudeAdapter
 from tests.fakes import FakeSDK
@@ -141,7 +142,7 @@ def test_an_empty_or_relative_config_dir_hides_nothing_of_the_project(world, mon
 
 @needs_bwrap
 @pytest.mark.parametrize("entry", [".aws", ".npmrc"])
-def test_the_target_of_a_linked_entry_is_private_too(world, tmp_path, entry):
+def test_the_name_and_the_target_of_a_linked_entry_are_private(world, tmp_path, entry):
     target = tmp_path / "dotfiles" / "elsewhere"
     target.parent.mkdir()
     (world.home / entry).rename(target)
@@ -149,10 +150,43 @@ def test_the_target_of_a_linked_entry_is_private_too(world, tmp_path, entry):
     file = target / ENTRIES[entry]
     options, refused = _agent(world, [("Bash", {"command": f"cat {file}"})])
     assert refused == [True]
-    rule = f"Read(/{target}/**)" if entry in DIRS else f"Read(/{target})"
-    assert rule in json.loads(options.settings)["permissions"]["deny"]
+    rules = json.loads(options.settings)["permissions"]["deny"]
+    for path in (world.home / entry, target):
+        assert (f"Read(/{path}/**)" if entry in DIRS else f"Read(/{path})") in rules
     r = world.run(f"cat '{file}' 2>&1; echo ran", rw=[target.parent])
     assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
+
+
+@pytest.mark.parametrize("entry", [".npmrc", ".ssh", ".claude/history.jsonl"])
+@pytest.mark.parametrize("hops", [1, 2])
+def test_an_entry_linked_to_dev_null_does_not_close_dev_null(world, tmp_path, entry, hops):
+    """A link to /dev/null switches a config file off. It holds nothing, and commands need /dev/null."""
+    path, target = world.home / entry, "/dev/null"
+    if path.is_dir():
+        shutil.rmtree(path)
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    if hops == 2:
+        (tmp_path / "off").symlink_to(target)
+        target = tmp_path / "off"
+    path.symlink_to(target)
+    _, refused = _agent(world, [("Bash", {"command": "cat README.md 2>/dev/null"}),
+                                ("Bash", {"command": f"cat {world.home}/.aws/credentials 2>/dev/null"})])
+    assert refused == [False, True]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("entry", [".npmrc", ".ssh", ".claude/history.jsonl"])
+def test_an_entry_that_is_a_link_loop_does_not_stop_a_project_command(world, entry):
+    path = world.home / entry
+    if path.is_dir():
+        shutil.rmtree(path)
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    path.symlink_to(path)
+    r = world.run(f"echo ran; cat '{world.home}/.aws/credentials' 2>&1; true", ro=[world.home / ".aws"])
+    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
+    assert path in sandbox.secret_paths(world.data)
 
 
 @needs_bwrap
