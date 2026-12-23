@@ -52,8 +52,8 @@ def _seed_runs(conn, agent) -> None:
     R-rows is live and covers the row shapes: an assistant step, a tool call with its result over several lines, a
     failed call whose result is an error, a result with no call of its own, and a call still running as the last
     event.
-    R-warn is live and stuck: a shell command started more than five minutes ago and still running, the case the
-    long-step warning names."""
+    R-warn is live and stuck: a call that ran over five minutes and finished, and a shell command started more than
+    five minutes ago and still running — the two cases the long-step warning separates."""
     _add_run(conn, agent, "R-rows", 600, "running")
     _add_event(conn, "R-rows", 1, "assistant", {"text": "Starting work"}, 300)
     _add_event(conn, "R-rows", 2, "tool_call",
@@ -69,9 +69,13 @@ def _seed_runs(conn, agent) -> None:
     _add_event(conn, "R-rows", 7, "tool_call",
                {"id": "tu_3", "name": "read_file", "input": {"path": "src/report.md"}}, 60)
     _add_run(conn, agent, "R-warn", 700, "running")
-    _add_event(conn, "R-warn", 1, "assistant", {"text": "Deploying the build"}, 400)
+    _add_event(conn, "R-warn", 1, "assistant", {"text": "Deploying the build"}, 650)
     _add_event(conn, "R-warn", 2, "tool_call",
-               {"id": "tu_9", "name": "bash", "input": {"command": "npm run deploy:prod"}}, 380)
+               {"id": "tu_8", "name": "bash", "input": {"command": "npm run build:long"}}, 620)
+    _add_event(conn, "R-warn", 3, "tool_result",
+               {"id": "tu_8", "ok": True, "summary": "built cleanly"}, 310)
+    _add_event(conn, "R-warn", 4, "tool_call",
+               {"id": "tu_9", "name": "bash", "input": {"command": "npm run deploy:prod"}}, 305)
 
 
 @pytest.fixture
@@ -248,17 +252,23 @@ def test_a_call_still_running_is_one_openable_row_with_a_ticking_duration(run_se
 
 def test_a_step_running_over_five_minutes_is_warned_about_in_text(run_server, browser):
     """A shell command still running after five minutes warns in text on its own row, next to the amber duration:
-    the step may be stuck. A step below the limit shows no warning."""
+    the step may be stuck. A step below the limit shows no warning; a step that ran over the limit and finished
+    keeps its amber duration but warns no more — only a step still running warns."""
     ctx, page = open_run(browser, run_server, "R-warn", DESKTOP, mobile=False)
     try:
         rows = page.locator(f"{RUNLOG} .ev")
-        assert rows.count() == 2, "the assistant step and the running command"
+        assert rows.count() == 3, "the assistant step, the finished long call and the running command"
         command = rows.last
         assert "deploy:prod" in (command.text_content() or ""), "the row is the running shell command"
         warn = command.locator(".wl")
         assert warn.count() == 1 and (warn.text_content() or "").strip() != "", \
             "the running command warns in text"
         assert "over" in (command.locator(".d").get_attribute("class") or ""), "its duration is amber too"
+        # a step over the limit that has finished: amber history, no text warning
+        finished = page.locator(f"{RUNLOG} .ev", has_text="built cleanly")
+        assert finished.count() == 1, "the finished long call is its own row"
+        assert "over" in (finished.locator(".d").get_attribute("class") or ""), "its duration is amber too"
+        assert finished.locator(".wl").count() == 0, "a finished step warns no more: only a running step does"
         # the step below the limit shows no warning
         short = rows.first
         assert short.locator(".wl").count() == 0, "a step below five minutes is not warned about"
