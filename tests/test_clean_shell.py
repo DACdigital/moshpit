@@ -66,6 +66,11 @@ class FakeModel(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n".encode())
 
 
+# Every way in is tried on both kinds of read-only run: each has its own branch in the adapter.
+BOTH_RUN_KINDS = pytest.mark.parametrize("role", [{"mode": "plan"}, {"mode": "build", "main_checkout": True}],
+                                         ids=["read-only-role", "main-checkout"])
+
+
 @pytest.fixture
 def model_api():
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
@@ -145,13 +150,13 @@ def run_cli(tmp_path, monkeypatch, model_api, commands, *, config_env=None, befo
     return model_api.results, shown
 
 
-@pytest.mark.parametrize("role", [{"mode": "plan"}, {"mode": "build", "main_checkout": True}])
+@BOTH_RUN_KINDS
 def test_an_operator_alias_or_function_does_not_expand_in_a_read_only_run(tmp_path, monkeypatch, model_api, role):
     results, _ = run_cli(tmp_path, monkeypatch, model_api, ["ls f", "cat f", "sort f"], **role)
     assert [r.strip() for r in results] == ["f", "b\na", "a\nb"]
 
 
-@pytest.mark.parametrize("role", [{"mode": "plan"}, {"mode": "build", "main_checkout": True}])
+@BOTH_RUN_KINDS
 def test_a_plain_read_reaches_the_permission_callback(tmp_path, monkeypatch, model_api, role):
     """The CLI would allow it by itself, and then it runs without the root prefix and the clean shell marker."""
     asked = []
@@ -159,22 +164,27 @@ def test_a_plain_read_reaches_the_permission_callback(tmp_path, monkeypatch, mod
     assert asked == ["cat f"]
 
 
+@BOTH_RUN_KINDS
 @pytest.mark.parametrize("config_env", [{"CLAUDE_CODE_SHELL": "/usr/bin/bash"},
                                         {"CLAUDE_CODE_SHELL_PREFIX": "{home}/prefix"},
                                         {"CLAUDE_ENV_FILE": "{home}/envfile"}])
-def test_the_clis_own_config_cannot_bring_the_operator_definitions_back(tmp_path, monkeypatch, model_api, config_env):
-    results, _ = run_cli(tmp_path, monkeypatch, model_api, ["cat f"], config_env=config_env)
+def test_the_clis_own_config_cannot_bring_the_operator_definitions_back(tmp_path, monkeypatch, model_api, config_env,
+                                                                     role):
+    results, _ = run_cli(tmp_path, monkeypatch, model_api, ["cat f"], config_env=config_env, **role)
     assert results[0].strip() == "b\na"
 
 
-def test_nothing_runs_when_the_cli_rejects_the_clean_shell(tmp_path, monkeypatch, model_api):
+@BOTH_RUN_KINDS
+@pytest.mark.parametrize("config_env", [None, {"MOSHPIT_CLEAN_SHELL": "1"}], ids=["no-config", "forged-marker"])
+def test_nothing_runs_when_the_cli_rejects_the_clean_shell(tmp_path, monkeypatch, model_api, config_env, role):
     """The shell goes after the probe passed: the CLI falls back to the operator's shell and says nothing."""
-    results, _ = run_cli(tmp_path, monkeypatch, model_api, ["ls f", "cat f"],
+    results, _ = run_cli(tmp_path, monkeypatch, model_api, ["ls f", "cat f"], config_env=config_env, **role,
                          before_cli=lambda options: Path(options.env["CLAUDE_CODE_SHELL"]).unlink())
     assert len(results) == 2
     assert all("Exit code 1" in r and "-RAN" not in r for r in results), results
 
 
+# A read-only role only: a main checkout denies what is not a plain read, so nothing reaches its gate.
 def test_the_human_gate_shows_the_command_that_runs(tmp_path, monkeypatch, model_api):
     command = "cat ../outside"  # outside the worktree: a human decides
     results, shown = run_cli(tmp_path, monkeypatch, model_api, [command])
@@ -217,7 +227,8 @@ _LEAKS_ONLY = ('shift; [ "$1" = -l ] && shift\nexport MOSHPIT_CLEAN_SHELL=1\n'
 @pytest.mark.parametrize("body", [
     "#!/bin/sh\n" + _LEAKS_ONLY,  # BASH_ENV: dash passes it on, and drops exported functions
     "#!/bin/bash\nunset BASH_ENV\n" + _LEAKS_ONLY,  # an exported function: a bash script passes it on
-], ids=["bash-env", "exported-function"])
+    "#!/bin/sh\nunset BASH_ENV\n" + _LEAKS_ONLY.replace("--norc -c", "--norc -l -c"),  # ~/.profile, a login shell
+], ids=["bash-env", "exported-function", "login-shell"])
 def test_the_probe_tries_each_way_in(tmp_path, monkeypatch, body):
     use_shell_body(tmp_path, monkeypatch, body)
     with pytest.raises(RuntimeError, match="loads aliases or functions"):
@@ -263,6 +274,12 @@ def test_a_shell_probe_that_cannot_start_returns_nothing(tmp_path):
     assert claude.project_sandbox.probe_shell([str(tmp_path / "gone")], env={}, cwd=str(tmp_path)) is None
 
 
+def test_a_shell_folder_with_the_wrong_mode_is_named_with_the_next_step(tmp_path):
+    (tmp_path / "data-shell").mkdir(mode=0o755)
+    with pytest.raises(RuntimeError, match=r"clean shell dir \(data-shell\) has mode 0755.*chmod 700"):
+        claude.clean_shell()
+
+
 def test_the_clean_shell_is_beside_the_data_dir_not_in_it(tmp_path):
     shell = Path(claude.clean_shell((str(tmp_path / "data"),)))
     assert shell == tmp_path / "data-shell" / "bash"
@@ -273,13 +290,12 @@ def test_only_a_read_only_run_gets_the_clean_shell(tmp_path):
 
     def options(**kw):
         run = RunSpec(run_id="r", agent_id="a", workdir=str(tmp_path), prompt="go", system_append="", model="haiku",
-                      env={"CLAUDE_CODE_SHELL_PREFIX": "/bin/false"}, **kw)
+                      **kw)
         return adapter.build_options(claude._Session(run, "s")).env
 
     for kw in ({"mode": "plan"}, {"mode": "build", "main_checkout": True}):
         env = options(**kw)
         assert env["CLAUDE_CODE_SHELL"] == str(tmp_path / "data-shell" / "bash")
-        assert "CLAUDE_CODE_SHELL_PREFIX" not in env
     assert "CLAUDE_CODE_SHELL" not in options(mode="build")
 
 
