@@ -239,6 +239,7 @@ def test_set_stores_argv_and_writes_an_audit_row(store):
     ("eval:", "UNKNOWN_COMMAND"), ("eval:Bad_Role", "UNKNOWN_COMMAND"), ("eval:-x", "UNKNOWN_COMMAND"),
     ("eval:../x", "UNKNOWN_COMMAND"), ("deploy", "UNKNOWN_COMMAND"), ("Setup", "UNKNOWN_COMMAND"),
     ("setup ", "UNKNOWN_COMMAND"), ("", "UNKNOWN_COMMAND"), (None, "UNKNOWN_COMMAND"),
+    ("eval:a/../x", "UNKNOWN_COMMAND"), ("eval:a b", "UNKNOWN_COMMAND"), ("eval:a\n", "UNKNOWN_COMMAND"),
 ])
 def test_command_names(store, name, code):
     if code is None:
@@ -434,7 +435,8 @@ def test_parse_line_refuses_shell_syntax_even_in_quotes(text):
     ("pytest -k 'not slow'", ["pytest", "-k", "not slow"]),
     ('npm run "dev server"', ["npm", "run", "dev server"]),
     ("run --port {port} --out {results}", ["run", "--port", "{port}", "--out", "{results}"]),
-    ("pytest tests/*.py", ["pytest", "tests/*.py"]),
+    ("pytest -k 'a*b' \"c?[d]\" '(e)' '#f' '~g'", ["pytest", "-k", "a*b", "c?[d]", "(e)", "#f", "~g"]),
+    ("echo a\\*b a#b x~ A=1", ["echo", "a*b", "a#b", "x~", "A=1"]),
     ("echo a\\ b", ["echo", "a b"]),
     ("x" * commands.MAX_LINE, ["x" * commands.MAX_LINE]),
 ])
@@ -450,6 +452,93 @@ def test_parse_line_refuses(text, code):
     with pytest.raises(CommandError) as e:
         commands.parse_line(text)
     assert e.value.code == code
+
+
+# --- lines that only a shell understands keep their old meaning ------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "CI=1 npm ci", "  A_1=x make", "PATH+=/x make", "pytest # all", "# nothing", "~/bin/run", "run --out ~/x",
+    "pytest tests/*.py", "ls file?.txt", "ls [ab].txt", "(make)", "cd ui", ". ./env", "source env", "export CI",
+    "exec make", "! grep x f", "set -e", "ulimit -n 100", "eval make",
+])
+def test_a_line_that_needs_a_shell_is_adopted_as_sh_c(store, text):
+    propose(store, "test", text)
+    assert commands.adopt(store, "p", "test", sha(text), by="local") == ["sh", "-c", text]
+
+
+# --- what pending offers, set accepts ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "pytest -q", "run {port}", "run {nope}", "run {nope} | tee x", "ls | awk '{print}'", "echo ${port} | cat",
+    "x" * (commands.MAX_LINE - 2) + " | y", "echo | " + "x" * (commands.MAX_LINE - 7), "echo {item} | cat",
+    "sh -c 'echo {item}'", "env bash -euo pipefail -c 'echo {item}'", "pytest a\ud800", "pytest | a\ud800",
+])
+def test_whatever_pending_offers_set_accepts_and_runs(store, text):
+    try:
+        propose(store, "test", text)
+    except CommandError:
+        assert commands.pending(store, "p") == []
+        return
+    [offered] = commands.pending(store, "p")
+    commands.set(store, "p", "setup", offered["argv"], by="local")
+    assert commands.adopt(store, "p", "test", offered["sha256"], by="local") == offered["argv"]
+    commands.substitute(offered["argv"], VALUES)
+
+
+@pytest.mark.parametrize("argv", [
+    ["sh", "-c", "check {item} | cat"], ["/bin/bash", "-lc", "echo {port}"], ["env", "sh", "-c", "echo {results}"],
+    ["bash", "-euo", "pipefail", "-c", "echo {evidence}"], ["bash", "-o", "pipefail", "-c", "--", "echo {item}"],
+])
+def test_a_value_is_never_placed_in_shell_text(store, argv):
+    with pytest.raises(CommandError) as e:
+        commands.set(store, "p", "test", argv, by="local")
+    assert e.value.code == "SHELL_PLACEHOLDER" and commands.get(store, "p", "test") is None
+    with pytest.raises(CommandError) as e:
+        commands.substitute(argv, {**VALUES, "item": "x; echo INJECTED"})
+    assert e.value.code == "SHELL_PLACEHOLDER"
+
+
+@pytest.mark.parametrize("argv,expected", [
+    (["sh", "-c", 'check "$1" ${port} | awk \'{print}\'', "sh", "{item}"],
+     ["sh", "-c", 'check "$1" ${port} | awk \'{print}\'', "sh", "AC-3"]),
+    (["sh", "run.sh", "{item}"], ["sh", "run.sh", "AC-3"]),
+    (["grep", "-c", "{item}"], ["grep", "-c", "AC-3"]),
+])
+def test_values_go_after_the_script_and_the_script_is_left_alone(store, argv, expected):
+    commands.set(store, "p", "test", argv, by="local")
+    assert commands.substitute(argv, VALUES) == expected
+
+
+def test_adopt_refuses_a_stored_proposal_that_set_would_refuse(store):
+    store.execute("INSERT INTO command_proposal (project_id, name, text, argv, sha256, reason, state, created_at,"
+                  " updated_at) VALUES ('p', 'test', 'x', '[\"run\", \"{nope}\"]', 'h', 'r', 'pending', 't', 't')")
+    with pytest.raises(CommandError) as e:
+        commands.adopt(store, "p", "test", "h", by="local")
+    assert e.value.code == "UNKNOWN_PLACEHOLDER" and commands.get(store, "p", "test") is None
+
+
+@pytest.mark.parametrize("step", ["set", "propose"])
+def test_a_lone_surrogate_is_refused(store, step):
+    with pytest.raises(CommandError) as e:
+        if step == "set":
+            commands.set(store, "p", "test", ["a\ud800"], by="local")
+        else:
+            propose(store, "test", "a\ud800")
+    assert e.value.code == "BAD_CHARACTER" if step == "propose" else e.value.code == "BAD_ARGV"
+
+
+def test_a_later_schema_version_does_not_propose_the_old_columns_again(tmp_path, monkeypatch):
+    path = tmp_path / "db" / "now.db"
+    db.init_db(path)
+    c = db.connect(path)
+    add_project(c, test="make t")
+    c.commit()
+    c.close()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", db.SCHEMA_VERSION + 1)
+    db.init_db(path)
+    c = db.connect(path)
+    assert commands.pending(c, "p") == []
+    c.close()
 
 
 # --- substitute --------------------------------------------------------------------------------------------------
