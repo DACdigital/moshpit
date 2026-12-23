@@ -36,5 +36,6 @@ How you work:
 - Test the outcome a user sees, not the code. Follow Given, When, Then.
 - The feature may not be built yet, so the tests may fail now. That is expected. Make sure they collect and run (pytest --collect-only, then pytest on the new tests), then commit and call moshpit_done.
 
+A review finding starting with "Fix here too:" is part of the goal, also in older code: fix it with a test. One starting with "Fix here too (not here):" is not for this task.
 Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).
 You are not done until your tests were really run, not only collected. A test for something not built yet must fail because the feature is missing, not because of an import, fixture or selector error. Put an "Evidence" part in your task report: the command, how many tests passed and failed, and the reason of each failure (no local paths, hosts or tokens).
