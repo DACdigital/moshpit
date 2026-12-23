@@ -257,12 +257,21 @@ def test_a_file_that_is_moved_is_scanned_as_a_new_file(repo):
     assert repo.scan() == (TOKEN, repo.git("rev-parse", "HEAD"))
 
 
-@pytest.mark.parametrize("bad", ["f" * 40, "main", "--all", ""], ids=["unknown", "name", "option", "empty"])
-def test_a_commit_that_cannot_be_read_is_refused_with_a_fixed_text(repo, bad):
+NOT_A_COMMIT = {
+    "unknown": lambda r: "f" * 40, "name": lambda r: "main", "HEAD": lambda r: "HEAD", "option": lambda r: "--all",
+    "empty": lambda r: "", "short": lambda r: r.first[:12], "upper case": lambda r: r.first.upper(),
+    "line break": lambda r: r.first + "\n", "range": lambda r: f"{r.main}..{r.first}",
+    "tree": lambda r: r.git("rev-parse", f"{r.first}^{{tree}}"), "blob": lambda r: r.git("rev-parse", f"{r.first}:a.txt"),
+}
+
+
+@pytest.mark.parametrize("bad", NOT_A_COMMIT.values(), ids=NOT_A_COMMIT)
+def test_what_is_not_the_full_id_of_a_commit_is_refused_with_a_fixed_text(repo, bad):
     repo.scan()
-    for main, sha in ((bad, repo.first), (repo.main, bad)):
+    value = bad(repo)
+    for base, sha in ((value, repo.first), (repo.main, value), (None, value)):
         with pytest.raises(push_scan.ScanFailed) as e:
-            push_scan.find_credential(repo.mirror, main, sha)
+            push_scan.find_credential(repo.mirror, base, sha)
         assert str(e.value) == push_scan.ScanFailed.TEXT
 
 

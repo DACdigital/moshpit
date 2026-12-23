@@ -188,6 +188,17 @@ def test_the_rules_for_file_names_hold_in_a_folder_with_any_name(repo, folder):
     assert hygiene.outside_owns(str(repo), "main", "task/T-1", [folder]) == []
 
 
+@pytest.mark.parametrize("raw,shown", [("a\nb", "a\\nb"), ("a\rb", "a\\rb"), ("a\x1b[2Kb", "a\\x1b[2Kb"), ("a\u2028b", "a\\u2028b"),
+                                       ("a\u202eb", "a\\u202eb"), ("a b", "a b"), ("żółć", "żółć")])
+def test_agent_text_is_shown_on_one_line_without_control_characters(repo, raw, shown):
+    """The text goes into the merge refusal, the reviewer's prompt and the gate card."""
+    commit(repo, {f"{raw}/x.pyc": "x\n", f"{raw}/.credentials.json": "{}\n", "home.txt": f"/home/someone/{raw}/x\n"})
+    found = hygiene.scan(str(repo), "main", "task/T-1")
+    text = hygiene.message(found)
+    assert text.isprintable() and text.count(shown) == 2 + (raw != "a\nb")  # there the line of home.txt ends at the a
+    assert f"{shown}/x.pyc" in hygiene.outside_owns(str(repo), "main", "task/T-1", ["src"])
+
+
 def test_claude_credentials_file_reference_blocks(repo):
     commit(repo, {"run.sh": f"cp ~/{CRED_FILE} /app/\n"})
     assert len(_seat_blockers(repo)) == 1
