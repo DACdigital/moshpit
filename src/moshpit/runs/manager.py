@@ -26,7 +26,7 @@ from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import retry, start_queue
-from moshpit.flow.builder_prompt import builder_prompt
+from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
 from moshpit.gates.errors import GateError
@@ -954,8 +954,11 @@ class RunManager:
             project, agent, task, role = self._load(c, project_id, agent_id, None)
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
+            text = prompt or "Continue."
+            if task and role["id"] != "reviewer" and (note := kept_note(c, project_id, task["id"], text)):
+                text += "\n\n" + note  # a resumed builder reads why its task was sent back
             c.commit()
-        entry = self._entry(project_id, agent_id, f"{agent_id}.{n}", prompt or "Continue.", task,
+        entry = self._entry(project_id, agent_id, f"{agent_id}.{n}", text, task,
                             project["lead_role"] == role["id"], agent)
         entry.resume_session_id, entry.resumed_from, entry.resuming = old["session_id"], run_id, True
         entry.manual = manual  # only the screens' route says a person asked
