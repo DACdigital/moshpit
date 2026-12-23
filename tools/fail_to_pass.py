@@ -30,8 +30,9 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script, `tools` is not importable
@@ -272,15 +273,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"), help="append the report here")
     ap.add_argument("--repo", default=".", help="the repository to check")
     a = ap.parse_args(argv)
+    with _signals_exit():
+        return run(a)
 
-    def stop(signum: int, _frame: object) -> None:  # end the test run and delete the temp folder on the way out
-        signal.signal(signum, signal.SIG_IGN)
+
+@contextmanager
+def _signals_exit() -> Iterator[None]:
+    """TERM or HUP becomes SystemExit, so the test run is killed and the temp folder deleted on the way out."""
+    signals = (signal.SIGTERM, signal.SIGHUP)
+
+    def stop(signum: int, _frame: object) -> None:
+        for other in signals:
+            signal.signal(other, signal.SIG_IGN)  # a second signal must not cut the cleanup short
         raise SystemExit(128 + signum)
 
-    if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGTERM, signal.SIGHUP):
-            if signal.getsignal(signum) != signal.SIG_IGN:
-                signal.signal(signum, stop)
+    previous = {s: signal.getsignal(s) for s in signals}
+    for signum, handler in previous.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(signum, stop)
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def run(a: argparse.Namespace) -> int:
     body = ""
     try:
         if a.pr_body_file:

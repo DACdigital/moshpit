@@ -7,8 +7,8 @@ A folder goes into /dev/shm when MemAvailable covers a reserve plus RUN_CAP for 
 included, and /dev/shm itself has RUN_CAP free. Else it goes into /tmp (or PREPUSH_TMP_BASE), as it does in CI.
 
 Every run first deletes the leftovers of killed runs. It deletes a folder only when the folder has our name, is a real
-folder of this user and carries our mark (process id, start time, boot) of a run that is gone. A folder with our name
-and no mark is removed only when it is empty and older than a day. No link is ever followed.
+folder of this user and carries our mark (process id, start time, boot, pid namespace) of a run that is gone. A folder
+with our name and no mark is removed only when it is empty and older than a day. No link is ever followed.
 
 TEST_TMP_SHM_ROOT, TEST_TMP_DISK_ROOT, TEST_TMP_MEMINFO and TEST_TMP_GRACE exist so that tests can fake the machine.
 """
@@ -55,8 +55,16 @@ def _boot_id() -> str:
         return "unknown"
 
 
-def _read_mark(path: Path) -> tuple[str, int, str] | None:
-    """(boot id, pid, start time) of our mark in `path`, or None. A link or a special file is not read."""
+def _namespace() -> str:
+    """The pid namespace: a process id means something only inside it."""
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return "unknown"
+
+
+def _read_mark(path: Path) -> tuple[str, int, str, str] | None:
+    """(boot id, pid, start time, pid namespace) of our mark in `path`, or None. A link or a special file is not read."""
     try:
         fd = os.open(path / MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -66,8 +74,8 @@ def _read_mark(path: Path) -> tuple[str, int, str] | None:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             return None
         magic, boot, owner = os.read(fd, 512).decode().split("\n")[:3]
-        pid, start = owner.split()
-        return (boot, int(pid), start) if magic == MAGIC else None
+        pid, start, namespace = owner.split()
+        return (boot, int(pid), start, namespace) if magic == MAGIC else None
     except (OSError, ValueError):
         return None
     finally:
@@ -92,14 +100,19 @@ def _used_by_a_process(path: Path) -> bool:
     return False
 
 
-def _running(mark: tuple[str, int, str]) -> bool:
-    boot, pid, start = mark
-    return boot == _boot_id() and _start_time(pid) == start
+def _running(mark: tuple[str, int, str, str]) -> bool:
+    """A run we cannot see, from another pid namespace of this boot, counts as running."""
+    boot, pid, start, namespace = mark
+    return boot == _boot_id() and (namespace != _namespace() or _start_time(pid) == start)
 
 
 def _empty_dir(fd: int, device: int) -> None:
-    """Delete everything in the open folder `fd`, the mark last. Links are removed, never followed."""
+    """Delete everything in the open folder `fd`, the mark last. Links are removed, never followed. The mark stays when
+    something else could not be deleted, so that the next start tries again."""
+    failed = False
     for name in sorted(os.listdir(fd), key=lambda n: n == MARK):
+        if failed and name == MARK:
+            return
         try:
             info = os.lstat(name, dir_fd=fd)
             if stat.S_ISDIR(info.st_mode):
@@ -107,7 +120,7 @@ def _empty_dir(fd: int, device: int) -> None:
             else:
                 os.unlink(name, dir_fd=fd)
         except (OSError, RecursionError):
-            continue
+            failed = True
 
 
 def _remove_dir(parent: int, name: str, device: int) -> None:
@@ -210,7 +223,8 @@ def _create(root: Path) -> Path:
     try:
         fd = os.open(path / MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.write(fd, f"{MAGIC}\n{_boot_id()}\n{os.getpid()} {_start_time(os.getpid())}\n".encode())
+            owner = f"{os.getpid()} {_start_time(os.getpid())} {_namespace()}"
+            os.write(fd, f"{MAGIC}\n{_boot_id()}\n{owner}\n".encode())
         finally:
             os.close(fd)
     except OSError:

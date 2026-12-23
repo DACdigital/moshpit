@@ -2,6 +2,8 @@
 
 import os
 import signal
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -76,6 +78,40 @@ def test_the_test_runs_use_one_temp_folder_that_is_deleted_afterwards(repo, tmp_
     used = seen.read_text().split()
     assert len(used) == 2 and all(Path(line).is_relative_to(disk) for line in used)  # on base and on head
     assert list(disk.iterdir()) == []
+
+
+def test_the_signal_handlers_of_the_caller_are_back_afterwards(repo, capsys):
+    before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)]
+    commit(repo, {"docs/a.md": "changed\n"})
+    check(repo, capsys)
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)] == before
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP], ids=["term", "hup"])
+def test_a_stopped_check_leaves_no_folder_and_no_test_process(repo, tmp_path, signum):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    pid_file = tmp_path / "pid"
+    hang = (f"\n\ndef test_hangs():\n    import os, time\n    open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "    time.sleep(60)\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + hang})
+    tool = subprocess.Popen(
+        [sys.executable, str(Path(fail_to_pass.__file__)), "--repo", str(repo), "--base", "main"],
+        env={**os.environ, "PREPUSH_TMP_BASE": str(disk)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
+    )
+    try:
+        until(lambda: pid_file.exists() and pid_file.read_text(), "the test run has started")
+        assert list(disk.glob("mpt-*"))
+
+        tool.send_signal(signum)
+
+        assert tool.wait(timeout=30) == 128 + signum
+        assert list(disk.iterdir()) == []
+        until(lambda: not alive(int(pid_file.read_text())), "the test run is gone")
+    finally:
+        if tool.poll() is None:
+            tool.kill()
 
 
 def test_a_test_that_passes_on_base_is_suspect_and_fails_the_check(repo, capsys):

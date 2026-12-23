@@ -4,6 +4,7 @@ Every folder here is a fake under this test's tmp_path. The real /dev/shm and /t
 """
 
 import os
+import resource
 import shutil
 import signal
 import stat
@@ -210,8 +211,8 @@ def _start(pid: int) -> str:
     return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
 
 
-def _mark(boot: str, pid: int, start: str) -> str:
-    return f"moshpit-test-tmp\n{boot}\n{pid} {start}\n"
+def _mark(boot: str, pid: int, start: str, namespace: str = "") -> str:
+    return f"moshpit-test-tmp\n{boot}\n{pid} {start} {namespace or os.readlink('/proc/self/ns/pid')}\n"
 
 
 def _dead_mark() -> str:
@@ -233,12 +234,14 @@ def _fake_folder(path: Path, mark: str | None, *, age_days: int = 0) -> Path:
     ("mpt-deadpid0", lambda: _dead_mark(), 0, False),
     ("mpt-oldboot0", lambda: _mark("another-boot", os.getpid(), _start(os.getpid())), 0, False),
     ("mpt-running0", lambda: _mark(_boot(), os.getpid(), _start(os.getpid())), 9, True),
+    # a run we cannot see (a container that shares the folder): its process ids mean nothing here
+    ("mpt-otherns0", lambda: _mark(_boot(), os.getpid(), "1", "pid:[1]"), 9, True),
     ("mpt-nomark00", lambda: None, 0, True),
     ("mpt-nomark00", lambda: None, 9, True),  # no mark and not empty: not provably ours
     ("mpt-foreign0", lambda: "something else\n", 9, True),
     ("other-folder", lambda: _dead_mark(), 9, True),
     ("mpt-deadpid0-repo", lambda: _dead_mark(), 9, True),
-], ids=["reused pid", "other boot", "running", "new, no mark", "old, no mark", "foreign mark", "other name", "longer name"])
+], ids=["reused pid", "other boot", "running", "other pid namespace", "new, no mark", "old, no mark", "foreign mark", "other name", "longer name"])
 def test_only_the_marked_folder_of_a_gone_run_is_deleted(machine, name, mark, age, stays):
     folder = _fake_folder(machine.disk / name, mark(), age_days=age)
 
@@ -300,6 +303,22 @@ def test_links_inside_a_deleted_folder_are_removed_and_their_targets_stay(machin
     assert (precious / "keep").read_text(encoding="utf-8") == "x\n"
     assert stat.S_IMODE(precious.stat().st_mode) == 0o500
     precious.chmod(0o700)
+
+
+def test_a_folder_that_cannot_be_emptied_keeps_its_mark_for_the_next_start(machine):
+    folder = _fake_folder(machine.shm / "mpt-toodeep0", _dead_mark())
+    deep = folder / "pt" / Path(*["d"] * 100)
+    deep.mkdir(parents=True)
+    proc = subprocess.run(  # too few open files to walk down the whole tree
+        [sys.executable, str(HELPER), "true"], env=machine.env, capture_output=True, text=True, timeout=60,
+        check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (40, 40)),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert deep.parent.exists() and (folder / ".run").exists()
+
+    machine.where()
+
+    assert not folder.exists()
 
 
 @pytest.mark.parametrize("args,addopts", [(["--basetemp=/x"], ""), (["--basetemp", "/x"], ""), ([], "--basetemp=/x")],
