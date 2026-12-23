@@ -72,12 +72,12 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
         run: uv run playwright install --with-deps chromium
-      - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+      - name: Sandbox tools for the sandbox tests (bubblewrap, socat, and passt for pasta)
         # The sandbox tests must never skip in CI: a missing tool fails them. Ubuntu 24.04 limits unprivileged user
         # namespaces by default, and bubblewrap needs them.
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap passt
+          sudo apt-get install -y bubblewrap socat passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           pasta --version
           bwrap --version
