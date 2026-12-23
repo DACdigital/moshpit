@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from moshpit.gates.routing import AGENT_KINDS, OWNER_RESERVED
+from moshpit.privacy import agent_error
 
 ASKABLE_KINDS = (*sorted(AGENT_KINDS), *sorted(OWNER_RESERVED))
 KIND_HELP = ("Set kind: how (a technical choice), what or why (scope and purpose) if the lead can answer; or outward, "
@@ -96,7 +97,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         try:
             return _text(await fn(*args))
         except Exception as e:  # a failing tool must not kill the session
-            return _text(f"{type(e).__name__}: {e}", is_error=True)
+            return _text(f"{type(e).__name__}: {agent_error(e)}", is_error=True)
 
     @tool("moshpit_status", "Report a short progress note. Shown as your current step.",
           {"text": str})

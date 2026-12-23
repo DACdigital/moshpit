@@ -81,11 +81,6 @@ ignore = [
     "B904",    # raise without from inside except (18)
     "UP035",   # deprecated import (13)
     "B023",    # function uses loop variable (7)
-    "F841",    # unused variable (6)
-    "B007",    # unused loop control variable (2)
-    "B017",    # assert raises Exception (1)
-    "B008",    # function call in default (1)
-    "UP031",   # printf-style formatting (1)
 ]
 
 # Tests only (not src): no wall clock and no fixed sleeps. A test proves a bound by counted work, and waits with
@@ -129,6 +124,7 @@ allow_indirect_imports = true
 ignored_imports = [
     "moshpit.sandbox -> subprocess",                  # the runner
     "moshpit.gitsafe -> subprocess",                  # pinned git calls
+    "moshpit.upload_pack_wrapper -> subprocess",      # git starts it for the import: it runs the sandbox command
     "moshpit.flow.gitio -> subprocess",               # git on the main repo
     "moshpit.flow.hygiene -> subprocess",             # git reads
     "moshpit.flow.codemap -> subprocess",             # git reads

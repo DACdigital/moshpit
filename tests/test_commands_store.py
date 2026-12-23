@@ -363,7 +363,7 @@ def test_adopt_refusals(store, case, code):
     assert (proposals(store), commands.get(store, "p", "test")) == before
 
 
-@pytest.mark.parametrize("step", ["set", "propose_again", "adopt"])
+@pytest.mark.parametrize("step", ["set", "propose_again", "adopt", "withdraw"])
 def test_the_write_lock_is_taken_before_the_first_read(store, step):
     """The check and the write after it are one step: no other writer can get in between."""
     propose(store, "test", "pytest")
@@ -372,7 +372,8 @@ def test_the_write_lock_is_taken_before_the_first_read(store, step):
     store.set_trace_callback(seen.append)
     {"set": lambda: commands.set(store, "p", "test", ["pytest"], by="local"),
      "propose_again": lambda: propose(store, "test", "pytest"),
-     "adopt": lambda: commands.adopt(store, "p", "test", sha("pytest"), by="local")}[step]()
+     "adopt": lambda: commands.adopt(store, "p", "test", sha("pytest"), by="local"),
+     "withdraw": lambda: commands.withdraw(store, "p", "test")}[step]()
     store.set_trace_callback(None)
     assert seen[0] == "BEGIN IMMEDIATE"
 
@@ -593,3 +594,30 @@ def test_substitute_refuses(argv, mapping, code):
     with pytest.raises(CommandError) as e:
         commands.substitute(argv, mapping)
     assert e.value.code == code
+
+
+# --- catch-up for values synced after the store arrived ----------------------------------------------------------
+
+def test_commands_synced_before_sync_proposed_them_are_proposed_on_upgrade(tmp_path):
+    path = tmp_path / "db" / "old.db"
+    db.init_db(path)
+    c = db.connect(path)
+    add_project(c, setup="make setup", test="make test new")
+    add_role(c, "builder", "make eval")
+    add_role(c, "qa", "make qa")
+    # as left by the upgrade to 29: an adopted setup, a test proposal from before the value changed
+    commands.propose(c, "p", "setup", "make setup", source_file=None, source_commit=None, reason="r")
+    commands.adopt(c, "p", "setup", sha("make setup"), by="local")
+    commands.set(c, "p", "setup", ["make", "other"], by="local")
+    commands.propose(c, "p", "test", "make test", source_file=None, source_commit=None, reason="r")
+    commands.propose(c, "p", "eval:qa", "make qa", source_file=None, source_commit=None, reason="r")
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version VALUES (29)")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    c = db.connect(path)
+    assert {p["name"]: p["text"] for p in commands.pending(c, "p")} == {
+        "test": "make test new", "eval:builder": "make eval", "eval:qa": "make qa"}
+    assert commands.get(c, "p", "setup") == ["make", "other"]
+    c.close()

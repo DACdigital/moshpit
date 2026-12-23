@@ -25,8 +25,9 @@ from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.fs_routes import install as install_fs_routes
 from moshpit.pathguard import FsError, check_dir
+from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import clean_error, commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
@@ -233,7 +234,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             added.append(app.state.flow.add_source(pid, src.kind, src.ref, src.note,
                                                    src.text if src.kind == "text" else None)["id"])
         except GateError as e:
-            failed.append({"ref": src.ref[:200], "code": e.code, "message": e.message})
+            failed.append({"ref": src.ref[:200], "code": e.code, "message": clean_error(e, repo)})
     detail = project_detail(conn, pid, app.state.runs.data_dir)
     if body.sources:
         detail["sources"] = {"added": added, "failed": failed}
@@ -242,7 +243,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         try:
             detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip())
         except (GateError, RunError) as e:
-            detail["first_message_error"] = {"code": e.code, "message": e.message}
+            detail["first_message_error"] = {"code": e.code, "message": clean_error(e, repo)}
     return detail
 
 
@@ -417,20 +418,26 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         numbers = [int(f.stem[2:]) for f in agents_dir.glob("A-*.md") if f.stem[2:].isdigit()]
         numbers += [int(r[0][2:]) for r in conn.execute("SELECT id FROM agent WHERE project_id = ?", (pid,))
                     if r[0][2:].isdigit()]
-        aid = f"A-{max(numbers, default=0) + 1:02d}"
+        number = max(numbers, default=0) + 1
         seed = body.seed if body.seed is not None else secrets.randbelow(10_000)
-        meta = {"id": aid, "stage_name": stage, "role": body.role, "status": "active", "created_by": "human",
-                "setup": {"model": body.model} if body.model else {}, "avatar": {"seed": seed}}
-        text = "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True) + "---\n"
-        if body.prompt_additions.strip():
-            text += scrub_paths(body.prompt_additions.strip()) + "\n"
-        agents_dir.mkdir(parents=True, exist_ok=True)
-        f = agents_dir / f"{aid}.md"
-        f.write_text(text)
+        while True:  # the create fails when another request holds the id: take the next one
+            aid = f"A-{number:02d}"
+            meta = {"id": aid, "stage_name": stage, "role": body.role, "status": "active", "created_by": "human",
+                    "setup": {"model": body.model} if body.model else {}, "avatar": {"seed": seed}}
+            text = "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True) + "---\n"
+            if body.prompt_additions.strip():
+                text += scrub_paths(body.prompt_additions.strip()) + "\n"
+            try:
+                write_new_under(repo, (".moshpit", "agents"), f"{aid}.md", text.encode())
+                break
+            except FileExistsError:
+                number += 1
+            except ReadError:  # a link or a file in place of a folder
+                raise ApiError(422, "AGENT_NOT_SAVED", "agents is a link or cannot be written") from None
         try:
             sync_project(conn, repo, actor_id=app.state.actor)
         except LoadError as e:
-            f.unlink(missing_ok=True)
+            unlink_under(repo, (".moshpit", "agents"), f"{aid}.md")
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
         commit = commit_paths(repo, [f".moshpit/agents/{aid}.md"], f"Add agent {aid} ({stage})")
         audit.record(conn, pid, "created agent", "agent", aid,

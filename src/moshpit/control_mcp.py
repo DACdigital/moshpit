@@ -38,6 +38,7 @@ from moshpit.flow import next_action, plan, po
 from moshpit.gates import approvals
 from moshpit.gates.routes import check_covers
 from moshpit.gates.errors import GateError, StepFailed
+from moshpit.privacy import agent_text
 from moshpit.runs.manager import RunError
 from moshpit.runs.routes import list_runs_data
 from moshpit.safe_read import ReadError, read_text_safe
@@ -157,7 +158,7 @@ def guarded(fn):
         try:
             return await fn(*a, **kw)
         except (ApiError, GateError, RunError) as e:
-            raise ToolError(f"{e.code}: {e.message}") from None
+            raise ToolError(f"{e.code}: {agent_text(e.message)}") from None
     return wrapper
 
 

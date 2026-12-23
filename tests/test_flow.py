@@ -333,8 +333,7 @@ def test_the_render_warning_hides_the_profile_and_html_dirs(tmp_path, monkeypatc
 
 
 def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch, real_toolchain):
-    """The Chrome log tail ends up in the warning; an absolute home path in the log is replaced with ~,
-    not passed on. (scrub_paths replaces the home prefix; a /tmp path is not one of its targets.)"""
+    """The Chrome log tail ends up in the warning; an absolute home path in the log is hidden, not passed on."""
     from pathlib import Path
 
     secret = str(Path.home() / "Downloads" / "invoice.html")
@@ -347,7 +346,7 @@ def test_the_render_warning_carries_no_absolute_path(tmp_path, monkeypatch, real
     with pytest.raises(render.RenderError) as err:
         render.render_png(html.parent, (), html.name, "a.png")
     assert secret not in str(err.value)  # before the fix: the log tail goes into the warning verbatim
-    assert "~" in str(err.value)  # the path was replaced, the tail was not dropped
+    assert "cannot load <path>" in str(err.value)  # the path was replaced, the tail was not dropped
 
 
 @pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
