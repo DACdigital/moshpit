@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import stops
+from moshpit import db, stops
 from moshpit.api import create_app
 from moshpit.digest import build_digest
 from moshpit.flow import start_queue
@@ -19,6 +19,7 @@ from moshpit.workers.base import AuthStatus
 from moshpit.workers.mcp import build_tools, tool_names
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
+from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, tools_of  # noqa: F401  (env is a fixture)
 from tests.test_stop_means_stop import LEAD_RUN, audited, crash_then_hang, hang, lead_runs_in_db, wire
 
@@ -491,3 +492,57 @@ def test_the_lead_cannot_retry_the_review_of_work_a_person_stopped(env):  # noqa
 
     asyncio.run(go())
     assert [r for r in runs(env) if r != LEAD_RUN] == [first_run] and env.q("SELECT * FROM start_queue") == []
+
+
+@pytest.mark.parametrize("kill", [True, False])
+def test_a_discovery_message_from_the_control_mcp_starts_nothing_that_is_stopped(mc, kill):  # noqa: F811
+    f, m = mc
+    conn = db.connect(f.c.app.state.db_path)
+    try:
+        if kill:
+            f.c.post("/v1/stop-all")
+        else:  # the person stopped the analyst
+            conn.execute("INSERT INTO stop_work (project_id, work, stopped_at) VALUES ('demo', 'A-02',"
+                         " '2026-01-01T00:00:00+00:00')")
+            conn.commit()
+        m.call("discovery_post", project_id="demo", text="A tiny add function.", to="analyst")
+        f.until(lambda: not f.c.app.state.flow.background, "the flow settled")
+        assert [r[0] for r in conn.execute("SELECT agent_id FROM run")] == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("released", ["after the lead start", "before the lead start"])
+def test_work_left_behind_is_picked_up_when_the_stop_is_lifted(env, released):  # noqa: F811
+    hang(env)
+    tid = env.task("built", "ready")
+    env.conn.execute("UPDATE project SET test_command = 'sleep 3' WHERE id = 'demo'")  # the Kill lands meanwhile
+    env.conn.commit()
+
+    async def go():
+        flow = flow_of(env)
+        env.mgr.flow = flow
+        first = await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        worktree = Path(task(env, tid)["worktree_path"])
+        (worktree / "work.txt").write_text("done\n")
+        for args in (("add", "."), ("commit", "-qm", "work")):
+            subprocess.run(["git", *args], cwd=worktree, check=True)
+        await env.mgr.stop("demo", first["id"], by_moshpit=True)
+        await env.until(lambda: env.run(first["id"])["status"] == "interrupted")
+        env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        env.conn.commit()
+        await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
+        with stops.by_person():
+            await flow.retry_review("demo", tid)
+        await env.until(lambda: flow.checking, 30)
+        await env.mgr.kill_all()  # during the checks: nothing is set aside, the start after them is refused
+        if released == "before the lead start":
+            await env.until(lambda: not flow.background, 60)
+            assert task(env, tid)["status"] == "review"
+        await wire(env).ensure("demo", manual=True)
+        await env.until(lambda: any(r["agent_id"] not in ("A-01", "A-05") for r in env.q("SELECT agent_id FROM run")),
+                        60, "a reviewer")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
