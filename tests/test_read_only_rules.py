@@ -137,7 +137,7 @@ def test_a_path_that_does_not_exist_yet_resolves_through_its_existing_parent(tmp
 def test_the_never_list_covers_more_interpreters_shells_and_versioned_spellings(name, tmp_path):
     assert _ro.never_listed(name), name
     assert _ro.program_refusal(name), name
-    (tmp_path / _ro.PROGRAMS_FILE).write_text('{"added": ["%s"]}' % name)
+    (tmp_path / _ro.PROGRAMS_FILE).write_text(f'{{"added": ["{name}"]}}')
     assert _ro.load_programs(tmp_path)[0] == _ro.DEFAULT_PROGRAMS
     assert not _ro.listed_only(f"{name} x", _ro.DEFAULT_PROGRAMS | {name}), name
 

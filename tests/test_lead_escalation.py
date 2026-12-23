@@ -413,6 +413,7 @@ def test_a_bad_setting_is_audited_once_per_project_not_once_per_scan(world):
     actions = [action for action, _ in world.audit()]
     assert actions.count("defaulted lead answer timeout") == 1  # once per project, not once per scan
     assert actions.count("escalated approval") == 1
+    assert world.row(old["id"])["mode"] == "human"  # the escalated one is the old approval, not the fresh one
     assert world.row(fresh["id"])["mode"] == "lead"
 
 

@@ -169,7 +169,6 @@ def test_a_covered_merge_gate_is_approved_and_cites_the_decision(conn, proj):
 
 
 def test_lead_decisions_and_human_only_gates_are_never_covered(conn, proj):
-    bus = EventBus()
     po.add(conn, dict(proj), "Lead says so", "Yes", kind="gate", by="lead (autonomous)", covers="spec T-1")
     conn.commit()
     assert cover.covering_decision(po.list_decisions(proj["repo_path"]), "spec", task_id="T-1") is None

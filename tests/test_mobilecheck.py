@@ -305,7 +305,7 @@ def test_a_failing_mobile_check_fails_the_merge_check_of_a_frontend_task(build_f
 def test_a_passing_mobile_check_is_never_the_final_approval(build_flow, fake):
     """The pass can still be forged from inside the sandbox, so a merge that went through it is the human's call."""
     from moshpit.gates import approvals
-    f, (calls, out) = build_flow, fake
+    f, (calls, _) = build_flow, fake
     settings(f, **CONFIG)
     f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))  # even here a person decides it
     tid = to_review(f, "frontend-dev")
@@ -317,10 +317,10 @@ def test_a_passing_mobile_check_is_never_the_final_approval(build_flow, fake):
 
 
 def test_a_merge_without_a_mobile_check_does_not_claim_one(build_flow, fake):
-    f, (calls, out) = build_flow, fake
+    f, (calls, _) = build_flow, fake
     tid = to_review(f, "backend-dev")
     gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
-    assert "mobile_checked" not in gate["payload"]
+    assert calls == [] and "mobile_checked" not in gate["payload"]  # no check ran, so the gate claims none
 
 
 def test_a_designer_or_a_task_owning_ui_files_is_a_frontend_task():
@@ -340,7 +340,7 @@ def test_a_backend_task_is_not_checked(build_flow, fake):
 
 
 def test_no_config_is_a_warning_not_a_blocker(build_flow, fake):
-    f, (calls, out) = build_flow, fake
+    f, (calls, _) = build_flow, fake
     tid = to_review(f, "frontend-dev")
     gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert calls == [] and any("not configured" in w for w in gate["payload"]["warnings"])

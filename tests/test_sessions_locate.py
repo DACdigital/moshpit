@@ -241,7 +241,6 @@ def test_uuid_named_file_that_is_not_jsonl_is_skipped(repo, tmp_path):
 
 def test_live_is_mtime_within_120_seconds_of_now(repo, tmp_path):
     store = make_store(tmp_path)
-    folder = session_folder(store, str(repo))
     fresh = one_session(store, str(repo), ID_A)
     old = one_session(store, str(repo), ID_B)
     os.utime(fresh, (NOW - 10, NOW - 10))

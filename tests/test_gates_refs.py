@@ -87,7 +87,8 @@ def test_every_check_gets_commit_ids_not_names(build_flow, monkeypatch):
     tid = _to_merge_request(f, _gates_builder(lambda t: t))
     seen = {}
     for name in ("scan", "gates_changed", "dependency_files"):
-        def spy(*args, _real=getattr(hygiene, name), _name=name, **kw):
+        real = getattr(hygiene, name)  # bind now: the setattr below replaces hygiene.name
+        def spy(*args, _real=real, _name=name, **kw):
             seen.setdefault(_name, []).append(args[1:3])
             return _real(*args, **kw)
         monkeypatch.setattr(hygiene, name, spy)
@@ -98,13 +99,12 @@ def test_every_check_gets_commit_ids_not_names(build_flow, monkeypatch):
 
 def test_a_new_worktree_starts_from_the_main_branch_not_a_tag(build_flow):
     f = build_flow
-    sha = f.git("rev-parse", "refs/heads/main").strip()
     commit_in(f.repo, {"later.py": "x = 1\n"}, "later")
     sha = f.git("rev-parse", "refs/heads/main").strip()
     f.git("tag", "main", f.git("rev-parse", "refs/heads/main~1").strip())  # a tag `main` at the older commit; the branch is one ahead
     from moshpit.worktree import WorktreeManager
     wt = WorktreeManager(str(f.repo), "wt", "main").create("T-99")
-    assert wt.head == f.git("rev-parse", "refs/heads/main").strip()
+    assert wt.head == sha
 
 
 # S1: a gate with no head ---------------------------------------------------------------------

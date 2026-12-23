@@ -663,7 +663,6 @@ class FlowService:
         return f"ok. Waiting for the other challenge. {line}"
 
     def verdict_prompt(self, c, project: dict) -> str:
-        st = discovery.state(c, project)
         ch = discovery.read_challenge(project["repo_path"])
         chk = discovery.run_checks(c, project)
         est = discovery.estimate_view(c, project)
