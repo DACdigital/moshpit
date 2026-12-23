@@ -187,14 +187,16 @@ def test_each_of_two_bad_commands_is_audited_once_per_text(conn, repo):
     assert [r["name"] for r in refusals(conn)] == ["setup", "test", "test"]
 
 
-def test_a_definition_whose_file_is_gone_is_proposed_without_a_commit(conn, repo):
+def test_the_commit_is_checked_against_the_text_that_was_loaded(conn, repo):
     write_template(repo, "Demo")
-    write_commands(repo, "setup_command: make setup\n")
-    run_git(repo, "commit", "-qam", "commands")
+    write_commands(repo, "setup_command: make setup\n", role="make eval")
     definition = load_definition(repo)
-    (repo / ".moshpit" / "project.yaml").unlink()
+    run_git(repo, "checkout", "-q", "--", ".moshpit")  # the files are back to HEAD before the sync looks again
     sync_project(conn, repo, definition=definition)
-    assert offered(conn) == {"setup": ("make setup", ".moshpit/project.yaml", None)}
+    assert offered(conn) == {
+        "setup": ("make setup", ".moshpit/project.yaml", None),
+        "eval:agentic-engineer": ("make eval", ".moshpit/roles/agentic-engineer.md", None),
+    }
 
 
 @pytest.mark.parametrize("at_head", [b"", b"#\xff not UTF-8\n"], ids=["edited", "head-is-not-utf-8"])
