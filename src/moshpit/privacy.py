@@ -53,7 +53,7 @@ def hide_paths(text: str) -> str:
 
 def cut_file_quotes(text: str) -> str:
     """Without the lines of the file that a YAML error quotes."""
-    return _YAML_QUOTE.sub("", text)
+    return _YAML_QUOTE.sub("", _cap(text))
 
 
 # Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
@@ -79,12 +79,12 @@ def _unwrap(text: str) -> str:
     return "\n".join(" ".join(parts) for parts in lines)
 
 
-def _cap(text: str, *, last: bool = False) -> str:
+def _cap(text: str, size: int = 20_000, *, last: bool = False) -> str:
     """The start of a long text (`last`: its end), cut before any pattern runs: the cost of some grows with the
     square of the input. No trailing spaces are left at the cut."""
-    if len(text) <= 20_000:
+    if len(text) <= size:
         return text
-    return text[-20_000:] if last else text[:20_000].rstrip()
+    return text[-size:] if last else text[:size].rstrip()
 
 
 def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False) -> str:
@@ -133,7 +133,7 @@ def short_reason(text: str) -> str:
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
     lead = _LEAD.match(line)
     head, line = (lead.group(0), line[lead.end():]) if lead and _exception_name(lead.group(1)) else ("", line)
-    line = safe_text(_cut_output(_cap(line)), long_tokens=True)
+    line = safe_text(_cut_output(_cap(line, 2_000)), long_tokens=True)  # 200 are kept
     return (head + re.sub(r"\S*/\S*", "<path>", line))[:200]  # every path, also a relative one
 
 
