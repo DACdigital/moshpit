@@ -4,6 +4,7 @@ Real app, fake SDK client, scripted agents. No network.
 """
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -316,8 +317,10 @@ def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypa
 
     asyncio.run(judge())
     assert "Fix round 1 of" in started[1]  # the architect got the note
-    rows = f.sql("SELECT object_id FROM audit_event WHERE action = 'fix note not delivered'")
+    rows = f.sql("SELECT object_id, detail FROM audit_event WHERE action = 'fix note not delivered'")
     assert [r["object_id"] for r in rows] == ["analyst"]
+    detail = json.loads(rows[0]["detail"])
+    assert "stopped by you" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
 
 
 def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypatch):
@@ -334,6 +337,8 @@ def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypa
     service.max_tries, service.poll_s = 10, 0.01
     start(f, lead_says(False))
     f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'fix note not delivered'")) == 2, "both rows")
+    detail = f.sql("SELECT detail FROM audit_event WHERE action = 'fix note not delivered'")[0]["detail"]
+    assert json.loads(detail) == {"round": 1, "tries": 10}
     assert disc(f)["next"]["text"] == ("Fix round 1: Stuck: the analyst and architect did not get the note. "
                                        "Waiting for you: Send back or Sign")
     monkeypatch.setattr(mgr, "send_message", send)
