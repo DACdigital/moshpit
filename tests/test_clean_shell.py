@@ -274,9 +274,24 @@ def test_a_shell_probe_that_cannot_start_returns_nothing(tmp_path):
     assert claude.project_sandbox.probe_shell([str(tmp_path / "gone")], env={}, cwd=str(tmp_path)) is None
 
 
-def test_a_shell_folder_with_the_wrong_mode_is_named_with_the_next_step(tmp_path):
+@pytest.mark.parametrize("make, message", [
+    (lambda d: None, "is missing: start the run again"),
+    (lambda d: d.symlink_to(d.parent), "is a symlink: remove it"),
+    (lambda d: d.write_text(""), "is not a directory: remove it"),
+    (lambda d: d.mkdir(mode=0o700), "is not owned by this user: remove it"),
+    (lambda d: d.mkdir(mode=0o755), "has mode 0755, not 0700: run `chmod 700`"),
+], ids=["missing", "symlink", "file", "owner", "mode"])
+def test_a_refused_shell_folder_is_named_with_the_next_step(tmp_path, monkeypatch, make, message):
+    make(tmp_path / "data-shell")
+    if "owned" in message:
+        monkeypatch.setattr(claude, "_uid", lambda: -1)
+    with pytest.raises(RuntimeError, match=rf"the clean shell dir \(data-shell\) {message}"):
+        claude._stage_dir_ok(tmp_path / "data-shell", "clean shell")
+
+
+def test_staging_names_the_clean_shell_folder(tmp_path):
     (tmp_path / "data-shell").mkdir(mode=0o755)
-    with pytest.raises(RuntimeError, match=r"clean shell dir \(data-shell\) has mode 0755.*chmod 700"):
+    with pytest.raises(RuntimeError, match=r"clean shell dir \(data-shell\)"):
         claude.clean_shell()
 
 
