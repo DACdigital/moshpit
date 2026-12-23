@@ -32,6 +32,15 @@ def test_a_linked_scenario_file_is_replaced_not_written_through(acc, outside):  
     assert not link.is_symlink() and "## S1:" in link.read_text()
 
 
+def test_a_linked_scenarios_folder_is_refused_and_the_po_agent_is_told(acc, outside):  # noqa: F811
+    folder = acc.repo / ".moshpit" / "scenarios"
+    folder.symlink_to(outside)
+    acc.plan_and_approve_specs()
+    acc.until(lambda: acc.po_errors, "the refused write")
+    assert "scenarios cannot be read" in acc.po_errors[0] and str(acc.repo) not in acc.po_errors[0]
+    assert list(outside.iterdir()) == []
+
+
 @pytest.mark.parametrize("command", [
     "mkdir {evidence}/test-s1 && echo x > {evidence}/test-s1/shot.png",  # stops at the evidence copy
     "true",  # no evidence: only result.json is written
@@ -58,6 +67,20 @@ def test_a_linked_git_info_folder_is_not_written_through(repo, outside):
         WorktreeManager(repo).create("T-1")
     assert (outside / "exclude").read_text() == "keep\n"
     assert not (repo / ".worktrees").exists()
+
+
+def test_a_git_info_folder_that_cannot_be_written_stops_the_create_with_no_path(repo):
+    info = repo / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "exclude").write_text("keep\n")
+    info.chmod(0o555)
+    try:
+        with pytest.raises(WorktreeError, match=r"info/exclude: Permission denied") as e:
+            WorktreeManager(repo).create("T-1")
+    finally:
+        info.chmod(0o755)
+    assert str(repo) not in str(e.value)
+    assert (info / "exclude").read_text() == "keep\n" and not (repo / ".worktrees").exists()
 
 
 def test_a_linked_spec_file_is_replaced_on_withdraw(build_flow, outside):  # noqa: F811
