@@ -1,0 +1,95 @@
+"""An approved merge that does not happen, in a real browser, on a phone and on a desktop: the card says why, stays with
+the passes that wait for the person, and "Retry merge" merges once the file is out of the way.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import json
+import socket
+import threading
+
+import pytest
+
+from moshpit import db
+from tests.conftest import run_git
+from tests.test_ui_sign_checks import DIST, browser  # noqa: F401  (fixture)
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
+from tests.waiting import until
+
+SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
+
+
+@pytest.fixture
+def served(tmp_path):
+    """(base url, repo): the demo project; its merge gate is for a branch that adds cart.txt, and the person has an
+    untracked cart.txt."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    path, repo = tmp_path / "db" / "m.db", tmp_path / "repo"
+    seed_demo(path, repo)
+    run_git(repo, "checkout", "-q", "-b", "task/T-2")
+    (repo / "cart.txt").write_text("branch")
+    run_git(repo, "add", "cart.txt")
+    run_git(repo, "commit", "-q", "-m", "cart totals")
+    head = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "checkout", "-q", "main")
+    (repo / "cart.txt").write_text("mine")
+    conn = db.connect(path)
+    conn.execute("UPDATE task SET branch = 'task/T-2' WHERE project_id = ? AND id = 'T-2'", (DEMO_ID,))
+    conn.execute("UPDATE approval SET payload = ? WHERE project_id = ? AND gate = 'merge'",
+                 (json.dumps({"branch": "task/T-2", "head": head}), DEMO_ID))
+    conn.commit()
+    conn.close()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    yield f"http://127.0.0.1:{port}", repo
+    server.should_exit = True
+    t.join(timeout=5)
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("screen", ["", "/approvals"], ids=["home", "approvals"])
+def test_a_refused_merge_is_shown_and_can_be_retried(browser, served, tmp_path, screen, size):  # noqa: F811
+    url, repo = served
+    page = browser.new_page(viewport=SIZES[size])
+    try:
+        page.goto(f"{url}/#/p/{DEMO_ID}{screen}")
+        card = page.locator("article.pass", has_text="Merge task T-2")
+        card.get_by_role("button", name="Approve").click()
+        note = card.get_by_role("alert").filter(has_text="approved, but not merged")
+        note.wait_for()
+        assert "cart.txt" in note.inner_text() and str(repo) not in note.inner_text()
+        page.reload()
+        note.wait_for()
+        button = card.get_by_role("button", name="Retry merge")
+        button.scroll_into_view_if_needed()
+        box = button.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= SIZES[size]["width"]
+        assert size == "desktop" or box["height"] >= 44
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.screenshot(path=tmp_path / f"refused-{size}.png")
+        assert (repo / "cart.txt").read_text() == "mine"
+        with page.expect_response("**/tasks/T-2/merge") as r:
+            button.click()  # the file is still there
+        assert r.value.status == 409
+        card.get_by_role("alert").nth(1).wait_for()  # the reply to the retry, next to the stored reason
+        (repo / "cart.txt").rename(tmp_path / "kept.txt")
+        card.get_by_role("button", name="Retry merge").click()
+        card.get_by_role("button", name="Retry merge").wait_for(state="detached")
+        until(lambda: (repo / "cart.txt").exists(), "merged", observe=lambda: "no file")
+        assert (repo / "cart.txt").read_text() == "branch"
+        page.goto(f"{url}/#/p/{DEMO_ID}/approvals")
+        card.get_by_text("approved", exact=True).wait_for()
+        assert card.get_by_role("alert").count() == 0
+    finally:
+        close_page(page)
