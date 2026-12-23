@@ -1560,8 +1560,8 @@ class RunManager:
         with self._db() as c:
             stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
             c.commit()
-        if self.flow is not None:
-            self.flow.replay_held()
+        if replay := getattr(self.flow, "replay_held", None):  # a step this work's stop refused goes now
+            replay()
 
     def _lift_project(self, pid: str) -> None:
         with self._db() as c:
