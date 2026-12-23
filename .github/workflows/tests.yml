@@ -147,7 +147,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests
           mkdir -p /run/sshd  # sshd does not start without it, and a container has no init that makes it
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa
