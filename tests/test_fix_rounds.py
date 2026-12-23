@@ -191,7 +191,7 @@ def test_the_lead_cannot_approve_a_gate_left_from_before_a_send_back(flow):
     lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     with pytest.raises(GateError) as e:
         asyncio.run(engine.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
-    assert e.value.code == "NOT_READY"
+    assert e.value.code == "HUMAN_ONLY"  # the send back marked the gate as an override
     assert f.phase()["discovery"] != "done" and f.approvals("phase")
     set_verdict_stage(f)
     verdict(f)  # a "not yet" while that gate is still open hands it to the person
@@ -252,6 +252,19 @@ def gate_from_the_old_code(f, stage="ready", verdict_json='{"best": false, "summ
     with f.c.app.state.flow.conn() as c:  # no override mark: the old code wrote none
         c.execute("UPDATE discovery SET stage = ?, verdict = ? WHERE project_id = 'demo'", (stage, verdict_json))
         approvals.raise_gate(c, f.c.app.state.bus, "demo", "phase", "Sign", payload={"phase_id": "discovery"})
+
+
+def test_the_lead_cannot_approve_an_unmarked_gate_without_a_ready_verdict(flow):
+    f = flow
+    start(f, lead_says(True), autonomous=True)
+    gate = f.until(lambda: f.approvals("phase"), "gate")[0]
+    with f.c.app.state.flow.conn() as c:  # the old code could leave a "not yet" behind a gate of the lead
+        c.execute("""UPDATE discovery SET verdict = '{"best": false, "summary": "No."}'""")
+        c.commit()
+    lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+    with pytest.raises(GateError) as e:
+        asyncio.run(f.c.app.state.runs.gate.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
+    assert e.value.code == "NOT_READY" and f.approvals("phase")
 
 
 def old_gate_before_any_verdict(f):
