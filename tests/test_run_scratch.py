@@ -243,16 +243,19 @@ def test_no_folder_lock_stays_open_after_a_run(env):
     env.sdk.behavior = writing(seen, finish_behavior())
     tid = env.task()
 
+    def held() -> list[str]:
+        paths = []
+        for fd in os.listdir("/proc/self/fd"):
+            with contextlib.suppress(OSError):
+                paths.append(os.readlink(f"/proc/self/fd/{fd}"))
+        return [p for p in paths if p.startswith(str(scratch_root(env)))]
+
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
-        await env.until(lambda: "tmp" in seen and not leftovers(env))
+        # The lock is closed after the folder is gone, so wait for the lock and not only for the folder.
+        await env.until(lambda: "tmp" in seen and not leftovers(env) and not held(), what="the folder lock to close")
 
     run(go())
-    held = []
-    for fd in os.listdir("/proc/self/fd"):
-        with contextlib.suppress(OSError):
-            held.append(os.readlink(f"/proc/self/fd/{fd}"))
-    assert not [p for p in held if p.startswith(str(scratch_root(env)))]
 
 
 @pytest.mark.parametrize("why", ["root not private", "another user"])
