@@ -1,7 +1,7 @@
 """Lead agent driver: starts the lead run, tells it about approvals set to `lead`, hands it over daily.
 
-The lead decides through the moshpit_decide and moshpit_escalate tools of its own session
-(runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
+The lead settles approvals through the moshpit_decide, moshpit_answer and moshpit_escalate tools of its own
+session (runs/manager.py). This module only starts it, nudges it and schedules the handoff. It also gives a question the
 lead never answered to the human once the project's `lead.answer_timeout_min` has passed, or when the lead run ends.
 """
 
@@ -122,6 +122,8 @@ class LeadAgent:
                 await asyncio.sleep(self.poll_s)
         live = mgr.lead_runs(project_id)
         if live:
+            if manual:
+                mgr.lift_for_live_lead(project_id)
             return live[0][1], False
         run = await mgr.start_lead(project_id, manual=manual)
         return run["id"], True

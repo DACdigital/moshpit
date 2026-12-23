@@ -145,7 +145,7 @@ def test_lead_routes_start_once_and_show_the_digest(api):
     d = api.get(f"{P}/lead/digest").json()["digest"]
     assert d.startswith("# Project digest: Demo (demo)")
     first = api.post(f"{P}/lead").json()
-    assert first == {"run_id": "A-01.1", "started": True}
-    assert api.post(f"{P}/lead").json() == {"run_id": "A-01.1", "started": False}
+    assert first == {"run_id": "A-01.1", "started": True, "state": "running", "reason": None}
+    assert api.post(f"{P}/lead").json() == {**first, "started": False}
     run = until(lambda: (g := api.get(f"{P}/runs/A-01.1").json())["events"] and g)
     assert run["agent_id"] == "A-01"

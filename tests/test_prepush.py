@@ -81,6 +81,32 @@ def test_prepush_runs_from_any_directory_with_a_relative_path(fake, tmp_path, cw
     assert "tests/test_a.py" in log
 
 
+def test_prepush_started_through_a_symlink_resolves_to_the_real_repo_root(fake, tmp_path):
+    # the repo is reached through a symlinked directory; the start path must resolve to the real repo, not the link
+    _commit(fake, "tests/test_a.py")
+    link = tmp_path / "link"
+    link.symlink_to(fake, target_is_directory=True)
+    proc, log = _run(fake, tmp_path, script=str(link / "scripts" / "prepush.sh"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "uv run pytest" in log
+    # the wrapped script is the real repo's file, so no symlinked start path is carried into the run
+    assert str(link) not in log
+    assert str(fake / "scripts" / "prepush.sh") in log
+
+
+@pytest.mark.parametrize("changed,expect", [
+    (["tests/test_a.py"], "prepush: 1 related test file:"),
+    (["tests/test_a.py", "tests/test_b.py"], "prepush: 2 related test files:"),
+], ids=["one test", "two tests"])
+def test_the_related_test_count_line_is_singular_or_plural(fake, tmp_path, changed, expect):
+    # the count line reads "1 related test file:" for one test and "N related test files:" for many
+    for rel in changed:
+        _commit(fake, rel)
+    proc, _ = _run(fake, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert expect in proc.stdout.splitlines()
+
+
 def test_an_inherited_prepush_wrapped_does_not_skip_the_scope(fake, tmp_path):
     _commit(fake, "tests/test_a.py")
     proc, log = _run(fake, tmp_path, env={"PREPUSH_WRAPPED": "1"})
@@ -156,3 +182,30 @@ def test_prepush_fails_when_a_check_fails(fake, tmp_path):
     assert proc.returncode == 1
     assert "prepush: FAIL at scripts/check-safe-reads.sh" in proc.stderr
     assert "PASS" not in proc.stdout
+
+
+def _mutation_exit(tmp_path: Path, code: int) -> None:
+    """A fake uv that ends the guard-mutation command with `code` and logs it with its arguments."""
+    _exe(tmp_path / "bin" / "uv",
+         f'echo "uv $*" >> "$FAKE_LOG"\ncase "$*" in *guard_mutation*) exit {code} ;; esac')
+
+
+@pytest.mark.parametrize("code,ok,last", [
+    (0, True, "prepush: PASS"),
+    (3, True, "prepush: PASS (skipped: guard mutation incomplete)"),
+    (1, False, None),
+    (2, False, None),
+], ids=["none survived", "incomplete", "a guard survived", "tool error"])
+def test_the_guard_mutation_exit_code_decides_the_prepush_result(fake, tmp_path, code, ok, last):
+    _commit(fake, "tests/test_a.py")
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+    _mutation_exit(tmp_path, code)
+    proc, log = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)})
+    assert f"-m tools.guard_mutation --base origin/main --pr-body-file {body}" in log
+    if ok:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert proc.stdout.splitlines()[-1] == last
+    else:
+        assert proc.returncode == 1
+        assert "prepush: FAIL at guard mutation" in proc.stderr and "PASS" not in proc.stdout

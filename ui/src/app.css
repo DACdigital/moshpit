@@ -216,7 +216,7 @@ table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-al
 
 /* modal */
 .scrim { position: fixed; inset: 0; z-index: 100; background: rgba(5,4,8,.72); display: grid; place-items: center; padding: 20px; }
-.modal { width: min(520px, 100%); background: var(--card); color: var(--card-text); border: 2px solid var(--ink-hard); border-radius: 8px; padding: 20px 22px; box-shadow: 0 20px 50px rgba(0,0,0,.6); }
+.modal { width: min(520px, 100%); background: var(--card); color: var(--card-text); border: 2px solid var(--ink-hard); border-radius: 8px; padding: 20px 22px; box-shadow: 0 20px 50px rgba(0,0,0,.6); max-height: 92vh; overflow-y: auto; }
 [data-theme="neon"] .modal { border-color: #4A4158; }
 .modal h3 { margin: 0 0 8px; font: 400 28px/1 var(--display); }
 .modal p { margin: 0 0 14px; color: var(--card-text-2); }
@@ -380,7 +380,7 @@ a.chip { text-decoration: none; }
   h2.sec { font-size: 22px; flex-wrap: wrap; }
   .card { padding: 14px; }
   .scrim { padding: 12px; }
-  .modal { padding: 16px; max-height: 92vh; overflow-y: auto; }
+  .modal { padding: 16px; }
 
   /* touch targets */
   .btn, .btn-sm, .chip[href], .seg2 button, .tabs button, .opt, select, input[type=text], input[type=number], input[type=search] { min-height: 44px; }

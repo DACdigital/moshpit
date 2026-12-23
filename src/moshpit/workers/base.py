@@ -1,7 +1,7 @@
 """Worker adapter interface and normalized events (docs/spec/worker-adapter.md)."""
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Literal, Protocol
+from typing import TYPE_CHECKING, Any, AsyncIterator, Literal, Protocol
 
 from moshpit.workers.readonly import DEFAULT_PROGRAMS
 
@@ -177,3 +177,13 @@ class UnwiredGate:
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *,
                      project_id: str) -> dict:
         raise RuntimeError("The gate engine is not wired yet.")
+
+
+if TYPE_CHECKING:
+    # The test fake is held to this protocol: one typed assignment that mypy checks, so `mypy src` - the
+    # run CI and prepush do - fails when FakeGate differs from GateClient. They type-check src only and
+    # the workflows stay as they are, so the assignment lives in a file they check. When it fails, add
+    # the missing method to the fake in tests/run_env.py.
+    from tests.run_env import FakeGate
+
+    _fake_gate_satisfies_protocol: GateClient = FakeGate()

@@ -177,15 +177,9 @@ class FlowService:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
     def _spawn(self, coro) -> None:
-        kills = stops.decided(self.get_mgr().kills)  # decided now: a Kill before it starts anything refuses it
-        step = coro
-
-        async def dated() -> None:
-            with stops.decision(kills):
-                await step
-
-        coro = dated()
-        t = asyncio.create_task(coro)
+        # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
+        kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
+        t = stops.dated_task(coro, kills)
         self.background.add(t)
         t.add_done_callback(self.background.discard)
 
@@ -1186,7 +1180,13 @@ class FlowService:
         if out["passed"]:
             try:
                 await self.start_review(pid, tid)
-            except GateError as e:
+            except (GateError, RunError) as e:
+                if e.code == stops.STOPPED:  # a Kill came during the checks: not a failed review, the task waits
+                    with self.conn() as c:
+                        audit.record(c, pid, "review not started", "task", tid, {"why": "stopped by you"},
+                                     actor_type="moshpit", actor_id="moshpit")
+                        c.commit()
+                    return
                 if e.code not in start_queue.BUSY_CODES:
                     raise  # not a busy refusal: the one place a failed review step goes
                 self.park_start(pid, tid, "review", "reviewer", {}, e)
@@ -1336,7 +1336,7 @@ class FlowService:
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
-        with self._working(pid, tid), stops.decision(stops.decided(self.get_mgr().kills)):
+        with self._working(pid, tid):
             return await self._send_back_step(pid, tid, text, stuck_note)
 
     async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
@@ -2741,4 +2741,4 @@ class FlowService:
     async def _stop_runs(self, pid: str, runs: list[str]) -> None:
         for run in runs:
             with contextlib.suppress(Exception):
-                await self.get_mgr().stop(pid, run, by_moshpit=True)
+                await self.get_mgr().stop(pid, run)

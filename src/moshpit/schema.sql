@@ -463,14 +463,6 @@ CREATE TABLE IF NOT EXISTS start_stop (
   PRIMARY KEY (project_id, scope)
 );
 
--- A worker run a person stopped (schema 28): `work` is its task, or its agent when it has none.
-CREATE TABLE IF NOT EXISTS stop_work (
-  project_id TEXT NOT NULL REFERENCES project(id),
-  work TEXT NOT NULL,
-  stopped_at TEXT NOT NULL,
-  PRIMARY KEY (project_id, work)
-);
-
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),
