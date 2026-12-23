@@ -1,5 +1,6 @@
 """The operator command store: commands are set or adopted by the operator, agent text only ever becomes a proposal."""
 
+import ast
 import hashlib
 import re
 from pathlib import Path
@@ -12,7 +13,7 @@ from moshpit.commands import CommandError
 ROLE = ("INSERT INTO role (project_id, id, uid, name, label, status, created_by, avatar_family, worker, model, purpose,"
         " mode, tools, eval_command, budget, rule_sets, context, prompt, created_at)"
         " VALUES (?, ?, ?, 'R', 'R', 'active', 'human', 'a', 'claude', 'm', 'p', 'build', '{}', ?, '{}', '[]', '{}', 'x', 't')")
-NEW_TABLES = ("project_command", "command_proposal", "project_setting")
+NEW_TABLES = ("project_command", "command_proposal", "repo_command", "project_setting")
 
 
 def sha(text: str) -> str:
@@ -205,19 +206,42 @@ def test_store_changes_never_write_the_old_columns(store):
     assert old_columns(store) == ("old setup", "old test")
 
 
-# Modules that read the old command columns today. Later parts move them to the store and shrink this list; a module
-# that starts reading the columns fails here.
-OLD_COLUMN_READERS = {"db.py", "sync.py", "loader.py", "worktree.py", "api.py", "flow/checks.py", "flow/merge.py",
-                      "runs/manager.py", "flow/buildstart.py", "flow/routes.py", "flow/service.py"}
+OLD_COLUMN = re.compile(r"\b(setup_command|test_command|eval_command)\b")
+SQL = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|WHERE|SET|FROM|VALUES)\b|^\s*,|,\s*$")
 
 
-def test_no_new_module_reads_the_old_command_columns():
+def old_column_uses(source: str) -> set[int]:
+    """Lines where a string names an old command column: as a key (row["test_command"]) or inside SQL. A text for
+    people that names the key of project.yaml is neither; the YAML model has attributes, not strings."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = re.sub(r"'[^']*'", "''", node.value)  # an SQL literal is a value, not a column
+            if OLD_COLUMN.fullmatch(text) or (OLD_COLUMN.search(text) and SQL.search(text)):
+                found.add(node.lineno)
+    return found
+
+
+@pytest.mark.parametrize("source,used", [
+    ('p["test_command"]', True), ('p.get("setup_command")', True),
+    ('c.execute("SELECT eval_command FROM role")', True), ('c.execute("UPDATE project SET a=?, test_command=?")', True),
+    ('c.execute("INSERT INTO project (name, setup_command,"\n " x)")', True), ("p.setup_command", False),
+    ('"Set test_command in project.yaml"', False),
+    ("c.execute(\"SELECT 1 FROM a WHERE x IN ('build needs test_command')\")", False),
+])
+def test_the_column_guard_sees_keys_and_sql_only(source, used):
+    assert bool(old_column_uses(source)) is used
+
+
+def test_no_code_uses_the_old_command_columns():
+    """Only the migrations read them (db.py), and nothing writes them."""
     src = Path(commands.__file__).parent
-    pattern = re.compile(r"\b(setup_command|test_command|eval_command)\b")
-    readers = {p.relative_to(src).as_posix() for p in src.rglob("*.py")
-               if pattern.search(p.read_text(encoding="utf-8"))}
-    assert readers <= OLD_COLUMN_READERS, sorted(readers - OLD_COLUMN_READERS)
-    assert "commands.py" not in readers
+    found = {p.relative_to(src).as_posix() for p in src.rglob("*.py") if old_column_uses(p.read_text(encoding="utf-8"))}
+    assert found == {"db.py"}
+    tree = ast.parse((src / "db.py").read_text(encoding="utf-8"))
+    inside = {f.name for f in tree.body if isinstance(f, ast.FunctionDef)
+              and old_column_uses(ast.unparse(f))}
+    assert inside == {"_add_columns", "_old_commands"}
 
 
 # --- set and get -------------------------------------------------------------------------------------------------
@@ -620,4 +644,33 @@ def test_commands_synced_before_sync_proposed_them_are_proposed_on_upgrade(tmp_p
     assert {p["name"]: p["text"] for p in commands.pending(c, "p")} == {
         "test": "make test new", "eval:builder": "make eval", "eval:qa": "make qa"}
     assert commands.get(c, "p", "setup") == ["make", "other"]
+    c.close()
+
+
+# --- what the repository offers, filled in on upgrade ------------------------------------------------------------
+
+def test_the_upgrade_fills_what_the_repository_offers(tmp_path):
+    """Until the next sync, a waiting, a refused and a dropped command must look as they are."""
+    path = tmp_path / "db" / "old.db"
+    db.init_db(path)
+    c = db.connect(path)
+    add_project(c, setup="make setup", test="run {nope}")
+    add_role(c, "builder", "make eval")
+    add_role(c, "Bad_Role", "make eval")
+    for name in ("acceptance", "eval:gone"):
+        commands.propose(c, "p", name, "make x", source_file=None, source_commit=None, reason="r")
+        commands.adopt(c, "p", name, sha("make x"), by="local")
+    c.execute("DROP TABLE repo_command")
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version VALUES (30)")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    c = db.connect(path)
+    assert "not accepted yet" in commands.waiting(c, "p", "setup")
+    assert "cannot be used" in commands.waiting(c, "p", "test")
+    assert "not accepted yet" in commands.waiting(c, "p", "eval:builder")
+    assert [(s["name"], s["code"]) for s in commands.skipped(c, "p")] == [
+        ("test", "UNKNOWN_PLACEHOLDER"), ("eval:Bad_Role", "UNKNOWN_COMMAND")]
+    assert {a["name"]: a["dropped"] for a in commands.accepted(c, "p")} == {"acceptance": False, "eval:gone": True}
     c.close()

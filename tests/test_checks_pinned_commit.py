@@ -10,6 +10,7 @@ import pytest
 
 from moshpit import db, sandbox
 from moshpit.flow import checks
+from tests.command_store import set_command
 from tests.conftest import run_git
 
 
@@ -28,8 +29,8 @@ def env(tmp_path, repo, conn):
     conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, worktree_path, created_by,"
                  " created_at) VALUES ('p','T-1',?,'ph','t','building','task/x',?,'t',?)",
                  (db.new_uid(), str(wt), db.now()))
-    conn.commit()
-    project = {"id": "p", "repo_path": str(repo), "main_branch": "main", "test_command": "fake-test"}
+    set_command(conn, "test", "fake-test", pid="p")
+    project = {"id": "p", "repo_path": str(repo), "main_branch": "main"}
     task = dict(conn.execute("SELECT * FROM task WHERE id='T-1'").fetchone())
     return repo, wt, project, task
 

@@ -21,6 +21,7 @@ from moshpit.runs.manager import HANDOFF_PROMPT, RunError, RunManager
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from moshpit.workers.base import AuthStatus
+from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_control_mcp import Mcp, mc  # noqa: F401  (mc is a fixture)
@@ -763,7 +764,7 @@ def test_the_lead_route_says_what_became_of_the_start(tmp_path, repo, monkeypatc
 def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa: F811
     hang(env)
     tid = env.task("built", "ready")
-    env.conn.execute("UPDATE project SET test_command = 'sleep 3' WHERE id = 'demo'")  # the Kill lands meanwhile
+    set_command(env.conn, "test", "sleep 3")  # the Kill lands meanwhile
     env.conn.commit()
 
     async def go():

@@ -97,14 +97,14 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path,
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     gate = tmp_path / "let-the-checks-end"  # both test commands run until the test creates this file
-    project = {"repo_path": str(repo), "main_branch": "main",
-               "test_command": f"while [ ! -e {gate} ]; do sleep 0.02; done"}
+    project = {"repo_path": str(repo), "main_branch": "main"}
+    held = ["sh", "-c", f"while [ ! -e {gate} ]; do sleep 0.02; done"]
     stale = wts / "_merge-T-1-dead"
     stale.mkdir()
     import os
     os.utime(stale, (1_000_000_000, 1_000_000_000))  # a fixed old mtime: the folder is stale, whatever today is
     res, seen = [], []
-    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, test=held, timeout=30))) for _ in range(2)]
     for t in ts:
         t.start()
     def no_failed_call():
@@ -175,9 +175,9 @@ def test_the_acceptance_commit_is_the_merge_recorded_before_any_project_command(
 
     monkeypatch.setattr(sandbox, "run_project_command", tests_that_move_head)
     monkeypatch.setattr(acceptance, "run", fake_acceptance)
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "true"}
-    res = checks.merged_with_main(project, task, timeout=30, acceptance_spec={"item": "R-1", "pid": "p"},
-                                  data_dir=tmp_path / "data")
+    project = {"repo_path": str(repo), "main_branch": "main"}
+    res = checks.merged_with_main(project, task, test=["true"], timeout=30,
+                                  acceptance_spec={"item": "R-1", "pid": "p"}, data_dir=tmp_path / "data")
     assert res["ok"], res
     assert seen == heads and len(heads) == 1
 
@@ -193,7 +193,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
     wts = tmp_path / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": None}
+    project = {"repo_path": str(repo), "main_branch": "main"}
     real_run = subprocess.run
     guard = threading.Lock()
     state = {"in_flight": 0, "most": 0, "ops": 0}

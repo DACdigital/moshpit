@@ -1,0 +1,234 @@
+"""Setup, test, eval and the merge check run only commands the operator accepted, and say in plain words what waits."""
+
+import contextlib
+import json
+
+import pytest
+
+from moshpit import commands, db, sandbox
+from tests.command_store import accept, clear, set_command
+from tests.flow_env import GOOD_ADD, PLAN, builder, make_api
+
+WAITS = "from the repository is not accepted yet. Accept it under 'Commands to review' on the project home page"
+SETUP_WAITS = "waiting for you to accept the setup command"
+EVAL_PLAN = {"milestones": [{"id": "M1", "name": "Core", "items": [{"id": "R-1", "title": "Add", "spec": "1. add works.",
+             "tasks": [{"title": "Add", "owns": ["add.py"], "role": "agentic-engineer"}]}]}]}
+
+
+@pytest.fixture
+def f(build_api):
+    client, flow = build_api(auto_review=False)
+    with client:
+        yield flow
+
+
+@contextlib.contextmanager
+def store(f):
+    with f.c.app.state.flow.conn() as c:
+        yield c
+        c.commit()
+
+
+def offer(f, name, line, source=".moshpit/project.yaml"):
+    """The repository has this command and the operator has not accepted it."""
+    with store(f) as c:
+        clear(c, name)
+        try:
+            commands.offer(line)
+        except commands.CommandError as e:
+            commands.note_repo(c, "demo", name, line, source, None, e)
+        else:
+            commands.note_repo(c, "demo", name, line, source, None)
+            commands.propose(c, "demo", name, line, source, None, "from the repository")
+
+
+def ready(f, plan=PLAN):
+    tid = f.plan_and_approve_specs(plan)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    return tid
+
+
+def built(f, plan=PLAN, role="backend-dev"):
+    f.script.on[role] = builder({"add.py": GOOD_ADD})
+    tid = ready(f, plan)
+    f.ok(f.post("/build/dispatch"))
+    f.wait_task(tid, "review")
+    return tid
+
+
+def error(r):
+    assert r.status_code == 409, r.text
+    return r.json()["error"]["code"], r.json()["error"]["message"]
+
+
+# checks -------------------------------------------------------------------------------------------------------------
+
+def test_an_unaccepted_test_command_never_runs_and_the_checks_say_where_to_accept_it(f):
+    tid = built(f)
+    offer(f, "test", "touch ran")
+    code, message = error(f.post(f"/tasks/{tid}/checks/run"))
+    assert (code, message) == ("COMMAND_NOT_ACCEPTED", f"The test command {WAITS}.")
+    assert f.sql("SELECT * FROM test_result") == []
+    with store(f) as c:
+        accept(c)
+    assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"]
+    assert [r["command"] for r in f.sql("SELECT command FROM test_result")] == ["touch ran"]
+
+
+def test_an_unaccepted_eval_stops_the_checks_before_the_tests(f):
+    tid = built(f, EVAL_PLAN, "agentic-engineer")
+    offer(f, "eval:agentic-engineer", "touch ran")
+    code, message = error(f.post(f"/tasks/{tid}/checks/run"))
+    assert (code, message) == ("COMMAND_NOT_ACCEPTED", f"The eval command of the role agentic-engineer {WAITS}.")
+    assert f.sql("SELECT * FROM test_result") == []
+
+
+def test_a_text_that_cannot_be_a_command_is_not_taken_for_no_command(f):
+    tid = built(f, EVAL_PLAN, "agentic-engineer")
+    offer(f, "eval:agentic-engineer", "run {nope}", ".moshpit/roles/agentic-engineer.md")
+    code, message = error(f.post(f"/tasks/{tid}/checks/run"))
+    assert code == "COMMAND_NOT_ACCEPTED"
+    assert message == ("The eval command of the role agentic-engineer from the repository cannot be used: unknown "
+                       "placeholder {nope}. Change it in .moshpit/roles/agentic-engineer.md, then accept it under "
+                       "'Commands to review' on the project home page.")
+
+
+def test_a_newer_proposal_does_not_stop_the_accepted_command(f):
+    tid = built(f)
+    with store(f) as c:
+        commands.propose(c, "demo", "test", "touch newer", None, None, "from the repository")
+    assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"]
+    assert [r["command"] for r in f.sql("SELECT command FROM test_result")] == ["python3 check.py"]
+
+
+def test_an_accepted_command_with_a_placeholder_is_refused_with_the_reason(f):
+    tid = built(f)
+    with store(f) as c:
+        set_command(c, "test", "serve {port}")
+    code, message = error(f.post(f"/tasks/{tid}/checks/run"))
+    assert code == "COMMAND_UNUSABLE" and message.startswith("The test command cannot run: no value for {port}. Change it")
+
+
+# merge --------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,said", [("test", "The test command"),
+                                       ("eval:agentic-engineer", "The eval command of the role agentic-engineer")])
+def test_a_merge_waits_for_a_command_that_is_not_accepted(f, name, said):
+    """The results are from before: a merge check without the test command would pass on nothing."""
+    tid = built(f, EVAL_PLAN, "agentic-engineer")
+    f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    offer(f, name, "false")
+    code, message = error(f.post(f"/tasks/{tid}/merge-request"))
+    assert code == "CHECKS_REQUIRED" and f"{said} {WAITS}" in message
+    assert f.approvals("merge") == []
+
+
+def test_the_merge_check_runs_the_accepted_command(f):
+    tid = built(f)
+    f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    with store(f) as c:
+        set_command(c, "test", "false")
+    code, message = error(f.post(f"/tasks/{tid}/merge-request"))
+    assert code == "MERGE_CHECK" and "tests fail" in message
+
+
+# the review step ------------------------------------------------------------------------------------------------------
+
+def test_a_review_stuck_on_an_unaccepted_command_says_what_to_do_and_a_retry_refuses_until_then(build_api):
+    client, f = build_api()
+    with client:
+        offer(f, "test", "python3 check.py")
+        f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+        tid = ready(f)
+        f.ok(f.post("/build/dispatch"))
+        f.wait_task(tid, "stuck")
+        detail = f.get("/next").json()["action"]["detail"]
+        assert f"The test command {WAITS}. Then retry the review." in detail
+        code, message = error(f.post(f"/tasks/{tid}/retry-review"))
+        assert (code, message) == ("COMMAND_NOT_ACCEPTED", f"The test command {WAITS}.")
+        with store(f) as c:
+            accept(c)
+        f.ok(f.post(f"/tasks/{tid}/retry-review"))
+        f.until(lambda: f.sql("SELECT 1 FROM test_result WHERE outcome = 'pass'"), "the accepted command ran")
+
+
+def test_the_build_card_says_to_accept_a_test_command_the_repository_already_has(f):
+    offer(f, "test", "python3 check.py")
+    card = f.get("/next").json()["action"]
+    assert card["kind"] == "setup" and card["detail"] == f"The test command {WAITS}."
+
+
+# setup --------------------------------------------------------------------------------------------------------------
+
+def test_a_task_waits_for_the_setup_command_and_is_not_a_failed_run(f):
+    tid = ready(f)
+    offer(f, "setup", "touch ran")
+    out = f.ok(f.post("/build/dispatch"))
+    assert out == {"started": [], "waiting": [{"task_id": tid, "code": "COMMAND_NOT_ACCEPTED"}]}
+    code, message = error(f.post(f"/tasks/{tid}/worktree"))
+    assert (code, message) == ("COMMAND_NOT_ACCEPTED", f"The setup command {WAITS}.")
+    task = f.task(tid)
+    assert task["status"] == "ready" and task["worktree_path"] is None
+    assert f.sql("SELECT 1 FROM run WHERE agent_id = 'A-05'") == []
+    assert [w["reason"] for w in f.get("/build/dispatcher").json()["waiting"]] == [SETUP_WAITS]
+    card = f.get("/next").json()["action"]
+    assert card["kind"] == "accept_command" and SETUP_WAITS in card["title"]
+    assert card["detail"] == f"The setup command {WAITS}."
+
+
+def test_a_task_that_has_its_worktree_does_not_wait_for_setup(f):
+    tid = built(f)
+    offer(f, "setup", "touch ran")
+    with store(f) as c:
+        c.execute("UPDATE task SET status = 'ready' WHERE id = ?", (tid,))
+    assert SETUP_WAITS not in [w["reason"] for w in f.get("/build/dispatcher").json()["waiting"]]
+    assert f.get("/next").json()["action"]["kind"] != "accept_command"
+
+
+def test_without_a_setup_command_the_task_starts(f):
+    tid = ready(f)
+    assert [s["task_id"] for s in f.ok(f.post("/build/dispatch"))["started"]] == [tid]
+
+
+def test_accepting_the_setup_command_starts_the_waiting_task_at_once(build_api, monkeypatch):
+    """The dispatcher hears of the operator's change: it has no tick in tests."""
+    client, f = build_api(dispatch_auto=True)
+    real, ran = sandbox.run_project_command, []
+
+    def with_network(cmd, *, kind, **kw):  # as if the sandbox had a network for setup
+        if kind != "setup":
+            return real(cmd, kind=kind, **kw)
+        ran.append(cmd)
+        return sandbox.RunResult(0)
+
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)
+    monkeypatch.setattr(sandbox, "run_project_command", with_network)
+    ui = {"origin": "http://127.0.0.1", "host": "127.0.0.1", "sec-fetch-site": "same-origin"}
+    with client:
+        offer(f, "setup", "make setup")
+        tid = ready(f)
+        f.until(lambda: SETUP_WAITS in [json.loads(r["detail"])["reason"] for r in f.sql(
+            "SELECT detail FROM audit_event WHERE action = 'dispatch waits' AND object_id = ?", tid)], "the task waits")
+        assert ran == []
+        [p] = f.ok(f.get("/commands", headers=ui))["proposals"]
+        f.ok(f.post("/commands/adopt", {"name": "setup", "sha256": p["sha256"]}, headers=ui))
+        f.until(lambda: f.task(tid)["status"] != "ready", "the task started")
+        assert ran == [["make", "setup"]]
+
+
+def test_everything_runs_on_a_database_without_the_old_columns(tmp_path, repo, monkeypatch):
+    """The proof that no code path reads or writes them: they are gone, and the whole way to a merge gate works."""
+    client, f = make_api(tmp_path, repo, monkeypatch, eval_command="python3 check.py", auto_review=False)
+    conn = db.connect(tmp_path / "db" / "api.db")
+    for table, column in (("project", "setup_command"), ("project", "test_command"), ("role", "eval_command")):
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    conn.commit()
+    conn.close()
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+        tid = built(f, EVAL_PLAN, "agentic-engineer")
+        run = f.ok(f.post(f"/tasks/{tid}/checks/run"))
+        assert [(r["kind"], r["outcome"]) for r in run["results"]] == [("tests", "pass"), ("eval", "pass")]
+        assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["outcome"] == "pending"
