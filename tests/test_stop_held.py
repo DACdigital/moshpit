@@ -474,3 +474,94 @@ def test_a_lead_stopped_in_its_restart_wait_keeps_nothing_to_restart_it(env):  #
 
     asyncio.run(go())
     assert env.q("SELECT * FROM held_step") == []
+
+
+def test_resume_run_carries_the_kept_note(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        run = await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        env.conn.commit()
+        env.mgr.flow = flow
+        await env.mgr.stop("demo", run["id"])
+        await env.until(lambda: env.run(run["id"])["status"] == "interrupted")
+        await flow._send_back("demo", tid, NOTE)
+        await env.mgr.resume_run("demo", run["id"], manual=True)
+        await env.until(lambda: any("rename the flag" in p for p in prompts(env)), 10, "the note")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("back", ["resume run", "the lead restarts it"])
+def test_a_merge_rejected_after_a_kill_set_the_task_aside_keeps_the_note(env, back):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        run = await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        env.conn.commit()
+        env.mgr.flow = flow
+        await env.mgr.kill_all()
+        await env.until(lambda: env.run(run["id"])["status"] == "interrupted")
+        with flow.conn() as c:
+            flow.merge_rejected(c, {"id": "AP-1", "project_id": "demo", "task_id": tid,
+                                    "decision_note": "rename the flag"})
+            c.commit()
+        if back == "resume run":
+            await env.mgr.resume_run("demo", run["id"], manual=True)
+        else:
+            await wire(env).ensure("demo", manual=True)
+            await flow.restart_stopped("demo", tid, actor_id="A-01")
+            await flow.dispatcher.run_pass("demo")
+        await env.until(lambda: any("rename the flag" in p for p in prompts(env)), 10, "the note")
+        assert task(env, tid)["status"] == "building"
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_resumed_reviewer_is_not_told_what_the_builder_was(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        await in_review(env, tid)
+        env.mgr.flow = flow
+        review = await flow.start_review("demo", tid)
+        await env.settle()
+        await env.mgr.stop("demo", review["id"], by_moshpit=True)
+        await env.until(lambda: env.run(review["id"])["status"] == "interrupted")
+        env.conn.execute("INSERT INTO builder_note (project_id, task_id, note) VALUES ('demo', ?, ?)", (tid, NOTE))
+        env.conn.commit()
+        await env.mgr.resume_run("demo", review["id"], manual=True)
+        await env.settle()
+        assert not any("rename the flag" in p for p in prompts(env))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_merge_rejected_on_a_task_stuck_for_another_reason_keeps_nothing(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        await in_review(env, tid)
+        await flow.review_step_failed("demo", tid, "TEST_FAILURES", "tests failed")
+        with flow.conn() as c:
+            assert flow.merge_rejected(c, {"id": "AP-1", "project_id": "demo", "task_id": tid,
+                                           "decision_note": "rename the flag"}) == {}
+            c.commit()
+
+    asyncio.run(go())
+    assert env.q("SELECT * FROM builder_note") == []
