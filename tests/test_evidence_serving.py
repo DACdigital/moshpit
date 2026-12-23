@@ -238,6 +238,22 @@ def test_evidence_with_a_name_that_is_not_utf8_is_listed_and_opens(client, data,
     assert sorted(client.get(u).content for u in links) == [b"0\n", b"1\n", b"2\n"]
 
 
+@pytest.mark.parametrize("names", [
+    [b"n" * 250 + b"\xff.png", b"n" * 250 + b"\xfe.png", b"n" * 250 + b"\xfd.png"],  # the same name once stored
+    [b"phone-" + b"n" * 245 + b".png"],  # "phone--" goes in front
+    [b"phone-n" + "\u00e9".encode() * 122 + b".png"],  # the cut is in the middle of a character
+], ids=["equal names", "viewport", "two-byte characters"])
+def test_evidence_whose_stored_name_would_be_too_long_is_shortened(client, data, shown, tmp_path, names):
+    (tmp_path / "wt").mkdir()
+    for i, n in enumerate(names):
+        assert len(n) >= 254
+        (tmp_path / "wt" / os.fsdecode(n)).write_bytes(b"%d" % i)
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}],
+            "command": "mkdir {evidence}/test-s1; cp *.png {evidence}/test-s1/"}
+    acceptance.run({}, spec, tmp_path / "wt", data, task_id="T-1", commit=None, timeout=20)
+    assert sorted(client.get(u).content for u in shown()) == [b"%d" % i for i in range(len(names))]
+
+
 def test_a_stored_file_that_has_no_link_does_not_break_the_view(client, folder, shown):
     """A run stored before names were made valid."""
     (folder / "result.json").write_text('{"outcome": "pass", "ran_at": "x", "message": "", "task_id": "T-1"}')
