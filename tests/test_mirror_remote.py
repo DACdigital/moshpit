@@ -18,6 +18,7 @@ from moshpit import gitsafe, mirror, mirror_remote
 
 PID = "toy"
 MAIN = "main"
+ANY = "a" * 40  # for a call that is refused before the commit matters
 REMOTE_URL = "ssh://git@fake.invalid/org/toy.git"
 
 
@@ -286,7 +287,7 @@ def test_a_remote_url_outside_the_allow_list_is_refused_before_anything_runs(bad
         mirror_remote.ls_remote(data, PID, MAIN, remote=bad, key=key)
     assert e.value.category == "bad_remote"
     with pytest.raises(mirror.MirrorUnavailable) as e:
-        mirror_remote.push_ref(data, PID, MAIN, remote=bad, key=key, ref="refs/heads/task/a")
+        mirror_remote.push_ref(data, PID, MAIN, remote=bad, key=key, ref="refs/heads/task/a", sha=_held(data))
     assert e.value.category == "bad_remote"
 
 
@@ -304,7 +305,7 @@ def test_a_remote_url_the_runner_refuses_is_a_bad_remote_and_no_ssh_runs(bad, ma
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     put_task_branch(made, remote)
     for call in (lambda: mirror_remote.ls_remote(data, PID, MAIN, remote=bad, key=key),
-                 lambda: mirror_remote.push_ref(data, PID, MAIN, remote=bad, key=key, ref="refs/heads/task/a")):
+                 lambda: mirror_remote.push_ref(data, PID, MAIN, remote=bad, key=key, ref="refs/heads/task/a", sha=_held(data))):
         with pytest.raises(mirror.MirrorUnavailable) as e:
             call()
         assert e.value.category == "bad_remote"
@@ -333,7 +334,7 @@ def test_a_missing_key_file_is_a_bad_key_for_every_call_and_no_ssh_runs(made, da
     key.unlink()
     for call in (lambda: mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key),
                  lambda: mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key,
-                                                ref="refs/heads/task/a")):
+                                                ref="refs/heads/task/a", sha=_held(data))):
         with pytest.raises(mirror.MirrorUnavailable) as e:
             call()
         assert e.value.category == "bad_key" and str(tmp_path) not in str(e.value)
@@ -386,7 +387,7 @@ def test_a_ref_outside_refs_heads_task_is_refused_and_nothing_is_pushed(ref, mad
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     before = remote_refs(remote)
     with pytest.raises(mirror.MirrorUnavailable) as e:
-        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref=ref)
+        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref=ref, sha=_held(data))
     assert e.value.category == "bad_ref"
     assert remote_refs(remote) == before
 
@@ -398,8 +399,7 @@ def test_push_ref_pushes_the_task_branch_and_only_that(made, data, key, remote, 
     sha = put_task_branch(made, remote)
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     before = remote_refs(remote)
-    assert mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key,
-                                  ref="refs/heads/task/a") == sha
+    mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/a", sha=sha)
     after = remote_refs(remote)
     assert after == {**before, "refs/heads/task/a": sha}
     assert after["refs/heads/main"] == before["refs/heads/main"]
@@ -409,11 +409,11 @@ def test_a_push_that_is_not_a_fast_forward_is_refused_by_git_and_never_forced(ma
     first = put_task_branch(made, remote)
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     url = f"file://{remote}"
-    mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a")
+    mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a", sha=first)
     rewritten = put_task_branch(made, remote, extra_commit=True)  # a different commit under the same task name
     assert rewritten != first  # the mirror's task/a now sits beside the remote's, not on top of it
     with pytest.raises(mirror_remote.RemoteFailed) as e:
-        mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a")
+        mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a", sha=rewritten)
     assert e.value.category == "remote_failed" and isinstance(e.value.exit_code, int)
     assert remote_refs(remote)["refs/heads/task/a"] == first
 
@@ -421,8 +421,54 @@ def test_a_push_that_is_not_a_fast_forward_is_refused_by_git_and_never_forced(ma
 def test_a_missing_task_branch_in_the_mirror_is_refused(made, data, key, remote, file_seam):
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     with pytest.raises(mirror.MirrorUnavailable) as e:
-        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/nope")
+        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/nope", sha=ANY)
     assert e.value.category == "missing_ref"
+
+
+def test_a_branch_that_moved_on_in_the_mirror_is_refused_and_nothing_is_pushed(made, data, key, remote, file_seam):
+    asked = put_task_branch(made, remote)
+    put_task_branch(made, remote, extra_commit=True)
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    before = remote_refs(remote)
+    for sha in (asked, "", "HEAD", None):
+        with pytest.raises(mirror.MirrorUnavailable) as e:
+            mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/a", sha=sha)
+        assert e.value.category == "moved"
+    assert remote_refs(remote) == before
+
+
+# ---------------------------------------------------------------- the record of what the remote has
+
+
+def test_the_pushed_record_is_per_task_and_moves_with_each_push(made, data, remote):
+    first = put_task_branch(made, remote)
+    second = put_task_branch(made, remote, extra_commit=True)
+    a, b = "refs/heads/task/a", "refs/heads/task/b"
+    assert mirror_remote.pushed_sha(data, PID, MAIN, ref=a) is None
+    for sha in (first, second):
+        mirror_remote.set_pushed(data, PID, MAIN, ref=a, sha=sha)
+        assert mirror_remote.pushed_sha(data, PID, MAIN, ref=a) == sha
+    assert mirror_remote.pushed_sha(data, PID, MAIN, ref=b) is None
+    assert git(made, "rev-parse", a) == second  # the branch itself is not touched
+
+
+def test_a_commit_the_mirror_does_not_have_cannot_be_recorded(made, data):
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.set_pushed(data, PID, MAIN, ref="refs/heads/task/a", sha=ANY)
+    assert e.value.category == "git_failed"
+    assert mirror_remote.pushed_sha(data, PID, MAIN, ref="refs/heads/task/a") is None
+
+
+@pytest.mark.parametrize("ref", BAD_REFS.values(), ids=BAD_REFS.keys())
+def test_the_pushed_record_takes_only_a_task_branch(ref, made, data, remote):
+    sha = put_task_branch(made, remote)
+    before = git(made, "for-each-ref")
+    for call in (lambda: mirror_remote.pushed_sha(data, PID, MAIN, ref=ref),
+                 lambda: mirror_remote.set_pushed(data, PID, MAIN, ref=ref, sha=sha)):
+        with pytest.raises(mirror.MirrorUnavailable) as e:
+            call()
+        assert e.value.category == "bad_ref"
+    assert git(made, "for-each-ref") == before
 
 
 def test_push_runs_only_on_a_checked_mirror(made, data, key, remote, file_seam):
@@ -431,7 +477,7 @@ def test_push_runs_only_on_a_checked_mirror(made, data, key, remote, file_seam):
     (made / "commondir").write_text("/fake/elsewhere\n")
     before = remote_refs(remote)
     with pytest.raises(mirror.MirrorUnavailable) as e:
-        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/a")
+        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/a", sha=_held(data))
     assert e.value.category == "commondir"
     assert remote_refs(remote) == before
 
@@ -441,7 +487,7 @@ def test_ls_remote_lists_only_task_branches(made, data, key, remote, file_seam):
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     url = f"file://{remote}"
     assert mirror_remote.ls_remote(data, PID, MAIN, remote=url, key=key) == {}
-    mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a")
+    mirror_remote.push_ref(data, PID, MAIN, remote=url, key=key, ref="refs/heads/task/a", sha=sha)
     assert mirror_remote.ls_remote(data, PID, MAIN, remote=url, key=key) == {"refs/heads/task/a": sha}
 
 
@@ -462,7 +508,7 @@ def test_push_ref_over_the_pinned_ssh_reaches_the_remote(made, data, key, remote
     prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
-    assert mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key, ref="refs/heads/task/a") == sha
+    mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key, ref="refs/heads/task/a", sha=sha)
     assert remote_refs(remote)["refs/heads/task/a"] == sha
 
 
@@ -474,7 +520,7 @@ def test_without_a_trusted_host_key_no_ssh_runs(made, data, key, tmp_path, monke
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     for call in (lambda: mirror_remote.ls_remote(data, PID, MAIN, remote=REMOTE_URL, key=key),
                  lambda: mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key,
-                                                ref="refs/heads/task/a")):
+                                                ref="refs/heads/task/a", sha=_held(data))):
         with pytest.raises(mirror.MirrorUnavailable) as e:
             call()
         assert e.value.category == "host_key"
@@ -560,9 +606,9 @@ def test_a_failing_push_leaks_no_secret_key_path_or_full_url_in_the_error_or_the
     prog, _ = _fake_ssh(tmp_path)
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
-    put_task_branch(made, remote)
+    sha = put_task_branch(made, remote)
     with caplog.at_level(logging.DEBUG), pytest.raises(mirror_remote.RemoteFailed) as e:
-        mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key, ref="refs/heads/task/a")
+        mirror_remote.push_ref(data, PID, MAIN, remote=REMOTE_URL, key=key, ref="refs/heads/task/a", sha=sha)
     err = e.value
     seen = " ".join([str(err), repr(err), repr(err.args), repr(vars(err)), caplog.text,
                      *(str(r.getMessage()) for r in caplog.records)])
@@ -581,9 +627,9 @@ def test_trust_and_push_never_open_the_users_ssh_folder(made, data, key, remote,
     snapshot = {p.name: (p.read_bytes(), os.lstat(p).st_mtime_ns) for p in ssh_dir.iterdir()}
     ssh_dir.chmod(0o000)  # any open, stat of a child or listing of it now fails
     try:
-        put_task_branch(made, remote)
+        sha = put_task_branch(made, remote)
         mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
-        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/a")
+        mirror_remote.push_ref(data, PID, MAIN, remote=f"file://{remote}", key=key, ref="refs/heads/task/a", sha=sha)
         mirror_remote.ls_remote(data, PID, MAIN, remote=f"file://{remote}", key=key)
     finally:
         ssh_dir.chmod(0o700)
@@ -597,6 +643,12 @@ def test_the_module_reads_no_environment_and_no_home():
         assert banned not in text
 
 
+def _held(d) -> str:
+    """The commit the mirror under `d` holds for task a, or any sha when there is none."""
+    ref = Path(d or "/none") / "mirrors" / f"{PID}.git" / "refs/heads/task/a" if "\0" not in str(d) else None
+    return ref.read_text().strip() if ref and ref.is_file() else ANY
+
+
 PUBLIC = {
     "known_hosts_path": lambda d, key: mirror_remote.known_hosts_path(d, PID),
     "known_hosts_file": lambda d, key: mirror_remote.known_hosts_file(d, PID),
@@ -604,7 +656,9 @@ PUBLIC = {
     "trust_host": lambda d, key: mirror_remote.trust_host(d, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR),
     "ls_remote": lambda d, key: mirror_remote.ls_remote(d, PID, MAIN, remote=REMOTE_URL, key=key),
     "push_ref": lambda d, key: mirror_remote.push_ref(d, PID, MAIN, remote=REMOTE_URL, key=key,
-                                                     ref="refs/heads/task/a"),
+                                                     ref="refs/heads/task/a", sha=_held(d)),
+    "pushed_sha": lambda d, key: mirror_remote.pushed_sha(d, PID, MAIN, ref="refs/heads/task/a"),
+    "set_pushed": lambda d, key: mirror_remote.set_pushed(d, PID, MAIN, ref="refs/heads/task/a", sha=ANY),
 }
 NETWORK = ["ls_remote", "push_ref"]
 
@@ -621,8 +675,8 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 
 
 @pytest.mark.parametrize("entry,arg,category", [
-    *((e, "nul", "unreadable") for e in ["trust_host", *NETWORK]),
-    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "trust_host", *NETWORK]),
+    *((e, "nul", "unreadable") for e in ["trust_host", "pushed_sha", "set_pushed", *NETWORK]),
+    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "trust_host", "pushed_sha", "set_pushed", *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])
 def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):
@@ -665,7 +719,7 @@ def test_a_time_limit_that_is_none_is_named_as_such(call, timeout, trusted, data
     kw = {"remote": REMOTE_URL, "key": key, "timeout": timeout}
     with pytest.raises(mirror.MirrorUnavailable) as e:
         if call == "push_ref":
-            mirror_remote.push_ref(data, PID, MAIN, ref="refs/heads/task/a", **kw)
+            mirror_remote.push_ref(data, PID, MAIN, ref="refs/heads/task/a", sha=_held(data), **kw)
         else:
             mirror_remote.ls_remote(data, PID, MAIN, **kw)
     _fixed(e.value, tmp_path, "bad_timeout")
