@@ -74,7 +74,8 @@ def ssh_builders(source: str, rel: str) -> list[str]:
     from `gitsafe` or imported from it.
 
     Known limits, not seen: a program name held in a variable or returned by `which`, `env ssh`, a command line with
-    anything before `ssh` (`exec`, a space, another folder), and a name put together from parts."""
+    anything before `ssh` (`exec`, a space, another folder), a name put together from parts, and `SSH` read through a
+    module alias (`import gitsafe as g`, then `g.SSH`) or a star import."""
     if rel == RUNNER:
         return []
     bad = []
