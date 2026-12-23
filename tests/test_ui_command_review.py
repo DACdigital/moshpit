@@ -148,6 +148,15 @@ def test_with_the_sandbox_off_the_card_says_why_and_cannot_adopt(server, open_ho
     assert card.locator(".cmd-line").inner_text() == "uv sync"
 
 
+def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, _ = open_home()
+    page.route("**/commands", lambda route: route.fulfill(
+        status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}}))
+    page.reload()
+    page.get_by_role("alert").filter(has_text="Could not load the commands to review. loopback only").wait_for()
+
+
 def test_with_nothing_to_review_there_is_no_card(server, open_home):
     change(server[1])
     page, card = open_home()

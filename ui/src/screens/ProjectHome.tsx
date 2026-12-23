@@ -7,6 +7,7 @@ import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
+import { CommandsCard } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
@@ -149,7 +150,9 @@ export default function ProjectHome() {
         </Empty>
       )}
 
-      <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
+      <CommandsCard pid={pid} tick={tick} />
+
+      <h2 className="sec">The crew<small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
       <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
       {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
 
