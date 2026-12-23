@@ -60,7 +60,7 @@ def change(path, *statements, propose=()):
 
 
 def something_happened(server):
-    """A project event, as a sync sends one: the open page loads its data again."""
+    """A project event of any kind: the open page loads its data again."""
     server[2].state.bus.publish({"kind": "project", "project_id": DEMO_ID})
 
 
@@ -146,31 +146,55 @@ def test_a_proposal_that_changed_under_the_operator_is_not_stored(server, open_h
         change(server[1], propose=[("setup", "curl example.invalid")]), route.continue_()))
     card.get_by_role("button", name="Adopt setup").click()
     card.get_by_role("alert").filter(has_text="changed since it was shown").wait_for()
-    until(lambda: card.locator(".cmd-line").inner_text() == "curl example.invalid", "the new text", pump=pump(page))
-    assert CHANGED in card.inner_text()
+    card.get_by_text(CHANGED).wait_for()
+    assert card.locator(".cmd-line").inner_text() == "uv sync"
     assert card.get_by_role("button", name="Adopt setup").is_disabled()
+    card.get_by_role("button", name="Show the new setup").click()
+    assert card.locator(".cmd-line").inner_text() == "curl example.invalid"
     assert stored(server[1], "setup") is None
 
 
-def test_a_proposal_that_changes_while_the_card_is_open_needs_a_new_look(server, open_home):
+def test_the_shown_text_stays_until_the_operator_asks_for_the_newer_one(server, open_home):
     change(server[1], propose=[("setup", "uv sync"), ("test", "make test")])
-    _, card = open_home()
+    page, card = open_home()
     setup = card.get_by_role("group", name="Proposed command setup")
     adopt = setup.get_by_role("button", name="Adopt setup")
     adopt.wait_for()
     assert CHANGED not in card.inner_text()
-    for text in ("curl one.invalid", "curl two.invalid"):  # a second change asks again
+
+    def sync_brings(text):
         change(server[1], propose=[("setup", text), ("test", "make test")])
-        something_happened(server)
-        setup.get_by_text(CHANGED).wait_for()
-        assert setup.locator(".cmd-line").inner_text() == text and adopt.is_disabled()
+        with page.expect_response("**/commands"):
+            something_happened(server)
+
+    for shown, texts in (("uv sync", ["curl one.invalid", "curl two.invalid"]),  # two changes, no click between
+                         ("curl two.invalid", ["curl three.invalid"])):  # and it asks again after a click
+        for text in texts:
+            sync_brings(text)
+            setup.get_by_text(CHANGED).wait_for()
+            assert setup.locator(".cmd-line").inner_text() == shown
+            assert setup.locator(".cmd-argv li").all_inner_texts() == shown.split()
+            assert adopt.is_disabled()
         assert card.get_by_role("button", name="Adopt test").is_enabled()
-        setup.get_by_role("button", name="I have read the new setup").click()
+        setup.get_by_role("button", name="Show the new setup").click()
+        assert setup.locator(".cmd-line").inner_text() == texts[-1]
         assert adopt.is_enabled() and CHANGED not in card.inner_text()
     assert stored(server[1], "setup") is None
     adopt.click()
     card.get_by_text("Saved setup.").wait_for()
-    assert stored(server[1], "setup") == ["curl", "two.invalid"]
+    assert stored(server[1], "setup") == ["curl", "three.invalid"]
+
+
+def test_a_proposal_after_the_operators_own_adoption_is_shown_as_it_is(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    _, card = open_home()
+    card.get_by_role("button", name="Adopt setup").click()
+    card.get_by_role("group", name="Proposed command setup").wait_for(state="detached")
+    change(server[1], propose=[("setup", "make")])
+    something_happened(server)
+    card.locator(".cmd-line").wait_for()
+    assert card.locator(".cmd-line").inner_text() == "make"
+    assert CHANGED not in card.inner_text()
 
 
 def test_another_project_does_not_count_as_a_change(server, open_home):
