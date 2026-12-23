@@ -234,7 +234,7 @@ async def upload_material(pid: str, filename: str, request: Request):
         with REPO_LOCK:  # write and commit are one step
             info = discovery.save_material(p, filename, data)
             try:
-                commit_paths(p["repo_path"], [info["path"]], f"Add discovery material: {info['name']}")
+                commit_paths(p["repo_path"], [info["path"]], f"Add discovery material: {info['name']}", force=True)
             except Exception:
                 restore_file(p["repo_path"], info["path"], None)  # no later commit takes it, so do not leave it
                 raise

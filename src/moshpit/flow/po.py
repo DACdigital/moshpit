@@ -161,8 +161,8 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
         from moshpit.gates import cover
         covers = "; ".join(f"{g} {sel}" for g, sel in cover.parse(covers))
     repo = project["repo_path"]
+    n = db.next_id(conn, project["id"], "decision")  # takes the database write lock: no other add until commit
     items = list_decisions(repo)
-    n = db.next_id(conn, project["id"], "decision")
     top = max((int(d["id"][2:]) for d in items if d["id"][2:].isdigit()), default=0)
     if n <= top:  # decisions written into the file by hand do not move the counter
         n = top + 1
