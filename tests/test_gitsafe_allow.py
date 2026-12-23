@@ -182,6 +182,8 @@ ALLOWED_CALLS = [
     ("mirror", None, ["log", "-p", "--no-color"], [SHA], []),
     ("mirror", None, ["log", "--oneline", "-n", "5", "--format=%H"], ["main"], ["a.txt", "b/c"]),
     ("mirror", None, ["log", "--max-count=3", "--name-only"], ["main"], []),
+    ("mirror", None, ["log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P"],
+     [f"{SHA}..{SHA}"], []),
     ("mirror", None, ["show", "--stat"], [SHA], []),
     ("mirror", None, ["diff", "--stat"], [SHA, SHA], []),
     ("mirror", None, ["diff-tree", "-r", "--name-only"], [SHA], []),
