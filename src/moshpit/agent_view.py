@@ -10,10 +10,10 @@ from typing import Any
 
 from moshpit import models
 from moshpit.integrations.config import ConfigError
-from moshpit.privacy import safe_text
+from moshpit.privacy import TEXT_CAP, safe_text
 from moshpit.runs.manager import resolve_setup, rule_bodies, system_append
 
-TEXT_MAX = 50_000  # characters of one text field; a role or rule file has no size limit of its own
+TEXT_MAX = TEXT_CAP  # of one text field; a role or rule file has no size limit of its own
 CUT = "(cut: too long to show)"
 LIMIT_KEYS = ("max_turns", "usd_per_task", "gpu_hours_per_task", "warn_at", "handoff_at", "max_sessions_per_task")
 
