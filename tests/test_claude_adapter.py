@@ -633,7 +633,7 @@ def test_a_plan_mode_call_the_guard_rejects_but_the_allow_list_matches_runs_with
 
     r = asyncio.run(go())
     assert isinstance(r, PermissionResultAllow)
-    assert r.updated_input["command"].startswith("builtin cd -- ") and r.updated_input["command"].endswith("\n" + cmd)
+    assert r.updated_input["command"].startswith("builtin cd -- ") and r.updated_input["command"].endswith(" builtin exit 1\n" + cmd)
 
 
 def test_plan_mode_leaves_no_bash_pattern_in_allowed_tools_so_the_callback_adds_the_prefix(tmp_path):

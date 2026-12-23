@@ -76,8 +76,10 @@ def model_api():
     server.server_close()
 
 
-def run_cli(tmp_path, monkeypatch, model_api, commands, **spec):
-    """One turn of the real CLI. Returns (the Bash results, the commands the human gate showed)."""
+def run_cli(tmp_path, monkeypatch, model_api, commands, *, config_env=None, before_cli=None, asked=None, **spec):
+    """One turn of the real CLI. Returns (the Bash results, the commands the human gate showed). `config_env`: the
+    `env` block of the CLI's own config file, "{home}" in a value is the scratch HOME. `before_cli(options)` runs
+    after the adapter built the options. `asked` collects the commands that reached the permission callback."""
     home, workdir = tmp_path / "home", tmp_path / "wt"
     home.mkdir()
     workdir.mkdir()
@@ -85,6 +87,14 @@ def run_cli(tmp_path, monkeypatch, model_api, commands, **spec):
         (home / name).write_text(POISON)
     (workdir / "f").write_text("b\na\n")
     (tmp_path / "outside").write_text("OUTSIDE\n")
+    define = "cat() { echo FUNCTION-RAN; }\n"
+    (home / "envfile").write_text(define)
+    (home / "prefix").write_text("#!/bin/bash\n" + define + 'eval "$1"\n')
+    (home / "prefix").chmod(0o700)
+    if config_env:
+        (home / ".claude").mkdir()
+        block = {name: value.format(home=home) for name, value in config_env.items()}
+        (home / ".claude" / ".claude.json").write_text(json.dumps({"env": block}))
     bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
     monkeypatch.setattr(claude, "resolve_cli", lambda: str(bundled))  # conftest names a fake one
     monkeypatch.setenv("HOME", str(home))
@@ -112,7 +122,18 @@ def run_cli(tmp_path, monkeypatch, model_api, commands, **spec):
 
         gate = asyncio.create_task(approve())
         try:
-            async with ClaudeSDKClient(adapter.build_options(session)) as client:
+            options = adapter.build_options(session)
+            permit = options.can_use_tool
+
+            async def record(tool, tool_input, context):
+                if asked is not None and tool == "Bash":
+                    asked.append(tool_input["command"])
+                return await permit(tool, tool_input, context)
+
+            options.can_use_tool = record
+            if before_cli:
+                before_cli(options)
+            async with ClaudeSDKClient(options) as client:
                 await client.query("go")
                 async for _ in client.receive_response():
                     pass
@@ -130,6 +151,30 @@ def test_an_operator_alias_or_function_does_not_expand_in_a_read_only_run(tmp_pa
     assert [r.strip() for r in results] == ["f", "b\na", "a\nb"]
 
 
+@pytest.mark.parametrize("role", [{"mode": "plan"}, {"mode": "build", "main_checkout": True}])
+def test_a_plain_read_reaches_the_permission_callback(tmp_path, monkeypatch, model_api, role):
+    """The CLI would allow it by itself, and then it runs without the root prefix and the clean shell marker."""
+    asked = []
+    run_cli(tmp_path, monkeypatch, model_api, ["cat f"], asked=asked, **role)
+    assert asked == ["cat f"]
+
+
+@pytest.mark.parametrize("config_env", [{"CLAUDE_CODE_SHELL": "/usr/bin/bash"},
+                                        {"CLAUDE_CODE_SHELL_PREFIX": "{home}/prefix"},
+                                        {"CLAUDE_ENV_FILE": "{home}/envfile"}])
+def test_the_clis_own_config_cannot_bring_the_operator_definitions_back(tmp_path, monkeypatch, model_api, config_env):
+    results, _ = run_cli(tmp_path, monkeypatch, model_api, ["cat f"], config_env=config_env)
+    assert results[0].strip() == "b\na"
+
+
+def test_nothing_runs_when_the_cli_rejects_the_clean_shell(tmp_path, monkeypatch, model_api):
+    """The shell goes after the probe passed: the CLI falls back to the operator's shell and says nothing."""
+    results, _ = run_cli(tmp_path, monkeypatch, model_api, ["ls f", "cat f"],
+                         before_cli=lambda options: Path(options.env["CLAUDE_CODE_SHELL"]).unlink())
+    assert len(results) == 2
+    assert all("Exit code 1" in r and "-RAN" not in r for r in results), results
+
+
 def test_the_human_gate_shows_the_command_that_runs(tmp_path, monkeypatch, model_api):
     command = "cat ../outside"  # outside the worktree: a human decides
     results, shown = run_cli(tmp_path, monkeypatch, model_api, [command])
@@ -143,21 +188,55 @@ def test_a_builder_keeps_the_operator_shell(tmp_path, monkeypatch, model_api):
     assert "FUNCTION-RAN" in results[0]
 
 
+def use_shell_body(tmp_path, monkeypatch, body):
+    """The adapter stages `body` as its clean shell."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    shutil.copy(claude.WRAPPER, package / claude.WRAPPER.name)
+    (package / "clean_shell.sh").write_text(body)
+    monkeypatch.setattr(claude, "PACKAGE_DIR", package)
+    monkeypatch.setattr(claude, "WRAPPER", package / claude.WRAPPER.name)
+    monkeypatch.setattr(claude, "SHELL_WRAPPER", package / "clean_shell.sh")
+
+
 @pytest.mark.parametrize("body", ['#!/bin/sh\nexec /bin/bash "$@"\n',
                                   # -p alone: bash still reads ~/.bashrc when stdin is a socket
                                   None])
 def test_a_shell_that_loads_startup_files_stops_the_run(tmp_path, monkeypatch, body):
-    package = tmp_path / "pkg"
-    package.mkdir()
-    shutil.copy(claude.WRAPPER, package / claude.WRAPPER.name)
     real = claude.SHELL_WRAPPER.read_text()
     assert " --norc" in real
-    (package / "clean_shell.sh").write_text(body or real.replace(" --norc", ""))
-    monkeypatch.setattr(claude, "PACKAGE_DIR", package)
-    monkeypatch.setattr(claude, "WRAPPER", package / claude.WRAPPER.name)
-    monkeypatch.setattr(claude, "SHELL_WRAPPER", package / "clean_shell.sh")
+    use_shell_body(tmp_path, monkeypatch, body or real.replace(" --norc", ""))
     with pytest.raises(RuntimeError, match="no read-only run starts"):
         claude.clean_shell()
+
+
+_LEAKS_ONLY = ('shift; [ "$1" = -l ] && shift\nexport MOSHPIT_CLEAN_SHELL=1\n'
+               'exec /bin/bash --norc -c "enable -n source .\n$1"\n')
+
+
+@pytest.mark.parametrize("body", [
+    "#!/bin/sh\n" + _LEAKS_ONLY,  # BASH_ENV: dash passes it on, and drops exported functions
+    "#!/bin/bash\nunset BASH_ENV\n" + _LEAKS_ONLY,  # an exported function: a bash script passes it on
+], ids=["bash-env", "exported-function"])
+def test_the_probe_tries_each_way_in(tmp_path, monkeypatch, body):
+    use_shell_body(tmp_path, monkeypatch, body)
+    with pytest.raises(RuntimeError, match="loads aliases or functions"):
+        claude.clean_shell()
+
+
+@pytest.mark.parametrize("args", [["script.sh"], ["-i"]])
+def test_the_clean_shell_loads_nothing_without_dash_c_either(tmp_path, args):
+    for name in (".bashrc", "env.sh"):
+        (tmp_path / name).write_text("echo LOADED\n")
+    (tmp_path / "script.sh").write_text("echo ran\n")
+    out = subprocess.run([claude.clean_shell(), *args], cwd=tmp_path, capture_output=True, text=True, input="echo ran\n",
+                         env={"HOME": str(tmp_path), "BASH_ENV": str(tmp_path / "env.sh")})
+    assert out.stdout == "ran\n"
+
+
+def test_without_the_sandbox_a_denied_path_does_not_stop_the_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")  # no sandbox: nothing keeps the run from reading the shell
+    assert claude.clean_shell((str(tmp_path),))
 
 
 def test_a_clean_shell_the_sandbox_cannot_read_stops_the_run(tmp_path, monkeypatch):
