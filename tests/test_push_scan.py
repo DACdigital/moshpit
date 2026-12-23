@@ -275,6 +275,17 @@ def test_what_is_not_the_full_id_of_a_commit_is_refused_with_a_fixed_text(repo, 
         assert str(e.value) == push_scan.ScanFailed.TEXT
 
 
+def test_a_log_that_stops_at_a_missing_object_is_refused(repo):
+    """git prints the commits it could read, then fails: that part must not pass for the whole."""
+    head = repo.commit({"b.txt": "clean\n"})
+    assert repo.scan() is None
+    blob = repo.git("rev-parse", f"{repo.first}:a.txt")
+    (repo.mirror / "objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(push_scan.ScanFailed) as e:
+        push_scan.find_credential(repo.mirror, repo.main, head)
+    assert str(e.value) == push_scan.ScanFailed.TEXT
+
+
 def test_a_mirror_that_is_gone_is_refused_with_a_fixed_text(repo, tmp_path):
     with pytest.raises(push_scan.ScanFailed) as e:
         push_scan.find_credential(tmp_path / "none.git", repo.main, repo.first)
