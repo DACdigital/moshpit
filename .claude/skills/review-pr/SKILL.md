@@ -98,12 +98,33 @@ Number findings 1, 2, 3 for a later "Round N". One clear sentence each, with fil
 - **nit**: style or taste. Keep nits few.
 - **advisory**: counts as a nit. It is accepted by `moshpit_review_report`.
 
-**Older code.** A problem in code this PR did not add (older code, even inside a function it
-touches) or outside its scope is not a numbered finding. List it under **Follow-ups**; it does
-not change the verdict, and the lead files it. One exception: this PR's stated guarantee depends
-on it (the PR says X is refused, and older code on the same path lets X through). Then it is a
-numbered finding with origin "pre-existing". "Follow-up" is not a severity word. An unknown
-severity is treated as blocking.
+**Fix here too.** What a review finds is fixed in the same PR by default: ask "can this be done
+here?" first. A fix that is small and in the area the PR works on (same file, same module, or
+the same kind of problem elsewhere) is fixed here, also when the problem is in older code. List
+it under **Fix here too** (H1, H2, ...), not as a numbered finding. It does not change the
+verdict and costs no extra round: the builder fixes it, with a test, together with the other
+findings, or with the nits after an approve. If that fix changes guard, sandbox, auth or push
+code, the same reviewer reads only that delta before merge.
+
+It is not fixed in this PR only when:
+
+- (a) it needs its own design or a new mechanism;
+- (b) it is large, or would about double the diff;
+- (c) it is unrelated to the PR;
+- (d) another open PR is changing that code: then it goes into that PR.
+
+For (a) to (c), it goes to, in this order: an open issue that covers it, else the parent issue,
+else a new issue. The reviewer lists it under **Fix here too** as well, marked "not here", with
+the reason in one line. A theoretical problem that nobody could reproduce gets one line in the
+review and no issue.
+
+A follow-up is fine when it makes sense. Do not hide or drop a real problem to keep the open
+list short, and do not stretch a PR only to avoid a follow-up.
+
+One exception: this PR's stated guarantee depends on older code (the PR says X is refused, and
+older code on the same path lets X through). Then it is a numbered finding with origin
+"pre-existing". "Fix here too" is not a severity word. An unknown severity is treated as
+blocking.
 
 **Body fix.** A problem only in the PR body, a code comment or a doc line, where the code and
 tests are right, is not a finding. List it under **Body fixes** with the exact new text. It does
@@ -143,14 +164,14 @@ Blocking or should-fix findings: `changes requested`. Only nits and advisories, 
 a blocking finding is refused, and `approve` with a should-fix is recorded as `changes`.
 
 After the verdict: a short summary (for a guard PR, the three inputs you tried), then the
-numbered findings, then the sections **Body fixes**, **Follow-ups** and **requirement, not a
+numbered findings, then the sections **Body fixes**, **Fix here too** and **requirement, not a
 finding** if there is anything for them, then what you did not run.
 
-**Approve with only nits is the last round.** Its nits and body fixes are applied by the lead or
-filed as follow-ups; no fix round and no re-review follows for them. After an approve, the lead
-does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
+**Approve with only nits is the last round.** The builder fixes its nits and **Fix here too**
+items, and the lead applies its body fixes; no re-review follows, except the delta read of guard,
+sandbox, auth or push code (section 5). After an approve, the lead does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
 A merge of main with an empty `git show --remerge-diff` needs no review round. The pre-merge
-whole-diff pass reports only blocking and should-fix findings; its nits are follow-ups.
+whole-diff pass reports only blocking and should-fix findings, plus **Fix here too** items.
 
 ## 8. After the review
 Send the full review as your `[done]` message; only the lead posts it. The posting protocol is in
