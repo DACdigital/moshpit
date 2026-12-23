@@ -105,7 +105,8 @@ export interface AgentDetail {
   prompt: { role: string; additions: string; rules: { id: string; body: string }[]; system: string }
 }
 export type PromptKind = 'role' | 'agent'
-/** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. */
+/** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. A `problem`
+ *  beside a text: the agents still run an older one. */
 export interface PromptView {
   kind: PromptKind; id: string; name: string; text: string | null; base: string | null; problem: string | null
   agents: { id: string; stage_name: string }[]; template: string | null

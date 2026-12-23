@@ -64,7 +64,7 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
   const text = typed ?? v.text ?? ''
   const show = (t: string) => act.run(async () => setDiff((await api.previewPrompt(pid, kind, id, t)).diff))
   const use = (t: string, why: string) => { setTyped(t); setReason(why); setNote(null); setDiff(null); void show(t) }
-  const save = () => act.run(async () => {
+  const save = (text: string, reason: string) => act.run(async () => {
     try {
       setFresh(await api.savePrompt(pid, kind, id, { text, base: v.base!, reason }))
       setTyped(null); setReason(''); setNote('saved')
@@ -79,7 +79,16 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
   return (
     <>
       <Reach v={v} />
-      {v.problem && <div className="note" role="alert">{v.problem}</div>}
+      {v.problem && !dirty && (  /* a save of typed text loads that text, so the notice is about an unchanged one */
+        <div className="note" role="alert">
+          {v.problem}
+          {v.text !== null && (
+            <div className="row">
+              <button className="btn btn-line btn-sm" type="button" disabled={act.busy} onClick={() => save(v.text!, 'Load the text of the project repo')}>Save this text again</button>
+            </div>
+          )}
+        </div>
+      )}
       {note === 'saved' && <div className="note" role="status" ref={answer}>Saved. The next run gets this text.</div>}
       {note === 'changed' && (
         <div className="note" role="alert" ref={diff === null ? answer : undefined}>
@@ -100,7 +109,7 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
           {diff !== null && <div ref={answer}>{diff ? <Diff text={diff} /> : <p>No difference to the current text.</p>}</div>}
           <div className="row">
             {diff
-              ? <button className="btn btn-go" type="button" disabled={act.busy || !reason.trim()} onClick={save}>{reason.trim() ? 'Save' : 'Say why to save'}</button>
+              ? <button className="btn btn-go" type="button" disabled={act.busy || !reason.trim()} onClick={() => save(text, reason)}>{reason.trim() ? 'Save' : 'Say why to save'}</button>
               : <button className="btn btn-go" type="button" disabled={act.busy || !dirty} onClick={() => show(text)}>Show the difference</button>}
           </div>
         </>
