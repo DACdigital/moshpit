@@ -4,11 +4,12 @@ import { api, type AuditEvent } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { RoleTag } from '../lib/avatar'
-import { Empty, Guard, PageHead } from '../ui'
+import { Empty, Guard, Modal, PageHead } from '../ui'
 
 export default function Audit() {
   const { pid, tick, detail } = useProject()
   const [more, setMore] = useState<AuditEvent[]>([])
+  const [open, setOpen] = useState<AuditEvent | null>(null)  // the row whose detail is opened in full
   const [cursor, setCursor] = useState<number | null | undefined>(undefined)
   const q = useAsync(async () => { const r = await api.audit(pid!, undefined, 100); setMore([]); setCursor(r.nextCursor); return r }, [pid], tick)
   const [actor, setActor] = useState('')
@@ -43,7 +44,7 @@ export default function Audit() {
                       <td><Actor type={e.actor_type} id={e.actor_id} detail={detail} /></td>
                       <td>{e.action}</td>
                       <td>{e.object_type} <code>{e.object_id}</code></td>
-                      <td className="muted" style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={JSON.stringify(e.detail)}>{Object.keys(e.detail).length ? JSON.stringify(e.detail) : ''}</td>
+                      <td className="muted" style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><Detail e={e} onOpen={setOpen} /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -53,7 +54,26 @@ export default function Audit() {
           </>
         )}
       </Guard>
+      {open && (
+        <Modal title="Detail" wide onClose={() => setOpen(null)}>
+          <p style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{new Date(open.ts).toLocaleString()} · {open.actor_type} {open.actor_id} · {open.action} · {open.object_type} {open.object_id}</p>
+          <pre className="snap">{JSON.stringify(open.detail, null, 2)}</pre>
+          <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn btn-line btn-sm" onClick={() => setOpen(null)}>Close</button></div>
+        </Modal>
+      )}
     </>
+  )
+}
+
+/** The detail of one row: cut off in the cell, and a tap or Enter opens all of it. Nothing to open when it is empty.
+ *  btn-sm is worn for its one phone rule, min-height 44 px (app.css, "touch targets"): under 900 px a finger gets a
+ *  target that size, above it the row keeps the height it had. The rest is reset here, so it reads as text, not a pill. */
+function Detail({ e, onOpen }: { e: AuditEvent; onOpen: (e: AuditEvent) => void }) {
+  const text = Object.keys(e.detail).length ? JSON.stringify(e.detail) : ''
+  if (!text) return null
+  return (
+    <button type="button" className="btn-sm" aria-haspopup="dialog" title={text} onClick={() => onOpen(e)}
+      style={{ display: 'block', width: '100%', padding: 0, border: 0, background: 'none', fontSize: 'inherit', textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{text}</button>
   )
 }
 

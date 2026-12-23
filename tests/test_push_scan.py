@@ -88,6 +88,71 @@ def test_each_seat_pattern_in_an_added_line_is_found_and_not_echoed(repo, text, 
     assert repo.scan() == (pattern, sha)
 
 
+# Every key is FAKE and joined here, so this file has none. (kind, prefix, the shortest rest that is a key)
+KEYS = {
+    "private key": ("private key", "-----BEGIN ", "PRIVATE KEY-----"),
+    "private key rsa": ("private key", "-----BEGIN RSA ", "PRIVATE KEY-----"),
+    "private key openssh": ("private key", "-----BEGIN OPENSSH ", "PRIVATE KEY-----"),
+    "private key pgp": ("private key", "-----BEGIN PGP ", "PRIVATE KEY BLOCK-----"),
+    **{f"github {p}": ("GitHub token", p, "a1" * 15) for p in ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")},
+    **{f"gitlab {p}": ("GitLab token", p, "a-" * 10) for p in ("glpat-", "gldt-", "glrt-")},
+    **{f"slack {p}": ("Slack token", p, "12345-" * 5) for p in ("xoxb-", "xapp-")},
+    "aws": ("AWS access key", "AKIA", "A1" * 8),
+    "aws session": ("AWS access key", "ASIA", "A1" * 8),
+    "google": ("Google API key", "AIza", "a-" * 15),
+    "stripe": ("Stripe live key", "sk_live_", "a1" * 10),
+    "stripe restricted": ("Stripe live key", "rk_live_", "a1" * 10),
+    "api": ("API key (sk-)", "sk-", "a1" * 10),
+    "api project": ("API key (sk-)", "sk-" + "proj-x-", "a_" * 10),
+}
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_each_key_shape_is_found_from_its_shortest_length_on(repo, kind, prefix, rest):
+    clean = f"x = '{prefix}'\ny = '{prefix}{rest[:-1]}'\nz = r'{prefix}[A-Za-z0-9]{{36}}'\n"
+    repo.commit({"b.txt": clean})
+    assert repo.scan() is None
+    sha = repo.commit({"b.txt": f"{clean}k = '{prefix}{rest}'\n"})
+    repo.commit({"b.txt": clean})
+    assert repo.scan() == (kind, sha)
+
+
+# What stands right before a key in a JSON or env string, a URL, or a file name git prints with escapes.
+ESCAPES = ["\\n", "\\r", "\\t", "\\0", "\\x0a", "\\u000a", "\\303\\266", "%20", "%3D", "%0a"]
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_a_key_right_after_an_escape_is_found(kind, prefix, rest):
+    assert {e: push_scan._hits(f'"a": "x{e}{prefix}{rest}"') for e in ESCAPES} == dict.fromkeys(ESCAPES, [kind])
+
+
+def test_a_key_in_a_json_string_and_after_an_odd_letter_in_a_file_name_is_found(repo):
+    kind, prefix, rest = KEYS["private key"]
+    sha = repo.commit({"b.json": f'{{"tls": "cert\\n{prefix}{rest}\\nMII"}}\n'})
+    assert repo.scan() == (kind, sha)
+    repo.git("reset", "-q", "--hard", repo.first)
+    kind, prefix, rest = KEYS["api"]
+    sha = repo.commit({f"ö{prefix}{rest}.txt": "x\n"})
+    assert repo.scan() == (kind, sha)
+
+
+def test_a_key_in_the_message_or_a_file_name_is_found(repo):
+    _, prefix, rest = KEYS["gitlab glpat-"]
+    sha = repo.commit({}, message=f"use {prefix}{rest}")
+    assert repo.scan() == ("GitLab token", sha)
+    repo.git("reset", "-q", "--hard", repo.first)
+    sha = repo.commit({f"{prefix}{rest}.txt": "x\n"})
+    assert repo.scan() == ("GitLab token", sha)
+
+
+def test_normal_source_text_has_no_key(repo):
+    repo.commit({"b.txt": "\n".join([
+        "import sklearn  # sk-learn", "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20, "disk-" + "a1" * 20, "20sk-" + "a1" * 20,
+        "password = os.environ['DB_PASSWORD']", "token: ${{ secrets.DEPLOY }}", "sha512-" + "Ab1" * 28 + "==",
+        "f" * 40, "-----BEGIN " + "PUBLIC KEY-----", "-----BEGIN " + "CERTIFICATE-----", "A" * 5000]) + "\n"})
+    assert repo.scan() is None
+
+
 def test_a_credential_that_a_later_commit_removes_is_found(repo):
     sha = repo.commit({"b.txt": f"{FAKE_TOKEN}\n"})
     repo.commit({"b.txt": None})
@@ -290,3 +355,81 @@ def test_a_mirror_that_is_gone_is_refused_with_a_fixed_text(repo, tmp_path):
     with pytest.raises(push_scan.ScanFailed) as e:
         push_scan.find_credential(tmp_path / "none.git", repo.main, repo.first)
     assert str(e.value) == push_scan.ScanFailed.TEXT
+
+
+# ---------------------------------------------------------------- the same scan in the project's own clone
+
+HIDING_CONFIG = {
+    "none": [], "merge diffs off": [("log.diffMerges", "off")], "first parent only": [("log.diffMerges", "first-parent")],
+    "a converter": [("diff.x.textconv", "true"), ("diff.x.binary", "true")],
+    "colour": [("color.ui", "always")], "no prefix": [("diff.noprefix", "true")],
+}
+
+
+def _in_clone(repo: Repo) -> push_scan.Hit | None:
+    return push_scan.find_in_clone(repo.dir, repo.git("rev-parse", "main"), repo.git("rev-parse", "HEAD"))
+
+
+@pytest.mark.parametrize("config", HIDING_CONFIG.values(), ids=HIDING_CONFIG)
+def test_the_config_of_the_clone_cannot_hide_a_key(repo, config):
+    """moshpit does not own that config. The key is only in the merge commit, then in a plain one."""
+    for key, value in config:
+        repo.git("config", key, value)
+    repo.commit({".gitattributes": "* diff=x\n"})
+    repo.git("checkout", "-q", "-b", "side", repo.first)
+    repo.commit({"side.txt": "clean\n"})
+    repo.git("checkout", "-q", "task")
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    kind, prefix, rest = KEYS["gitlab glpat-"]
+    merge = repo.commit({"m.txt": f"{prefix}{rest}\n"})
+    repo.commit({"m.txt": None})
+    assert _in_clone(repo) == (kind, merge)
+    repo.git("reset", "-q", "--hard", repo.first)
+    sha = repo.commit({".gitattributes": "* diff=x\n", "b.txt": f"{prefix}{rest}\n"})
+    assert _in_clone(repo) == (kind, sha)
+
+
+def test_a_root_commit_in_the_clone_is_read_whatever_its_config_says(repo):
+    repo.git("config", "log.showRoot", "false")
+    kind, prefix, rest = KEYS["gitlab glpat-"]
+    repo.git("checkout", "-q", "--orphan", "alone")
+    sha = repo.commit({"b.txt": f"{prefix}{rest}\n"})
+    assert _in_clone(repo) == (kind, sha)
+
+
+def test_no_program_of_the_clones_config_runs(repo, tmp_path):
+    program = tmp_path / "program"
+    program.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\n")
+    program.chmod(0o755)
+    for key, value in (("log.showSignature", "true"), ("gpg.program", str(program)), ("diff.x.textconv", str(program))):
+        repo.git("config", key, value)
+    repo.commit({".gitattributes": "* diff=x\n", "b.txt": "clean\n"})
+    repo.raw_commit(b"gpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n", b"signed\n")
+    assert _in_clone(repo) is None
+    assert not (tmp_path / "ran").exists()
+
+
+def test_a_log_of_the_clone_that_stops_at_a_missing_object_is_refused(repo):
+    repo.commit({"b.txt": "clean\n"})
+    blob = repo.git("rev-parse", f"{repo.first}:a.txt")
+    (repo.dir / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+        _in_clone(repo)
+
+
+def test_a_clean_clone_has_no_hit_and_odd_bytes_are_read(repo):
+    repo.commit({"b.bin": b"\xff\xfe\0x\n"})
+    assert _in_clone(repo) is None
+    sha = repo.commit({"c.bin": b"\xff\0" + FAKE_TOKEN.encode() + b"\n"})
+    assert _in_clone(repo) == (TOKEN, sha)
+
+
+def test_the_clone_scan_has_the_same_limits_and_refusals(repo, tmp_path):
+    head = repo.commit({"b.txt": "x" * 5000 + "\n"})
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TOO_LARGE):
+        push_scan.find_in_clone(repo.dir, repo.main, head, max_output=1000)
+    for base, sha in ((repo.main, "task"), ("main", head), (repo.main, "f" * 40)):
+        with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+            push_scan.find_in_clone(repo.dir, base, sha)
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+        push_scan.find_in_clone(tmp_path / "none", repo.main, head)

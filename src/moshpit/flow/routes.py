@@ -484,7 +484,7 @@ async def start_review(pid: str, tid: str, request: Request):
 @router.post("/tasks/{tid}/merge-request", status_code=201)
 def merge_request(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
     """Raise the merge gate. When it is approved the branch is merged into main by moshpit (local, no push)."""
-    return _flow(request).request_merge(c, pid, tid)
+    return _flow(request).ask_merge(c, pid, tid)
 
 
 @router.post("/tasks/{tid}/merge")

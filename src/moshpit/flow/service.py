@@ -1314,10 +1314,12 @@ class FlowService:
         message is scrubbed of home paths here, whoever calls."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
-        restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
-        action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
-                        "merge_request": ("merge request failed", "its merge request failed")}.get(
-            kind, ("review step failed", "its review step failed"))
+        # The same marking, in words that name the step that failed. Only `retry.VIA` offers another review.
+        action, what, via = {
+            "builder_restart": ("builder restart failed", "its builder could not be restarted", "builder restart"),
+            "merge_request": ("merge request failed", "its merge request failed", retry.VIA),
+            "credential": ("credential in a commit", "a commit of its branch has a credential", "credential"),
+        }.get(kind, ("review step failed", "its review step failed", retry.VIA))
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
@@ -1330,7 +1332,7 @@ class FlowService:
             out = None
             if t["status"] in ("review", "building"):
                 out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=cause, via="builder restart" if restart else retry.VIA)
+                                             note=cause, via=via)
             c.commit()
         if out:
             tasks.publish_task(self.bus, pid, out)
@@ -1781,6 +1783,8 @@ class FlowService:
                 return self.request_merge(c, pid, tid)
         try:
             await asyncio.to_thread(work)
+        except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
+            await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except GateError as e:
             if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
                 await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
@@ -1827,6 +1831,7 @@ class FlowService:
         # stand in for a branch name.
         head_sha = branch_sha(p["repo_path"], t["branch"])
         main_sha = branch_sha(p["repo_path"], p["main_branch"])
+        merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
@@ -2155,6 +2160,14 @@ class FlowService:
         assert res.approval is not None  # human-only, so never denied
         return res.approval
 
+    def ask_merge(self, c, pid: str, tid: str) -> dict:
+        """`request_merge` for a person."""
+        try:
+            return self.request_merge(c, pid, tid)
+        except merge.CredentialFound as e:
+            self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
+            raise
+
     def merge(self, c, pid: str, tid: str) -> dict:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
@@ -2165,6 +2178,9 @@ class FlowService:
             c.commit()
             gate = self._reopen_merge(c, pid, tid, moved.message)
             raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
+        except merge.CredentialFound as e:
+            self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
+            raise
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
         return r

@@ -1,7 +1,7 @@
 """One denied-folder set for every way to register a project: REST, MCP and `moshpit init`.
 
 The table is the closing test of that class: each row is a folder, each column an entry point. A new denied folder is
-one more entry in `pathguard.denied_dirs` and one more row here (the credential folders under home are the next).
+one more entry in `pathguard.denied_dirs` or `sandbox.HIDDEN_IN_HOME` and one more row here.
 """
 
 import types
@@ -35,6 +35,8 @@ ROWS = {
     "~/.moshpit": (".moshpit", dict.fromkeys(ALL, "PATH_DENIED")),
     "a child of ~/.moshpit": (".moshpit/p", dict.fromkeys(ALL, "PATH_DENIED")),
     "~/.ssh": (".ssh", dict.fromkeys(ALL, "PATH_DENIED")),
+    "~/.aws": (".aws", dict.fromkeys(ALL, "PATH_DENIED")),
+    "a child of ~/.gnupg": (".gnupg/p", dict.fromkeys(ALL, "PATH_DENIED")),
     "a normal project folder": ("proj", dict.fromkeys(ALL, "ok")),
 }
 
