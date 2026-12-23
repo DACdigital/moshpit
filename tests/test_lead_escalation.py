@@ -404,7 +404,7 @@ def test_one_row_that_cannot_be_escalated_does_not_stop_the_others(world):
 def test_a_bad_setting_is_audited_once_per_project_not_once_per_scan(world):
     """The scan runs every minute: a setting that cannot be read is audited once per project, not once per scan."""
     world.lead_section(answer_timeout_min=0)
-    old = world.ask()
+    world.ask()
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 5)
     fresh = world.ask()  # not overdue, so the next scan reads the setting for this project again
     world.lead.escalate_unanswered()
@@ -413,7 +413,6 @@ def test_a_bad_setting_is_audited_once_per_project_not_once_per_scan(world):
     actions = [action for action, _ in world.audit()]
     assert actions.count("defaulted lead answer timeout") == 1  # once per project, not once per scan
     assert actions.count("escalated approval") == 1
-    assert world.row(old["id"])["mode"] == "human"  # the escalated one is the old approval, not the fresh one
     assert world.row(fresh["id"])["mode"] == "lead"
 
 

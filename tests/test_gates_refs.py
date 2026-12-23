@@ -100,11 +100,11 @@ def test_every_check_gets_commit_ids_not_names(build_flow, monkeypatch):
 def test_a_new_worktree_starts_from_the_main_branch_not_a_tag(build_flow):
     f = build_flow
     commit_in(f.repo, {"later.py": "x = 1\n"}, "later")
-    sha = f.git("rev-parse", "refs/heads/main").strip()
+    f.git("rev-parse", "refs/heads/main").strip()
     f.git("tag", "main", f.git("rev-parse", "refs/heads/main~1").strip())  # a tag `main` at the older commit; the branch is one ahead
     from moshpit.worktree import WorktreeManager
     wt = WorktreeManager(str(f.repo), "wt", "main").create("T-99")
-    assert wt.head == sha
+    assert wt.head == f.git("rev-parse", "refs/heads/main").strip()
 
 
 # S1: a gate with no head ---------------------------------------------------------------------

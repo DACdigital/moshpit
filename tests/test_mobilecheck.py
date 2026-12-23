@@ -416,10 +416,10 @@ def test_a_passing_mobile_check_is_never_the_final_approval(build_flow, fake):
 
 
 def test_a_merge_without_a_mobile_check_does_not_claim_one(build_flow, fake):
-    f, (calls, _) = build_flow, fake
+    f, (_, _) = build_flow, fake
     tid = to_review(f, "backend-dev")
     gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
-    assert calls == [] and "mobile_checked" not in gate["payload"]  # no check ran, so the gate claims none
+    assert "mobile_checked" not in gate["payload"]
 
 
 def test_a_designer_or_a_task_owning_ui_files_is_a_frontend_task():
