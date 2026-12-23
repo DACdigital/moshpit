@@ -278,6 +278,26 @@ def test_a_write_that_fails_leaves_no_audit_row(forge, monkeypatch, capsys):
     assert not forge.pinned.exists() and forge.audit() == []
 
 
+class Stopped(io.StringIO):
+    """A terminal where Ctrl-C arrives while the last line is printed, after the pin and its row are written."""
+
+    def isatty(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        if "pinned" in text:
+            raise KeyboardInterrupt
+        return super().write(text)
+
+
+def test_ctrl_c_after_the_write_does_not_say_nothing_was_changed(forge, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", Typed(FPR + "\n"))
+    monkeypatch.setattr(sys, "stdout", Stopped())
+    assert cli.main(["mirror", "trust-host", PID, "--db", str(forge.db)]) == 1
+    assert capsys.readouterr().err == "error: stopped; run the command again to check\n"
+    assert forge.pinned.read_text() == LINE + "\n" and len(forge.audit()) == 1
+
+
 @pytest.mark.parametrize("host,port", [("-f", 22), ("a b", 22), ("forge.example;x", 22), ("a" * 254, 22),
                                        (HOST, 0), (HOST, 65536)])
 def test_the_runner_scans_only_a_plain_host_and_port(forge, host, port):
@@ -376,7 +396,7 @@ def test_ctrl_c_during_the_scan_is_a_fixed_text_and_changes_nothing(tmp_path):
     # the stand-in scan interrupts the command that waits for it, as Ctrl-C in its terminal would
     forge.scanner.write_text("#!/bin/sh\nkill -INT $PPID\nsleep 1\n")
     code, out = _in_terminal(forge, keyscan=forge.scanner)
-    assert code == 1 and out.strip() == "error: stopped; nothing was changed", out
+    assert code == 1 and out.strip() == "error: stopped; run the command again to check", out
     assert not forge.pinned.exists() and forge.audit() == []
 
 
