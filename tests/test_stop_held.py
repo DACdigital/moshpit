@@ -343,7 +343,6 @@ def test_a_note_is_gone_once_the_builder_is_done(env):  # noqa: F811
 @pytest.mark.parametrize("how", ["pause", "kill"])
 def test_a_verdict_with_a_challenge_and_no_live_analyst_waits_for_the_human(env, how):  # noqa: F811
     hang(env)
-    repo = Path(env.q("SELECT repo_path FROM project WHERE id = 'demo'")[0]["repo_path"])
     project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
     for role, _ in discovery.CHALLENGES.values():
         discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
