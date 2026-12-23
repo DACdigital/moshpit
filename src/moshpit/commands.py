@@ -11,6 +11,7 @@ open, so a check and the write after it are one step.
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import sqlite3
@@ -25,6 +26,13 @@ SHELL_CHARS = "|&;<>`$\n\r"  # refused anywhere in a line, quoted or not: no she
 
 _ROLE = re.compile(r"[a-z0-9][a-z0-9-]*")  # the loader's role id pattern
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+_SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+_SHELL_VALUE = re.compile(r"(?<!\$)\{(" + "|".join(PLACEHOLDERS) + r")\}")  # ${port} is the shell's own variable
+_ASSIGNMENT = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_]*\+?=")
+_UNUSABLE = re.compile(r"[\0\ud800-\udfff]")  # NUL and lone surrogates: no program or database takes them
+# first words that only mean something to a shell
+_BUILTINS = frozenset("! . : alias builtin case cd command eval exec exit export for hash if local read readonly return"
+                      " set shift source times trap type ulimit umask unalias unset until wait while {".split())
 
 
 class CommandError(ValueError):
@@ -60,14 +68,62 @@ def _check_placeholders(element: str) -> None:
                                "placeholders are " + ", ".join("{" + p + "}" for p in PLACEHOLDERS))
 
 
+def _scripts(argv: list[str]) -> frozenset[int]:
+    """The positions of the script a shell in argv is given with -c, also behind a wrapper such as env."""
+    found = []
+    for start, word in enumerate(argv):
+        if os.path.basename(word) not in _SHELLS:
+            continue
+        i, command = start + 1, False
+        while i < len(argv) and len(argv[i]) > 1 and argv[i][0] in "-+":
+            option, i = argv[i], i + 1
+            if option == "--":
+                break
+            if not option.startswith("--"):
+                command = command or (option[0] == "-" and "c" in option)
+                i += option[-1] in "oO"  # -o pipefail: the next word belongs to the option
+        if command and i < len(argv):
+            found.append(i)
+    return frozenset(found)
+
+
+def _check_elements(argv: list[str]) -> None:
+    """Known placeholders only. A script gets none: its value would run as shell text. Other braces in it are its own."""
+    scripts = _scripts(argv)
+    for i, element in enumerate(argv):
+        if i not in scripts:
+            _check_placeholders(element)
+        elif _SHELL_VALUE.search(element):
+            raise CommandError("SHELL_PLACEHOLDER", "a placeholder inside a shell script would run its value as code",
+                               'pass it after the script: ["sh", "-c", "check \\"$1\\"", "sh", "{item}"]')
+
+
+def _needs_shell(text: str) -> bool:
+    """A comment, ~, a glob or a parenthesis outside quotes: split into argv, the line would mean something else."""
+    quote, start, skip = "", True, False
+    for c in text:
+        if skip:
+            skip = False
+        elif c == "\\" and quote != "'":
+            skip = True
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "*?[()" or (start and c in "#~"):
+            return True
+        start = not quote and not skip and c in " \t"
+    return False
+
+
 def parse_line(text: str) -> list[str]:
     """Split a command line into argv like a POSIX shell would split words. Shell syntax is refused, not run."""
     if not isinstance(text, str) or not text.strip():
         raise CommandError("EMPTY_COMMAND", "the command is empty")
     if len(text) > MAX_LINE:
         raise CommandError("TOO_LONG", f"the command is longer than {MAX_LINE} characters")
-    if "\0" in text:
-        raise CommandError("BAD_CHARACTER", "the command contains a NUL character")
+    if _UNUSABLE.search(text):
+        raise CommandError("BAD_CHARACTER", "the command contains a NUL or a lone surrogate character")
     if any(c in text for c in SHELL_CHARS):
         raise CommandError("SHELL_SYNTAX", "the command uses shell syntax (| & ; < > $ ` or a line break)",
                            _shell_hint(text))
@@ -75,10 +131,12 @@ def parse_line(text: str) -> list[str]:
         argv = shlex.split(text, comments=False, posix=True)
     except ValueError:
         raise CommandError("BAD_QUOTING", "the command has an unclosed quote or a trailing backslash")
+    if _ASSIGNMENT.match(text) or _needs_shell(text) or (argv and argv[0] in _BUILTINS):
+        raise CommandError("SHELL_SYNTAX", "the command needs a shell (NAME=, #, ~, a glob, ( ) or a shell builtin)",
+                           _shell_hint(text))
     if not argv or not argv[0]:
         raise CommandError("EMPTY_COMMAND", "the command has no program")
-    for element in argv:
-        _check_placeholders(element)
+    _check_elements(argv)
     return argv
 
 
@@ -88,30 +146,30 @@ def check_argv(argv) -> list[str]:
         raise CommandError("BAD_ARGV", "argv must be a non-empty list of strings")
     if not argv[0]:
         raise CommandError("BAD_ARGV", "argv has no program")
-    if any("\0" in a for a in argv):
-        raise CommandError("BAD_ARGV", "argv contains a NUL character")
+    if any(_UNUSABLE.search(a) for a in argv):
+        raise CommandError("BAD_ARGV", "argv contains a NUL or a lone surrogate character")
     if sum(len(a) for a in argv) > MAX_LINE:
         raise CommandError("BAD_ARGV", f"argv is longer than {MAX_LINE} characters")
-    for element in argv:
-        _check_placeholders(element)
+    _check_elements(argv)
     return list(argv)
 
 
 def substitute(argv: list[str], mapping: dict[str, str]) -> list[str]:
-    """Replace {port} {item} {results} {evidence} inside each element, once, with the value as is: no quoting and no
-    shell, so a value stays one argument whatever it holds. An unknown placeholder or a missing value is refused."""
+    """Replace {port} {item} {results} {evidence} inside each element, once, with the value as is: no quoting, so a
+    value stays one argument whatever it holds. A shell script is left as it is, and a placeholder in one is refused.
+    An unknown placeholder or a missing value is refused."""
     for key in mapping:
         if key not in PLACEHOLDERS:
             raise CommandError("UNKNOWN_PLACEHOLDER", f"unknown placeholder {{{key}}}")
 
     def one(m: re.Match) -> str:
         key = m.group(1)
-        if key not in PLACEHOLDERS:
-            raise CommandError("UNKNOWN_PLACEHOLDER", f"unknown placeholder {{{key}}}")
         if key not in mapping:
             raise CommandError("MISSING_VALUE", f"no value for {{{key}}}")
         return str(mapping[key])
-    return [_PLACEHOLDER.sub(one, element) for element in argv]
+    _check_elements(argv)
+    scripts = _scripts(argv)
+    return [element if i in scripts else _PLACEHOLDER.sub(one, element) for i, element in enumerate(argv)]
 
 
 def _lock(conn: sqlite3.Connection) -> None:
@@ -178,6 +236,7 @@ def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, sou
         if e.code != "SHELL_SYNTAX":
             raise
         argv = None
+    offered = check_argv(argv if argv is not None else ["sh", "-c", text])  # what adopt would store
     digest = text_sha256(text)
     _lock(conn)
     current = conn.execute("SELECT sha256 FROM command_proposal WHERE project_id = ? AND name = ? AND state = 'pending'",
@@ -185,7 +244,7 @@ def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, sou
     if current and current["sha256"] == digest:
         return None
     _supersede(conn, project_id, name, actor_type, actor_id)
-    if get(conn, project_id, name) == (argv if argv is not None else ["sh", "-c", text]):
+    if get(conn, project_id, name) == offered:
         return None  # the repository says what the store says: nothing to review
     ts = now()
     conn.execute("INSERT INTO command_proposal (project_id, name, text, argv, sha256, source_file, source_commit, reason,"
@@ -223,7 +282,7 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
             raise CommandError("NO_PROPOSAL", "no proposal is waiting for this command", "reload the project commands")
         raise CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                            "reload the project commands and review the new text")
-    argv = _adoptable(current["text"], current["argv"])
+    argv = check_argv(_adoptable(current["text"], current["argv"]))
     moved = conn.execute("UPDATE command_proposal SET state = 'adopted', updated_at = ? WHERE id = ? AND state = 'pending'",
                          (now(), current["id"])).rowcount
     if moved != 1:  # unreachable under the write lock; fail closed if a caller held a stale read
