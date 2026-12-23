@@ -13,7 +13,7 @@ from pathlib import Path
 
 from moshpit import audit, db
 from moshpit.integrations import config, forge, forge_config
-from moshpit.privacy import git_env
+from moshpit.privacy import agent_text, git_env
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ def host_for(conn: sqlite3.Connection, project: dict, data_dir: Path | str,
 
 
 def _err(e: Exception) -> str:
-    return forge.clean(f"{type(e).__name__}: {e}")[:300]
+    return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}"))
 
 
 def _skip(conn, pid, tid, uid, outcome: str, detail: dict) -> dict:

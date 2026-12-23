@@ -22,7 +22,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -484,7 +484,7 @@ class FlowService:
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             c.commit()
         return {"started": started, "run_ids": run_ids,
-                **({"failed": {r: e.message for r, e in failed.items()}} if failed else {})}
+                **({"failed": {r: clean_error(e, p["repo_path"]) for r, e in failed.items()}} if failed else {})}
 
     async def attached(self, pid: str, info: dict) -> None:
         """Tell the live Discovery agents about a new attachment (best effort) and log it in the chat."""
@@ -2487,15 +2487,16 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
         ok, out = await deps.install(p["repo_path"], a["payload"]["package"], a["payload"]["version"])
+        reason = error_block(out)
         with self.conn() as c:
             audit.record(c, pid, "installed dependency" if ok else "dependency install failed", "approval", a["id"],
-                         {"package": a["payload"]["package"], "version": a["payload"]["version"], "output": out[-1500:]},
+                         {"package": a["payload"]["package"], "version": a["payload"]["version"], "output": reason},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
         spec = f"{a['payload']['package']}=={a['payload']['version']}"
         text = (f"{a['id']}: {spec} is installed in the project's .venv (../../.venv/bin/python from your worktree). "
                 "Add it to pyproject.toml." if ok else
-                f"{a['id']}: the PO approved {spec}, but the install failed: {out[-500:]}. Tell the PO with moshpit_ask.")
+                f"{a['id']}: the PO approved {spec}, but the install failed: {reason.rstrip('. ')}. Tell the PO with moshpit_ask.")
         if a.get("run_id"):
             await self.get_mgr().deliver(pid, a["run_id"], text)
 
@@ -2728,7 +2729,8 @@ class FlowService:
             except merge.MergeConflict as e:
                 fx["merge"] = {"outcome": "conflict", "files": e.files}
             except GateError as e:
-                fx["merge"] = {"outcome": "failed", "code": e.code, "message": e.message}
+                repo = self.project(c, a["project_id"])["repo_path"]
+                fx["merge"] = {"outcome": "failed", "code": e.code, "message": clean_error(e, repo)}
         return fx
 
     def _stop_phase_runs(self, pid: str, phase: str | None) -> None:
