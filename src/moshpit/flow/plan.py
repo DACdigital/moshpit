@@ -46,8 +46,8 @@ def _save(repo: Path, rel: str, text: str, code: str) -> None:
 
 def refused(name: str, e: ReadError, code: str) -> GateError:
     """The answer to a link or a wrong kind of entry. The ReadError text names only the failing part."""
-    return GateError(409, code, f"{name} could not be written: {e}. Make that a real file or folder, not a link, "
-                     "then try again.")
+    return GateError(409, code, f"{name} could not be written: {e}. Make that a real file or folder that "
+                     "moshpit can read and write, not a link, then try again.")
 
 
 def criteria_numbers(spec: str) -> list[int]:

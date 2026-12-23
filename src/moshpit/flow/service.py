@@ -2616,11 +2616,13 @@ class FlowService:
         with self.conn() as c:
             a = self._approved_proposal(c, pid, aid)
             p = self.project(c, pid)
-            rm = (Path(p["repo_path"]) / ".moshpit" / "roadmap.yaml")
             try:  # the agent rewrites the whole roadmap: never hand it a placeholder for a file that is there
-                current = read_text_safe(rm) if rm.is_file() else "(no roadmap yet)"
+                data = snapshot(p["repo_path"], ".moshpit/roadmap.yaml")
+                current = "(no roadmap yet)" if data is None else data.decode()
             except ReadError as e:
-                raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None
+                raise GateError(422, "ROADMAP_UNREADABLE", f"roadmap.yaml cannot be used: {e}") from None
+            except UnicodeDecodeError:
+                raise GateError(422, "ROADMAP_UNREADABLE", "roadmap.yaml cannot be read: it is not UTF-8 text") from None
             open_tasks = [f"- {t['id']} [{t['status']}] {t['title']} (item {t['item_id']})" for t in c.execute(
                 "SELECT * FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled') ORDER BY rowid", (pid,))]
             planner = self.pick_agent(c, pid, "planner")  # the agent _start picks next: only it may cancel in the window
