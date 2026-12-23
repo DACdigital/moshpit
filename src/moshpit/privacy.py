@@ -59,39 +59,37 @@ def cut_file_quotes(text: str) -> str:
 # Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
 _TOKEN = re.compile(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
-_URL_QUERY = re.compile(r"(\b\w+://[^\s?\"'`<>]*)\?[^\s\"'`<>]*")  # a key of a package index or a remote sits there
+# A whole URL, read once. Its query is cut: a key of a package index or a remote sits there.
+_URL = re.compile(r"\b\w+://[^\s\"'`<>]*")
 # The start of a new line of an installer's report. Any other line continues the one before it.
 _NEW_ITEM = re.compile(r"(?:├─▶|╰─▶|caused by:|hint:|warning:|\[stderr\]|error:|×)", re.IGNORECASE)
 
 
 def _unwrap(text: str) -> str:
     """Undo the line wrap of an installer's report, which splits a path with spaces."""
-    lines: list[str] = []
+    lines: list[list[str]] = []  # the parts of each line, joined once: linear
     new = True
     for line in text.splitlines():
         line = line.strip().removeprefix("│").strip()
-        if not line:
-            lines.append("")
-        elif new or _NEW_ITEM.match(line):
-            lines.append(line)
+        if new or not line or _NEW_ITEM.match(line):
+            lines.append([line])
         else:
-            lines[-1] += " " + line
+            lines[-1].append(line)
         new = not line
-    return "\n".join(lines)
+    return "\n".join(" ".join(parts) for parts in lines)
 
 
-def safe_text(text: str, *, limit: int | None = None, tail: bool = False, wrapped: bool = False,
-              long_tokens: bool = False) -> str:
+def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False) -> str:
     """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
     URL queries, hide paths, and only then cut, so no cut or line break leaves a piece of a path or a key.
-    `long_tokens` also hides any long run: for command output, not for text that names files and tools."""
+    `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools."""
     if wrapped:
         text = _unwrap(text)
-    text = _TOKEN.sub("<secret>", _URL_QUERY.sub(r"\1", text))
+    text = _TOKEN.sub("<secret>", _URL.sub(lambda url: url[0].partition("?")[0], text))
     if long_tokens:
         text = _LONG_TOKEN.sub("<secret>", text)
     text = hide_paths(scrub_paths(text))
-    return text[-limit:] if tail and limit else text[:limit]  # no limit: the whole text
+    return text[-last:] if last else text
 
 
 def error_block(text: str) -> str:

@@ -124,4 +124,4 @@ def _run_in_sandbox(chrome: str, body: bytes, name: str, repo: Path, size: tuple
         text = str(res.get("log", ""))
         for d, label in ((profile, "<profile>"), (str(repo.resolve()), "<repo>"), (str(repo), "<repo>")):
             text = text.replace(d, label)  # before the cut, so a path is not split in half
-        raise RenderError(f"Chrome made no screenshot: {safe_text(text, limit=200, tail=True)}")
+        raise RenderError(f"Chrome made no screenshot: {safe_text(text, last=200)}")
