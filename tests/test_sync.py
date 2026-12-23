@@ -1,5 +1,8 @@
+import re
+
 import pytest
 
+from moshpit import audit, commands
 from moshpit.loader import LoadError
 from moshpit.sync import ProjectExists, sync_project
 from moshpit.template import head_commit, write_template
@@ -68,3 +71,89 @@ def test_lead_avg_context_max_loads_and_syncs(conn, repo):
     import subprocess
     subprocess.run(["git", "-C", str(repo), "commit", "-qam", "lead limit"], check=True)
     sync_project(conn, repo)
+
+
+# --- command values become proposals -----------------------------------------------------------------------------
+
+def offered(conn, pid="demo"):
+    return {p["name"]: (p["text"], p["source_file"], p["source_commit"]) for p in commands.pending(conn, pid)}
+
+
+def write_commands(repo, project="", role=None):
+    """project.yaml gets these extra lines, the agentic engineer this eval_command (both replace earlier ones)."""
+    y = repo / ".moshpit" / "project.yaml"
+    kept = [x for x in y.read_text().splitlines() if not x.startswith(("setup_command:", "test_command:",
+                                                                       "acceptance_command:"))]
+    y.write_text("\n".join(kept) + "\n" + project)
+    r = repo / ".moshpit" / "roles" / "agentic-engineer.md"
+    text = re.sub(r"(?m)^eval_command:.*\n", "", r.read_text())
+    if role is not None:
+        text = text.replace("---\n", f"---\neval_command: {role}\n", 1)
+    r.write_text(text)
+
+
+def refusals(conn):
+    items, _ = audit.list_events(conn, "demo", limit=500)
+    return [e["detail"] for e in reversed(items) if e["action"] == "command.refused"]
+
+
+def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
+    write_template(repo, "Demo")
+    write_commands(repo, "setup_command: uv sync\ntest_command: pytest -q | tee out\n"
+                         "acceptance_command: run {item} {results}\n", role="scripts/eval.sh")
+    sync_project(conn, repo)
+    head = head_commit(repo)
+    assert offered(conn) == {
+        "setup": ("uv sync", ".moshpit/project.yaml", head),
+        "test": ("pytest -q | tee out", ".moshpit/project.yaml", head),
+        "acceptance": ("run {item} {results}", ".moshpit/project.yaml", head),
+        "eval:agentic-engineer": ("scripts/eval.sh", ".moshpit/roles/agentic-engineer.md", head),
+    }
+    assert [commands.get(conn, "demo", n) for n in offered(conn)] == [None] * 4
+    # the code that runs commands still reads these until it is switched to the store
+    p = conn.execute("SELECT setup_command, test_command FROM project").fetchone()
+    assert (p["setup_command"], p["test_command"]) == ("uv sync", "pytest -q | tee out")
+
+
+def test_resync_proposes_only_what_differs_from_the_operators_command(conn, repo):
+    write_template(repo, "Demo")
+    write_commands(repo, "test_command: pytest\n")
+    sync_project(conn, repo)
+    commands.adopt(conn, "demo", "test", commands.text_sha256("pytest"), by="local")
+    conn.commit()
+    sync_project(conn, repo)
+    assert offered(conn) == {}
+    write_commands(repo, "test_command: pytest -x\n")
+    sync_project(conn, repo)
+    assert offered(conn)["test"][0] == "pytest -x"
+    assert commands.get(conn, "demo", "test") == ["pytest"]
+
+
+@pytest.mark.parametrize("gone", ["", "setup_command: '   '\n"])
+def test_a_command_removed_from_the_repository_withdraws_its_proposal(conn, repo, gone):
+    write_template(repo, "Demo")
+    write_commands(repo, "setup_command: make setup\n", role="make eval")
+    sync_project(conn, repo)
+    assert set(offered(conn)) == {"setup", "eval:agentic-engineer"}
+    commands.propose(conn, "demo", "mobile_start", "npm start", source_file=None, source_commit=None, reason="x")
+    conn.commit()
+    write_commands(repo, gone)
+    sync_project(conn, repo)
+    assert list(offered(conn)) == ["mobile_start"]  # sync does not own this one
+    with pytest.raises(commands.CommandError):
+        commands.adopt(conn, "demo", "setup", commands.text_sha256("make setup"), by="local")
+
+
+def test_text_that_cannot_be_a_command_is_audited_once_and_sync_goes_on(conn, repo):
+    write_template(repo, "Demo")
+    write_commands(repo, "test_command: make test\n")
+    sync_project(conn, repo)
+    write_commands(repo, "setup_command: make setup\ntest_command: run {nope}\n")
+    sync_project(conn, repo)
+    sync_project(conn, repo)
+    assert list(offered(conn)) == ["setup"]  # the earlier test proposal is no longer what the repository says
+    assert [(r["name"], r["code"], r["source_file"]) for r in refusals(conn)] == [
+        ("test", "UNKNOWN_PLACEHOLDER", ".moshpit/project.yaml")]
+    write_commands(repo, "test_command: run {other}\n")
+    sync_project(conn, repo)
+    assert len(refusals(conn)) == 2
