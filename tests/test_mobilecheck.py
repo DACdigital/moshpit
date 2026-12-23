@@ -145,7 +145,8 @@ def redirect_sites(tmp_path_factory):
     (127.0.0.2, a reachable host that is not 127.0.0.1 or localhost) in every way a page can: /go/<urlencoded url>
     is a 302; /meta is a meta refresh; /refresh answers with an HTTP Refresh header; /script redirects with a script;
     /round is a 302 to the second server, whose /return sends the browser back (there and back). /loopback-script
-    redirects with a script to the first server's own /dest.html. The pages are built at request time because the
+    redirects with a script to the first server's own /dest.html. /unreachable-script redirects with a script to a
+    port nothing listens on, so the redirect cannot land. The pages are built at request time because the
     second server's port is only known once both servers are up."""
     root = tmp_path_factory.mktemp("redirect")
     (root / "dest.html").write_text(GOOD)
@@ -183,6 +184,9 @@ def redirect_sites(tmp_path_factory):
             elif self.path == "/loopback-script":
                 self._html(GOOD.replace("<p>Hello there</p>",
                                          f"<script>location.replace('{addrs['first']}/dest.html')</script><p>x</p>"))
+            elif self.path == "/unreachable-script":
+                self._html(GOOD.replace("<p>Hello there</p>",
+                                        "<script>location.replace('http://127.0.0.2:1/')</script><p>x</p>"))
             elif self.path == "/round":
                 self._redirect(addrs["second"] + "/return")
             elif self.path == "/return":
@@ -295,19 +299,25 @@ def test_load_problems_are_findings_not_skips(site):
     assert down["findings"][0]["kind"] == "page-load-failed" and "page did not load" in down["findings"][0]["detail"]
 
 
-@pytest.mark.parametrize("kind", ["302", "meta-refresh", "refresh-header", "script", "there-and-back"])
+@pytest.mark.parametrize("kind", ["302", "meta-refresh", "refresh-header", "script", "there-and-back",
+                                  "unreachable-script"])
 def test_a_redirect_to_another_host_is_a_finding(redirect_sites, kind):
     """A redirect of any kind that reaches another host is a finding, and the remote page is not checked: a 302,
-    a meta refresh, an HTTP Refresh header, a script redirect, and a chain that left loopback and came back."""
+    a meta refresh, an HTTP Refresh header, a script redirect, a chain that left loopback and came back, and a
+    script redirect whose host cannot be reached (the redirect fails to land)."""
     pytest.importorskip("playwright")
     if not find_chrome():
         pytest.skip("no browser")
     first, second = redirect_sites
     pages = {"302": f"{first}/go/{quote(second + '/dest.html', safe='')}", "meta-refresh": f"{first}/meta",
-             "refresh-header": f"{first}/refresh", "script": f"{first}/script", "there-and-back": f"{first}/round"}
+             "refresh-header": f"{first}/refresh", "script": f"{first}/script", "there-and-back": f"{first}/round",
+             "unreachable-script": f"{first}/unreachable-script"}
     res = mobilecheck.check_pages([pages[kind]], "phone")
     assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"]
-    assert "127.0.0.2" in res["findings"][0]["detail"]
+    if kind == "unreachable-script":
+        assert "could not be reached" in res["findings"][0]["detail"]  # page.url is chrome-error://, not the target
+    else:
+        assert "127.0.0.2" in res["findings"][0]["detail"]
 
 
 def test_a_redirect_that_stays_on_loopback_is_not_a_finding(redirect_sites):
