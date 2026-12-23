@@ -375,6 +375,7 @@ class Definition(BaseModel):
     gate_rules: list[dict] = []
     applied_uncommitted: list[str] = []  # the stricter rules taken from the uncommitted working-tree gates.yaml, as counts
     uncommitted_sha256: str | None = None  # of the text those rules came from; "absent" when none was read
+    source_texts: dict[str, str] = {}  # what project.yaml and the role files were parsed from, by path in the repo
 
 
 def _parse_yaml_text(name: str, text: str) -> dict:
@@ -387,19 +388,23 @@ def _parse_yaml_text(name: str, text: str) -> dict:
     return data
 
 
-def _read_yaml(path: Path) -> dict:
+def _read_yaml(path: Path, texts: dict[str, str] | None = None) -> dict:
     try:
         text = read_text_safe(path)
     except ReadError as e:
         raise LoadError([str(e)]) from None
+    if texts is not None:
+        texts[f".moshpit/{path.name}"] = text
     return _parse_yaml_text(path.name, text)
 
 
-def _read_front_matter(path: Path) -> tuple[dict, str]:
+def _read_front_matter(path: Path, texts: dict[str, str] | None = None) -> tuple[dict, str]:
     try:
         text = read_text_safe(path)
     except ReadError as e:
         raise LoadError([f"{path.parent.name}/{e}"]) from None
+    if texts is not None:
+        texts[f".moshpit/{path.parent.name}/{path.name}"] = text
     if not text.startswith("---"):
         raise LoadError([f"{path.parent.name}/{path.name}: missing YAML front matter (file must start with ---)"])
     parts = text.split("---", 2)
@@ -472,10 +477,11 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
         return None
 
     project = gates = None
+    texts: dict[str, str] = {}
     if not (root / "project.yaml").is_file():
         problems.append("project.yaml: file not found")
     else:
-        data = guarded(_read_yaml, root / "project.yaml")
+        data = guarded(_read_yaml, root / "project.yaml", texts)
         if data is not None:
             project = _parse(ProjectDef, "project.yaml", data, problems)
             if project and (why := check_worktree_dir(repo, project.worktree_dir)):
@@ -507,7 +513,7 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
 
     roles: dict[str, RoleDef] = {}
     for f in sorted((root / "roles").glob("*.md")):
-        fm = guarded(_read_front_matter, f)
+        fm = guarded(_read_front_matter, f, texts)
         if fm:
             r = _parse(RoleDef, f"roles/{f.name}", {**fm[0], "prompt": fm[1]}, problems)
             if r:
@@ -546,7 +552,7 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
         raise LoadError(problems)
     return Definition(project=project, roles=roles, agents=agents, rule_sets=rule_sets,
                       gates=gates, gate_rules=rules, applied_uncommitted=applied,
-                      uncommitted_sha256=uncommitted_sha256)
+                      uncommitted_sha256=uncommitted_sha256, source_texts=texts)
 
 
 def _check_refs(project, roles, agents, rule_sets, gates, problems):
