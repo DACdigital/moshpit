@@ -1,6 +1,7 @@
 """POST /v1/fs/choose-folder: the OS folder dialog opened on the moshpit computer. Every process is faked.
 
 No test here may open a real dialog: an autouse guard makes the real Popen and killpg raise unless a fake world is in.
+The route and the guard of the operator's routes are in moshpit.fs_routes.
 """
 
 import itertools

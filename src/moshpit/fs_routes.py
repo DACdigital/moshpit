@@ -4,6 +4,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from moshpit import folder_dialog, pathguard
+from moshpit.workers.claude import sandbox_enabled
 
 router = APIRouter(prefix="/v1/fs")
 
@@ -22,8 +23,8 @@ def _foreign_host(request: Request) -> bool:
 
 
 def _from_own_ui(request: Request) -> bool:
-    """True only for a request from moshpit's own UI. The route has no body and opens a window on the desktop, so a
-    no-cors POST from any other web page must not reach it.
+    """True only for a request from moshpit's own UI. The routes behind it open a window on the desktop or store a
+    command, so a request from any other web page must not reach them.
 
     Allowed: an Origin equal to the origin this server was reached on (scheme://host:port), or no Origin and
     `Sec-Fetch-Site` same-origin/none (a browser always sends one or the other). A `Sec-Fetch-Site` of cross-site or
@@ -42,6 +43,31 @@ def _from_own_ui(request: Request) -> bool:
     return bool(host) and origin == f"{request.url.scheme}://{host}"
 
 
+SANDBOX_OFF_MESSAGE = ("Agents run without the sandbox, so commands cannot be accepted. "
+                       "Start moshpit with the sandbox on.")
+
+
+def sandbox_off_message() -> str | None:
+    """Why no command can be adopted or set now, or None. Without the sandbox an agent's Bash is another program of
+    this user on this machine, so it could send the headers the UI sends."""
+    return None if sandbox_enabled() else SANDBOX_OFF_MESSAGE
+
+
+def _forbidden(code: str, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, "message": message, "details": []}}, status_code=403)
+
+
+def refuse_unless_operator_ui(request: Request, *, writes_commands: bool) -> JSONResponse | None:
+    """The one guard of routes meant for the operator: the 403 to answer with, or None to go on. A route that adopts
+    or sets a command passes `writes_commands`."""
+    if _foreign_host(request):
+        return _forbidden("FOREIGN_HOST", "moshpit answers on its loopback address only")
+    if not _from_own_ui(request):
+        return _forbidden("FOREIGN_ORIGIN", "this request must come from the moshpit UI")
+    off = sandbox_off_message() if writes_commands else None
+    return _forbidden("SANDBOX_OFF", off) if off else None
+
+
 @router.post("/choose-folder")
 def choose_folder(request: Request):
     """Open the OS folder dialog on the server's desktop. The chosen path gets the same check as a typed one.
@@ -49,12 +75,9 @@ def choose_folder(request: Request):
     Returns `{cancelled, path}`. Errors: FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
     FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
     """
-    if _foreign_host(request):
-        return JSONResponse({"error": {"code": "FOREIGN_HOST", "message": "moshpit answers on its loopback address only",
-                                       "details": []}}, status_code=403)
-    if not _from_own_ui(request):
-        return JSONResponse({"error": {"code": "FOREIGN_ORIGIN", "message": "this request must come from the moshpit UI",
-                                       "details": []}}, status_code=403)
+    refused = refuse_unless_operator_ui(request, writes_commands=False)
+    if refused:
+        return refused
     try:
         pathguard.allowed_roots()  # a bad fs.roots refuses before any dialog opens
         path = folder_dialog.choose_folder()
