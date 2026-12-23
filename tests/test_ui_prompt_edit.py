@@ -128,6 +128,7 @@ def test_edit_the_role_text_then_go_back(site, page):
     expect(dialog.locator("pre.diff .add")).to_have_text(["+Play the riff.\n", "+<b>Loud</b>\n"])  # text, never HTML
     expect(dialog.locator("pre.diff .del").first).to_contain_text("-You are the backend developer")
     expect(dialog.get_by_role("button", name="Say why to save")).to_be_disabled()
+    expect(field).to_be_focused()  # the button that was clicked is off now
     dialog.get_by_label("Why this change").fill("louder")
     assert fits(page, dialog)
     assert dialog.locator("pre.diff").evaluate("d => d.scrollWidth <= d.clientWidth")  # long lines wrap
@@ -196,6 +197,14 @@ def test_every_answer_is_in_view_where_the_person_clicked(site, page):
     f.write_text(committed)
     oldest.click()
     expect(dialog.locator("pre.diff")).to_be_in_viewport()
+    dialog.get_by_role("button", name="Use the moshpit template text").click()
+    expect(dialog.locator("pre.diff")).to_be_visible()
+    page.set_viewport_size({"width": 844, "height": 390})  # a phone on its side: the text field and the error do not both fit
+    f.write_text(committed + "half done\n")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(error).to_contain_text("not committed")
+    expect(dialog.get_by_label("Role text")).to_be_focused()
+    expect(error).to_be_in_viewport()
 
 
 def test_a_change_made_meanwhile_is_shown_and_the_typed_text_stays(site, page):

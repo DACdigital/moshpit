@@ -60,9 +60,8 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
   useEffect(() => { if (act.error) failed.current?.scrollIntoView({ block: 'nearest' }) }, [act.error])
   const v = fresh ?? first.data
   const ready = !!v && !act.busy
-  useEffect(() => {  // a button that went away or was switched off lost the focus: it would be behind the dialog
-    const at = document.activeElement
-    if (ready && (!at || at === document.body || at.matches(':disabled'))) start.current?.focus({ preventScroll: true })
+  useEffect(() => {  // a button that went away or was switched off lost the focus: it is behind the dialog now
+    if (ready && document.activeElement === document.body) start.current?.focus({ preventScroll: true })
   }, [ready])
   const dirty = typed !== null && !!v && typed !== v.text
   useEffect(() => { onDirty(dirty); return () => onDirty(false) }, [dirty, onDirty])
