@@ -95,8 +95,8 @@ KEYS = {
     "private key openssh": ("private key", "-----BEGIN OPENSSH ", "PRIVATE KEY-----"),
     "private key pgp": ("private key", "-----BEGIN PGP ", "PRIVATE KEY BLOCK-----"),
     **{f"github {p}": ("GitHub token", p, "a1" * 15) for p in ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")},
-    "gitlab": ("GitLab token", "glpat-", "a-" * 10),
-    "slack": ("Slack token", "xoxb-", "12345-" * 5),
+    **{f"gitlab {p}": ("GitLab token", p, "a-" * 10) for p in ("glpat-", "gldt-", "glrt-")},
+    **{f"slack {p}": ("Slack token", p, "12345-" * 5) for p in ("xoxb-", "xapp-")},
     "aws": ("AWS access key", "AKIA", "A1" * 8),
     "aws session": ("AWS access key", "ASIA", "A1" * 8),
     "google": ("Google API key", "AIza", "a-" * 15),
@@ -117,8 +117,27 @@ def test_each_key_shape_is_found_from_its_shortest_length_on(repo, kind, prefix,
     assert repo.scan() == (kind, sha)
 
 
+# What stands right before a key in a JSON or env string, a URL, or a file name git prints with escapes.
+ESCAPES = ["\\n", "\\r", "\\t", "\\0", "\\x0a", "\\u000a", "\\303\\266", "%20", "%3D", "%0a"]
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_a_key_right_after_an_escape_is_found(kind, prefix, rest):
+    assert {e: push_scan._hits(f'"a": "x{e}{prefix}{rest}"') for e in ESCAPES} == dict.fromkeys(ESCAPES, [kind])
+
+
+def test_a_key_in_a_json_string_and_after_an_odd_letter_in_a_file_name_is_found(repo):
+    kind, prefix, rest = KEYS["private key"]
+    sha = repo.commit({"b.json": f'{{"tls": "cert\\n{prefix}{rest}\\nMII"}}\n'})
+    assert repo.scan() == (kind, sha)
+    repo.git("reset", "-q", "--hard", repo.first)
+    kind, prefix, rest = KEYS["api"]
+    sha = repo.commit({f"ö{prefix}{rest}.txt": "x\n"})
+    assert repo.scan() == (kind, sha)
+
+
 def test_a_key_in_the_message_or_a_file_name_is_found(repo):
-    _, prefix, rest = KEYS["gitlab"]
+    _, prefix, rest = KEYS["gitlab glpat-"]
     sha = repo.commit({}, message=f"use {prefix}{rest}")
     assert repo.scan() == ("GitLab token", sha)
     repo.git("reset", "-q", "--hard", repo.first)
@@ -128,7 +147,7 @@ def test_a_key_in_the_message_or_a_file_name_is_found(repo):
 
 def test_normal_source_text_has_no_key(repo):
     repo.commit({"b.txt": "\n".join([
-        "import sklearn  # sk-learn", "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20,
+        "import sklearn  # sk-learn", "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20, "disk-" + "a1" * 20, "20sk-" + "a1" * 20,
         "password = os.environ['DB_PASSWORD']", "token: ${{ secrets.DEPLOY }}", "sha512-" + "Ab1" * 28 + "==",
         "f" * 40, "-----BEGIN " + "PUBLIC KEY-----", "-----BEGIN " + "CERTIFICATE-----", "A" * 5000]) + "\n"})
     assert repo.scan() is None
