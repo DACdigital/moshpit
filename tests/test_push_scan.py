@@ -194,6 +194,31 @@ def test_a_first_commit_without_parents_is_scanned(repo):
     assert repo.scan() == (TOKEN, sha)
 
 
+def test_without_a_base_the_whole_history_is_scanned(repo):
+    repo.commit({"c.txt": "clean\n"})
+    repo.scan()
+    head = repo.git("rev-parse", "HEAD")
+    assert push_scan.find_credential(repo.mirror, None, head) is None
+    repo.git("checkout", "-q", "main")
+    sha = repo.commit({"plan.md": f"{FAKE_TOKEN}\n"})
+    repo.commit({"plan.md": None})
+    repo.git("checkout", "-q", "-B", "task")
+    head = repo.commit({"c.txt": "clean\n"})
+    assert repo.scan() is None  # main has it
+    assert push_scan.find_credential(repo.mirror, None, head) == (TOKEN, sha)
+
+
+def test_the_commits_of_main_after_the_base_are_scanned(repo):
+    """The base is a commit the server has; local main may be ahead of it with a plan commit or an earlier task."""
+    repo.git("checkout", "-q", "main")
+    sha = repo.commit({"plan.md": f"{FAKE_TOKEN}\n"})
+    repo.commit({"plan.md": None})
+    repo.git("checkout", "-q", "-B", "task")
+    head = repo.commit({"c.txt": "clean\n"})
+    repo.scan()
+    assert push_scan.find_credential(repo.mirror, repo.main, head) == (TOKEN, sha)
+
+
 def test_commits_over_the_size_limit_are_refused(repo):
     repo.commit({"big.txt": "x" * 5000})
     with pytest.raises(push_scan.ScanFailed) as e:

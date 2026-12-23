@@ -1,9 +1,10 @@
-"""The credential scan of the commits a task push would send: every commit in `main..sha`, read in the mirror.
+"""The credential scan of the commits a task push would send: every commit in `base..sha`, read in the mirror. `base`
+is a commit seen on the server's main, never the mirror's own main: that one can hold commits the server lacks.
 
 A push cannot be taken back, so each commit is read on its own: a credential that a later commit removes would still
 leave. For each commit it reads the whole commit object (message, names, every header), the names of the files the
 commit adds or changes, and the lines it adds. A line or name that a merge commit takes over from one of its parents
-is not new there: that parent is in the range, or in the mirror's main.
+is not new there: that parent is in the range, or on the server.
 
 The patterns are the seat credential patterns of `flow/hygiene.py` and no others. Out of scope: a credential that is
 encoded, compressed or split over lines. A scan that cannot finish raises `ScanFailed`: the caller must not push.
@@ -82,13 +83,13 @@ def _sections(log: str) -> Iterator[tuple[str, int, list[str]]]:
         yield commit, parents, diff
 
 
-def find_credential(mirror: Path, main: str, sha: str, *, max_output: int = MAX_OUTPUT,
+def find_credential(mirror: Path, base: str | None, sha: str, *, max_output: int = MAX_OUTPUT,
                     max_commits: int = MAX_COMMITS) -> Hit | None:
-    """The first seat credential in the commits of `main..sha` (two full shas), or None. Raises ScanFailed, also over a
-    limit. `main` must be a commit the server has: what it holds is not read."""
+    """The first seat credential in the commits of `base..sha` (two full shas), or None. Raises ScanFailed, also over a
+    limit. What `base` holds is not read, so it must be a commit the server has; None reads the whole history."""
     # -m: without it git prints no diff for a merge commit. --text: else a NUL byte hides a file's content.
     log = _git(mirror, "log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
-               refs=[f"{main}..{sha}"], max_output=max_output)
+               refs=[sha if base is None else f"{base}..{sha}"], max_output=max_output)
     parents: dict[str, int] = {}
     found: dict[str, list[_Found]] = {}
     for commit, count, diff in _sections(log):
