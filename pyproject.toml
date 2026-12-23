@@ -151,3 +151,10 @@ ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
+
+# The protocol pin in src/moshpit/workers/base.py imports tests.run_env under TYPE_CHECKING. Under
+# the global ignore_missing_imports a moved or renamed module would read as Any and the pin would
+# pass silently, so for tests.* a missing module is an error.
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+ignore_missing_imports = false
