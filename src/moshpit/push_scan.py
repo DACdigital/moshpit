@@ -40,6 +40,10 @@ class ScanFailed(Exception):
     TEXT = "the commits could not be checked for credentials"
     TOO_LARGE = "the commits are too large to be checked for credentials"
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
 
 class _Git(Protocol):
     """A git call in one repo: its output, never cut. Raises ScanFailed."""

@@ -93,7 +93,7 @@ def refuse_credentials(repo: str, main_sha: str, sha: str, task: dict) -> None:
     try:
         hit = push_scan.find_in_clone(repo, main_sha, sha)
     except push_scan.ScanFailed as e:
-        raise GateError(409, "MERGE_SCAN_FAILED", f"task {tid}: {e}") from None
+        raise GateError(409, "MERGE_SCAN_FAILED", f"task {tid}: {e.reason}") from None
     if hit:
         where = f" of item {task['item_id']}" if task.get("item_id") else ""
         raise CredentialFound(409, "MERGE_CREDENTIAL", (
