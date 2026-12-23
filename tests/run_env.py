@@ -25,18 +25,21 @@ class FakeGate:
         self.decided: list[tuple] = []
         self.escalated: list[tuple] = []
 
-    async def request_decision(self, gate_point, role, action, context):
+    async def request_decision(self, gate_point, role, action, context) -> Decision:
         self.calls.append((gate_point, role, action, context))
         if self.hold:
             await self.hold.wait()
         d = self.decisions.get(gate_point, Decision(True))
         return d(action, context) if callable(d) else d
 
-    async def decide(self, approval_id, decision, reason, decided_by, *, project_id):
+    async def decide(self, approval_id, decision, reason, decided_by, *, project_id) -> dict:
         self.decided.append((approval_id, decision, reason, decided_by))
         return {"id": approval_id, "status": "approved"}
 
-    async def escalate(self, approval_id, reason, decided_by, *, project_id):
+    async def answer(self, approval_id, answer, reason, decided_by, *, project_id) -> dict:
+        return {"id": approval_id, "status": "answered"}
+
+    async def escalate(self, approval_id, reason, decided_by, *, project_id) -> dict:
         self.escalated.append((approval_id, reason, decided_by))
         return {"id": approval_id, "mode": "human"}
 

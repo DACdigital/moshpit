@@ -19,6 +19,7 @@ from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
+DESKTOP = {"width": 1280, "height": 800}
 LOG = "section[aria-label='Discovery chat'] .log"
 
 
@@ -82,16 +83,27 @@ def browser():
 
 
 ROLES = re.compile(rf"/v1/projects/{DEMO_ID}$")  # the request for the roles and agents; the messages are another one
+DOC = re.compile(rf"/v1/projects/{DEMO_ID}/discovery$")  # the discovery document that draws the chat; the messages are another one
 
 
-def open_chat(browser, base_url):
+def open_chat(browser, base_url, roles_answered=None):
     """Open the Discovery chat and wait until it has its final height. The messages draw first; the roles and agents
-    (a second request) add a role tag to every row a moment later, which makes the chat taller."""
+    (a second request) add a role tag to every row a moment later, which makes the chat taller. The webfonts land
+    after the tags on a slow machine: until they do, every row is drawn in a fallback face, and when they land every
+    row changes height — a reflow that moves a chat held near the bottom. Wait for the fonts too, like
+    open_chat_with_the_messages_first does.
+
+    `roles_answered`, when given, is a list that receives the url of every roles response, so a test can wait for the
+    project reload that useAsync schedules on a timer after the mount before it holds the chat."""
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
+    if roles_answered is not None:
+        page.on("response", lambda r: roles_answered.append(r.url) if ROLES.search(r.url) else None)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
-    page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
+    page.locator(f"{LOG} .rl").first.wait_for()
+    page.evaluate("() => document.fonts.ready")  # no late text reflow may move the chat after the test looks
+    next_frames(page)
     return ctx, page
 
 
@@ -114,6 +126,30 @@ def open_chat_before_the_roles_arrive(browser, base_url):
         page.locator(f"{LOG} .rl").first.wait_for()
 
     return ctx, page, release
+
+
+def open_chat_with_the_messages_first(browser, base_url, viewport, mobile):
+    """Open the Discovery chat while the discovery document is held back until the messages are in — the order that
+    left the chat open above the newest message. The messages are stored while the chat is not drawn yet, so whatever
+    follows them finds no element to scroll. Returns (ctx, page) once the chat has its final height."""
+    ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile)
+    page = ctx.new_page()
+    held = []
+    answered = []
+    page.route(DOC, held.append)
+    page.on("response", lambda r: answered.append(r.url) if r.url.endswith("/discovery/messages") else None)
+    page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+    until(lambda: answered, "the messages answered", observe=lambda: len(answered), pump=pump(page))
+    until(lambda: held, "the discovery document was held", observe=lambda: len(held), pump=pump(page))
+    next_frames(page)  # the messages are in state while the chat is still gated
+    for route in held:
+        route.continue_()
+    page.unroute(DOC)  # a later reload must not be held
+    page.get_by_text("Earlier message 29").wait_for()
+    page.locator(f"{LOG} .rl").first.wait_for()  # the role tags are the last thing that changes the height
+    page.evaluate("() => document.fonts.ready")  # no late text reflow may move the chat after the test looks
+    next_frames(page)
+    return ctx, page
 
 
 def scroll_to(page, where):
@@ -334,5 +370,47 @@ def test_the_jump_after_your_own_send_happens_once(browser, chat):
         say("The answer of the analyst")
         page.get_by_text("The answer of the analyst").wait_for(state="attached")
         assert top(page) == 0
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport, mobile", [(PHONE, True), (DESKTOP, False)], ids=["390px", "1280px"])
+def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_the_document(browser, chat, viewport, mobile):
+    """The document request is held until the messages answer — a forced order, so a few fresh loads are enough."""
+    base_url, _, _ = chat
+    above = []
+    for load in range(3):
+        ctx, page = open_chat_with_the_messages_first(browser, base_url, viewport, mobile)
+        try:
+            gap = gap_to_bottom(page)
+            if gap > 1:
+                above.append((load, gap))
+        finally:
+            ctx.close()
+    assert not above, f"{len(above)}/3 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
+
+
+def test_a_redraw_without_new_content_does_not_move_the_reader(browser, chat):
+    """A redraw that adds no message must leave the reader where they are. Switching the document tab is such a
+    redraw: the chat's watched values do not change, but the screen commits. The appearing-log effect runs after
+    every commit and must not scroll when the element is the one it already followed."""
+    base_url, _, _ = chat
+    roles = []
+    ctx, page = open_chat(browser, base_url, roles)
+    try:
+        # useAsync reloads the project once on a timer after the mount (hooks.ts): the reload hands the stick a new
+        # detail object, and a reload that commits after the hold re-pins the chat to the bottom. Wait for that reload
+        # to have answered — the second roles response — and for its commit, then hold.
+        until(lambda: len(roles) >= 2, "the project reloaded once after the mount", observe=lambda: len(roles), pump=pump(page))
+        next_frames(page)
+        page.evaluate("""(sel) => {
+            const el = document.querySelector(sel)
+            el.scrollTop = el.scrollHeight - el.clientHeight - 30
+        }""", LOG)
+        until(lambda: gap_to_bottom(page) == 30, "the chat held 30 px above the bottom",
+              observe=lambda: gap_to_bottom(page), pump=pump(page))
+        page.get_by_role("tab", name="Architecture").click()
+        next_frames(page)
+        assert gap_to_bottom(page) == 30
     finally:
         ctx.close()

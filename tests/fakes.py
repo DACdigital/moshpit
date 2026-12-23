@@ -52,7 +52,7 @@ def rate_limit_msg(five=0.2, seven=0.3, status="allowed", resets=2_000_000_000, 
 class FakeClient:
     """Plays `behavior(client, text)` (an async generator of messages) for every query."""
 
-    def __init__(self, options, behavior: Callable | None, contexts: list[dict]):
+    def __init__(self, options, behavior: Callable, contexts: list[dict]):
         self.options = options
         self.behavior = behavior
         self.contexts = contexts
