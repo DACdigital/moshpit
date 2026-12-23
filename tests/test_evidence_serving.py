@@ -1,4 +1,4 @@
-"""GET /evidence/{item}/{scenario}/{run}/{name} serves files that a project's test command produced."""
+"""GET /evidence/{item}/{scenario}/{run}/{name} (moshpit.flow.routes) serves files that a project's test command made."""
 
 import os
 from pathlib import Path
