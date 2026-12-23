@@ -288,6 +288,28 @@ def test_a_forge_without_the_main_branch_sets_nothing(project, capsys):
     assert project.ref(MAIN) == "" and project.ref(HOLDING) == ""
 
 
+def test_a_shallow_forge_sets_nothing(project, capsys):
+    project.forge_commit("b.txt")
+    (project.forge / "shallow").write_text(run_git(project.forge, "rev-parse", "main") + "\n")
+    assert project.setup() == 1
+    assert "nothing was set" in capsys.readouterr().err
+    assert project.ref(MAIN) == "" and project.ref(HOLDING) == ""
+
+
+def test_a_main_that_cannot_be_written_is_an_error_with_no_row_for_it(project, capsys):
+    project.commit(project.clone, "one.txt")
+    project.reachable(False)
+    assert project.setup() == 1
+    (project.mirror / "refs" / "heads" / "main.lock").write_text("")
+    project.reachable(True)
+    run_git(project.clone, "push", "-q", str(project.forge), "main")
+    capsys.readouterr()
+    assert project.setup() == 1
+    assert "git could not be run" in capsys.readouterr().err
+    assert project.ref(MAIN) == ""
+    assert [a for a, _, _ in project.audit()] == ["mirror create", "mirror import"]
+
+
 @pytest.mark.parametrize("remote", ["forge-alias:org/toy.git", "https://forge.example/org/toy.git"],
                          ids=["alias", "https"])
 def test_a_remote_that_names_no_real_host_is_refused(project, capsys, remote):
