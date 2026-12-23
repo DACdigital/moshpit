@@ -12,6 +12,7 @@ from moshpit import privacy
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from tests.flow_env import ARCH, BRIEF, _analyst_script, _architect_script, make_api
 
 
@@ -236,6 +237,92 @@ def test_a_stuck_project_with_a_gate_still_set_to_the_lead_waits_for_the_person(
         approvals.raise_gate(c, f.c.app.state.bus, "demo", "phase", "Sign", payload={"phase_id": "discovery"})
     assert f.approvals("phase")[0]["mode"] == "lead"
     assert disc(f)["next"]["text"] == "Waiting for you: approve or reject the Discovery gate"
+
+
+def gate_left_by_a_send_back(f):
+    start(f, lead_says(True), autonomous=True, answers_fixes=False)
+    f.until(lambda: f.approvals("phase"), "gate")
+    f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
+
+
+def gate_from_the_old_code(f, stage="ready", verdict_json='{"best": false, "summary": "No."}'):
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    fill_docs(f)
+    f.get("/discovery")
+    with f.c.app.state.flow.conn() as c:  # no override mark: the old code wrote none
+        c.execute("UPDATE discovery SET stage = ?, verdict = ? WHERE project_id = 'demo'", (stage, verdict_json))
+        approvals.raise_gate(c, f.c.app.state.bus, "demo", "phase", "Sign", payload={"phase_id": "discovery"})
+
+
+def old_gate_before_any_verdict(f):
+    gate_from_the_old_code(f, stage="not_started", verdict_json=None)
+
+
+@pytest.mark.parametrize("left_open", [gate_left_by_a_send_back, gate_from_the_old_code, old_gate_before_any_verdict])
+def test_a_person_signing_a_gate_left_open_without_a_ready_verdict_is_marked(flow, left_open):
+    f = flow
+    left_open(f)
+    if disc(f)["stage"] != "not_started":
+        assert disc(f)["next"]["text"].endswith("Waiting for you: approve or reject the Discovery gate")
+    f.ok(f.decide(f.approvals("phase")[0]["id"]))
+    gate = f.approvals("phase", status="approved")[0]
+    assert gate["payload"]["override"] is True and gate["payload"]["override_reason"]
+    assert f.sql("SELECT 1 FROM audit_event WHERE action LIKE '%override sign gate'")
+
+
+def test_send_back_marks_the_open_gate_before_anybody_decides(flow):
+    f = flow
+    gate_left_by_a_send_back(f)
+    a = f.approvals("phase")[0]
+    assert a["mode"] == "human" and a["payload"]["override_reason"] == "no verdict yet"
+    assert a["payload"]["verdict"] is None
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'marked override sign gate'")
+
+
+def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypatch):
+    f = flow
+    mgr, service = f.c.app.state.runs, f.c.app.state.flow
+    send = mgr.send_message
+
+    async def seat_paused(pid, run_id, text, **kw):
+        if "lead says not yet" in text:
+            raise RunError(409, "SEAT_PAUSED", "paused")
+        return await send(pid, run_id, text, **kw)
+
+    monkeypatch.setattr(mgr, "send_message", seat_paused)
+    service.max_tries, service.poll_s = 10, 0.01
+    start(f, lead_says(False))
+    f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'fix note not delivered'")) == 2, "both rows")
+    assert disc(f)["next"]["text"] == ("Fix round 1: Stuck: the analyst and architect did not get the note. "
+                                       "Waiting for you: Send back or Sign")
+    monkeypatch.setattr(mgr, "send_message", send)
+    f.ok(f.post("/discovery/send-back", {"note": "again"}), 201)
+    assert disc(f)["next"]["text"] == "Analyst and architect working"
+
+
+def test_a_rejection_by_the_person_restarts_the_round_count(flow):
+    f = flow
+    start(f, lead_says(False, False, True, False))
+    f.until(lambda: len(lead_calls(f)) == 3 and disc(f)["stage"] == "ready", "two rounds and a ready verdict")
+    a = f.ok(f.post("/discovery/sign"), 201)["approval"]
+    f.ok(f.decide(a["id"], "reject", note="Too big"))
+    f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})
+    set_verdict_stage(f)
+    verdict(f)
+    assert disc(f)["next"]["text"].startswith("Fix round 1:")
+
+
+def test_the_home_card_cuts_a_long_summary(flow):
+    f = flow
+    fill_docs(f)
+    set_verdict_stage(f)
+    f.ok(f.post("/discovery/sign"), 201)  # an open gate: the "not yet" opens no round
+    verdict(f, summary="y" * 4000)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("DELETE FROM approval")
+        c.commit()
+    action = f.get("/next").json()["action"]
+    assert action["kind"] == "send_back" and "y" * 300 in action["detail"] and "y" * 301 not in action["detail"]
 
 
 def test_a_project_stuck_on_not_yet_waits_and_nothing_starts(flow):

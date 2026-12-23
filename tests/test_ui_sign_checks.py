@@ -128,6 +128,24 @@ def test_the_sign_dialog_keeps_the_ok_button_reachable_with_150_flagged_lines(br
     finally:
         close_page(page)
 
+def test_the_sign_card_and_the_pass_cut_a_long_summary(browser, base_url, tmp_path):
+    conn = db.connect(tmp_path / "m.db")
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    discovery.set_state(conn, project, None, stage="ready", verdict={"best": False, "summary": "y" * 4000})
+    conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        note = page.get_by_text(re.compile(r"^The lead says not yet: y"))
+        assert note.inner_text().count("y" * 300) == 1 and "y" * 301 not in note.inner_text()
+        page.get_by_role("button", name="Sign anyway").click()
+        page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
+        card = page.get_by_text(re.compile(r"^Override: the last verdict is not yet\."))
+        assert "y" * 300 in card.inner_text() and "y" * 301 not in card.inner_text()
+    finally:
+        close_page(page)
+
+
 def test_during_a_fix_round_the_sign_button_says_anyway(browser, base_url, tmp_path):
     conn = db.connect(tmp_path / "m.db")
     project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
