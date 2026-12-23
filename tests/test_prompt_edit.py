@@ -144,7 +144,8 @@ def test_undo_brings_the_old_text_back_and_keeps_the_history(api):
     assert [x["text"] for x in h] == [first, "Second text.", first]
     assert [x["reason"] for x in h] == ["back", "try it", None]
     assert h[0]["who"] == api.app.state.actor and h[0]["at"]
-    assert first in sent_prompt(api) and "Second text." not in sent_prompt(api)
+    sent = sent_prompt(api)
+    assert first in sent and "Second text." not in sent
 
 
 def test_an_old_version_gives_its_text_only(api):
