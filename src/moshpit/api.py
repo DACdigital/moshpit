@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import audit, commands, db, models, seat, seats, startup, stops
+from moshpit import agent_view, audit, commands, db, models, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -138,6 +138,7 @@ def _project(conn: sqlite3.Connection, pid: str) -> sqlite3.Row:
 def _with_model(agent: dict, roles: list[dict]) -> dict:
     """The model the agent runs on: its own setting, else its role's. `runs_on` is "seat" or "local:<endpoint>"."""
     role = next((r for r in roles if r["id"] == agent["role_id"]), {})
+    agent.pop("prompt_additions", None)  # prompt text leaves only through agent_view, which cleans it
     agent["model"] = agent.get("model") or (agent.get("setup") or {}).get("model") or role.get("model")
     loc = models.parse(agent["model"])
     agent["runs_on"] = f"local:{loc[0]}" if loc else "seat"
@@ -162,13 +163,15 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["phases"] = [_row(r, ("roles", "outputs")) for r in q("phase", "position")]
     p["roles"] = [_row(r, ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets",
                            "context", "gates")) for r in q("role", "id")]
+    for r in p["roles"]:
+        del r["prompt"]
     p["seat_owner"] = seat.owner(conn, pid)
     p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
-    p["rule_sets"] = [dict(r) for r in q("rule_set", "id")]
+    p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
     p["blocking_warnings"] = blocking_warnings()
     at = stops.stopped_at(conn, pid)
@@ -395,6 +398,14 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         rows = conn.execute("SELECT * FROM agent WHERE project_id = ? ORDER BY id", (pid,)).fetchall()
         roles = [_row(r, ()) for r in conn.execute("SELECT id, model FROM role WHERE project_id = ?", (pid,))]
         return {"items": [_with_model(_row(r, ("setup", "avatar")), roles) for r in rows]}
+
+    @app.get("/v1/projects/{pid}/agents/{aid}")
+    def get_agent(pid: str, aid: str, conn: sqlite3.Connection = Conn):
+        """Configuration and prompt of one agent, cleaned. REST only: no MCP tool returns it."""
+        found = agent_view.detail(conn, app.state.runs.data_dir, _project(conn, pid), aid)
+        if not found:
+            raise ApiError(404, "AGENT_NOT_FOUND", f"agent '{aid}' not found")
+        return found
 
     @app.post("/v1/projects/{pid}/agents", status_code=201)
     def create_agent(pid: str, body: CreateAgent, conn: sqlite3.Connection = Conn):
