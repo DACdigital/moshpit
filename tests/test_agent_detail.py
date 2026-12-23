@@ -58,6 +58,19 @@ SECRETS = [
     # a home path after _ - > <
     (f"_{HOME}/notes_", HOME), (f"-{HOME}/x", HOME), ("2>/home/alex/log", "alex"), ("</home/alex/log", "alex"),
     ("_/Users/alex/notes_", "alex"), ("sessionKey: fakeword22", "fakeword22"),
+    ("secretkey: fakeword23", "fakeword23"), ("accesskey=fakeword24", "fakeword24"),
+    ("privatekey: fakeword25", "fakeword25"),
+    # after a listed name the rest of the line is hidden, whatever its form
+    ('password := "fakeval12"', "fakeval12"), ("password => 'fakeval13'", "fakeval13"),
+    ("password == fakeval14", "fakeval14"), ("token: Bearer fakev", "fakev"), ("token: Basic fakeval15", "fakeval15"),
+    ("Authorization: ApiKey fakeval16", "fakeval16"),
+    ('Authorization: Digest username="a", response=fakeval17', "fakeval17"),
+    ("Proxy-Authorization: ApiKey fakeval18", "fakeval18"), ("password: !!str fakeval19", "fakeval19"),
+    ("password: two words fakeval20", "fakeval20"),
+    # and the next line, when nothing but block marks follows the name
+    ("token: |\n  fakeval21", "fakeval21"), ("password: >-\n  fakeval22", "fakeval22"),
+    ("password:\r\n  fakeval23", "fakeval23"), ("password:\n\n  fakeval24", "fakeval24"),
+    ("Authorization:\n  ApiKey fakeval25", "fakeval25"), ("password: |2+\n\n \n  fakeval26", "fakeval26"),
 ]
 PLANTED = "\n".join(text for text, _ in SECRETS)
 
@@ -233,8 +246,9 @@ def test_other_routes_give_no_prompt_text(api, call):
     "a" * 200_000, "A=" * 100_000, "eyJ-" * 50_000, "password" * 25_000, "-" * 200_000,
     "-----BEGIN PRIVATE KEY-----" * 8_000, "://" * 60_000, "_token= " * 25_000,
     "a://" * 50_000, 'password="\\" ' * 20_000, "--token " * 25_000, "/home/" * 30_000, "Authorization: " * 14_000,
+    "password:\n" * 25_000, "token:" + " \n" * 100_000, "token: |" + ">" * 200_000, "password:" + " " * 200_000,
 ], ids=["run", "assign", "jwt", "word", "dashes", "pem", "scheme", "empty-value", "urls", "open-quotes", "flags",
-        "homes", "auth"])
+        "homes", "auth", "names-on-lines", "blank-lines", "block-marks", "spaces"])
 def test_cleaning_large_hostile_text_ends(text):
     """The per-test timeout is the check: a quadratic pattern does not end in time on these."""
     safe_text(text, secrets=True)
