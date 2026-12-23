@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
-import { api, errText, isMissing, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
+import { api, errText, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
 import { useAsync, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
@@ -112,19 +112,33 @@ export default function Shell() {
 
   const kill = async () => {
     setKillAsk(false)
-    let stopped = 0
-    const errs: string[] = []
-    for (const p of overview?.projects || []) {
-      try {
-        const { items } = await api.runs(p.id)
-        for (const r of items.filter((x) => x.status === 'running' || x.status === 'queued')) {
-          try { await api.runStop(p.id, r.id); stopped++ } catch (e) { errs.push(errText(e)) }
-        }
-      } catch (e) { if (!isMissing(e)) errs.push(errText(e)) }
+    try {
+      const res = await api.stopAll() // the server's stop: queued starts are dropped and the lead stays down
+      const n = res.stopped.length + res.dropped_from_queue.length
+      setToast({ kind: 'ok', text: n ? `Amps off. Stopped ${n} run${n === 1 ? '' : 's'}.` : 'Amps off. Nothing was running.' })
+    } catch (e) {
+      setToast({ kind: 'err', text: errText(e) })
     }
-    setToast(errs.length ? { kind: 'err', text: `Stopped ${stopped} runs. Problems: ${errs[0]}` } : { kind: 'ok', text: stopped ? `Amps off. Stopped ${stopped} run${stopped === 1 ? '' : 's'}.` : 'Nothing was running.' })
     refresh(); setTick((t) => t + 1)
   }
+  const [starting, setStarting] = useState(false)
+  const startLead = async () => { // the one way out of a stop: the line that names it carries it
+    setStarting(true)
+    try {
+      const lead = await api.startLead(pid!) // say what happened: the start can also be queued or fail
+      if (lead.state === 'failed') setToast({ kind: 'err', text: `The lead did not start: ${lead.reason ?? 'see Runs'}` })
+      else setToast({ kind: 'ok', text: lead.state === 'queued' ? 'Lead queued: it starts when a slot is free.' : 'Lead started.' })
+    } catch (e) {
+      setToast({ kind: 'err', text: errText(e) })
+    }
+    setStarting(false)
+    refresh(); detail.reload(); setTick((t) => t + 1)
+  }
+  useEffect(() => { // an approval saved during a stop says so
+    const say = (e: Event) => setToast({ kind: 'ok', text: `Saved. ${(e as CustomEvent<string>).detail}` })
+    window.addEventListener(STOPPED_EVENT, say)
+    return () => window.removeEventListener(STOPPED_EVENT, say)
+  }, [])
 
   const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick }), [pid, detail.data, detail.error, detail.reload, tick])
   const d = detail.data
@@ -218,6 +232,12 @@ export default function Shell() {
               <div className={`sandbox-warn ${overview.sandbox.enabled ? 'missing' : 'off'}`} role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}
           </header>
+          {d?.stopped && (
+            <div className="note" role="status" style={{ margin: '12px 16px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+              <span style={{ flex: '1 1 220px' }}><Icon name="power" /> {d.stopped}</span>
+              <button className="btn btn-go" onClick={startLead} disabled={starting}>Start the lead</button>
+            </div>
+          )}
           {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
           {d?.gates_uncommitted && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.gates_uncommitted}</div></div>}
           {d?.push_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.push_note}</div>}
