@@ -238,7 +238,7 @@ def _fake_folder(path: Path, mark: str | None, *, age_days: int = 0) -> Path:
     ("mpt-otherns0", lambda: _mark(_boot(), os.getpid(), "1", "pid:[1]"), 9, True),
     ("mpt-nomark00", lambda: None, 0, True),
     ("mpt-nomark00", lambda: None, 9, True),  # no mark and not empty: not provably ours
-    ("mpt-foreign0", lambda: "something else\n", 9, True),
+    ("mpt-foreign0", lambda: _dead_mark().replace("moshpit-test-tmp", "another-tool"), 9, True),
     ("other-folder", lambda: _dead_mark(), 9, True),
     ("mpt-deadpid0-repo", lambda: _dead_mark(), 9, True),
 ], ids=["reused pid", "other boot", "running", "other pid namespace", "new, no mark", "old, no mark", "foreign mark", "other name", "longer name"])
@@ -272,6 +272,14 @@ def test_a_link_with_our_name_is_not_followed(machine, tmp_path):
     machine.where()
 
     assert link.is_symlink() and (target / "pt" / "file").exists()
+
+
+def test_a_link_with_our_name_is_not_counted_as_a_run(machine, tmp_path):
+    target = _fake_folder(tmp_path / "running", _mark(_boot(), os.getpid(), _start(os.getpid())))
+    (machine.shm / "mpt-alink000").symlink_to(target, target_is_directory=True)
+    machine.available(10)  # enough for one run in memory, not for two
+
+    assert machine.where() == "shm"
 
 
 def test_a_linked_mark_is_no_mark(machine, tmp_path):
