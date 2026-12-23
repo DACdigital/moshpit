@@ -101,7 +101,7 @@ def test_an_exclude_file_that_is_no_regular_file_stops_the_create_cleanly(repo, 
     path.parent.mkdir(exist_ok=True)
     path.unlink(missing_ok=True)
     plant(path, outside)
-    with pytest.raises(WorktreeError, match=r"info/exclude: exclude cannot be read: NotARegularFile") as e:
+    with pytest.raises(WorktreeError, match=r"info/exclude: not a regular file") as e:
         WorktreeManager(repo).create("T-1")
     assert str(repo) not in str(e.value)
     assert (outside / "exclude").read_text() == "keep\n" and not (repo / ".worktrees").exists()

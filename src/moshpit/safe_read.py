@@ -26,17 +26,19 @@ Everything else always raises, so a broken file is never taken for an empty one.
 
 import contextlib
 import errno
+import functools
 import io
 import os
 import secrets
 import stat
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
 _UNSET: Any = object()
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024  # the cap when a caller gives none: far above any file moshpit reads
+_COPY_CHUNK = 1024 * 1024  # what a write from a reader holds in memory at once
 
 
 class ReadError(ValueError):
@@ -225,8 +227,9 @@ def plain_files_under(root: Path | str, parts: Sequence[str]) -> list[str]:
         os.close(dfd)
 
 
-def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes) -> None:
-    """Write `data` as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
+def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes | BinaryIO) -> None:
+    """Write `data` (bytes, or an open binary reader that is copied a chunk at a time, so a big file is never held
+    in memory; an error of its read is raised as it is) as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
     to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
     puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
     name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
@@ -234,7 +237,10 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
     permission, disk full) is the OSError, as with `write_text`. `name` and every part must be a single path
     component, else ReadError before anything is made."""
     _single(name)  # the parts are checked by _walk before it makes a folder
-    view = memoryview(data)  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
+    if hasattr(data, "read"):
+        chunks: Iterator[Any] = iter(functools.partial(data.read, _COPY_CHUNK), b"")
+    else:  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
+        chunks = iter((memoryview(data),))
     dfd = _walk(root, parts, create=True)
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     try:
@@ -244,8 +250,10 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
                      0o644, dir_fd=dfd)
         try:
             try:
-                while view:
-                    view = view[os.write(fd, view):]
+                for chunk in chunks:
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(fd, view):]
             finally:
                 os.close(fd)
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)

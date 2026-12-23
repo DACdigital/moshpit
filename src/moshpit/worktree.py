@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe, sandbox
-from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.safe_read import NotARegularFile, ReadError, read_text_safe, write_bytes_under
 
 SETUP_TIMEOUT_S = 900
 
@@ -150,7 +150,10 @@ class WorktreeManager:
         if not exclude.is_absolute():
             exclude = self.repo / exclude
         line = f"/{rel}/"
-        existing = read_text_safe(exclude, default="")
+        try:
+            existing = read_text_safe(exclude, default="")
+        except NotARegularFile:  # a link or a FIFO in place of the file
+            raise WorktreeError("could not add the worktree folder to .git/info/exclude: not a regular file") from None
         if line not in existing.splitlines():
             new = existing + ("" if existing.endswith("\n") or not existing else "\n") + line + "\n"
             try:  # from the git folder down, no link is followed

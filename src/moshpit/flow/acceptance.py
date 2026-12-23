@@ -42,10 +42,10 @@ from moshpit.gates.errors import GateError
 from moshpit.safe_read import (
     FileMissing,
     ReadError,
+    open_safe,
     read_bytes_safe,
     read_text_safe,
     write_bytes_under,
-    write_new_under,
 )
 
 log = logging.getLogger(__name__)
@@ -457,9 +457,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
         found.append({"id": sc["id"], "outcome": outcome, "message": msg})
     ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
-    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
-    _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit)
-    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
+        _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit)
+    finally:  # a copy that fails leaves no evidence behind in the temp folder
+        shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
         prune(root / f["id"])
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
@@ -495,9 +497,10 @@ def _evidence_files(out_dir: Path) -> list[Path]:
 
 def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name: str) -> None:
     """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
-    walk and here is refused), at most MAX_EVIDENCE_BYTES. The copy is a new file, with no link below `data_dir`
-    followed."""
-    write_new_under(data_dir, parts, name, read_bytes_safe(src, max_bytes=MAX_EVIDENCE_BYTES))
+    walk and here is refused), at most MAX_EVIDENCE_BYTES. It is read and written a chunk at a time to a temp name,
+    then renamed, with no link below `data_dir` followed."""
+    with open_safe(src, max_bytes=MAX_EVIDENCE_BYTES) as r:
+        write_bytes_under(data_dir, parts, name, r)
 
 
 def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[dict], stamp: str, task_id: str,
