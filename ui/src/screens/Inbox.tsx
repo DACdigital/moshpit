@@ -4,6 +4,7 @@ import { api, type Approval, type Decision, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
+import { answerText } from './Pass'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 const KIND: Record<string, string> = { change: 'Change', add: 'Add', cut: 'Cut', pivot: 'Pivot' }
@@ -46,9 +47,9 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
-            <span className="detail" style={{ margin: 0 }}>
+            <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}
-              {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer)}` : ''}
+              {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : ''}
             </span>
           </div>
         )}

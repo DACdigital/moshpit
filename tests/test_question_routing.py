@@ -6,6 +6,7 @@ import pytest
 from moshpit.events import EventBus
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
+from moshpit.gates.routing import is_crew_question
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.test_approvals import LEAD, DEV, set_rules
@@ -147,3 +148,17 @@ def test_every_kind_has_a_route_and_every_human_route_has_a_reason():
     for kind in ("", "HOW", "nonsense", None, 7, ["how"]):
         assert routing.classify(kind) == routing.Route(to_human=True, reason=NOT_CLASSIFIED)
         assert routing.human_reason(kind) == NOT_CLASSIFIED
+
+
+@pytest.mark.parametrize("payload,asks", [
+    ({"question": "Why?"}, True),
+    ({"questions": [{"text": "Why?"}]}, True),
+    ({}, False),
+    ({"question": ""}, False),
+    ({"questions": []}, False),
+    ({"questions": "not a list"}, False),
+    ({"questions": {"a": 1}}, False),
+    ({"questions": 1}, False),
+])
+def test_a_stuck_gate_is_a_question_only_with_a_question_text_or_a_non_empty_list(payload, asks):
+    assert is_crew_question("stuck", payload) is asks
