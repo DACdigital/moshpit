@@ -21,7 +21,7 @@ from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.project_types import DEFAULT_TYPES, as_list, dump_stored, parse_stored
 from moshpit.gates.errors import GateError
 from moshpit.loader import Discovery as DiscoveryDef
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under, write_new_under
 
 # key: (title, required). Keys are unique across both documents.
 BRIEF = {
@@ -91,8 +91,16 @@ def ddir(repo: Path | str) -> Path:
     return Path(repo) / ".moshpit" / "discovery"
 
 
+PARTS = (".moshpit", "discovery")
+
+
 def rel(*parts: str) -> str:
-    return "/".join((".moshpit", "discovery", *parts))
+    return "/".join((*PARTS, *parts))
+
+
+def _write(repo: Path, name: str, text: str) -> None:
+    """Replace one Discovery file. No link below the repo is followed."""
+    write_bytes_under(repo, PARTS, name, text.encode())
 
 
 @contextmanager
@@ -184,13 +192,11 @@ def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -
 
 
 def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
-    d = ddir(repo)
-    d.mkdir(parents=True, exist_ok=True)
     parts = [f"# {doc.capitalize()}\n"]
     for key, (title, _) in DOCS[doc].items():
         if sections.get(key):
             parts.append(f"## {title}\n\n{sections[key].strip()}\n")
-    (d / f"{doc}.md").write_text(scrub_paths("\n".join(parts)))
+    _write(repo, f"{doc}.md", scrub_paths("\n".join(parts)))
 
 
 def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, text: str | None = None,
@@ -205,23 +211,27 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     if text is not None and (not text.strip() or len(text) > MAX_SECTION_CHARS):
         raise GateError(422, "BAD_SECTION_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
     pid, repo = project["id"], Path(project["repo_path"])
-    sections = read_sections(repo, doc)
     title = DOCS[doc][section][0]
     commit = None
-    if text is not None:
-        sections[section] = text.strip()
-        with _saving(repo, f"{doc}.md"):
-            _write_doc(repo, doc, sections)
-            commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}")
+    if text is None:
+        sections = read_sections(repo, doc)
+    else:
+        with REPO_LOCK:  # read, change and write as one step: a second writer must see this one's text
+            sections = read_sections(repo, doc)
+            sections[section] = text.strip()
+            with _saving(repo, f"{doc}.md"):
+                _write_doc(repo, doc, sections)
+                commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}")
     if not sections.get(section):
         raise GateError(409, "SECTION_EMPTY", f"section '{section}' has no text yet")
     ts = db.now()
-    row = conn.execute("SELECT complete FROM brief_section WHERE project_id = ? AND section = ?", (pid, section)).fetchone()
-    flag = int(complete) if complete is not None else (row["complete"] if row else 0)
+    given = None if complete is None else int(complete)  # None keeps the stored flag, decided inside the statement
     conn.execute(
         "INSERT INTO brief_section (project_id, section, doc, uid, complete, updated_at, created_at)"
-        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = excluded.complete,"
-        " updated_at = excluded.updated_at", (pid, section, doc, db.new_uid(), flag, ts, ts))
+        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = COALESCE(?, complete),"
+        " updated_at = excluded.updated_at", (pid, section, doc, db.new_uid(), given or 0, ts, ts, given))
+    flag = conn.execute("SELECT complete FROM brief_section WHERE project_id = ? AND section = ?",
+                        (pid, section)).fetchone()["complete"]
     audit.record(conn, pid, "updated discovery section", doc, section,
                  {"complete": bool(flag), "text_changed": text is not None, "commit": commit},
                  actor_type=actor_type, actor_id=actor_id)
@@ -381,8 +391,7 @@ def write_estimate(conn: sqlite3.Connection, bus, project: dict, raw, *, actor_t
     est = normalize_estimate(raw)
     repo = Path(project["repo_path"])
     with _saving(repo, "estimate.yaml"):
-        ddir(repo).mkdir(parents=True, exist_ok=True)
-        estimate_path(repo).write_text(yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
+        _write(repo, "estimate.yaml", yaml.safe_dump(scrub_data(est), sort_keys=False, allow_unicode=True))
         commit = commit_paths(repo, [rel("estimate.yaml")], "Update estimate")
     view = estimate_view(conn, project)
     assert view is not None  # the estimate was written just above
@@ -448,17 +457,17 @@ def write_challenge(conn: sqlite3.Connection, bus, project: dict, role: str, tex
     if not text.strip() or len(text) > MAX_SECTION_CHARS:
         raise GateError(422, "BAD_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
     repo = Path(project["repo_path"])
-    cur = read_challenge(repo)
-    cur[key] = {"verdict": verdict, "text": text.strip()}
-    parts = ["# Challenge\n"]
-    for k in CHALLENGES:
-        entry = cur[k]
-        if entry:
-            parts.append(f"## {k}\n\nVerdict: {entry['verdict']}\n\n{entry['text']}\n")
-    with _saving(repo, "challenge.md"):
-        ddir(repo).mkdir(parents=True, exist_ok=True)
-        (ddir(repo) / "challenge.md").write_text(scrub_paths("\n".join(parts)))
-        commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
+    with REPO_LOCK:  # read, change and write as one step: the other role's entry must not be lost
+        cur = read_challenge(repo)
+        cur[key] = {"verdict": verdict, "text": text.strip()}
+        parts = ["# Challenge\n"]
+        for k in CHALLENGES:
+            entry = cur[k]
+            if entry:
+                parts.append(f"## {k}\n\nVerdict: {entry['verdict']}\n\n{entry['text']}\n")
+        with _saving(repo, "challenge.md"):
+            _write(repo, "challenge.md", scrub_paths("\n".join(parts)))
+            commit = commit_paths(repo, [rel("challenge.md")], f"Write challenge: {CHALLENGES[key][1]}")
     flag = "ba_challenged" if role == "analyst" else "architect_challenged"
     set_state(conn, project, bus, **{flag: True})
     audit.record(conn, project["id"], "wrote challenge", "challenge", key, {"verdict": verdict, "commit": commit},
@@ -477,9 +486,10 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
     repo = Path(project["repo_path"])
     body = (f"# Verdict\n\n## best_we_can_ship\n\n{'yes' if v['best'] else 'no'}: {v['summary']}\n\n"
             "## tradeoffs\n\n" + ("\n".join(f"- {t}" for t in tradeoffs) or "none") + "\n")
+    # The database write lock, then the repo lock. Held until set_state commits, so the file and the row are one writer's.
+    db.begin_write(conn)
     with _saving(repo, "verdict.md"):
-        ddir(repo).mkdir(parents=True, exist_ok=True)
-        (ddir(repo) / "verdict.md").write_text(scrub_paths(body))
+        _write(repo, "verdict.md", scrub_paths(body))
         commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
     set_state(conn, project, bus, verdict=v)
     audit.record(conn, project["id"], "wrote verdict", "verdict", "verdict", {"best": v["best"], "commit": commit},
@@ -647,19 +657,19 @@ def save_material(project: dict, filename: str, data: bytes) -> dict:
         raise GateError(413, "FILE_TOO_LARGE", f"attachments are limited to {MAX_ATTACHMENT // (1024 * 1024)} MB")
     if not data:
         raise GateError(422, "EMPTY_FILE", "the file is empty")
-    d = ddir(project["repo_path"]) / "material"
-    d.mkdir(parents=True, exist_ok=True)
     name = safe_name(filename)
-    target = d / name
-    n = 1
-    while target.exists():  # never overwrite an earlier attachment
-        n += 1
-        stem, dot, ext = name.rpartition(".")
-        target = d / (f"{stem}-{n}.{ext}" if dot else f"{name}-{n}")
-    if target.resolve().parent != d.resolve():
-        raise GateError(422, "BAD_FILE_NAME", "the file name is not allowed")
-    target.write_bytes(data)
-    return {"name": target.name, "size": len(data), "path": rel("material", target.name)}
+    stem, dot, ext = name.rpartition(".")
+    target, n = name, 1
+    while True:  # never overwrite an earlier attachment: the create fails when anything holds the name
+        try:
+            write_new_under(Path(project["repo_path"]), (*PARTS, "material"), target, data)
+            break
+        except FileExistsError:
+            n += 1
+            target = f"{stem}-{n}.{ext}" if dot else f"{name}-{n}"
+        except ReadError:  # a link or a file in place of a folder
+            raise GateError(422, "DISCOVERY_FILE_UNREADABLE", "material is a link or cannot be written") from None
+    return {"name": target, "size": len(data), "path": rel("material", target)}
 
 
 # question bank --------------------------------------------------------------------------------------
