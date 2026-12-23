@@ -140,6 +140,7 @@ def test_a_command_removed_from_the_repository_withdraws_its_proposal(conn, repo
     write_commands(repo, gone)
     sync_project(conn, repo)
     assert list(offered(conn)) == ["mobile_start"]  # sync does not own this one
+    assert refusals(conn) == []  # a blank value is no command, not a bad one
     with pytest.raises(commands.CommandError):
         commands.adopt(conn, "demo", "setup", commands.text_sha256("make setup"), by="local")
 
