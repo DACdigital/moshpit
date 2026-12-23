@@ -43,6 +43,13 @@ function summary(a: Approval): string {
   return ''
 }
 
+/** A recorded answer as text: the answer to a questions list is a dict, shown as one "question: answer" line each. */
+export function answerText(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return JSON.stringify(v)
+  return Object.entries(v).map(([q, x]) => `${q}: ${typeof x === 'string' ? x : JSON.stringify(x)}`).join('\n')
+}
+
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
   const info = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
   const agent = d?.agents.find((x) => x.id === a.agent_id)
@@ -81,9 +88,9 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
-            <span className="detail" style={{ margin: 0 }}>
+            <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}
-              {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer)}` : '. No reason given.'}
+              {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
             </span>
             {coveredBy && (
               <Link className="chip" to={`/p/${pid}/inbox`} title={`Answered from decision ${coveredBy}. To stop this, replace that decision in the inbox.`}>

@@ -269,6 +269,10 @@ export const api = {
         if (a.stopped) window.dispatchEvent(new CustomEvent(STOPPED_EVENT, { detail: a.stopped }))
         return a
       }),
+  commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
+  /** `sha256` is of the proposal text shown to the operator: any other is refused. */
+  adoptCommand: (pid: string, name: string, sha256: string) =>
+    post<{ name: string; argv: string[] }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
   stopAll: () => post<{ stopped: unknown[]; dropped_from_queue: unknown[] }>('/v1/stop-all'),
@@ -331,6 +335,13 @@ export const api = {
   dispatcherPass: (pid: string) => post<{ started: unknown[] }>(`${P(pid)}/build/dispatcher/pass`),
   dispatcherPause: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/pause`, { reason }),
   dispatcherResume: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/resume`, { reason }),
+}
+
+/** Command proposals from the repository, old values that cannot be one, and why nothing can be adopted now. */
+export type Commands = {
+  proposals: { name: string; text: string; sha256: string; argv: string[]; shell: boolean; source_file: string | null; source_commit: string | null; reason: string }[]
+  skipped: { name: string; text: string; code: string; reason: string }[]
+  blocked: string | null
 }
 
 /** The self-dispatcher's view of the ready tasks. */

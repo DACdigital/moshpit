@@ -2,6 +2,7 @@
 
 import sqlite3
 from pathlib import Path
+from typing import NoReturn
 
 import yaml
 
@@ -104,6 +105,21 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     return sha
 
 
+def _stuck(conn, bus, pid: str, tid: str, files: list[str], output: str) -> NoReturn:
+    """The merge did not happen: the task is stuck, with the reason in the audit log."""
+    cause = short_reason(output)  # the audit row and the reply carry this cleaned cause, never the raw output
+    out = tasks.apply_transition(conn, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
+                                 note=f"merge conflict in {', '.join(files) or 'unknown files'}", via="merge")
+    audit.record(conn, pid, "merge conflict", "task", tid, {"files": files, "output": cause},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    tasks.publish_task(bus, pid, out)
+    publish(bus, pid, "merge", task_id=tid, outcome="conflict", files=files)
+    if not files:
+        raise GateError(409, "MERGE_FAILED", f"git merge failed: {cause}")
+    raise MergeConflict(tid, files)
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
@@ -127,7 +143,9 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     except Exception:
         keep = False
     sha = _approved_commit(repo, main, task, approval)
-    merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
+    seen = merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
+    if seen.conflict:  # never started, so there is nothing to undo
+        _stuck(conn, bus, pid, tid, seen.files, seen.reason)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             sha, check=False)
@@ -136,17 +154,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         git(repo, "merge", "--abort", check=False)
         lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
         marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
-        cause = short_reason(marker)  # the audit row and the reply carry this cleaned cause, never the raw output
-        out = tasks.apply_transition(conn, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                     note=f"merge conflict in {', '.join(files) or 'unknown files'}", via="merge")
-        audit.record(conn, pid, "merge conflict", "task", tid, {"files": files, "output": cause},
-                     actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
-        tasks.publish_task(bus, pid, out)
-        publish(bus, pid, "merge", task_id=tid, outcome="conflict", files=files)
-        if not files:
-            raise GateError(409, "MERGE_FAILED", f"git merge failed: {cause}")
-        raise MergeConflict(tid, files)
+        _stuck(conn, bus, pid, tid, files, marker)
     merge_commit = head(repo)
     assert merge_commit is not None  # the merge just succeeded
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,

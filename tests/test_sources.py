@@ -188,6 +188,57 @@ def test_store_refusals(repo):
     assert e.value.code == "BAD_SOURCE_ID"
 
 
+def _break_commits(repo):
+    """Plant a pre-commit hook that fails: every commit of the repo fails for real from now on."""
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+
+
+def test_a_failed_commit_leaves_the_source_file_as_it_was(repo):
+    """The write of a source file and its commit are one step: when the commit fails, the file is as it was before
+    (a new one is removed), nothing stays staged, and the error is kept."""
+    p = {"repo_path": str(repo)}
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    d = sources.add(p, "discord", "https://discord.com/channels/1/2", "the booking thread", added_by="tester")
+    g = sources.add(p, "gmail", "subject:invented", "", added_by="tester")
+    sources.mark_failed(p, g["id"], "not found", fetched_by="A-13")
+    pending = (folder / f"{d['id']}.md").read_bytes()
+    failed = (folder / f"{g['id']}.md").read_bytes()
+    _break_commits(repo)
+
+    # add: nothing is left of the source that could not be committed
+    with pytest.raises(GateError) as e:
+        sources.add(p, "text", "", "kickoff", added_by="tester", content="Members book boats.")
+    assert e.value.code == "GIT_FAILED"
+    assert not (folder / "S-003.md").exists()
+    assert [s["id"] for s in sources.list_sources(repo)] == [d["id"], g["id"]]
+
+    # save_snapshot: the pending file comes back as the pending source it was
+    with pytest.raises(GateError) as e:
+        sources.save_snapshot(p, d["id"], "Booking thread", INJECTED, fetched_by="A-13 (A-13.1)")
+    assert e.value.code == "GIT_FAILED"
+    assert (folder / f"{d['id']}.md").read_bytes() == pending
+    assert sources.read(repo, d["id"])[0]["status"] == "pending"
+
+    # mark_failed: the same file comes back
+    with pytest.raises(GateError) as e:
+        sources.mark_failed(p, d["id"], "not found", fetched_by="A-13")
+    assert e.value.code == "GIT_FAILED"
+    assert (folder / f"{d['id']}.md").read_bytes() == pending
+
+    # retry: the failed file comes back as failed
+    with pytest.raises(GateError) as e:
+        sources.retry(p, g["id"])
+    assert e.value.code == "GIT_FAILED"
+    assert (folder / f"{g['id']}.md").read_bytes() == failed
+    assert sources.read(repo, g["id"])[0]["status"] == "failed"
+
+    # the repo is clean: no staged change and no unstaged change
+    assert run_git(repo, "status", "--porcelain") == ""
+
+
 # flow -----------------------------------------------------------------------------------------------
 
 def _fetcher(content=INJECTED, title="Booking thread"):

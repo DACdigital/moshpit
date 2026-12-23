@@ -1829,7 +1829,7 @@ class FlowService:
         main_sha = branch_sha(p["repo_path"], p["main_branch"])
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
-        own = merge_guard.moshpit_paths(merge_guard.changes(p["repo_path"], main_sha, head_sha), p["worktree_dir"])
+        own = merge_guard.moshpit_paths(merge_guard.preview(p["repo_path"], main_sha, head_sha).changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main

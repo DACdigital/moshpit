@@ -454,7 +454,7 @@ def test_an_empty_or_odd_ref_or_path_is_refused_by_the_runner(bad, mirror):
 # ---------------------------------------------------------------- the test seams are never set by src
 
 
-SEAMS = ("SSH", "EXTRA_PROTOCOLS")
+SEAMS = ("SSH", "EXTRA_PROTOCOLS", "KEYSCAN")
 
 
 def _is_gitsafe(n: ast.AST) -> bool:
