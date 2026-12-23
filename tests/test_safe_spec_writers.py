@@ -121,6 +121,46 @@ def test_a_hold_does_not_write_into_a_hard_linked_roadmap(conn, project, repo, o
 
 
 @pytest.mark.parametrize("change", [hold, reorder])
+def test_a_roadmap_behind_a_linked_project_folder_is_not_read(conn, project, repo, outside, change):
+    write(conn, project)
+    target = move_out_and_link(repo / ".moshpit", outside)
+    (target / "roadmap.yaml").write_bytes(b"\xff not utf8")  # reading it would give another answer
+    with pytest.raises(GateError) as e:
+        change(conn, project)
+    assert (e.value.status, e.value.code) == (409, "ROADMAP_WRITE_FAILED")
+    assert_says_what_to_fix(e.value.message, ".moshpit")
+
+
+def link_it(path, outside):
+    path.rename(outside / "roadmap.yaml")
+    path.symlink_to(outside / "roadmap.yaml")
+
+
+def make_it_too_large(path, outside):
+    with path.open("r+b") as f:
+        f.truncate(33 * 1024 * 1024)  # sparse: over the read cap without the disk use
+
+
+@pytest.mark.parametrize("change", [hold, reorder])
+@pytest.mark.parametrize("plant", [link_it, make_it_too_large, lambda path, outside: path.write_bytes(b"\xff")],
+                         ids=["link", "too-large", "not-utf8"])
+def test_a_roadmap_file_that_cannot_be_read_is_said_to_be_unreadable(conn, project, repo, outside, change, plant):
+    write(conn, project)
+    plant(repo / ".moshpit" / "roadmap.yaml", outside)
+    with pytest.raises(GateError) as e:
+        change(conn, project)
+    assert (e.value.status, e.value.code) == (409, "ROADMAP_FILE_UNREADABLE") and str(repo) not in e.value.message
+
+
+def test_a_reorder_with_no_roadmap_file_is_said_to_be_unreadable(conn, project, repo):
+    write(conn, project)
+    (repo / ".moshpit" / "roadmap.yaml").unlink()
+    with pytest.raises(GateError) as e:
+        reorder(conn, project)
+    assert (e.value.status, e.value.code) == (409, "ROADMAP_FILE_UNREADABLE")
+
+
+@pytest.mark.parametrize("change", [hold, reorder])
 def test_a_change_through_a_linked_project_folder_is_refused_and_says_what_to_fix(conn, project, repo, outside, change):
     write(conn, project)
     target = move_out_and_link(repo / ".moshpit", outside)
