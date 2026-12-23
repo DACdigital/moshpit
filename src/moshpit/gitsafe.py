@@ -37,7 +37,7 @@ from pathlib import Path
 from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import git_env
-from moshpit.safe_read import read_text_safe, unlink_under, write_new_under
+from moshpit.safe_read import read_text_safe, write_new_under
 
 NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
 
@@ -345,21 +345,15 @@ class _Sub:
 
     def __init__(self, *, flags: Sequence[str] = (), eq: dict[str, re.Pattern] | None = None,
                  sep: dict[str, re.Pattern] | None = None, words: Sequence[re.Pattern] = (), need: Sequence[str] = (),
-                 refs=_refs_none, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = (),
-                 also: Sequence[Sequence[re.Pattern]] = ()) -> None:
+                 refs=_refs_none, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = ()) -> None:
         self.flags, self.eq, self.sep = frozenset(flags), eq or {}, sep or {}
         self.words, self.need, self.refs, self.paths = tuple(words), frozenset(need), refs, paths
         self.shapes = tuple(tuple(s) for s in shapes)
-        self.also = tuple(tuple(s) for s in also)  # fixed sequences allowed besides the flags and words
 
     def check(self, rest: Sequence[str]) -> None:
-        def fits(shape: Sequence[re.Pattern]) -> bool:
-            return len(shape) == len(rest) and all(p.fullmatch(t) for p, t in zip(shape, rest, strict=True))
-
-        if any(fits(s) for s in self.also):
-            return
         if self.shapes:  # a fixed token sequence: every token has its own pattern
-            if not any(fits(s) for s in self.shapes):
+            if not any(len(s) == len(rest) and all(p.fullmatch(t) for p, t in zip(s, rest, strict=True))
+                       for s in self.shapes):
                 raise ArgRefused("the arguments are not an allowed shape for this subcommand")
             return
         seen: set[str] = set()
@@ -396,8 +390,7 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "cat-file": _Sub(flags=("-p", "-t", "-s", "-e"), refs=_refs_names),
     "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat"),
                 eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names,
-                # the commits one sha has that another lacks, for the person who confirms
-                also=((re.compile("--format=%H %s"), re.compile("--max-count=50"), _SHA_RE, _NOT_SHA),)),
+                words=(_NOT_SHA,)),  # `^<base>`: what a sha has that the base lacks, for the person who confirms
     "rev-list": _Sub(shapes=((re.compile("--count"), _SHA_RE), (re.compile("--count"), _SHA_RE, _NOT_SHA))),
     "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),)),
     "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
@@ -408,8 +401,10 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "write-tree": _Sub(refs=_refs_none),
     "mktree": _Sub(refs=_refs_none),
     "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}, refs=_refs_names),
-    "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE),  # its words only: no refs slot
-                       also=((re.compile("-d"), _SCRATCH),)),  # never a branch
+    "update-ref": _Sub(shapes=(  # these words only: no refs slot
+        (_LOCAL_REF, _SHA_RE), (_LOCAL_REF, _SHA_RE, _SHA_RE),
+        (re.compile("-d"), _SCRATCH),  # moshpit's own passing refs: never a branch
+    )),
     "merge-tree": _Sub(flags=("--write-tree", "-z"), refs=_refs_names),
     "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}),
     "for-each-ref": _Sub(eq={"--format": _REF_FORMAT}, refs=_refs_names),
@@ -853,8 +848,6 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
                     IMPORT_URL, f"{sha}:{dest}"]
             done = _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
             if over.exists():
-                for part in (m / "objects").glob("*/tmp_*"):  # what the stopped fetch had written so far
-                    unlink_under(m, part.relative_to(m).parts[:-1], part.name)
                 raise PackTooLarge
             return done
     finally:

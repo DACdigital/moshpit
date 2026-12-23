@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from moshpit import gitsafe, mirror, sandbox
+from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
 INCOMING = "refs/moshpit/incoming/main"
@@ -43,6 +44,17 @@ def _drop_incoming(m: Path) -> None:
     gitsafe.run_mirror(m, "update-ref", "-d", INCOMING)
 
 
+# What a fetch that was killed leaves in the mirror: partial packs and objects, a pack's keep file, the ref's lock.
+_LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}.lock")
+
+
+def _drop_leftovers(m: Path) -> None:
+    """Only under the mirror locks: no other git writes in the mirror then."""
+    for pattern in _LEFTOVERS:
+        for p in m.glob(pattern):
+            unlink_under(m, p.relative_to(m).parts[:-1], p.name)
+
+
 def _fetch(m: Path, repo: Path | str, sha: str, data_dir: Path | str, timeout: float) -> None:
     """Fetch `sha` into the incoming ref and check it arrived whole. git can exit 0 and still leave the ref unset (a
     shallow repo), so the ref is read back."""
@@ -57,6 +69,8 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
                 timeout: float = TIMEOUT_S) -> str:
     """Bring the commit of the clone's `main_branch` into the mirror as the holding ref, and return its sha. When a
     sha is held already, it is returned and the clone is not read. A mirror that has a main is refused."""
+    if not mirror._time_limit_ok(timeout):
+        raise ImportRefused("bad_timeout")
     with mirror.opened(data_dir, pid, main_branch) as m:
         if _value(m, f"refs/heads/{main_branch}"):
             raise ImportRefused("main_set")
@@ -71,6 +85,7 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
                 if gitsafe.run_mirror(m, "update-ref", HOLDING, sha, _NONE).returncode != 0:
                     raise ImportRefused("import_failed")
             finally:
+                _drop_leftovers(m)
                 _drop_incoming(m)
         except gitsafe.SandboxUnavailable:  # also how the runner reports a repo the sandbox will not bind
             raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
