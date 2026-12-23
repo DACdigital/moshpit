@@ -1,0 +1,740 @@
+"""The guard-mutation tool on a tiny repo: a base commit on main, a head commit on a branch that adds guards.
+
+Every row runs the real tool: it copies the repo, removes one added guard at a time, and runs the related tests
+through scripts/test.sh. What a user sees is the report lines and the exit code.
+"""
+
+import dataclasses
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import run_git
+from tests.waiting import until
+from tools import guard_mutation
+
+REAL_TEST_SH = Path(__file__).resolve().parent.parent / "scripts" / "test.sh"
+CONFTEST = "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent / 'src'))\n"
+PYPROJECT = '[project]\nname = "calc"\nversion = "0"\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+BASE_SRC = "def div(a, b):\n    return a / b\n"
+
+ONE_GUARD = 'def div(a, b):\n    if b == 0:\n        raise ValueError("b is zero")\n    return a / b\n'
+# line 2 is the tested guard, line 8 the guard no test notices
+TWO_GUARDS = ONE_GUARD + '\n\ndef half(a):\n    assert a >= 0, "negative"\n    return a / 2\n'
+TEST_DIV = (
+    "import pytest\nfrom calc import div, half\n\n\n"
+    "def test_div_by_zero():\n    with pytest.raises(ValueError):\n        div(1, 0)\n\n\n"
+    "def test_div():\n    assert div(4, 2) == 2\n    assert half(4) == 2\n"
+)
+TEST_BASE = "from calc import div\n\n\ndef test_old():\n    assert div(4, 2) == 2\n"
+RETURN_GUARD = BASE_SRC + "\n\ndef clamp(a):\n    if a < 0:\n        return 0\n    return a\n"  # line 8
+
+
+def write(repo, files):
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text)
+
+
+def make_repo(tmp_path, base_files=None):
+    r = tmp_path / "r"
+    r.mkdir()
+    run_git(r, "init", "-q", "-b", "main")
+    write(r, {"conftest.py": CONFTEST, "pyproject.toml": PYPROJECT, "src/calc.py": BASE_SRC, "tests/__init__.py": "",
+              "tests/test_calc.py": TEST_BASE, "docs/a.md": "a\n", **(base_files or {})})
+    (r / "scripts").mkdir()
+    shutil.copy(REAL_TEST_SH, r / "scripts" / "test.sh")
+    (r / "scripts" / "test.sh").chmod(stat.S_IRWXU)
+    run_git(r, "add", ".")
+    run_git(r, "commit", "-q", "-m", "base")
+    run_git(r, "checkout", "-q", "-b", "pr")
+    return r
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("PREPUSH_TMP_BASE", str(tmp_path))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    return make_repo(tmp_path)
+
+
+def commit(repo, files):
+    write(repo, files)
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "head")
+
+
+def check(repo, capsys, *extra, body=None):
+    args = ["--repo", str(repo), "--base", "main", *extra]
+    if body is not None:
+        f = repo.parent / "body.md"
+        f.write_text(body)
+        args += ["--pr-body-file", str(f)]
+    code = guard_mutation.main(args)
+    return code, capsys.readouterr().out
+
+
+def lines_of(out, word):
+    return [ln for ln in out.splitlines() if ln.startswith(f"guard-mutation: {word} ")]
+
+
+def test_a_worker_count_in_the_environment_does_not_hide_a_caught_guard(repo, capsys, monkeypatch):
+    monkeypatch.setenv("TEST_SH_WORKERS", "2")
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    code, out = check(repo, capsys)
+
+    assert [ln.split()[2] for ln in lines_of(out, "caught")] == ["src/calc.py:2"], out
+    assert code == 1, out  # the other guard still survives
+
+
+TABLE = [
+    # id, head files, guards reported as surviving, exit code
+    ("a guard with a test is not reported",
+     {"src/calc.py": ONE_GUARD, "tests/test_calc.py": TEST_DIV.replace(", half", "").replace("    assert half(4) == 2\n", "")},
+     [], 0),
+    ("an assert no test notices is reported",
+     {"src/calc.py": BASE_SRC + '\n\ndef half(a):\n    assert a >= 0, "negative"\n    return a / 2\n',
+      "tests/test_calc.py": TEST_BASE.replace("import div", "import div, half") + "    assert half(4) == 2\n"},
+     ["src/calc.py:6"], 1),
+    ("two guards in one file, only one has a test: exactly one is reported",
+     {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV},
+     ["src/calc.py:8"], 1),
+    ("an if-return guard no test notices is reported",
+     {"src/calc.py": RETURN_GUARD, "tests/test_calc.py": TEST_BASE},
+     ["src/calc.py:6"], 1),
+    ("a guard in a new file that no test names is reported as having no test",
+     {"src/other.py": "def f(x):\n    if x is None:\n        raise ValueError('x')\n    return x\n"},
+     ["src/other.py:2"], 1),
+]
+
+
+@pytest.mark.parametrize("files,reported,code", [row[1:] for row in TABLE], ids=[row[0] for row in TABLE])
+def test_the_report_lists_exactly_the_guards_no_test_notices(repo, capsys, files, reported, code):
+    commit(repo, files)
+    got_code, out = check(repo, capsys)
+    survivors = lines_of(out, "SURVIVED") + lines_of(out, "NO TEST")
+    assert got_code == code, out
+    assert len(survivors) == len(reported), out
+    for where in reported:
+        assert any(f" {where} " in ln for ln in survivors), out
+
+
+def test_a_tested_guard_is_reported_as_caught_and_the_run_passes(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    _, out = check(repo, capsys)
+    assert "guard-mutation: caught src/calc.py:2 " in out
+    assert "guard-mutation: SURVIVED src/calc.py:8 " in out
+
+
+def test_a_guard_the_branch_did_not_add_is_not_checked(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PREPUSH_TMP_BASE", str(tmp_path))
+    r = make_repo(tmp_path, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    commit(r, {"src/calc.py": TWO_GUARDS + "\n\nVALUE = 1\n"})
+    code, out = check(r, capsys)
+    assert code == 0
+    assert "no guard added" in out
+    assert not lines_of(out, "caught") and not lines_of(out, "SURVIVED")
+
+
+def test_a_docs_only_branch_has_nothing_to_check(repo, capsys):
+    commit(repo, {"docs/a.md": "b\n"})
+    code, out = check(repo, capsys)
+    assert code == 0 and "no guard added" in out
+
+
+def test_the_worktree_is_untouched_and_the_scratch_copy_is_removed(repo, tmp_path, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    before = (repo / "src" / "calc.py").read_text()
+    check(repo, capsys)
+    assert (repo / "src" / "calc.py").read_text() == before
+    assert run_git(repo, "status", "--porcelain") == ""
+    assert not list(tmp_path.glob("guard-mutation-*"))
+
+
+def test_an_uncommitted_guard_is_checked_too(repo, capsys):
+    commit(repo, {"docs/a.md": "b\n"})
+    write(repo,{"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    code, out = check(repo, capsys)
+    assert code == 1 and "SURVIVED src/calc.py:8 " in out
+
+
+def test_over_the_mutant_cap_the_rest_is_named_and_the_run_is_not_a_pass(repo, capsys):
+    src = "".join(f"def f{n}(a):\n    assert a != {n}\n    return a\n\n\n" for n in range(3))
+    tests = "import pytest\nfrom calc import f0, f1, f2\n\n\n" + "".join(
+        f"def test_f{n}():\n    with pytest.raises(AssertionError):\n        f{n}({n})\n\n\n" for n in range(3))
+    commit(repo, {"src/calc.py": src, "tests/test_calc.py": tests})
+    code, out = check(repo, capsys, "--max-mutants", "2")
+    assert code == 3, out
+    assert len(lines_of(out, "caught")) == 2
+    assert len(lines_of(out, "not checked (cap of 2 mutants)")) == 1
+    assert "INCOMPLETE" in out and "PASS" not in out
+
+
+def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    code, out = check(repo, capsys, "--max-seconds", "0")
+    assert code == 3, out
+    assert len(lines_of(out, "not checked (time cap)")) == 2
+    assert not lines_of(out, "caught") and "PASS" not in out
+
+
+def test_a_file_that_does_not_parse_is_cannot_mutate_not_tested(repo, capsys):
+    commit(repo, {"src/broken.py": "def f(:\n    raise ValueError('x')\n"})
+    code, out = check(repo, capsys)
+    assert code == 3, out
+    assert "guard-mutation: cannot mutate src/broken.py: does not parse" in out
+    assert not lines_of(out, "caught") and "PASS" not in out
+
+
+def test_a_file_that_is_not_utf8_is_cannot_mutate_not_tested(repo, capsys):
+    commit(repo, {"src/latin.py": b"# \xe9\ndef f(x):\n    if x:\n        raise ValueError\n"})
+    code, out = check(repo, capsys)
+    assert code == 3, out
+    assert "guard-mutation: cannot mutate src/latin.py: not UTF-8" in out
+
+
+def test_tests_that_fail_in_the_copy_without_any_change_do_not_count_as_catching(repo, capsys):
+    needs_git = TEST_DIV + "\n\ndef test_git():\n    assert (Path(__file__).parent.parent / '.git').exists()\n"
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": "from pathlib import Path\n" + needs_git})
+    code, out = check(repo, capsys)
+    assert code == 3, out
+    assert "cannot mutate src/calc.py:2 " in out and "tests fail in the copy before any change" in out
+    assert not lines_of(out, "caught")
+
+
+def test_a_module_that_does_not_resolve_into_the_copy_stops_with_environment(repo, capsys):
+    commit(repo, {"src/sys.py": "def f(x):\n    if x:\n        raise ValueError\n"})
+    code, out = check(repo, capsys)
+    assert code == 3, out
+    assert "guard-mutation: cannot mutate src/sys.py:2 " in out and ": environment" in out
+    assert not lines_of(out, "caught") and "PASS" not in out
+
+
+def test_an_exemption_with_a_reason_passes_and_is_shown(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    body = 'Adds half.\n\nguard-mutation exempt: src/calc.py: assert a >= 0, "negative": the caller checks the sign\n'
+    code, out = check(repo, capsys, body=body)
+    assert code == 0, out
+    assert "guard-mutation: exempt src/calc.py:8 " in out and "the caller checks the sign" in out
+    assert "SURVIVED" not in out
+
+
+@pytest.mark.parametrize("body", [
+    'guard-mutation exempt: src/calc.py: assert a >= 0, "negative":\n',
+    'guard-mutation exempt: src/calc.py: assert a >= 0, "negative"\n',
+    "guard-mutation exempt: src/calc.py: some other guard: a reason\n",
+    'guard-mutation exempt: src/other.py: assert a >= 0, "negative": a reason\n',
+], ids=["no reason", "no colon", "other text", "other file"])
+def test_an_exemption_that_does_not_match_or_has_no_reason_does_not_count(repo, capsys, body):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    code, out = check(repo, capsys, body=body)
+    assert code == 1 and "SURVIVED src/calc.py:8 " in out
+
+
+def test_a_missing_body_file_is_an_error_without_a_path(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    code = guard_mutation.main(["--repo", str(repo), "--base", "main", "--pr-body-file", str(repo.parent / "nope.md")])
+    err = capsys.readouterr().err
+    assert code == 2 and "pull request body" in err and str(repo.parent) not in err
+
+
+def test_a_bad_base_is_an_error(repo, capsys):
+    code = guard_mutation.main(["--repo", str(repo), "--base", "no-such-ref"])
+    assert code == 2 and "guard-mutation:" in capsys.readouterr().err
+
+
+def guards_of(source, lines=None):
+    tree_lines = lines if lines is not None else set(range(1, source.count("\n") + 2))
+    return guard_mutation.find_guards("src/x.py", source, tree_lines)
+
+
+def test_a_removal_that_does_not_parse_or_does_not_match_is_none():
+    source = "def f(x):\n    if x:\n        raise ValueError\n"
+    (guard,) = guards_of(source)
+    assert guard_mutation.mutate(source, guard) == "def f(x):\n    if x:\n        pass\n"
+    assert guard_mutation.mutate(source, dataclasses.replace(guard, old="not what is there")) is None
+    paren = guard_mutation.Guard(path="src/x.py", line=1, text="x", start=5, end=6, old="(")
+    assert guard_mutation.mutate(source, paren) is None  # "def fpassx):" does not parse
+
+
+@pytest.mark.parametrize("source,found", [
+    ("def f(x):\n    raise ValueError\n", ["raise ValueError"]),
+    ("def f(x):\n    assert x, 'm'\n", ["assert x, 'm'"]),
+    ("def f(x):\n    if x < 0:\n        return 0\n", ["if x < 0: return 0"]),
+    ("def f(x):\n    if x < 0: raise ValueError\n", ["if x < 0: raise ValueError"]),
+    ("def f(x):\n    if x:\n        y = 1\n        raise ValueError\n", ["raise ValueError"]),
+    ("def f(x):\n    if x:\n        y = 1\n    return y\n", []),
+    ("def f(x):\n    if x:\n        return 1\n    else:\n        return 2\n", []),
+    ("def f(x):\n    y = x or None\n    return y\n", []),
+], ids=["raise", "assert", "if-return", "inline if-raise", "raise in a longer body", "plain if", "if with else", "no guard"])
+def test_what_counts_as_a_guard_line(source, found):
+    assert [g.text for g in guards_of(source)] == found
+
+
+def test_only_added_lines_count_as_guards():
+    source = "def f(x):\n    assert x\n    raise ValueError\n"
+    assert [g.line for g in guards_of(source, {3})] == [3]
+    assert [g.line for g in guards_of(source, {1})] == []
+
+
+def test_line_separators_python_does_not_use_do_not_move_the_removal():
+    source = "x = '\x0c'\n\x0cdef f(x):\r\n    assert x\r\n"
+    (guard,) = guards_of(source)
+    assert guard_mutation.mutate(source, guard) == "x = '\x0c'\n\x0cdef f(x):\r\n    pass\r\n"
+
+
+def test_the_scratch_environment_is_isolated_from_a_caller_pythonpath(repo, capsys, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(repo / "src"))
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    code, out = check(repo, capsys)
+    assert code == 1 and "SURVIVED src/calc.py:8 " in out
+    assert os.environ["PYTHONPATH"] == str(repo / "src")
+
+
+# --- the user's git settings must not decide what counts as added -----------------------------------------------
+
+UNTESTED = {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV}
+
+
+@pytest.mark.parametrize("config", [
+    [("color.diff", "always")],
+    [("color.ui", "always")],
+    [("diff.external", "true")],
+    [("diff.noprefix", "true"), ("diff.mnemonicprefix", "true")],
+    [("diff.upper.textconv", "tr a-z A-Z <"), ("core.attributesfile", "{repo}/../attrs")],
+], ids=["color.diff", "color.ui", "diff.external", "prefixes", "textconv"])
+def test_git_diff_settings_do_not_hide_an_added_guard(repo, capsys, config):
+    (repo.parent / "attrs").write_text("*.py diff=upper\n")
+    for key, value in config:
+        run_git(repo, "config", key, value.format(repo=repo))
+    commit(repo, UNTESTED)
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "SURVIVED src/calc.py:8 " in out, out
+
+
+def test_an_external_diff_in_the_environment_does_not_hide_an_added_guard(repo, capsys, monkeypatch):
+    commit(repo, UNTESTED)
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", "true")
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "SURVIVED src/calc.py:8 " in out, out
+
+
+# --- a renamed file only adds the lines that changed ------------------------------------------------------------
+
+def _guarded_base(tmp_path):
+    return make_repo(tmp_path, {"src/calc.py": ONE_GUARD})
+
+
+def _move(r, how):
+    if how == "not staged":
+        (r / "src" / "calc.py").rename(r / "src" / "sums.py")
+        return
+    run_git(r, "mv", "src/calc.py", "src/sums.py")
+    if how == "committed":
+        run_git(r, "commit", "-q", "-m", "move")
+
+
+@pytest.mark.parametrize("how", ["committed", "staged only", "not staged"])
+def test_a_moved_file_does_not_count_its_old_guards_as_added(tmp_path, capsys, how):
+    r = _guarded_base(tmp_path)
+    _move(r, how)
+
+    code, out = check(r, capsys)
+
+    assert code == 0 and "no guard added" in out, out
+
+
+@pytest.mark.parametrize("how", ["committed", "not staged"])
+def test_a_guard_added_to_a_moved_file_is_the_only_one_reported(tmp_path, capsys, how):
+    r = _guarded_base(tmp_path)
+    run_git(r, "config", "diff.renames", "false")
+    _move(r, "not staged")
+    write(r, {"src/sums.py": TWO_GUARDS})
+    if how == "committed":
+        run_git(r, "add", "-A")
+        run_git(r, "commit", "-q", "-m", "move and add")
+
+    code, out = check(r, capsys)
+
+    assert code == 1, out
+    (named,) = [ln for ln in out.splitlines() if " src/sums.py:" in ln]
+    assert " src/sums.py:8 " in named, out
+
+
+# --- every refusal and every limit of the tool itself -----------------------------------------------------------
+
+def _symlinked_file(r):
+    write(r, {"elsewhere.py": "def f(x):\n    raise ValueError\n"})
+    (r / "src" / "link.py").symlink_to("../elsewhere.py")
+
+
+def _symlinked_folder(r):
+    write(r, {"src/pkg/mod.py": "x = 1\n"})
+    run_git(r, "add", ".")
+    (r / "src" / "pkg").rename(r / "real_pkg")
+    write(r, {"real_pkg/mod.py": "def f(x):\n    raise ValueError\n"})
+    (r / "src" / "pkg").symlink_to(r / "real_pkg")
+
+
+def _odd_name(r):
+    with open(os.fsencode(r / "src") + b"/bad\xff.py", "wb") as f:
+        f.write(b"def f(x):\n    raise ValueError\n")
+
+
+@pytest.mark.parametrize("make,named", [
+    (_symlinked_file, "src/link.py: not a regular file"),
+    (_symlinked_folder, "src/pkg/mod.py: not a regular file"),
+], ids=["symlinked file", "symlinked folder"])
+def test_a_source_file_the_tool_will_not_touch_is_named_and_the_run_is_not_a_pass(repo, capsys, make, named):
+    make(repo)
+
+    code, out = check(repo, capsys)
+
+    assert code == 3, out
+    assert "guard-mutation: cannot mutate src/" in out and named in out and "PASS" not in out, out
+
+
+def test_an_unreadable_source_file_is_named_next_to_the_checked_ones(repo, capsys, monkeypatch):
+    commit(repo, {**UNTESTED, "src/locked.py": "def f(x):\n    raise ValueError\n"})
+    locked = repo / "src" / "locked.py"
+
+    def refusing(read):  # a chmod would not stop root, and CI has a job that runs as root
+        def wrapper(path, *args, **kwargs):
+            if Path(path) == locked:
+                raise PermissionError(13, "Permission denied")
+            return read(path, *args, **kwargs)
+        return wrapper
+
+    monkeypatch.setattr(Path, "read_bytes", refusing(Path.read_bytes))  # the tool's own read
+    monkeypatch.setattr(shutil, "copy2", refusing(shutil.copy2))  # and the read that fills the scratch copy
+
+    code, out = check(repo, capsys)
+
+    assert code == 1, out
+    assert "cannot mutate src/locked.py: cannot be read" in out and "SURVIVED src/calc.py:8 " in out, out
+
+
+# Under C.UTF-8 (CI) a child Python writes such a name as its raw bytes; under other locales it cannot print it.
+@pytest.mark.parametrize("locale", ["C.UTF-8", "C", "en_US.UTF-8"])
+def test_a_source_name_that_is_not_utf8_is_checked_the_same_in_every_locale(repo, capsys, monkeypatch, locale):
+    monkeypatch.setenv("LC_ALL", locale)
+    _odd_name(repo)
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "NO TEST src/bad?.py:2 " in out, out
+
+
+def test_a_pull_request_body_that_is_not_utf8_still_gives_its_exemptions(repo, tmp_path, capsys, monkeypatch):
+    line = "guard-mutation exempt: src/calc.py: assert a >= 0, \\042negative\\042: checked"
+    fake_gh(tmp_path, monkeypatch, f"printf '\\377\\n{line}\\n'")
+    commit(repo, UNTESTED)
+
+    code, out = check(repo, capsys, "--pr", "7")
+
+    assert code == 0 and "exempt src/calc.py:8 " in out, out
+
+
+@pytest.mark.parametrize("name", ["PREPUSH_MUTANT_MAX", "PREPUSH_MUTANT_SECONDS"])
+def test_a_cap_that_is_not_a_number_is_an_error(repo, capsys, monkeypatch, name):
+    monkeypatch.setenv(name, "many")
+
+    code = guard_mutation.main(["--repo", str(repo), "--base", "main"])
+
+    assert code == 2 and f"{name} must be a whole number" in capsys.readouterr().err
+
+
+def fake_gh(tmp_path, monkeypatch, script):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!/bin/sh\n{script}\n")
+    (bin_dir / "gh").chmod(stat.S_IRWXU)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_exemptions_are_read_from_the_pull_request(repo, tmp_path, capsys, monkeypatch):
+    fake_gh(tmp_path, monkeypatch, "echo 'guard-mutation exempt: src/calc.py: assert a >= 0, \"negative\": checked'")
+    commit(repo, UNTESTED)
+
+    code, out = check(repo, capsys, "--pr", "7")
+
+    assert code == 0 and "exempt src/calc.py:8 " in out, out
+
+
+def test_a_pull_request_that_cannot_be_read_is_an_error(repo, tmp_path, capsys, monkeypatch):
+    fake_gh(tmp_path, monkeypatch, "exit 1")
+    commit(repo, UNTESTED)
+
+    code = guard_mutation.main(["--repo", str(repo), "--base", "main", "--pr", "7"])
+
+    assert code == 2 and "gh pr view failed" in capsys.readouterr().err
+
+
+# removing the guard of count_down(-1) makes it loop for ever
+COUNT_DOWN = "def count_down(n):\n    if n < 0:\n        raise ValueError\n    while n != 0:\n        n -= 1\n"
+TEST_COUNT_DOWN = (
+    "import os\nfrom pathlib import Path\n\nimport pytest\nfrom loop import count_down\n\n\n"
+    "def test_negative():\n    Path({pid!r}).write_text(str(os.getpid()))\n"
+    "    with pytest.raises(ValueError):\n        count_down(-1)\n"
+)
+# never returns, with or without the guard
+TEST_HANGS = (
+    "import os\nimport threading\nfrom pathlib import Path\n\nfrom loop import count_down\n\n\n"
+    "def test_hangs():\n    Path({pid!r}).write_text(str(os.getpid()))\n    threading.Event().wait()\n"
+)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_mutant_that_runs_past_the_cap_is_not_caught_and_leaves_no_process(repo, tmp_path, capsys, monkeypatch):
+    pid = tmp_path / "pid"
+    commit(repo, {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": TEST_COUNT_DOWN.format(pid=str(pid))})
+
+    # The clock jumps once the first test run has started: the run before any change gets 600 s, the mutant 3 s.
+    code = guard_mutation.check(repo, "main", "", 10, 600, now=lambda: 597.0 if pid.exists() else 0.0)
+    out = capsys.readouterr().out
+
+    assert code == 3, out
+    assert "not checked (time cap) src/loop.py:2 " in out and "the test run was cut off" in out, out
+    assert not lines_of(out, "caught")
+    until(lambda: not alive(int(pid.read_text())), "the cut-off test run is gone")
+
+
+@pytest.mark.parametrize("files", [
+    {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": TEST_HANGS},
+    {"src/loop.py": "import threading\n\nthreading.Event().wait()\n\n\n" + COUNT_DOWN,
+     "tests/test_loop.py": "import loop\n"},
+], ids=["the tests before any change", "the import check"])
+def test_running_out_of_time_before_the_first_mutant_is_reported_as_the_time_cap(repo, tmp_path, capsys, files):
+    commit(repo, {name: text.replace("{pid!r}", repr(str(tmp_path / "pid"))) for name, text in files.items()})
+
+    code, out = check(repo, capsys, "--max-seconds", "5")
+
+    assert code == 3, out
+    assert "not checked (time cap) src/loop.py:" in out, out
+    assert "tests fail" not in out and "environment" not in out, out
+
+
+def test_a_test_run_that_ends_with_another_exit_code_has_not_caught_the_guard(repo, capsys):
+    tests = (
+        "import pytest\nfrom calc import div\n\n\ndef test_zero():\n    try:\n        div(1, 0)\n"
+        "    except ValueError:\n        return\n    except ZeroDivisionError:\n        pytest.exit('x', returncode=2)\n"
+    )
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": tests})
+
+    code, out = check(repo, capsys)
+
+    assert code == 3, out
+    assert "cannot mutate src/calc.py:2 " in out and "exit code 2" in out and not lines_of(out, "caught"), out
+
+
+# --- the scratch copy holds what the tests read -----------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["docs/a.md", "ui/src/screens/A.tsx", ".github/workflows/t.yml", "notes.txt"])
+def test_a_test_may_read_any_file_of_the_repo(repo, capsys, name):
+    reads = TEST_DIV + f"\n\ndef test_reads():\n    assert (Path(__file__).parent.parent / {name!r}).read_text()\n"
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": "from pathlib import Path\n" + reads})
+    write(repo, {name: "text\n"})  # notes.txt and the rest: tracked or not, as long as git does not ignore it
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "caught src/calc.py:2 " in out, out
+
+
+def test_an_ignored_file_is_not_copied(repo, capsys):
+    reads = TEST_DIV + "\n\ndef test_no_env():\n    assert not (Path(__file__).parent.parent / 'local.env').exists()\n"
+    commit(repo, {".gitignore": "local.env\n", "src/calc.py": TWO_GUARDS,
+                  "tests/test_calc.py": "from pathlib import Path\n" + reads})
+    write(repo, {"local.env": "FAKE=1\n"})
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "caught src/calc.py:2 " in out, out
+
+
+# --- stopping the tool cleans up --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP], ids=["term", "int", "hup"])
+def test_a_stopped_run_leaves_no_copy_and_no_test_process(repo, tmp_path, signum):
+    pid = tmp_path / "pid"
+    commit(repo, {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": TEST_HANGS.format(pid=str(pid))})
+    tool = subprocess.Popen(
+        [sys.executable, "-m", "tools.guard_mutation", "--repo", str(repo), "--base", "main"],
+        cwd=REAL_TEST_SH.parent.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        until(lambda: pid.exists() and pid.read_text(), "the test run in the copy has started")
+        assert list(tmp_path.glob("guard-mutation-*"))
+
+        tool.send_signal(signum)
+
+        assert tool.wait(timeout=30) == 128 + signum
+        assert not list(tmp_path.glob("guard-mutation-*"))
+        until(lambda: not alive(int(pid.read_text())), "the test run is gone")
+    finally:
+        if tool.poll() is None:
+            tool.kill()
+        if pid.exists() and pid.read_text() and alive(int(pid.read_text())):
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "only on disk"])
+def test_a_deleted_source_file_is_not_a_guard_problem(tmp_path, capsys, committed):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    if committed:
+        run_git(r, "commit", "-q", "-a", "-m", "delete")
+
+    code, out = check(r, capsys)
+
+    assert code == 0 and "no guard added" in out, out
+
+
+def test_a_symlink_the_branch_did_not_change_is_not_reported(tmp_path, capsys):
+    r = make_repo(tmp_path)
+    (r / "src" / "link.py").symlink_to("calc.py")
+    run_git(r, "add", ".")
+    run_git(r, "commit", "-q", "-m", "link")
+    run_git(r, "branch", "-f", "main")
+
+    code, out = check(r, capsys)
+
+    assert code == 0 and "no guard added" in out, out
+
+
+def test_the_copy_writes_nothing_through_a_folder_that_became_a_symlink(repo, tmp_path, capsys, monkeypatch):
+    base = tmp_path / "a" / "b"
+    base.mkdir(parents=True)
+    monkeypatch.setenv("PREPUSH_TMP_BASE", str(base))
+    commit(repo, {"data/pkg/sub/mod.txt": "x\n", **UNTESTED})
+    shutil.rmtree(repo / "data" / "pkg")
+    (repo / "data" / "pkg").symlink_to("../../../outside")  # from the repo: tmp_path's parent; from the copy: elsewhere
+    (tmp_path.parent / "outside" / "sub").mkdir(parents=True, exist_ok=True)
+    (tmp_path.parent / "outside" / "sub" / "mod.txt").write_text("y\n")
+    (tmp_path / "a" / "outside").mkdir()
+
+    check(repo, capsys)
+
+    assert list((tmp_path / "a" / "outside").iterdir()) == []
+
+
+def test_a_second_signal_is_ignored_while_the_first_one_cleans_up():
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    with guard_mutation.stoppable():
+        with pytest.raises(SystemExit):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+        assert [signal.getsignal(s) for s in signals] == [signal.SIG_IGN] * 3
+
+
+def test_the_signal_handlers_of_the_caller_are_put_back(repo, capsys):
+    before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)]
+
+    check(repo, capsys)
+
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)] == before
+
+
+# --- which new file counts as moved from which deleted one ------------------------------------------------------
+
+def test_a_new_file_that_is_mostly_different_is_not_a_moved_one(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    filler = "".join(f"X{n} = {n}\n" for n in range(20))
+    write(r, {"src/other.py": filler + ONE_GUARD})
+
+    code, out = check(r, capsys)
+
+    assert code == 1 and "NO TEST src/other.py:" in out, out
+
+
+def test_one_deleted_file_explains_only_one_new_file(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    write(r, {"src/first.py": ONE_GUARD, "src/second.py": ONE_GUARD})
+
+    code, out = check(r, capsys)
+
+    assert code == 1 and "NO TEST src/second.py:2 " in out and "src/first.py" not in out, out
+
+
+def test_a_symlink_does_not_take_the_place_of_the_moved_file(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    write(r, {"same.py": ONE_GUARD})
+    _move(r, "not staged")
+    (r / "src" / "a_link.py").symlink_to("../same.py")
+
+    code, out = check(r, capsys)
+
+    assert code == 3, out
+    assert "cannot mutate src/a_link.py: not a regular file" in out and "src/sums.py" not in out, out
+
+
+def test_an_unreadable_new_file_next_to_a_deleted_one_is_named(tmp_path, capsys, monkeypatch):
+    r = _guarded_base(tmp_path)
+    _move(r, "not staged")
+    moved, read = r / "src" / "sums.py", Path.read_bytes
+
+    def refuse(path):
+        if path == moved:
+            raise PermissionError(13, "Permission denied")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+
+    code, out = check(r, capsys)
+
+    assert code == 3 and "cannot mutate src/sums.py: cannot be read" in out, out
+
+
+# the lines of ONE_GUARD and more, in another order: alike enough for a count of lines, not for a move
+LINES_IN_ANOTHER_ORDER = 'def g(a):\n    return a / b\n    for x in a:\n        raise ValueError("b is zero")\n    pass\nx = 1\n'
+
+
+def test_shared_lines_in_another_order_are_not_a_move(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    write(r, {"src/other.py": LINES_IN_ANOTHER_ORDER})
+
+    code, out = check(r, capsys)
+
+    assert code == 1 and "NO TEST src/other.py:4 " in out, out
+
+
+def test_a_symlink_that_points_at_itself_is_refused_like_any_symlink(repo, capsys):
+    (repo / "src" / "loop.py").symlink_to("loop.py")
+
+    code, out = check(repo, capsys)
+
+    assert code == 3 and "cannot mutate src/loop.py: not a regular file" in out, out
+
+
+def test_a_folder_that_became_a_symlink_loop_does_not_stop_the_copy(repo, capsys):
+    commit(repo, {"data/pkg/mod.txt": "x\n", **UNTESTED})
+    shutil.rmtree(repo / "data" / "pkg")
+    (repo / "data" / "pkg").symlink_to("pkg")
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "caught src/calc.py:2 " in out, out

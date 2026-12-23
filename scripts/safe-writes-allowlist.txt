@@ -11,11 +11,6 @@ src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadm
 src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/discovery.py:save_material:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/discovery.py:write_challenge:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/discovery.py:_write_doc:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/discovery.py:write_estimate:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/discovery.py:write_verdict:write: pending: write part 3 (discovery and agent files)
 src/moshpit/flow/sources.py:_write:write: pending: write part 3 (discovery and agent files)
 src/moshpit/flow/po.py:_write:write: pending: write part 3 (discovery and agent files)
 src/moshpit/api.py:create_agent:write: pending: write part 3 (discovery and agent files)
@@ -66,3 +61,11 @@ src/moshpit/template.py:_copy:write: not agent-writable: fills .moshpit, a folde
 src/moshpit/template.py:git_init:write: not agent-writable: makes the repository the operator named
 src/moshpit/template.py:_set_options:write: not agent-writable: edits project.yaml in the .moshpit folder that write_template just made
 src/moshpit/workers/claude.py:stage_wrapper:write: not agent-writable: a private 0700 staging folder in the operator's data folder, temp file made with O_EXCL and O_NOFOLLOW
+
+# The push mirror (mirror.py): private modes (0600, 0700) and folder renames, which the helpers do not make.
+src/moshpit/mirror.py:_flock:write: not agent-writable: the lock file in the mirrors folder of the operator's data folder, which the sandbox hides from project commands; opened with O_NOFOLLOW
+src/moshpit/mirror.py:_ensure_mirrors_dir:write: not agent-writable: the mirrors folder in that data folder, refused unless it is a real 0700 folder of this user
+src/moshpit/mirror.py:_write_new:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW) in a build folder under that mirrors folder
+src/moshpit/mirror.py:create:write: not agent-writable: builds, renames and cleans up one mirror under that mirrors folder, under the lock
+src/moshpit/mirror_remote.py:_known_hosts_dir:write: not agent-writable: the known_hosts folder in the operator's data folder, which the sandbox hides from project commands; refused unless it is a real 0700 folder of this user
+src/moshpit/mirror_remote.py:trust_host:write: not agent-writable: a new 0600 file (O_EXCL, O_NOFOLLOW, random name) in that folder, renamed over the project's pinned file, or removed

@@ -16,7 +16,8 @@
 set -eu
 
 # An absolute path to this script, taken before the cd: $0 may be relative to the directory we were started in.
-self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+# pwd -P resolves a symlinked start path to the real directory, so the repo root below is the real one.
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 cd "$(dirname "$self")/.."
 
 # The first call opens the 6 GB scope and runs this script again inside it. The marker is an argument, not an
@@ -94,7 +95,9 @@ if [ "${#files[@]}" -eq 0 ]; then
   echo "prepush: no related tests selected (CI runs the full suite)"
   skipped+=("no related tests")
 else
-  echo "prepush: ${#files[@]} related test file(s):"
+  word=files
+  [ "${#files[@]}" -eq 1 ] && word=file
+  echo "prepush: ${#files[@]} related test $word:"
   printf '  %s\n' "${files[@]}"
   if [ "${#files[@]}" -gt 40 ]; then
     echo "prepush: more than 40 files; running them anyway"
@@ -115,6 +118,15 @@ else
   echo "prepush: fail-to-pass skipped: no PR_BODY_FILE and no open PR for this branch (run again once the PR exists)"
   skipped+=("fail-to-pass")
 fi
+
+# Guard mutation: each guard the branch adds under src/ is removed in a scratch copy; a guard no related test notices
+# fails the run (exit 1). Guards over a cap, or that cannot be mutated, are named and counted as skipped (exit 3).
+echo "prepush: step guard mutation"
+mutation=(uv run python -m tools.guard_mutation --base "$base")
+if [ -n "${PR_BODY_FILE:-}" ]; then mutation+=(--pr-body-file "$PR_BODY_FILE"); elif [ -n "${pr:-}" ]; then mutation+=(--pr "$pr"); fi
+rc=0
+"${mutation[@]}" || rc=$?
+case "$rc" in 0) ;; 3) skipped+=("guard mutation incomplete") ;; *) fail "guard mutation" ;; esac
 
 notes=()
 if [ "${#skipped[@]}" -gt 0 ]; then
