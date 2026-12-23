@@ -562,7 +562,7 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
         yield init_msg()
         results.append(await tools_of(client).ask(long_q, [], None))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
