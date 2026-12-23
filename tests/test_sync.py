@@ -6,6 +6,7 @@ from moshpit import audit, commands
 from moshpit.loader import LoadError
 from moshpit.sync import ProjectExists, sync_project
 from moshpit.template import head_commit, write_template
+from tests.conftest import run_git
 
 
 def count(conn, table):
@@ -101,6 +102,7 @@ def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
     write_template(repo, "Demo")
     write_commands(repo, "setup_command: uv sync\ntest_command: pytest -q | tee out\n"
                          "acceptance_command: run {item} {results}\n", role="scripts/eval.sh")
+    run_git(repo, "commit", "-qam", "commands")
     sync_project(conn, repo)
     head = head_commit(repo)
     assert offered(conn) == {
@@ -158,3 +160,44 @@ def test_text_that_cannot_be_a_command_is_audited_once_and_sync_goes_on(conn, re
     write_commands(repo, "test_command: run {other}\n")
     sync_project(conn, repo)
     assert len(refusals(conn)) == 2
+
+
+@pytest.mark.parametrize("value,code", [
+    ('"a\\0b"', "BAD_CHARACTER"),
+    ("x" * 9000, "TOO_LONG"),
+    ("\"echo 'a\"", "BAD_QUOTING"),
+    ('"\\ud800"', "BAD_CHARACTER"),  # a lone surrogate: no strict encoding takes it
+], ids=["nul", "too-long", "open-quote", "lone-surrogate"])
+def test_every_refused_text_is_audited_and_sync_goes_on(conn, repo, value, code):
+    write_template(repo, "Demo")
+    write_commands(repo, f"acceptance_command: {value}\n")
+    sync_project(conn, repo)
+    sync_project(conn, repo)
+    assert [(r["name"], r["code"]) for r in refusals(conn)] == [("acceptance", code)]
+    assert offered(conn) == {}
+
+
+def test_each_of_two_bad_commands_is_audited_once_per_text(conn, repo):
+    write_template(repo, "Demo")
+    write_commands(repo, "setup_command: run {nope}\ntest_command: run {other}\n")
+    sync_project(conn, repo)
+    write_commands(repo, "setup_command: run {nope}\ntest_command: run {third}\n")
+    sync_project(conn, repo)
+    sync_project(conn, repo)
+    assert [r["name"] for r in refusals(conn)] == ["setup", "test", "test"]
+
+
+@pytest.mark.parametrize("at_head", [b"", b"# \xff not UTF-8\n"], ids=["edited", "head-is-not-utf-8"])
+def test_a_proposal_names_a_commit_only_when_that_commit_holds_the_file(conn, repo, at_head):
+    write_template(repo, "Demo")
+    write_commands(repo, role="make eval")
+    y = repo / ".moshpit" / "project.yaml"
+    valid = y.read_bytes()
+    y.write_bytes(valid + at_head)
+    run_git(repo, "commit", "-qam", "commands")
+    y.write_bytes(valid + b"setup_command: make setup\n")
+    sync_project(conn, repo)
+    assert offered(conn) == {
+        "setup": ("make setup", ".moshpit/project.yaml", None),
+        "eval:agentic-engineer": ("make eval", ".moshpit/roles/agentic-engineer.md", head_commit(repo)),
+    }
