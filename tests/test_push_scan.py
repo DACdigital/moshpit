@@ -336,3 +336,61 @@ def test_a_mirror_that_is_gone_is_refused_with_a_fixed_text(repo, tmp_path):
     with pytest.raises(push_scan.ScanFailed) as e:
         push_scan.find_credential(tmp_path / "none.git", repo.main, repo.first)
     assert str(e.value) == push_scan.ScanFailed.TEXT
+
+
+# ---------------------------------------------------------------- the same scan in the project's own clone
+
+HIDING_CONFIG = {
+    "none": [], "merge diffs off": [("log.diffMerges", "off")], "first parent only": [("log.diffMerges", "first-parent")],
+    "a converter": [("diff.x.textconv", "true"), ("diff.x.binary", "true")], "an external diff": [("diff.external", "true")],
+    "signatures": [("log.showSignature", "true")], "colour": [("color.ui", "always")], "no prefix": [("diff.noprefix", "true")],
+}
+
+
+def _in_clone(repo: Repo) -> push_scan.Hit | None:
+    return push_scan.find_in_clone(repo.dir, repo.git("rev-parse", "main"), repo.git("rev-parse", "HEAD"))
+
+
+@pytest.mark.parametrize("config", HIDING_CONFIG.values(), ids=HIDING_CONFIG)
+def test_the_config_of_the_clone_cannot_hide_a_key(repo, config):
+    """The agent can write that config. The key is only in the merge commit, then in a plain one."""
+    for key, value in config:
+        repo.git("config", key, value)
+    repo.commit({".gitattributes": "* diff=x\n"})
+    repo.git("checkout", "-q", "-b", "side", repo.first)
+    repo.commit({"side.txt": "clean\n"})
+    repo.git("checkout", "-q", "task")
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    kind, prefix, rest = KEYS["gitlab"]
+    merge = repo.commit({"m.txt": f"{prefix}{rest}\n"})
+    repo.commit({"m.txt": None})
+    assert _in_clone(repo) == (kind, merge)
+    repo.git("reset", "-q", "--hard", repo.first)
+    sha = repo.commit({".gitattributes": "* diff=x\n", "b.txt": f"{prefix}{rest}\n"})
+    assert _in_clone(repo) == (kind, sha)
+
+
+def test_a_root_commit_in_the_clone_is_read_whatever_its_config_says(repo):
+    repo.git("config", "log.showRoot", "false")
+    kind, prefix, rest = KEYS["gitlab"]
+    repo.git("checkout", "-q", "--orphan", "alone")
+    sha = repo.commit({"b.txt": f"{prefix}{rest}\n"})
+    assert _in_clone(repo) == (kind, sha)
+
+
+def test_a_clean_clone_has_no_hit_and_odd_bytes_are_read(repo):
+    repo.commit({"b.bin": b"\xff\xfe\0x\n"})
+    assert _in_clone(repo) is None
+    sha = repo.commit({"c.bin": b"\xff\0" + FAKE_TOKEN.encode() + b"\n"})
+    assert _in_clone(repo) == (TOKEN, sha)
+
+
+def test_the_clone_scan_has_the_same_limits_and_refusals(repo, tmp_path):
+    head = repo.commit({"b.txt": "x" * 5000 + "\n"})
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TOO_LARGE):
+        push_scan.find_in_clone(repo.dir, repo.main, head, max_output=1000)
+    for base, sha in ((repo.main, "task"), ("main", head), (repo.main, "f" * 40)):
+        with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+            push_scan.find_in_clone(repo.dir, base, sha)
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+        push_scan.find_in_clone(tmp_path / "none", repo.main, head)
