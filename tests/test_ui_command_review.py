@@ -135,7 +135,7 @@ def test_adopting_stores_the_command_and_clears_the_proposal(server, open_home):
     card.get_by_role("button", name="Adopt setup").click()
     card.get_by_text("Saved setup.").wait_for()
     assert stored(server[1], "setup") == ["uv", "sync"]
-    assert card.get_by_role("group", name="Proposed command setup").count() == 0
+    card.get_by_role("group", name="Proposed command setup").wait_for(state="detached")  # goes with the reload
 
 
 def test_a_proposal_that_changed_under_the_operator_is_not_stored(server, open_home):
