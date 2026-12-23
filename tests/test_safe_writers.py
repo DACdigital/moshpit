@@ -206,3 +206,5 @@ def test_an_upload_that_cannot_be_committed_leaves_no_file(api, repo):
     r = upload(client)
     assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
     assert not (repo / ".moshpit" / "discovery" / "material" / "notes.txt").exists()
+    events = client.get("/v1/projects/demo/audit").json()["items"]
+    assert "attached material" not in [e["action"] for e in events] and sources.list_sources(repo) == []
