@@ -909,6 +909,9 @@ def test_a_kill_during_a_drain_drops_the_next_queued_start_uncounted(env):  # no
     asyncio.run(go())
     assert env.q("SELECT * FROM start_queue WHERE task_id = ?", second) == []
     assert env.q("SELECT id FROM run WHERE agent_id = 'A-06'") == []
+    # Kill empties the queue itself; the drain, which had read the row, drops it too instead of counting a failure
+    logged = env.q("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'dropped queued start'", second)
+    assert any('"why": "stopped by you"' in r["detail"] for r in logged)
 
 
 def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env):  # noqa: F811
