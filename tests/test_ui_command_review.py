@@ -118,8 +118,8 @@ def test_hidden_and_direction_characters_are_shown_and_nothing_is_reordered(serv
 
 def test_every_character_outside_printable_ascii_is_marked(server, open_home):
     # the same shape as ASCII, a blank that is not a space, marks that change the letter before, wider forms
-    seen = ["\u0430", "\u2010", "\u2044", "\u037e", "\ufffc", "\U0001d159", "\uff0d"]  # shown, then named
-    only_named = ["\u0335", "\u0338", "\U00016fe4", "\u2800", "\u007f"]  # these would change or hide their neighbour
+    seen = ["\u0430", "\u2010", "\u2044", "\u037e", "\ufffc", "\U0001d159", "\uff0d", "\u2800"]  # shown, then named
+    only_named = ["\u0335", "\u0338", "\U00016fe4", "\u007f"]  # these would change or hide their neighbour
     ascii_ = "~!{x}"
     change(server[1], propose=[("setup", ascii_ + "".join("a" + c for c in seen + only_named))])
     _, card = open_home()
