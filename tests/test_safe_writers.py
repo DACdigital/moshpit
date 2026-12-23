@@ -14,10 +14,11 @@ from tests.conftest import run_git
 from tests.flow_env import make_api
 
 
-def during_next_write(monkeypatch, other) -> tuple[threading.Thread, list]:
-    """Run `other` in a second thread right after the next writer has read, before it writes: at its YAML dump.
+def during_next_write(monkeypatch, other, module=yaml, name="safe_dump") -> tuple[threading.Thread, list]:
+    """Run `other` in a second thread in the middle of the next writer's turn: right after its call of
+    `module.name` (by default the YAML dump, made after the read and before the write).
     Returns the thread and the list that gets what `other` returned or raised."""
-    dump = yaml.safe_dump
+    real = getattr(module, name)
     out: list = []
 
     def run():
@@ -29,12 +30,13 @@ def during_next_write(monkeypatch, other) -> tuple[threading.Thread, list]:
     thread = threading.Thread(target=run)
 
     def paused(*args, **kw):
-        monkeypatch.setattr(yaml, "safe_dump", dump)
+        monkeypatch.setattr(module, name, real)
+        result = real(*args, **kw)
         thread.start()
         thread.join(timeout=1)  # a writer that takes its turn cannot finish: this is the time to reach the lock
-        return dump(*args, **kw)
+        return result
 
-    monkeypatch.setattr(yaml, "safe_dump", paused)
+    monkeypatch.setattr(module, name, paused)
     return thread, out
 
 
@@ -176,6 +178,32 @@ def test_an_agent_refused_by_the_definitions_leaves_no_file(api, repo):
     r = create_agent(client, role, "Refused")
     assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION", r.text
     assert sorted(f.name for f in (repo / ".moshpit" / "agents").iterdir()) == before
+
+
+def test_two_decisions_overridden_at_once_are_both_kept(api, repo, monkeypatch):
+    client, _ = api
+    (repo / ".moshpit" / "decisions.md").write_text(
+        "# Decisions\n\n### D-1: First?\n- Answer: no\n- Kind: question\n\n### D-2: Second?\n- Answer: no\n- Kind: question\n")
+
+    def override(did, answer):
+        return client.post(f"/v1/projects/demo/decisions/{did}/override", json={"answer": answer})
+
+    thread, out = during_next_write(monkeypatch, lambda: override("D-2", "second answer"), db, "next_id")
+    first = override("D-1", "first answer")
+    second = finished(thread, out)
+    assert first.status_code == 201 and second.status_code == 201, (first.text, second.text)
+    answers = [d["answer"] for d in po.list_decisions(repo)]
+    assert "first answer" in answers and "second answer" in answers
+
+
+@pytest.mark.parametrize("name", ["server.log", "cache.pyc"])
+def test_an_upload_the_project_ignores_is_still_committed(api, repo, name):
+    client, _ = api
+    (repo / ".gitignore").write_text("*.log\n*.pyc\n")
+    r = client.post(f"/v1/projects/demo/discovery/material?filename={name}", content=b"a line")
+    assert r.status_code == 201, r.text
+    committed = run_git(repo, "log", "--format=", "--name-only", "--", ".moshpit/discovery/material").split()
+    assert committed == [f".moshpit/discovery/material/{name}"]
 
 
 def test_an_upload_commits_its_own_file_only(api, repo):
