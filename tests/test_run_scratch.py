@@ -149,6 +149,7 @@ def test_remove_takes_only_a_run_folder_of_the_scratch_root(env, tmp_path):
     scratch.remove(data, mine)
     assert not mine.exists()
     assert (closed / "keep").read_text() == "keep" and stat.S_IMODE(closed.stat().st_mode) == 0o500
+    closed.chmod(0o700)  # or the test's own temporary folder cannot be removed
 
 
 @pytest.mark.parametrize("bad", ["symlink", "open"])
