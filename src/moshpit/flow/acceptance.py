@@ -503,6 +503,11 @@ def _utf8(name: str) -> str:
     return name.encode("utf-8", "replace").decode()
 
 
+def _fit(stem: str, end: str) -> str:
+    """`stem` + `end`, with the stem cut so that the file name has at most 255 bytes."""
+    return stem.encode()[:255 - len(end.encode())].decode("utf-8", "ignore") + end
+
+
 def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name: str) -> None:
     """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
     walk and here is refused), at most MAX_EVIDENCE_BYTES. It is read and written a chunk at a time to a temp name,
@@ -524,10 +529,10 @@ def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[di
                 continue
             vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
-            name = _utf8(name)
+            name = _fit(_utf8(name).removesuffix(p.suffix), p.suffix)
             while (dest / name).exists():
                 n += 1
-                name = f"{Path(name).stem}-{n}{p.suffix}"
+                name = _fit(Path(name).stem, f"-{n}{p.suffix}")
             _copy_regular(p, data_dir, parts, name)
         write_bytes_under(data_dir, parts, "result.json", json.dumps({
             "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
