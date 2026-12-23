@@ -148,7 +148,9 @@ def _ref_ok(ref: str) -> str:
     return ref
 
 
-def _known_hosts_file(data_dir: Path | str, pid: str) -> Path:
+@mirror.refusals(RemoteUnavailable)
+def known_hosts_file(data_dir: Path | str, pid: str) -> Path:
+    """`known_hosts_path`, after a check of its folder: a real 0700 folder of this user."""
     path = known_hosts_path(data_dir, pid)
     _known_hosts_dir(_data(data_dir), make=False)
     return path
@@ -181,7 +183,7 @@ def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, 
     """The remote's task branches: `{refs/heads/task/<id>: sha}`. Nothing else the remote advertises is returned."""
     _timeout_ok(timeout)
     _remote_ok(remote)
-    kh = _known_hosts_file(data_dir, pid)
+    kh = known_hosts_file(data_dir, pid)
     m = _verified_mirror(data_dir, pid, main_branch)
     out = _run(m, ("ls-remote", "--refs"), [remote, "refs/heads/task/*"], key, kh, timeout)
     found: dict[str, str] = {}
@@ -201,7 +203,7 @@ def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, k
     _timeout_ok(timeout)
     _remote_ok(remote)
     _ref_ok(ref)
-    kh = _known_hosts_file(data_dir, pid)
+    kh = known_hosts_file(data_dir, pid)
     with mirror.opened(data_dir, pid, main_branch) as m:
         r = gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"{ref}^{{commit}}"])
         sha = r.stdout.strip()
