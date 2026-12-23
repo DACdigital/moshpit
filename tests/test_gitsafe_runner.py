@@ -140,7 +140,7 @@ def test_a_real_child_gets_no_parent_variable(mirror, scratch, tmp_path, monkeyp
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     for k, v in FAKE_PARENT_ENV.items():
         monkeypatch.setenv(k, v)
-    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                        known_hosts=_known_hosts(tmp_path), scratch=scratch)
     text = log.read_text()
     seen = dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("ARG:"))
@@ -273,9 +273,9 @@ def _ssh_words(cmd: str) -> list[str]:
 def test_the_ssh_argv_is_pinned(tmp_path):
     key, kh = tmp_path / "push.key", tmp_path / "known_hosts" / "p"
     words = _ssh_words(gitsafe.ssh_command(key, kh))
-    assert words == [gitsafe.SSH, "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes",
+    assert words == [gitsafe.SSH, "-F", "/dev/null", "-o", f'IdentityFile="{key}"', "-o", "IdentitiesOnly=yes",
                      "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                     "-o", f"UserKnownHostsFile={kh}", "-o", "GlobalKnownHostsFile=/dev/null"]
+                     "-o", f'UserKnownHostsFile="{kh}"', "-o", "GlobalKnownHostsFile=/dev/null"]
 
 
 def test_the_ssh_argv_trusts_one_known_hosts_file_and_checks_it_strictly(tmp_path):
@@ -284,7 +284,7 @@ def test_the_ssh_argv_trusts_one_known_hosts_file_and_checks_it_strictly(tmp_pat
     kh = tmp_path / "known_hosts" / "p"
     words = _ssh_words(gitsafe.ssh_command(tmp_path / "push.key", kh))
     opts = [words[i + 1] for i, w in enumerate(words) if w == "-o"]
-    assert f"UserKnownHostsFile={kh}" in opts
+    assert f'UserKnownHostsFile="{kh}"' in opts
     assert "StrictHostKeyChecking=yes" in opts
     assert "GlobalKnownHostsFile=/dev/null" in opts
     assert sum(o.startswith(("UserKnownHostsFile=", "GlobalKnownHostsFile=")) for o in opts) == 2
@@ -294,8 +294,58 @@ def test_the_ssh_command_survives_a_path_with_spaces_and_quotes(tmp_path):
     key = tmp_path / "a key's dir" / "push.key"
     kh = tmp_path / "known hosts"
     words = _ssh_words(gitsafe.ssh_command(key, kh))
-    assert words[words.index("-i") + 1] == str(key)
-    assert f"UserKnownHostsFile={kh}" in words
+    assert f'IdentityFile="{key}"' in words
+    assert f'UserKnownHostsFile="{kh}"' in words
+
+
+# What ssh does to a path after the shell: it splits an option value at spaces, expands `%` tokens and `${VAR}`, and
+# reads backslash escapes. So the tests ask the real ssh what it took. `-G` prints a split list joined by spaces, which
+# reads like the whole path: the `~` after the space is what gives a split away, because ssh would then expand it.
+ODD_DIRS = {"space": "a data ~", "percent": "p%h%%d", "backslash": "b\\\\s\\t", "quote-and-hash": "it's #1 = $HOME"}
+
+
+def _real_ssh(cmd: str, *extra: str) -> str:
+    words = _ssh_words(cmd)
+    r = subprocess.run([words[0], *extra, *words[1:], "nobody@fake.invalid"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}, timeout=30)
+    return r.stdout + r.stderr
+
+
+def _identity_files(cmd: str) -> list[str]:
+    """The key files ssh takes, each as `<path> type <n>` (-1: not loaded; any other number names the key type and
+    differs between ssh versions). The proxy command ends the connection at
+    once: no network. ssh's log doubles a backslash."""
+    out = _real_ssh(cmd, "-v", "-o", "ProxyCommand=/bin/false")
+    return [line.split("identity file ", 1)[1].replace("\\\\", "\\") for line in out.splitlines()
+            if "identity file " in line and "-cert type " not in line]
+
+
+@pytest.mark.parametrize("name", ODD_DIRS.values(), ids=ODD_DIRS.keys())
+def test_the_real_ssh_takes_both_paths_unchanged(name, tmp_path):
+    d = tmp_path / name
+    d.mkdir()
+    key, kh = d / "push.key", d / "known_hosts"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    cmd = gitsafe.ssh_command(key, kh)
+    assert f"userknownhostsfile {kh}" in _real_ssh(cmd, "-G").splitlines()
+    [taken] = _identity_files(cmd)
+    path, kind = taken.rsplit(" type ", 1)
+    assert path == str(key) and kind != "-1"  # -1: the key was not read
+
+
+def test_a_missing_deploy_key_never_falls_back_to_the_users_own_keys(tmp_path):
+    key = tmp_path / "none" / "push.key"
+    assert _identity_files(gitsafe.ssh_command(key, tmp_path / "known_hosts")) == [f"{key} type -1"]
+
+
+@pytest.mark.parametrize("bad", ['a"b', "a\nb", "a${HOME}b"], ids=["double-quote", "newline", "variable"])
+@pytest.mark.parametrize("which", ["key", "known_hosts"])
+def test_a_path_ssh_cannot_take_is_refused_without_showing_it(which, bad, tmp_path):
+    paths = {"key": tmp_path / "push.key", "known_hosts": tmp_path / "known_hosts", which: tmp_path / bad}
+    with pytest.raises(gitsafe.SshPathRefused) as e:
+        gitsafe.ssh_command(paths["key"], paths["known_hosts"])
+    assert str(e.value) == gitsafe.SshPathRefused.TEXT
+    assert str(tmp_path) not in str(e.value)
 
 
 def test_the_ssh_program_is_a_module_constant_for_tests():
@@ -312,6 +362,13 @@ def _fake_ssh(tmp_path) -> tuple[Path, Path]:
     return prog, log
 
 
+def _key(tmp_path) -> Path:
+    key = tmp_path / "k"
+    key.write_text("FAKE KEY, not a key\n")
+    key.chmod(0o600)
+    return key
+
+
 def _known_hosts(tmp_path, mode=0o600) -> Path:
     kh = tmp_path / "known_hosts_file"
     kh.write_text("fake.invalid ssh-ed25519 AAAAFAKE\n")
@@ -324,15 +381,15 @@ def test_remote_mode_runs_the_pinned_ssh_through_the_seam(mirror, scratch, tmp_p
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     for k, v in FAKE_PARENT_ENV.items():
         monkeypatch.setenv(k, v)
-    kh, key = _known_hosts(tmp_path), tmp_path / "push.key"
+    kh, key = _known_hosts(tmp_path), _key(tmp_path)
     r = gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=key, known_hosts=kh,
                            scratch=scratch)
     assert r.returncode != 0
     lines = log.read_text().splitlines()
     args = [ln[4:] for ln in lines if ln.startswith("ARG:")]
-    assert args[:12] == ["-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+    assert args[:12] == ["-F", "/dev/null", "-o", f'IdentityFile="{key}"', "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
                          "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
-    assert f"UserKnownHostsFile={kh}" in args and "GlobalKnownHostsFile=/dev/null" in args
+    assert f'UserKnownHostsFile="{kh}"' in args and "GlobalKnownHostsFile=/dev/null" in args
     env = "\n".join(ln for ln in lines if not ln.startswith("ARG:"))
     assert "SSH_AUTH_SOCK" not in env and "fake.invalid:3128" not in env and "/fake/agent.sock" not in env
     assert "GITHUB_TOKEN" not in env and "LD_PRELOAD" not in env
@@ -351,14 +408,76 @@ def test_remote_mode_needs_a_trusted_host_key_and_makes_no_network_call(mirror, 
     assert not log.exists()
 
 
+def _key_missing(d):
+    return d / "none"
+
+
+def _key_is_a_symlink(d):
+    (d / "link").symlink_to(_key(d))
+    return d / "link"
+
+
+def _key_is_a_dir(d):
+    (d / "dir").mkdir()
+    return d / "dir"
+
+
+def _key_is_a_pipe(d):
+    os.mkfifo(d / "pipe", 0o600)
+    return d / "pipe"
+
+
+def _key_has_no_read_bit(d):
+    key = _key(d)
+    key.chmod(0o000)  # root could open it, so the mode itself is checked too
+    return key
+
+
+def _key_is_relative(d):
+    _key(d)
+    return Path("k")  # exists from here, but ssh runs in another directory
+
+
+def _key_with_mode(mode):
+    def arrange(d):
+        key = _key(d)
+        key.chmod(mode)
+        return key
+    return arrange
+
+
+def _key_with_a_nul(d):
+    return f"{_key(d)}\0"
+
+
+BAD_KEYS = {**{f"mode-{m:o}": _key_with_mode(m) for m in (0o644, 0o640, 0o604, 0o620, 0o601)},
+            "nul": _key_with_a_nul, "missing": _key_missing, "symlink": _key_is_a_symlink, "directory": _key_is_a_dir,
+            "pipe": _key_is_a_pipe, "no-read-bit": _key_has_no_read_bit, "relative": _key_is_relative}
+
+
+@pytest.mark.parametrize("arrange", BAD_KEYS.values(), ids=BAD_KEYS.keys())
+def test_remote_mode_refuses_a_key_that_is_no_readable_plain_file_before_ssh(arrange, mirror, scratch, tmp_path,
+                                                                            monkeypatch):
+    prog, log = _fake_ssh(tmp_path)
+    monkeypatch.setattr(gitsafe, "SSH", str(prog))
+    monkeypatch.chdir(tmp_path)
+    key = arrange(tmp_path)
+    with pytest.raises(gitsafe.KeyFileRefused) as e:
+        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=key,
+                           known_hosts=_known_hosts(tmp_path), scratch=scratch)
+    assert str(e.value) == gitsafe.KeyFileRefused.TEXT
+    assert str(tmp_path) not in str(e.value)
+    assert not log.exists()
+
+
 def test_remote_mode_allows_ssh_and_the_test_seam_protocols_only(mirror, scratch, tmp_path, monkeypatch):
     seen = _capture_argv(monkeypatch)
     kh = _known_hosts(tmp_path)
-    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                        known_hosts=kh, scratch=scratch)
     assert "protocol.ssh.allow=always" in _pairs(seen[-1]) and "protocol.file.allow=always" not in _pairs(seen[-1])
     monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
-    gitsafe.run_remote(mirror, "ls-remote", refs=["file:///fake/x.git"], key=tmp_path / "k", known_hosts=kh,
+    gitsafe.run_remote(mirror, "ls-remote", refs=["file:///fake/x.git"], key=_key(tmp_path), known_hosts=kh,
                        scratch=scratch)
     assert "protocol.file.allow=always" in _pairs(seen[-1])
 
@@ -392,7 +511,7 @@ def test_a_fake_old_git_stops_every_mode(mirror, scratch, tmp_path, monkeypatch)
     with pytest.raises(gitsafe.GitTooOld):
         gitsafe.run_mirror(mirror, "rev-parse", scratch=scratch)
     with pytest.raises(gitsafe.GitTooOld):
-        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                            known_hosts=_known_hosts(tmp_path), scratch=scratch)
     with pytest.raises(gitsafe.GitTooOld):
         gitsafe.run_agent(scratch, "rev-parse", operation="read_head")
@@ -475,7 +594,7 @@ def test_a_dangling_symlink_for_a_forbidden_file_still_counts(mirror, scratch):
 def test_remote_mode_checks_the_mirror_too(mirror, scratch, tmp_path):
     (mirror / "commondir").write_text("/fake\n")
     with pytest.raises(gitsafe.MirrorRefused):
-        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+        gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                            known_hosts=_known_hosts(tmp_path), scratch=scratch)
 
 
@@ -537,7 +656,7 @@ def test_the_runner_runs_no_planted_program(planted, scratch, tmp_path, monkeypa
     gitsafe.run_mirror(mirror, "hash-object", "--no-filters", "-w", "--stdin", scratch=scratch)
     # remote mode: core.sshCommand, insteadOf, credential helpers must not be reached
     monkeypatch.setattr(gitsafe, "SSH", "/bin/false")
-    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=tmp_path / "k",
+    gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                        known_hosts=_known_hosts(tmp_path), scratch=scratch)
     assert not _ran(marker), _ran(marker)
     assert prog.exists()

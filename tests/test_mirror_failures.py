@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import gitsafe, mirror
+from moshpit import gitsafe, mirror, mirror_remote
 
 PID = "toy"
 MAIN = "main"
@@ -163,7 +163,7 @@ def test_a_refusal_with_a_category_of_its_own_is_not_logged_as_hidden(data, capl
     assert caplog.text == ""
 
 
-FIXED_ERRORS = {"MirrorUnavailable", "RemoteUnavailable", "RemoteFailed", "bad"}
+FIXED_ERRORS = {"MirrorUnavailable", "RemoteUnavailable", "RemoteFailed", "kind", "bad"}
 
 
 def _raises(module):
@@ -172,12 +172,13 @@ def _raises(module):
             yield node
 
 
-@pytest.mark.parametrize("module", [mirror], ids=["mirror"])
+@pytest.mark.parametrize("module", [mirror, mirror_remote], ids=["mirror", "mirror_remote"])
 def test_every_raise_is_a_fixed_category(module):
     found = list(_raises(module))
     assert found
     for node in found:
         exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
         assert isinstance(exc, ast.Name) and exc.id in FIXED_ERRORS, f"line {node.lineno}"
-        if isinstance(node.exc, ast.Call) and node.exc.args and isinstance(node.exc.args[0], ast.Constant):
+        if isinstance(node.exc, ast.Call) and node.exc.args and isinstance(node.exc.args[0], ast.Constant) \
+                and isinstance(node.exc.args[0].value, str):  # RemoteFailed starts with an exit code
             assert node.exc.args[0].value in mirror.MESSAGES, f"line {node.lineno}"
