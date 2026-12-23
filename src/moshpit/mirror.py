@@ -73,11 +73,15 @@ MESSAGES = {
     "bad_timeout": "the time limit must be a positive number of seconds",
     "git_failed": "git could not be run here, or it ran over a limit",
     "git_too_old": "git on this host is too old for moshpit, or its version cannot be read",
+    "no_sandbox": "there is no sandbox here, so the project repo cannot be read",
+    "agent_repo": "the project repo is not one that moshpit can read",
+    "no_branch": "no commit could be read on the main branch of the project repo",
+    "main_set": "the mirror already has a main branch",
+    "import_failed": "the commit could not be imported from the project repo",
 }
 # The category of each runner error that has one of its own, the base class last. MirrorRefused carries its own.
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
-           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),
-           (gitsafe.RunnerError, "git_failed"))
+           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),           (gitsafe.RunnerError, "git_failed"))
 CATEGORIES = tuple(MESSAGES)
 
 log = logging.getLogger(__name__)
