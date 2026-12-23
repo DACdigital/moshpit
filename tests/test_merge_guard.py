@@ -294,7 +294,7 @@ def test_a_file_next_to_the_configured_worktree_folder_merges(conn, repo):
     assert c.merge()["task"]["status"] == "done"
 
 
-# the flow: who is told ---------------------------------------------------------------------------------------------
+# the flow (moshpit.flow.service, over HTTP): who is told ------------------------------------------------------------
 
 def test_the_merge_request_sends_a_path_of_moshpit_back_before_anyone_approves(manual):
     f = manual
