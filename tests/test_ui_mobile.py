@@ -66,6 +66,7 @@ def open_page(browser, base_url, path, viewport):
     page = ctx.new_page()
     page.goto(f"{base_url}/#{path}")
     page.wait_for_selector("main.content *")
+    page.wait_for_function("!document.querySelector('main.content .spin')")
     page.wait_for_timeout(400)
     return ctx, page
 
