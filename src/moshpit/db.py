@@ -258,7 +258,7 @@ def skipped_commands(conn: sqlite3.Connection, project_id: str) -> list[dict[str
     A name that has a proposal or a stored command since is left out."""
     from moshpit import commands
     old = conn.execute("SELECT setup_command, test_command FROM project WHERE id = ?", (project_id,)).fetchone()
-    found = [("setup", old["setup_command"]), ("test", old["test_command"])] if old else []
+    found = [("setup", old["setup_command"]), ("test", old["test_command"])]
     found += [(f"eval:{r['id']}", r["eval_command"]) for r in
               conn.execute("SELECT id, eval_command FROM role WHERE project_id = ? ORDER BY id", (project_id,))]
     handled = {r["name"] for r in conn.execute(
