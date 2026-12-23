@@ -450,3 +450,20 @@ def test_an_import_over_the_size_cap_is_stopped_recorded_and_leaves_nothing(proj
     monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", cap)
     assert project.setup() == 0
     assert project.ref(HOLDING) == project.head()
+
+
+@pytest.mark.parametrize("command", ["log", "rev-list"])
+def test_a_commit_list_that_cannot_be_made_is_an_error_not_a_short_list(project, monkeypatch, capsys, command):
+    project.commit(project.clone, "one.txt")
+    real = gitsafe.run_mirror
+
+    def failing(m, *args, **kwargs):
+        if args[0] == command:
+            return subprocess.CompletedProcess(args, 128, "", "FAKE git failure")
+        return real(m, *args, **kwargs)
+
+    monkeypatch.setattr(gitsafe, "run_mirror", failing)
+    assert project.setup() == 1
+    got = capsys.readouterr()
+    assert "git could not be run" in got.err and "confirm-main" not in got.out
+    assert project.ref(MAIN) == ""

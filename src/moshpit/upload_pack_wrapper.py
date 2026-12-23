@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from typing import IO, cast
 
 
 def main(plan: str) -> int:
@@ -19,8 +20,8 @@ def main(plan: str) -> int:
     sent = 0
     # git's stdin goes straight to upload-pack; the caller's limits bound the group
     with subprocess.Popen(spec["command"], stdout=subprocess.PIPE, close_fds=False) as upload:
-        assert upload.stdout is not None
-        while chunk := os.read(upload.stdout.fileno(), 65536):
+        output = cast(IO[bytes], upload.stdout).fileno()  # a pipe: asked for just above
+        while chunk := os.read(output, 65536):
             sent += len(chunk)
             if sent > spec["max_bytes"]:
                 os.close(os.open(spec["over"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))

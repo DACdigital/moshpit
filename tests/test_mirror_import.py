@@ -449,3 +449,10 @@ def test_no_code_but_the_sandboxed_import_fetches():
     found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")
+
+
+@needs_sandbox
+def test_an_import_over_the_size_cap_is_its_own_refusal(data, made, clone, monkeypatch):
+    monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", 10)
+    refused(data, clone, "too_large")
+    nothing_imported(data, made)
