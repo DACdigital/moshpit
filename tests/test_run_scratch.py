@@ -1,6 +1,7 @@
 """Each run gets its own scratch folder as TMPDIR, beside the data dir. It goes when the run ends, a leftover goes at
 startup, and nothing moshpit did not make is ever deleted."""
 
+import contextlib
 import os
 import stat
 from pathlib import Path
@@ -207,6 +208,51 @@ def test_a_leftover_an_agent_closed_is_removed_at_startup(env):
     restart(env)
 
     assert leftovers(env) == []
+
+
+@pytest.mark.parametrize("name", ["notes", "new-abc12345"])
+def test_the_start_sweep_leaves_a_folder_that_is_not_a_run_folder_as_it_is(env, name):
+    # `new-` is a folder that a run is still making: the sweep of another server must not lock it.
+    other = scratch_root(env) / name
+    other.parent.mkdir(parents=True, mode=0o700)
+    (other / "sub").mkdir(parents=True)
+    (other / "sub").chmod(0o500)
+    other.chmod(0o000)
+
+    restart(env)
+
+    assert stat.S_IMODE(other.stat().st_mode) == 0o000
+    other.chmod(0o700)
+    assert stat.S_IMODE((other / "sub").stat().st_mode) == 0o500
+    (other / "sub").chmod(0o700)
+
+
+def test_the_start_sweep_does_not_follow_a_link_with_a_run_name(env, tmp_path, caplog):
+    (tmp_path / "outside").mkdir()
+    scratch_root(env).mkdir(parents=True, mode=0o700)
+    (scratch_root(env) / "run-alink").symlink_to(tmp_path / "outside")
+
+    restart(env)
+
+    assert leftovers(env) == ["run-alink"]
+    assert not [r for r in caplog.records if "scratch" in r.getMessage()]  # not even locked and then refused
+
+
+def test_no_folder_lock_stays_open_after_a_run(env):
+    seen: dict = {}
+    env.sdk.behavior = writing(seen, finish_behavior())
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: "tmp" in seen and not leftovers(env))
+
+    run(go())
+    held = []
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            held.append(os.readlink(f"/proc/self/fd/{fd}"))
+    assert not [p for p in held if p.startswith(str(scratch_root(env)))]
 
 
 @pytest.mark.parametrize("why", ["root not private", "another user"])
