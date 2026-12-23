@@ -8,10 +8,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import db, stops
+from moshpit import audit, db, stops
 from moshpit.api import create_app
 from moshpit.digest import build_digest
 from moshpit.flow import start_queue
+from moshpit.flow import retry
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError
@@ -538,3 +539,11 @@ def test_work_left_with_nothing_on_it_is_picked_up_when_the_stop_is_lifted(env):
         await env.mgr.stop_all()
 
     asyncio.run(go())
+
+
+def test_a_task_that_moved_on_is_no_stuck_review(env):  # noqa: F811
+    tid = env.task("moved on", "ready")
+    audit.record(env.conn, "demo", "changed task status", "task", tid, {"to": "stuck", "via": retry.VIA},
+                 actor_type="moshpit", actor_id="moshpit")
+    env.conn.commit()
+    assert retry.review_step_stuck(env.conn, "demo", tid) is False  # its history says stuck; the task no longer is
