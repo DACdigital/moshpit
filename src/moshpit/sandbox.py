@@ -197,7 +197,11 @@ BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM")
 PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
-HIDDEN_IN_HOME = (".ssh", ".config/gh", ".config/glab-cli")
+# The one list of private home files, for the agent runs and the project commands (see private_home_paths).
+HIDDEN_IN_CONFIG_HOME = ("gh", "glab-cli", "gcloud", "git/credentials")  # below ~/.config and $XDG_CONFIG_HOME
+HIDDEN_IN_HOME = (".ssh", ".claude.json", ".netrc", ".git-credentials", ".aws", ".azure", ".docker/config.json",
+                  ".kube", ".npmrc", ".pypirc", ".gnupg", *(f".config/{n}" for n in HIDDEN_IN_CONFIG_HOME))
+GH_FILES = ("hosts.yml", "config.yml")  # in $GH_CONFIG_DIR
 # What no agent may see in any Claude config dir: the session store (full transcripts), the login file, .claude.json (MCP
 # settings and env values) and its copies in backups, and the prompt
 # history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
@@ -237,6 +241,23 @@ def protect(data_dir: Path | str, db_path: Path | str | None = None) -> None:
         _protected.append(p)
     if db_path is not None and Path(db_path).resolve() not in _seat_dbs:
         _seat_dbs.append(Path(db_path).resolve())
+
+
+def private_home_paths() -> list[Path]:
+    """The operator's private home files: HIDDEN_IN_HOME, and the same tools' places below $XDG_CONFIG_HOME and at
+    $GH_CONFIG_DIR when set (an empty or relative value is ignored). Each as named and, when a symlink leads
+    elsewhere, resolved. A $GH_CONFIG_DIR that is or holds HOME gives only its GH_FILES, or no project command could
+    run."""
+    home = Path.home()
+    named = [home / h for h in HIDDEN_IN_HOME]
+    config_home, gh = os.environ.get("XDG_CONFIG_HOME", ""), os.environ.get("GH_CONFIG_DIR", "")
+    if os.path.isabs(config_home):
+        named += [Path(config_home) / n for n in HIDDEN_IN_CONFIG_HOME]
+    if os.path.isabs(gh):
+        named += [Path(gh) / n for n in GH_FILES]
+        if not Path(os.path.realpath(home)).is_relative_to(os.path.realpath(gh)):
+            named.append(Path(gh))
+    return list(dict.fromkeys(p for n in named for p in (Path(os.path.abspath(n)), Path(os.path.realpath(n)))))
 
 
 def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
@@ -423,12 +444,11 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
                  config_paths: Sequence[Path] | None = None) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
-    read-programs.json), every project's push key named in integrations.yaml, the operator's ssh, gh and glab
-    config, and the private entries of every Claude config dir."""
-    home = Path.home()
+    read-programs.json), every project's push key named in integrations.yaml, the operator's private home files, and
+    the private entries of every Claude config dir."""
     if config_paths is None:
         config_paths = hidden_config_paths(_seat_config_dirs())
-    out = [home / h for h in HIDDEN_IN_HOME] + list(config_paths)
+    out = private_home_paths() + list(config_paths)
     dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
     for d in dirs:
         out.append(d)
@@ -517,7 +537,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
     secrets = secret_paths(data_dir, hide, config_paths)
-    hidden_home = [home / h for h in HIDDEN_IN_HOME] + config_paths
+    hidden_home = private_home_paths() + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv",
