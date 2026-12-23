@@ -62,7 +62,7 @@ class Repo:
         head = self.git("rev-parse", "HEAD")
         main = self.git("rev-parse", "main")
         subprocess.run(["git", "-C", str(self.mirror), "-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags",
-                        str(self.dir), f"{head}:refs/heads/task/a", f"{main}:refs/heads/main"], check=True,
+                        str(self.dir), f"+{head}:refs/heads/task/a", f"{main}:refs/heads/main"], check=True,
                        capture_output=True)
         return push_scan.find_credential(self.mirror, main, head, **kw)
 
