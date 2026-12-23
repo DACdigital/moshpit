@@ -230,9 +230,10 @@ def plain_files_under(root: Path | str, parts: Sequence[str]) -> list[str]:
 def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes | BinaryIO) -> None:
     """Write `data` (bytes, or an open binary reader that is copied a chunk at a time, so a big file is never held
     in memory; an error of its read is raised as it is) as `root/parts.../name`, making missing folders.
-    No link below `root` is followed: the bytes go to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
-    puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
-    name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
+    No link below `root` is followed: the bytes go to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the
+    folder descriptor of the walk, and `renameat` puts it over `name`. Whatever stood at `name` (a link, a FIFO, a
+    file with other hard links) is replaced as a name and never written through; a folder at `name` is an error.
+    A failed write leaves no temp file.
     A link or a non-folder in the folder chain raises ReadError; a failure of the write itself (a folder at `name`,
     permission, disk full) is the OSError, as with `write_text`. `name` and every part must be a single path
     component, else ReadError before anything is made."""
