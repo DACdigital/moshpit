@@ -595,3 +595,28 @@ def test_what_a_killed_task_fetch_leaves_behind_does_not_fail_the_next_one(data,
         p.write_text("partial\n")
     assert imp_task(data, clone) == head
     assert [p.name for p in left if p.exists()] == []
+
+
+@needs_sandbox
+def test_a_task_ref_that_moved_during_the_import_is_not_overwritten(data, made, clone, based, monkeypatch):
+    task_branch(clone)
+    real = gitsafe.fetch_import
+
+    def moved(m, *a, **k):
+        r = real(m, *a, **k)
+        assert gitsafe.run_mirror(m, "update-ref", TASK_REF, based).returncode == 0  # another writer
+        return r
+
+    monkeypatch.setattr(gitsafe, "fetch_import", moved)
+    task_refused(data, clone, "import_failed")
+    assert ref(made, TASK_REF) == based
+
+
+@needs_sandbox
+def test_a_lock_left_on_the_task_ref_does_not_block_the_import(data, made, clone, based):
+    head = task_branch(clone)
+    lock = made / "refs" / "heads" / "task" / f"{TASK}.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("")
+    assert imp_task(data, clone) == head
+    assert not lock.exists() and ref(made, TASK_REF) == head
