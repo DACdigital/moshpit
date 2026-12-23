@@ -81,6 +81,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           pasta --version
           bwrap --version
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
+          ls /etc/apparmor.d | grep -E 'bwrap|userns' || true
+          sudo grep -E 'bwrap|userns' /sys/kernel/security/apparmor/profiles || true
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true && echo PROBE-BEFORE-OK || echo PROBE-BEFORE-FAIL
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict && echo UNLOADED || echo NOT-UNLOADED
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true && echo PROBE-AFTER-OK || echo PROBE-AFTER-FAIL
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
@@ -148,6 +154,9 @@ jobs:
         run: |
           apt-get update
           apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
+          ls /etc/apparmor.d 2>/dev/null | grep -E 'bwrap|userns' || true
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true && echo PROBE-OK || echo PROBE-FAIL
           mkdir -p /run/sshd  # sshd does not start without it, and a container has no init that makes it
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa

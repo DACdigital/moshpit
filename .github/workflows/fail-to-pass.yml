@@ -38,6 +38,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           pasta --version
           bwrap --version
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
+          ls /etc/apparmor.d | grep -E 'bwrap|userns' || true
+          sudo grep -E 'bwrap|userns' /sys/kernel/security/apparmor/profiles || true
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true && echo PROBE-BEFORE-OK || echo PROBE-BEFORE-FAIL
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict && echo UNLOADED || echo NOT-UNLOADED
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true && echo PROBE-AFTER-OK || echo PROBE-AFTER-FAIL
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
