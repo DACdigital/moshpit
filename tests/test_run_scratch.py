@@ -1,14 +1,18 @@
 """Each run gets its own scratch folder as TMPDIR, beside the data dir. It goes when the run ends, a leftover goes at
 startup, and nothing moshpit did not make is ever deleted."""
 
+import os
 import stat
 from pathlib import Path
 
 import pytest
 
+from moshpit import db
 from moshpit.runs import scratch
 from moshpit.runs.manager import RunManager
-from tests.fakes import init_msg
+from moshpit.workers.base import RunSpec
+from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable
+from tests.fakes import FakeSDK, init_msg
 from tests.run_env import Env
 from tests.test_runs import finish_behavior, hang_behavior, run
 
@@ -122,6 +126,122 @@ def test_a_leftover_is_removed_at_startup_and_nothing_else(env, tmp_path):
     assert (outside / "keep").read_text() == "keep"
 
 
+@pytest.mark.parametrize("name, fits", [("x" * 69, True), ("x" * 70, False), ("\u00e9" * 35, False)])
+def test_the_adapter_starts_no_sandboxed_run_with_too_long_a_tmpdir(tmp_path, name, fits):
+    sdk = FakeSDK()
+    spec = RunSpec(run_id="r", agent_id="a", workdir=str(tmp_path), prompt="go", system_append="", model="haiku",
+                   mode="build", scratch=f"/s/{name}")  # 3 bytes and the name: 72 is the most
+
+    async def go():
+        await ClaudeAdapter(sdk).start(spec)
+
+    if fits:
+        run(go())
+        assert sdk.clients
+    else:
+        with pytest.raises(SandboxUnavailable, match="too long"):
+            run(go())
+        assert not sdk.clients
+
+
+def test_a_data_dir_with_too_long_a_path_fails_the_run_and_says_why(env, tmp_path):
+    env.mgr.adapter.max_scratch_bytes = len(str(scratch_root(env)))
+    tid = env.task()
+
+    async def go():
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run(r["id"])["status"] != "running" and not leftovers(env))
+
+    run(go())
+    assert env.run("A-05.1")["status"] == "failed" and not env.sdk.clients
+    said = " ".join(e["message"] for e in env.events("A-05.1", "error"))
+    assert "too long" in said and "shorter" in said and str(tmp_path) not in said
+
+
+def test_the_start_of_a_second_server_keeps_the_folders_of_live_runs(env, tmp_path):
+    seen: dict = {}
+    env.sdk.behavior = writing(seen, hang_behavior())
+    tid = env.task()
+    other_db = tmp_path / "other" / "other.db"
+    db.init_db(other_db)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: "tmp" in seen)
+        dead = scratch_root(env) / "run-crashed1"
+        dead.mkdir()
+        RunManager(other_db, env.bus, env.mgr.adapter, env.gate, env.mgr.data_dir).recover()
+        assert seen["tmp"].is_dir() and not dead.exists()
+        await env.mgr.kill_all()
+        await env.until(lambda: not leftovers(env))
+
+    run(go())
+
+
+def test_the_folder_goes_also_when_the_end_of_the_run_raises(env, monkeypatch):
+    seen: dict = {}
+    env.sdk.behavior = writing(seen, finish_behavior())
+    publish = env.bus.publish
+
+    def broken(event):
+        if event.get("kind") == "agent" and event["fields"].get("status") == "done" and event["fields"].get("ended_at"):
+            raise ValueError("boom")
+        publish(event)
+
+    monkeypatch.setattr(env.bus, "publish", broken)
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: "tmp" in seen and not leftovers(env))
+
+    run(go())
+
+
+def test_a_leftover_an_agent_closed_is_removed_at_startup(env):
+    root = scratch_root(env)
+    root.mkdir(parents=True, mode=0o700)
+    (root / "run-closed01" / "sub").mkdir(parents=True)
+    (root / "run-closed01").chmod(0o000)
+
+    restart(env)
+
+    assert leftovers(env) == []
+
+
+@pytest.mark.parametrize("why", ["root not private", "another user"])
+def test_remove_deletes_nothing_when_the_root_is_not_ours(env, monkeypatch, why):
+    mine, lock = scratch.create(env.mgr.data_dir)
+    if why == "another user":
+        uid = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    else:
+        scratch_root(env).chmod(0o755)
+
+    scratch.remove(env.mgr.data_dir, mine)
+
+    assert mine.is_dir()
+    os.close(lock)
+
+
+def test_unlock_changes_nothing_behind_a_link(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir(mode=0o500)
+    (tmp_path / "link").symlink_to(target)
+
+    with pytest.raises(OSError):
+        scratch.unlock(tmp_path / "link")
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o500
+    target.chmod(0o700)
+
+
+def test_a_folder_that_cannot_be_made_says_what_to_do_and_no_path(tmp_path):
+    with pytest.raises(RuntimeError) as e:
+        scratch.create(tmp_path / "missing" / "data")
+    assert "scratch" in str(e.value) and "writable" in str(e.value) and str(tmp_path) not in str(e.value)
+
+
 def test_a_first_start_with_no_scratch_folder_yet_warns_of_nothing(env, caplog):
     restart(env)
     assert not [r for r in caplog.records if "scratch" in r.getMessage()]
@@ -130,7 +250,8 @@ def test_a_first_start_with_no_scratch_folder_yet_warns_of_nothing(env, caplog):
 
 def test_remove_takes_only_a_run_folder_of_the_scratch_root(env, tmp_path):
     data = env.mgr.data_dir
-    mine = scratch.create(data)
+    mine, lock = scratch.create(data)
+    os.close(lock)
     root = scratch_root(env)
     (root / "notes").mkdir()
     outside = tmp_path / "run-outside"
