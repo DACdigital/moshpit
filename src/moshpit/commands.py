@@ -211,7 +211,6 @@ def _supersede(conn: sqlite3.Connection, project_id: str, name: str, actor_type:
 def withdraw(conn: sqlite3.Connection, project_id: str, name: str, actor_type: str = "moshpit",
              actor_id: str = "sync") -> None:
     """The repository no longer offers this command: its pending proposal can no longer be adopted."""
-    check_name(name)
     _lock(conn)
     _supersede(conn, project_id, name, actor_type, actor_id)
 
