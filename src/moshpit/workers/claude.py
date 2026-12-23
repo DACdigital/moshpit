@@ -644,6 +644,8 @@ class _Session:
 
 class ClaudeAdapter:
     name = "claude"
+    # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
+    max_scratch_bytes = 72
 
     def __init__(self, client_factory: Callable[[ClaudeAgentOptions], Any] = ClaudeSDKClient,
                  cli_version: str | None = None):
@@ -769,6 +771,9 @@ class ClaudeAdapter:
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
+            if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
+                raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
+                                         "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
             if spec.scratch:  # write and read its own folders; the others beside them stay closed
                 own = [p for p in (spec.scratch, spec.uv_cache) if p]
                 sandbox["filesystem"] = {"allowWrite": own, "allowRead": own,

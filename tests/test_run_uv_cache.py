@@ -1,7 +1,8 @@
 """The runs of one task share one uv cache, which moshpit names and another task cannot reach. It goes when the task
-is merged or cancelled, and the caps remove only caches no live run uses."""
+is merged or cancelled, and only a cache that no live run holds, of this server or another, is ever removed."""
 
 import asyncio
+import contextlib
 import os
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from moshpit import db
 from moshpit.api import create_app
 from moshpit.runs import uvcache
 from moshpit.runs.manager import RunManager
@@ -185,14 +187,16 @@ def test_cancelling_a_task_in_the_app_removes_its_cache(tmp_path, repo):
     with TestClient(app) as c:
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
         tid = c.post("/v1/projects/demo/tasks", json={"title": "Add add()"}).json()["id"]
-        cache = uvcache.open_task(tmp_path / "data", "demo", tid)
+        cache, lock = uvcache.open_task(tmp_path / "data", "demo", tid)
+        os.close(lock)  # no run holds it
         r = c.post(f"/v1/projects/demo/tasks/{tid}/transition", json={"to": "cancelled"})
         assert r.status_code == 200
         until(lambda: not cache.exists(), "the cache of the cancelled task to go")
 
 
 def cache_of(env, task: str, bytes_: int, used: float) -> str:
-    p = uvcache.open_task(env.mgr.data_dir, "demo", task)
+    p, lock = uvcache.open_task(env.mgr.data_dir, "demo", task)
+    os.close(lock)
     (p / "blob").write_bytes(os.urandom(bytes_))
     os.utime(p, (used, used))
     return p.name
@@ -205,15 +209,43 @@ def test_over_a_cap_the_oldest_idle_caches_go_and_never_one_in_use(env):
     old = cache_of(env, "T-3", mb, 200)
     new = cache_of(env, "T-4", mb, 300)
     keep = {big, busy, old, new}
+    _, held = uvcache.open_task(env.mgr.data_dir, "demo", "T-2")  # a live run
+    os.utime(cache_root(env) / busy, (100, 100))
 
-    uvcache.prune(env.mgr.data_dir, keep=keep, busy={busy}, task_cap=2 * mb, total_cap=100 * mb)
+    uvcache.prune(env.mgr.data_dir, keep=keep, task_cap=2 * mb, total_cap=100 * mb)
     assert set(caches(env)) == {busy, old, new}  # over the cap of one task, unless in use
 
-    uvcache.prune(env.mgr.data_dir, keep=keep, busy={busy}, task_cap=2 * mb, total_cap=4 * mb + mb // 2)
+    uvcache.prune(env.mgr.data_dir, keep=keep, task_cap=2 * mb, total_cap=4 * mb + mb // 2)
     assert set(caches(env)) == {busy, new}  # over the cap of all: the least recently used idle one
 
-    uvcache.prune(env.mgr.data_dir, keep=set(), busy={busy}, task_cap=0, total_cap=0)
+    uvcache.prune(env.mgr.data_dir, keep=set(), task_cap=0, total_cap=0)
     assert caches(env) == [busy]  # in use: kept, though its task is over and it is over both caps
+    os.close(held)
+
+
+def test_a_second_server_keeps_the_cache_a_live_run_uses_and_the_run_lets_it_go(env, tmp_path):
+    env.sdk.behavior = hang_behavior()
+    tid = env.task()
+    other_db = tmp_path / "other" / "other.db"
+    db.init_db(other_db)
+    name = uvcache.name("demo", tid)
+
+    def held() -> list[str]:
+        paths = []
+        for fd in os.listdir("/proc/self/fd"):
+            with contextlib.suppress(OSError):
+                paths.append(os.readlink(f"/proc/self/fd/{fd}"))
+        return [p for p in paths if p.startswith(str(cache_root(env)))]
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.sdk.clients and name in caches(env))
+        RunManager(other_db, env.bus, env.mgr.adapter, env.gate, env.mgr.data_dir).recover()  # knows no task
+        assert caches(env) == [name]
+        await env.mgr.kill_all()
+        await env.until(lambda: not held(), what="the cache lock to close")
+
+    run(go())
 
 
 def test_a_cache_folder_swapped_for_a_link_starts_no_run(env, tmp_path):

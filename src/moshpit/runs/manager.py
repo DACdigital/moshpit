@@ -5,7 +5,6 @@ It talks to a WorkerAdapter and a GateClient only. See docs/spec/worker-adapter.
 """
 
 import asyncio
-import collections
 import contextlib
 import dataclasses
 import json
@@ -494,7 +493,6 @@ class RunManager:
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
         self._cache_lock = asyncio.Lock()  # a prune never runs while a run takes its task's uv cache
-        self._cache_users: collections.Counter[str] = collections.Counter()  # cache folder name -> live runs
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
@@ -1543,13 +1541,13 @@ class RunManager:
         e = live.entry
         tmp: Path | None = None
         cache: Path | None = None
+        lock = held = -1  # the locks on the run's own folder and on its task's uv cache
         try:
-            tmp = scratch.create(self.data_dir)
-            closed = scratch.private_root(uvcache.root(self.data_dir))
+            tmp, lock = scratch.create(self.data_dir)
+            closed = scratch.private_root(self.data_dir, "uv-cache")
             if live.task_id:
                 async with self._cache_lock:
-                    cache = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
-                    self._cache_users[cache.name] += 1
+                    cache, held = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
                                             closed_roots=(str(closed),))
             if e.resume_session_id:
@@ -1585,8 +1583,9 @@ class RunManager:
             finally:
                 if tmp:  # the CLI process is gone by now
                     await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
+                    os.close(lock)
                 if cache:
-                    self._cache_users -= collections.Counter([cache.name])
+                    os.close(held)
                     await self.prune_caches()
 
     def _kept_caches(self) -> set[str]:
@@ -1599,8 +1598,7 @@ class RunManager:
         """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
         async with self._cache_lock:
             try:
-                await asyncio.to_thread(uvcache.prune, self.data_dir, keep=self._kept_caches(),
-                                        busy=set(self._cache_users))
+                await asyncio.to_thread(uvcache.prune, self.data_dir, keep=self._kept_caches())
             except (OSError, sqlite3.Error) as ex:
                 log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
 
@@ -2590,7 +2588,7 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.data_dir)
         try:
-            uvcache.prune(self.data_dir, keep=self._kept_caches(), busy=())
+            uvcache.prune(self.data_dir, keep=self._kept_caches())
         except (OSError, sqlite3.Error) as ex:
             log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
