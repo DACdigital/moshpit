@@ -3,6 +3,7 @@
 The end-to-end tests run the real bundled CLI with the adapter's options, a scratch HOME and a local fake model API."""
 
 import asyncio
+import errno
 import json
 import shutil
 import subprocess
@@ -333,3 +334,65 @@ def test_a_read_only_command_does_not_run_in_another_shell(tmp_path):
     other = run("/bin/bash")
     assert other.returncode != 0 and other.stdout == ""
     assert run(claude.clean_shell()).stdout == "RAN\n"
+
+
+# The staging guards of `_install` and `_verify`: each test checks the exact message the guard names.
+
+
+def staged_copy(tmp_path):
+    """`_install` the real packaged clean shell script the way `clean_shell()` does: the staged dict of <tmp>/cli/bash."""
+    return claude._install(claude.SHELL_WRAPPER, tmp_path / "cli", "bash", "clean shell")
+
+
+def test_a_missing_packaged_script_is_named(tmp_path):
+    with pytest.raises(RuntimeError) as caught:
+        claude._install(tmp_path / "pkg" / "clean_shell.sh", tmp_path / "cli", "bash", "clean shell")
+    assert str(caught.value) == "the packaged clean shell is missing"
+
+
+def test_a_copy_that_cannot_be_put_in_place_leaves_no_temp_file(tmp_path, monkeypatch):
+    def full_disk(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(claude.os, "rename", full_disk)  # the rename over the target fails, as on a full disk
+    with pytest.raises(RuntimeError) as caught:
+        claude._install(claude.SHELL_WRAPPER, tmp_path / "cli", "bash", "clean shell")
+    assert str(caught.value) == "the clean shell cannot be put in place"
+    assert list((tmp_path / "cli").iterdir()) == []  # the half-written copy is gone: no temp file stays behind
+
+
+def test_a_staged_script_that_cannot_be_opened_is_named(tmp_path):
+    staged = staged_copy(tmp_path)
+    # A name past NAME_MAX: the filesystem refuses it for every user, so the guard fires the same under root, where
+    # a chmod on the file could not stop the open.
+    long = tmp_path / "cli" / ("x" * 300)
+    with pytest.raises(RuntimeError) as caught:
+        claude._verify({**staged, "path": str(long)}, "clean shell")
+    assert str(caught.value) == "the staged clean shell cannot be opened"
+
+
+def test_a_staged_script_that_is_not_a_regular_file_is_named(tmp_path):
+    staged = staged_copy(tmp_path)
+    target = Path(staged["path"])
+    target.unlink()
+    target.mkdir()  # a directory in its place: a named pipe would hang the open instead
+    with pytest.raises(RuntimeError) as caught:
+        claude._verify(staged, "clean shell")
+    assert str(caught.value) == "the staged clean shell is not a regular file"
+
+
+def test_a_staged_script_with_another_owner_is_named(tmp_path, monkeypatch):
+    staged = staged_copy(tmp_path)
+    real = claude._uid()
+    calls = []
+
+    def another_owner():
+        # `_verify` asks about the dir first (in `_stage_dir_ok`), then about the copy: the dir keeps its real
+        # owner, the copy looks owned by someone else, so only the copy's guard fires.
+        calls.append(1)
+        return real if len(calls) == 1 else real + 1
+
+    monkeypatch.setattr(claude, "_uid", another_owner)
+    with pytest.raises(RuntimeError) as caught:
+        claude._verify(staged, "clean shell")
+    assert str(caught.value) == "the staged clean shell is not owned by this user"
