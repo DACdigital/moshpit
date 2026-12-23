@@ -79,12 +79,37 @@ def _unwrap(text: str) -> str:
     return "\n".join(" ".join(parts) for parts in lines)
 
 
-def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False) -> str:
+# The secrets a repo file can hold beside the key shapes above. Each pattern starts once per word or literal and never
+# rescans, so large input stays linear.
+_VALUE = r"""("[^"\n]*"|'[^'\n]*'|[^\s"'`,;]+)"""
+_CONFIG_SECRETS = (
+    (re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)"),
+     "<secret>"),
+    (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
+    (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,})"), "<secret>"),
+    (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+"), "<secret>"),
+    (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
+    (re.compile(rf"""(?<![\w-])((?:(?:[\w-]*[_-])?(?:token|secret|password|passwd|apikey)|[\w-]*[_-]key)"""
+                rf"""["']?[ \t]*[:=][ \t]*){_VALUE}""", re.IGNORECASE), r"\1<secret>"),
+    # a long run of letters and digits with no separator; names with - or _ stay readable
+    (re.compile(r"(?<![A-Za-z0-9+])(?=[A-Za-z+]*\d)(?=[0-9+]*[A-Za-z])[A-Za-z0-9+]{32,}"), "<secret>"),
+)
+_URL_LOGIN = re.compile(r"(?<=://)[^/@]*@")
+
+
+def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False,
+              secrets: bool = False) -> str:
     """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
     URL queries, hide paths, and only then cut, so no cut or line break leaves a piece of a path or a key.
-    `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools."""
+    `last` keeps the last that many characters. `long_tokens` also hides any long run: for command output, not for text that names files and tools.
+    `secrets` also hides what a project file can hold: env and password values, URL logins, private keys and more key
+    shapes."""
     if wrapped:
         text = _unwrap(text)
+    if secrets:
+        text = _URL.sub(lambda url: _URL_LOGIN.sub("<secret>@", url[0]), text)
+        for pattern, shown in _CONFIG_SECRETS:
+            text = pattern.sub(shown, text)
     text = _TOKEN.sub("<secret>", _URL.sub(lambda url: url[0].partition("?")[0], text))
     if long_tokens:
         text = _LONG_TOKEN.sub("<secret>", text)
