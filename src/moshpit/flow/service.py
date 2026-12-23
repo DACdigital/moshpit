@@ -135,6 +135,7 @@ class FlowService:
         self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
         self._just_failed: set[tuple[str, str, str]] = set()  # rows the last drain counted a failure for
         self._stall_lock = asyncio.Lock()  # one stalled pass at a time
+        self._held_lock = asyncio.Lock()  # one replay of the held steps at a time
         self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
@@ -176,12 +177,49 @@ class FlowService:
         if project["current_phase"] != phase:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
-    def _spawn(self, coro) -> None:
+    def _spawn(self, coro, step: tuple[str, list] | None = None) -> None:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         t = stops.dated_task(coro, kills)
         self.background.add(t)
+        if step:  # first: once `background` is empty, what was refused is stored
+            t.add_done_callback(lambda done: self._keep_refused(done, *step))
         t.add_done_callback(self.background.discard)
+
+    def _keep_refused(self, t: asyncio.Task, name: str, args: list) -> None:
+        """The one place a background step that a stop or a pause refused is kept (see `_replay_held`)."""
+        e = None if t.cancelled() else t.exception()
+        if e is None:
+            return
+        if getattr(e, "code", None) not in stops.CODES:
+            log.error("background step %s failed", name, exc_info=e)
+            return
+        with self.conn() as c:
+            stops.keep(c, args[0], name, args)
+            c.commit()
+
+    def replay_held(self) -> None:
+        """A hold may be over: run what it refused. What is still held stays."""
+        with stops.decision(self.get_mgr().kills):
+            self._later(self._replay_held)
+
+    async def _replay_held(self) -> None:
+        async with self._held_lock:
+            with self.conn() as c:
+                rows = stops.kept(c)
+            for row in rows:
+                try:
+                    with stops.decision(self.get_mgr().kills):
+                        out = getattr(self, row["step"])(*json.loads(row["args"]))
+                        if asyncio.iscoroutine(out):
+                            await out
+                except Exception as e:  # noqa: BLE001 - one step must not stop the others
+                    if getattr(e, "code", None) in stops.CODES:
+                        continue
+                    log.exception("held step %s failed", row["step"])
+                with self.conn() as c:
+                    stops.done(c, row)
+                    c.commit()
 
     def pick_agent(self, c, pid: str, role: str) -> str:
         """A free active agent of the role."""
@@ -249,14 +287,15 @@ class FlowService:
 
     def _later_now(self, coro_fn, *args) -> None:
         coro = coro_fn(*args)
+        step = (coro_fn.__name__, list(args)) if args else None  # with a project: it can be kept if refused
         try:
-            anyio.from_thread.run_sync(self._spawn, coro)
+            anyio.from_thread.run_sync(self._spawn, coro, step)
             return
         except Exception:
             pass
         try:
             asyncio.get_running_loop()
-            self._spawn(coro)
+            self._spawn(coro, step)
         except RuntimeError:
             coro.close()
 
@@ -713,15 +752,21 @@ class FlowService:
         for role, key in (("analyst", "architect_on_brief"), ("architect", "ba_on_architecture")):
             v = ch[key]
             if v:
-                await self._deliver(pid, role, (
-                    f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):\n\n"
-                    f"{v['text']}\n\nUpdate your document if the challenge is right. Answer it once in this round. {line}"))
+                try:
+                    await self._deliver(pid, role, (
+                        f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):"
+                        f"\n\n{v['text']}\n\nUpdate your document if the challenge is right. Answer it once in this round. "
+                        f"{line}"))
+                except GateError as e:
+                    if e.code not in stops.CODES:
+                        raise
+                    # its agent may not start now: the lead is still asked, and says if it cannot be
         try:
             silent = await self._ask_lead(pid, lead_text)
         except GateError as e:
-            if e.code != stops.STOPPED:
+            if e.code not in stops.CODES:
                 raise
-            silent = True  # a stop holds the lead: the person decides, as when it does not answer
+            silent = True  # a stop or a pause holds the lead: the person decides, as when it does not answer
         if silent:  # gave up: the stage line says so and the human decides
             with self.conn() as c:
                 discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
@@ -1265,6 +1310,8 @@ class FlowService:
                 raise GateError(409, "REVIEW_RUNNING", f"the review of {tid} is already running")
             if not retry.review_step_stuck(c, pid, tid):
                 raise GateError(409, "NOT_STUCK_REVIEW", f"{tid} is not stuck on its review step: only that is retried")
+            if lead and (at := stops.work_stopped_at(c, pid, tid)):  # before the task moves: a clear answer
+                raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             if lead and retry.lead_retries(c, pid, tid) >= retry.LEAD_CAP:
                 raise GateError(409, "RETRY_LIMIT", f"the lead already retried the review of {tid} "
                                 f"{retry.LEAD_CAP} times; a person decides now")
@@ -1279,11 +1326,27 @@ class FlowService:
         tasks.publish_task(self.bus, pid, out)
         for a in closed:
             approvals.publish(self.bus, "decided", a)
-        self._spawn(self._retry_step(pid, tid))
+        self._spawn(self._retry_step(pid, tid, person=not lead))
         return {"task": tid, "status": "review"}
 
-    async def _retry_step(self, pid: str, tid: str) -> None:
-        with self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
+    async def restart_stopped(self, pid: str, tid: str, *, actor_id: str) -> None:
+        """The lead takes back a builder task a person's stop set aside: stuck -> ready, and the dispatcher starts it.
+        Any other stuck task is refused: a person or the review retry is for those."""
+        with self.conn() as c:
+            db.begin_write(c)
+            t = tasks.get(c, pid, tid)
+            if t["status"] != "stuck" or t["status_before_stuck"] != "building" or retry.stuck_via(c, pid, tid) != stops.VIA:
+                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a builder task the human stopped")
+            if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
+                raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
+            out = tasks.apply_transition(c, pid, tid, "ready", actor_type="agent", actor_id=actor_id,
+                                         note="started again by the lead", via="task restart")
+            c.commit()
+        tasks.publish_task(self.bus, pid, out)
+        self.dispatcher.wake(pid)
+
+    async def _retry_step(self, pid: str, tid: str, *, person: bool) -> None:
+        with stops.by_person() if person else contextlib.nullcontext(), self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
             try:
                 await self._check_and_review(pid, tid)
             except Exception as e:  # noqa: BLE001 - a refused step goes back through the one helper, as the first run did
@@ -1412,6 +1475,7 @@ class FlowService:
         with self.conn() as c:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
                                          note="sent back to the builder", via="checks")
+            c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
             c.commit()
             tasks.publish_task(self.bus, pid, out)
             builder = t["agent_id"]
@@ -1432,8 +1496,10 @@ class FlowService:
         """A start was refused: busy or no agent -> queued as it is; any other error -> queued with one failure
         counted (three stop it). The refusal is never only audited."""
         code = getattr(err, "code", type(err).__name__)
-        if code == stops.STOPPED:  # asked for before a Kill: it is not queued again
+        if code == stops.STOPPED:  # not queued: a Kill empties the queue
             with self.conn() as c:
+                if kind == "builder_restart" and payload.get("prompt"):  # the note sent back with it is not lost
+                    stops.keep(c, pid, "queue_start", [pid, key, kind, role, payload])
                 audit.record(c, pid, "dropped queued start", "scenarios" if key.startswith("item:") else "task", key,
                              {"kind": kind, "why": "stopped by you"}, actor_type="moshpit", actor_id="moshpit")
                 c.commit()
@@ -1483,6 +1549,21 @@ class FlowService:
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
 
+    def pick_up_left_work(self) -> None:
+        """A stop is lifted: the queue and one stalled pass, for work the stop left in building or review with nothing
+        on it. A new decision, so the Kill that came before does not refuse these starts."""
+        with stops.decision(self.get_mgr().kills):
+            self._later(self._after_boot)
+
+    def dispatch_resumed(self) -> None:
+        """A person resumed dispatch: try what the pause held."""
+        self._later(self._after_resume)
+
+    async def _after_resume(self) -> None:
+        await self._replay_held()
+        await self.drain_start_queue()
+        await self.get_mgr().wake_queue()
+
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
 
@@ -1492,12 +1573,13 @@ class FlowService:
             await self.stalled_pass()
 
     async def _after_boot(self) -> None:
+        await self._replay_held()
         await self.drain_start_queue()
         await self.stalled_pass()
 
     async def stalled_pass(self) -> None:
         """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
-        queue, the second time it is marked stuck. Runs at server start and when the last live run ends; never on a timer."""
+        queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
@@ -1507,7 +1589,8 @@ class FlowService:
                     pid = p["project_id"]
                     if stops.killed(c, pid):  # the person stopped this work: it is not stalled
                         continue
-                    found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)]
+                    found += [(pid, s) for s in stall.find(c, pid, stall.covered(c, pid, mgr, self), review=self.auto_review)
+                              if not stops.work_stopped_at(c, pid, s["id"])]
             for pid, s in found:
                 try:
                     await self._restart_stalled(pid, s)
@@ -1957,7 +2040,9 @@ class FlowService:
             await self._start(pid, "po-agent", text)
             return True
         except GateError as e:
-            if e.code in ("AGENT_BUSY", "TASK_BUSY"):  # the claim stays; it starts when a run ends
+            if e.code == stops.STOPPED:
+                return False  # not a try: the claim stays, and a pass after the lift starts it
+            if e.code in ("AGENT_BUSY", "TASK_BUSY", stops.HELD):  # the claim stays; it starts when a run ends
                 self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note}, e)
                 return True
             with self.conn() as c:
@@ -2024,6 +2109,8 @@ class FlowService:
         try:
             await self._start(pid, "po-agent", self._po_text(pid, item, note or ""))
         except GateError as e:  # busy or no agent: queued, made when a run ends or an agent is added
+            if e.code == stops.STOPPED:
+                raise  # kept with the note until the stop is lifted
             self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note or ""}, e)
         finally:
             self._po_sending.discard((pid, item))  # from here a stalled set is restarted by the dispatch pass
@@ -2800,4 +2887,4 @@ class FlowService:
     async def _stop_runs(self, pid: str, runs: list[str]) -> None:
         for run in runs:
             with contextlib.suppress(Exception):
-                await self.get_mgr().stop(pid, run)
+                await self.get_mgr().stop(pid, run, by_moshpit=True)

@@ -85,6 +85,9 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
     reviewed, findings = _findings(c, pid, tid)
     if note:
         parts.append(scrub_paths(note))
+    kept = c.execute("SELECT note FROM builder_note WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
+    if kept and scrub_paths(kept["note"]) not in scrub_paths(note or ""):  # a start that does not carry it already
+        parts.append(scrub_paths(kept["note"]))
     if findings:
         parts.append(findings)
     if decisions:
