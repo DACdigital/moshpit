@@ -75,7 +75,7 @@ def check_dir(raw: object, data_dir: Path | str | None, *, db_path: Path | str, 
         roots = allowed_roots()
         if not any(_under(real, root) for root in roots):
             raise FsError(403, "PATH_OUTSIDE_ROOTS", "that folder is outside the allowed folders")
-        if any(_under(real, _real(p)) for p in sandbox.private_home_paths()):
+        if any(_under(real, p) for p in sandbox.private_home_paths()):
             raise FsError(403, "PATH_DENIED", "that folder is not allowed")
         for d in denied_dirs(db_path, data_dir):
             if _under(real, d):
