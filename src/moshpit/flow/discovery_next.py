@@ -75,7 +75,8 @@ def live_now(mgr, pid: str) -> tuple[list[str], bool]:
 
 
 def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase: str = "discovery", *,
-               signed: bool = True, gate_decider: str = "human", fix_round: int = 0) -> dict:
+               signed: bool = True, gate_decider: str = "human", fix_round: int = 0,
+               lost: frozenset[str] = frozenset()) -> dict:
     """{actor, text, can_act}. `state` is discovery.state(); `live_roles` the Discovery roles with a live run.
     Past the Discovery phase nobody acts: the actor is "signed" when an approved Discovery gate exists (`signed`),
     else "nobody". `gate_decider` is the mode of the open gate: who decides it (see GATE_DECIDERS)."""
@@ -94,13 +95,13 @@ def next_actor(state: dict, live_roles, lead_live: bool, gate_open: bool, phase:
         return _out("human", "Waiting for you: tell the analyst what you want to build", stage, "message")
     if stage == "ready":
         return _out("human", "Waiting for you: Send back or Sign", stage, "sign")
-    out = _working(state, live, lead_live)
+    out = _working(state, live, lead_live, lost)
     if fix_round:
         out["text"] = f"Fix round {fix_round}: {out['text']}"
     return out
 
 
-def _working(state: dict, live: set, lead_live: bool) -> dict:
+def _working(state: dict, live: set, lead_live: bool, lost: frozenset[str]) -> dict:
     """The line in the stages where an agent is expected to act: working, challenge and verdict."""
     stage = state["stage"]
     if stage == "verdict":
@@ -112,6 +113,10 @@ def _working(state: dict, live: set, lead_live: bool) -> dict:
     todo = [r for r, k in zip(ROLES, flag, strict=True) if not state[k]]
     if not todo:  # both flags set but the stage did not move: a crash between the two writes
         return _out("human", "Stuck: both agents are done but the stage did not move. Waiting for you: Send back or Sign",
+                    stage, "send_back")
+    unsent = [r for r in todo if r in lost and stage == "working"]
+    if unsent:
+        return _out("human", f"Stuck: the {_names(unsent).lower()} did not get the note. Waiting for you: Send back or Sign",
                     stage, "send_back")
     gone = [r for r in todo if r not in live]
     if gone:
@@ -141,9 +146,9 @@ def for_project(conn: sqlite3.Connection, project: dict, mgr, assume_live: tuple
     live = [r for r in ROLES if r in assume_live or r in roles]
     st = discovery.state(conn, project)
     decider = gate["mode"] if gate is not None else "human"
-    if st["stage"] == "ready" and (st["verdict"] or {}).get("best") is False:
-        decider = "human"  # after "not yet" no agent can sign, whatever an older gate says
+    if st["stage"] != "not_started" and not discovery.ready_verdict(st):
+        decider = "human"  # with no ready verdict no agent can sign, whatever an older gate says
     return next_actor(st, live, lead_live or "lead" in assume_live, gate is not None,
                       project["current_phase"], signed=signed_gate(conn, pid) is not None,
                       gate_decider=decider,
-                      fix_round=discovery.fix_rounds(conn, pid))
+                      fix_round=discovery.fix_rounds(conn, pid), lost=frozenset(discovery.lost_notes(conn, pid)))

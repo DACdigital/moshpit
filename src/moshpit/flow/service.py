@@ -714,7 +714,7 @@ class FlowService:
             if v:
                 await self._deliver(pid, role, (
                     f"The {'architect' if role == 'analyst' else 'analyst'} challenged your document ({v['verdict']}):\n\n"
-                    f"{v['text']}\n\nUpdate your document if the challenge is right. This is the only round. {line}"))
+                    f"{v['text']}\n\nUpdate your document if the challenge is right. Answer it once in this round. {line}"))
         if await self._ask_lead(pid, lead_text):  # gave up: the stage line says so and the human decides
             with self.conn() as c:
                 discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
@@ -733,7 +733,7 @@ class FlowService:
                 if not discovery_next.accepts("verdict_write", st["stage"]):
                     raise GateError(409, "NO_VERDICT_WANTED",
                                     "a verdict is wanted only after both challenges are written")
-                gate = c.execute("SELECT id, payload FROM approval WHERE project_id = ? AND gate = 'phase' AND"
+                gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND"
                                  " status = 'open' AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
                 if gate:  # the person is deciding: show them this verdict, open no round
                     reason = discovery.override_reason({"stage": "ready", "verdict": v})
@@ -773,7 +773,12 @@ class FlowService:
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
         for role in discovery.DOC_OF_ROLE:
-            await self._deliver(pid, role, text)
+            if await self._deliver(pid, role, text) is None:  # gave up: the stage line says so and the human decides
+                with self.conn() as c:
+                    audit.record(c, pid, "fix note not delivered", "discovery", role,
+                                 {"round": n, "tries": self.max_tries}, actor_id=self.actor)
+                    c.commit()
+                    discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
@@ -811,8 +816,12 @@ class FlowService:
         if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
+        gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
+                         " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
+        if gate:  # it stays open, and there is no ready verdict behind it any more
+            approvals.show_verdict(c, pid, gate["id"], None, "no verdict yet")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
-                            ba_challenged=False, architect_challenged=False, verdict=None)  # commits both
+                            ba_challenged=False, architect_challenged=False, verdict=None)  # commits all
         self._later(self._reject_notice, pid, note)
         return {"discovery": "back to working"}
 

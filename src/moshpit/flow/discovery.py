@@ -500,6 +500,14 @@ def fix_rounds(conn: sqlite3.Connection, pid: str) -> int:
         (pid,)).fetchone()[0]
 
 
+def lost_notes(conn: sqlite3.Connection, pid: str) -> set[str]:
+    """Roles that did not get the note of the running fix round: nothing works on it for them."""
+    return {r["object_id"] for r in conn.execute(
+        "SELECT object_id FROM audit_event WHERE project_id = ?1 AND action = 'fix note not delivered' AND rowid > "
+        "(SELECT COALESCE(MAX(rowid), 0) FROM audit_event WHERE project_id = ?1 AND action IN"
+        " ('opened fix round', 'sent back discovery'))", (pid,))}
+
+
 def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summary: str, tradeoffs: list[str], *,
                   actor_id: str, then=None) -> dict:
     """`then(verdict)` runs under the write lock before anything is written: it may refuse, add rows, and returns
