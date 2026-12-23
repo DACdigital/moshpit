@@ -31,14 +31,10 @@ class Change:
 def changes(repo: Path | str, main_sha: str, sha: str) -> list[Change]:
     """What merging commit `sha` into commit `main_sha` changes in the checkout. A merge that conflicts writes files
     too, and undoing it deletes them, so its tree counts as well."""
-    r = git_bytes(repo, "merge-tree", "--write-tree", "-z", main_sha, sha)
-    if r.returncode not in (0, 1):  # 1: conflicts; the tree is still the first field
-        _cannot_tell(r.stderr)
-    tree = r.stdout.split(b"\0", 1)[0].decode()
-    r = git_bytes(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", main_sha, tree)
-    if r.returncode != 0:
-        _cannot_tell(r.stderr)
-    fields = r.stdout.split(b"\0")
+    # 1 means conflicts: the tree is still the first field.
+    tree = _read(repo, "merge-tree", "--write-tree", "-z", main_sha, sha, ok=(0, 1)).split(b"\0", 1)[0].decode()
+    fields = _read(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", main_sha,
+                   tree).split(b"\0")
     out = []
     for meta, path in zip(fields[::2], fields[1::2], strict=False):  # the list ends with an empty field
         old, new = meta.lstrip(b":").split()[:2]
@@ -47,9 +43,12 @@ def changes(repo: Path | str, main_sha: str, sha: str) -> list[Change]:
     return out
 
 
-def _cannot_tell(stderr: bytes) -> None:
-    raise GateError(409, "MERGE_CHECK_ERROR", "git cannot work out what this merge would change: "
-                    + short_reason(stderr.decode(errors="replace")))
+def _read(repo: Path | str, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
+    r = git_bytes(repo, *args)
+    if r.returncode not in ok:  # what cannot be worked out is not merged
+        raise GateError(409, "MERGE_CHECK_ERROR", "git cannot work out what this merge would change: "
+                        + short_reason(r.stderr.decode(errors="replace")))
+    return r.stdout
 
 
 def _plain(name: str) -> str:
@@ -60,7 +59,7 @@ def _plain(name: str) -> str:
 def moshpit_paths(found: list[Change], worktree_dir: str) -> list[str]:
     """The changed paths that belong to moshpit: the worktree folder (the default one and the project's), and the
     definition folder as anything but a plain folder with that name. Files in the definition folder are fine."""
-    roots = [_plain(d).split("/") for d in (DEFAULT_WORKTREE_DIR, worktree_dir) if d]
+    roots = [_plain(d).split("/") for d in (DEFAULT_WORKTREE_DIR, worktree_dir)]
     out = []
     for c in found:
         name = c.path.decode(errors="replace")
@@ -81,12 +80,9 @@ def moshpit_paths_message(paths: list[str]) -> str:
 
 def in_the_way(repo: Path | str, main_sha: str, found: list[Change]) -> list[str]:
     """The paths on disk that main does not track and the merge would replace. Reads only, follows no link."""
-    r = git_bytes(repo, "ls-tree", "-r", "-z", main_sha)
-    if r.returncode != 0:
-        _cannot_tell(r.stderr)
     tracked: set[bytes] = set()
     submodules: set[bytes] = set()
-    for line in r.stdout.split(b"\0")[:-1]:
+    for line in _read(repo, "ls-tree", "-r", "-z", main_sha).split(b"\0")[:-1]:
         meta, path = line.split(b"\t", 1)
         (submodules if meta.startswith(SUBMODULE) else tracked).add(path)
     top = os.fsencode(repo)

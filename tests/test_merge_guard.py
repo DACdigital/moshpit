@@ -134,6 +134,7 @@ OWN = {
     "file in the configured folder": ("build/wt", "build/wt/x", (FILE, "x")),
     "file as the parent of the configured folder": ("build/wt", "build", (FILE, "x")),
     "default folder when another is configured": ("build/wt", ".worktrees", (LINK, "elsewhere")),
+    "configured folder in another Unicode form": ("caf\u00e9", "cafe\u0301", (LINK, "elsewhere")),
     "link as the definition folder": (".worktrees", ".moshpit", (LINK, "elsewhere")),
     "submodule as the definition folder": (".worktrees", ".moshpit", (SUBMODULE, "")),
     "definition folder in other letters": (".worktrees", ".Moshpit/gates.yaml", (FILE, "x")),
@@ -148,7 +149,7 @@ def test_a_branch_that_changes_a_path_of_moshpit_is_refused(conn, repo, case, th
     if there:
         run_git(repo, "worktree", "add", "-q", "--detach", str(repo / worktree_dir / "T-2"), "main")
         put(repo, {f"{worktree_dir}/T-2/unsaved.txt": "not committed"})
-    message = c.refused("MERGE_HYGIENE", path)
+    message = c.refused("MERGE_HYGIENE", *([path] if path.isascii() else []))
     assert "remove them from the branch" in message
 
 
