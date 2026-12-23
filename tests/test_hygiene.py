@@ -160,6 +160,24 @@ def test_seat_session_token_blocks(repo):
     assert len(_seat_blockers(repo)) == 1
 
 
+@pytest.mark.parametrize("files", [
+    {"b.bin": b"\0\n" + OAUTH_VALUE.encode() + b"\n"},
+    {"b.bin": f"{OAUTH_VALUE}\n", ".gitattributes": "*.bin -diff\n"},
+    {"b.bin": f"x\r{OAUTH_VALUE}\n".encode()},
+    {'b.bin "copy"': f"{OAUTH_VALUE}\n"},
+], ids=["binary", "marked-binary", "carriage-return", "quoted-name"])
+def test_a_seat_token_blocks_in_every_kind_of_file(repo, files):
+    commit(repo, files)
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and "b.bin" in found[0] and OAUTH_VALUE not in found[0]
+
+
+def test_a_home_path_inside_a_binary_file_does_not_block(repo):
+    """Images and other binaries carry the path of the tool that made them; only text is checked for home paths."""
+    commit(repo, {"logo.png": b"\0\n/home/" + b"someone/x\n"})
+    assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
+
+
 def test_claude_credentials_file_reference_blocks(repo):
     commit(repo, {"run.sh": f"cp ~/{CRED_FILE} /app/\n"})
     assert len(_seat_blockers(repo)) == 1
