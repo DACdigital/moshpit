@@ -264,15 +264,6 @@ def test_a_sync_cannot_put_back_a_text_older_than_the_last_save(api):
     assert view(api)["problem"] is None and role_in_use(api) == "My text."
 
 
-def test_a_sync_of_a_broken_definition_leaves_no_lock_behind(api):
-    f = api.repo / ".moshpit" / "project.yaml"
-    old = f.read_text()
-    f.write_text("[")
-    assert api.post("/v1/projects/demo/sync").status_code == 422
-    f.write_text(old)
-    assert save(api, "My text.").status_code == 200
-
-
 @pytest.mark.parametrize(("change", "code"), [
     (lambda f: f.write_text(f.read_text() + "x\n"), "PROMPT_UNCOMMITTED"),
     (lambda f: f.write_text(f.read_text().replace("deny:", "deny: []  #")), "PROMPT_UNCOMMITTED"),

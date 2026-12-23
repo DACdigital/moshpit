@@ -23,16 +23,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import audit, db
-from moshpit.flow.gitio import REPO_LOCK, GitReadError, clean_error, commit_paths, git, head_blob, restore_file
+from moshpit.flow.gitio import (REPO_LOCK, GitReadError, branch_sha, clean_error, commit_paths, git, head_blob,
+                                 restore_file)
 from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates.errors import GateError
-from moshpit.privacy import TEXT_CAP, safe_text
+from moshpit.privacy import TEXT_CAP, safe_text, secret_line
 from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, write_bytes_under
 
 Kind = Literal["role", "agent"]
 FOLDER = {"role": "roles", "agent": "agents"}
 COLUMN = {"role": "prompt", "agent": "prompt_additions"}
 ACTION = "edited prompt"
+LOADED = "loaded prompt"  # the committed text went to the database, no new commit
 REASON_MAX = 200
 HISTORY_MAX = 20  # commits of the file that are looked at
 
@@ -67,12 +69,12 @@ def _split(text: str) -> tuple[str, str] | None:
 
 
 def _unshowable(text: str) -> str | None:
-    """Why this text cannot be shown and edited, or None. The screen hides secrets and local paths, so an edit of such
-    a text would write the hidden form over the real one."""
+    """Why this text cannot be shown and edited, or None. Any other text is shown as it is, never with a part hidden:
+    an edit would write the hidden form over the real one."""
     if len(text) > TEXT_CAP:
         return f"The text is too long to edit here (more than {TEXT_CAP} characters)."
-    if safe_text(text, secrets=True) != text:
-        return "The text holds a secret or a local path."
+    if line := secret_line(text):
+        return f"Line {line} holds a key, a login in an address or a home folder."
     return None
 
 
@@ -124,40 +126,68 @@ def _checked(kind: Kind, text: str) -> str:
     return text
 
 
+def _commit(repo: Path, kind: Kind, oid: str, now: _File, text: str) -> str:
+    """Write the file with the new text and commit it. On any failure the file is put back."""
+    rel, new = _rel(kind, oid), f"{now.front}\n{text}\n" if text else f"{now.front}\n"
+    try:
+        write_bytes_under(repo, (".moshpit", FOLDER[kind]), f"{oid}.md", new.encode())
+        commit = commit_paths(repo, [rel], f"Edit the prompt of {kind} {oid}")
+        if commit is None:
+            raise GateError(409, "NOTHING_COMMITTED", "git saw no change")
+    except Exception as e:
+        restore_file(repo, rel, now.raw)  # never raises
+        raise GateError(409, "PROMPT_NOT_SAVED", f"Saving failed: {clean_error(e, repo)}") from None
+    return commit
+
+
+def _at(repo: Path | str, commit: str, rel: str) -> tuple[str, str] | None:
+    """(front matter, text) of the file in that commit, or None when there is no such text."""
+    try:
+        return _split(git(repo, "show", f"{commit}:{rel}", check=False).stdout)
+    except UnicodeDecodeError:
+        return None
+
+
+def _only_text_changed(repo: Path, old: str, new: str, rel: str, front: str) -> bool:
+    """True when the definition differs between the two commits in the text of this one file and nothing else. Only then
+    may `synced_commit` move: a run records it as the definition it used."""
+    r = git(repo, "diff", "--name-only", "--no-renames", old, new, "--", ".moshpit", check=False)
+    before = _at(repo, old, rel)
+    return r.returncode == 0 and set(r.stdout.splitlines()) <= {rel} and before is not None and before[0] == front
+
+
 def save_prompt(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: str, text: str, base: str,
                 reason: str, *, actor_id: str, actor_type: str = "human") -> str:
     """Write, commit and audit the new text; returns the commit id. `base` is the hash of the file the editor saw: when
-    the file is another one now, nothing is written (409 PROMPT_CHANGED).
+    the file is another one now, nothing is written (409 PROMPT_CHANGED). When the file already holds the text and the
+    database does not, the database takes it: no new commit, and the audit row says "loaded prompt".
 
     The caller decides who may do this. Takes the database write lock, then REPO_LOCK (the lock order), and commits.
-    When the database fails after the git commit, the file is right and the next sync loads it."""
+    When the database fails after the git commit, the file is right: a sync, or a save of the same text, loads it."""
     text, reason = _checked(kind, text), " ".join(reason.split())
     if not reason or len(reason) > REASON_MAX or not _plain(reason) or _unshowable(reason):
-        raise GateError(422, "BAD_REASON", f"Say why in 1 to {REASON_MAX} plain characters, with no secret or local path.")
+        raise GateError(422, "BAD_REASON", f"Say why in 1 to {REASON_MAX} plain characters, with no key, login or home folder.")
     pid, repo, rel = project["id"], Path(project["repo_path"]), _rel(kind, oid)
     db.begin_write(conn)
     try:
-        _row(conn, pid, kind, oid)
-        with REPO_LOCK:  # check, write and commit as one step
+        used = _row(conn, pid, kind, oid)[COLUMN[kind]]
+        with REPO_LOCK:  # check, write, commit and refresh the row as one step: a view never sees half of it
             now = _read(project, kind, oid)
             if now.base != base:
                 raise GateError(409, "PROMPT_CHANGED", "The text changed since you opened it. Look at the new text first.")
-            if now.body == text:
+            if now.body == text == used:
                 raise GateError(409, "PROMPT_SAME", "The new text is the same as the current one.")
-            new = f"{now.front}\n{text}\n" if text else f"{now.front}\n"
-            try:
-                write_bytes_under(repo, (".moshpit", FOLDER[kind]), f"{oid}.md", new.encode())
-                commit = commit_paths(repo, [rel], f"Edit the prompt of {kind} {oid}")
-                if commit is None:
-                    raise GateError(409, "NOTHING_COMMITTED", "git saw no change")
-            except Exception as e:
-                restore_file(repo, rel, now.raw)  # never raises
-                raise GateError(409, "PROMPT_NOT_SAVED", f"Saving failed: {clean_error(e, repo)}") from None
-        conn.execute(f"UPDATE {kind} SET {COLUMN[kind]} = ? WHERE project_id = ? AND id = ?", (text, pid, oid))
-        conn.execute("UPDATE project SET synced_commit = ? WHERE id = ?", (commit, pid))
-        audit.record(conn, pid, ACTION, kind, oid, {"file": rel, "commit": commit, "reason": reason},
-                     actor_type=actor_type, actor_id=actor_id)
-        conn.commit()
+            action = LOADED if now.body == text else ACTION
+            commit = branch_sha(repo, project["main_branch"]) if action == LOADED \
+                else _commit(repo, kind, oid, now, text)
+            synced = conn.execute("SELECT synced_commit FROM project WHERE id = ?", (pid,)).fetchone()[0]
+            if synced and _only_text_changed(repo, synced, commit, rel, now.front):
+                synced = commit
+            conn.execute(f"UPDATE {kind} SET {COLUMN[kind]} = ? WHERE project_id = ? AND id = ?", (text, pid, oid))
+            conn.execute("UPDATE project SET synced_commit = ? WHERE id = ?", (synced, pid))
+            audit.record(conn, pid, action, kind, oid, {"file": rel, "commit": commit, "reason": reason},
+                         actor_type=actor_type, actor_id=actor_id)
+            conn.commit()
     except BaseException:
         conn.rollback()
         raise
@@ -185,10 +215,7 @@ def _history(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: st
     found: list[dict[str, Any]] = []
     for line in git(repo, "log", f"-{HISTORY_MAX}", "--format=%H %cI", "--", rel, check=False).stdout.splitlines():
         commit, _, at = line.partition(" ")
-        try:
-            parts = _split(git(repo, "show", f"{commit}:{rel}", check=False).stdout)
-        except UnicodeDecodeError:
-            parts = None
+        parts = _at(repo, commit, rel)
         text = parts[1] if parts else None
         if found and found[-1]["text"] == text:
             found.pop()
@@ -200,8 +227,8 @@ def _history(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: st
 
 def view(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: str) -> dict[str, Any]:
     """The text to edit, who gets it, the template text and the versions. `text` and `base` are None when it cannot be
-    edited here, and `problem` says why."""
-    row = _row(conn, project["id"], kind, oid)
+    edited here, and `problem` says why. A `problem` beside a text: the agents still run another one."""
+    _row(conn, project["id"], kind, oid)  # before the file: the id must be a row
     key = "role_id" if kind == "role" else "id"
     agents = conn.execute(f"SELECT id, stage_name FROM agent WHERE project_id = ? AND {key} = ? ORDER BY id",
                           (project["id"], oid)).fetchall()
@@ -211,6 +238,9 @@ def view(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: str) -
         except GateError as e:
             now, problem = None, e.message
         history = _history(conn, project, kind, oid)
+        row = _row(conn, project["id"], kind, oid)  # again: a save may have ended just before the lock
+    if now and now.body != row[COLUMN[kind]]:
+        problem = "The agents still run an older text than the one in the project repo. Save this text to load it."
     return {"kind": kind, "id": oid, "name": safe_text(row["name" if kind == "role" else "stage_name"], secrets=True),
             "text": now.body if now else None, "base": now.base if now else None, "problem": problem,
             "agents": [{"id": a["id"], "stage_name": safe_text(a["stage_name"], secrets=True)} for a in agents],

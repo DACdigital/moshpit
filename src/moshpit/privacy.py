@@ -91,11 +91,14 @@ _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|se
 # marks, the next line that is not empty goes too.
 _REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
 _PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
+_PEM = re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)")
+_CLOUD_KEY = re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})")
+_JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
 _CONFIG_SECRETS = (
-    (re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)"), "<secret>"),
+    (_PEM, "<secret>"),
     (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
-    (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})"), "<secret>"),
-    (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+"), "<secret>"),
+    (_CLOUD_KEY, "<secret>"),
+    (_JWT, "<secret>"),
     (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
     (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*){_REST}""", re.IGNORECASE),
      r"\1<secret>"),
@@ -123,6 +126,30 @@ def _hide_config_secrets(text: str) -> str:
     for pattern, shown in _CONFIG_SECRETS:
         text = pattern.sub(shown, text)
     return text
+
+
+# What `secret_line` finds, beside the private keys, cloud keys and JWTs above. A key is long and has a digit, so a
+# word such as `sk-learn-extra`, a bare prefix (`ghp_`) and "Bearer authentication" are none. The look-ahead is bounded:
+# linear. A login is `user:password@` before the first slash of a URL. A placeholder (/home/$USER) names nobody.
+_REAL_SECRETS = (
+    _PEM, _CLOUD_KEY, _JWT,
+    re.compile(r"\b(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[a-z]?-)(?=[\w-]{0,200}\d)[\w-]{16,}", re.IGNORECASE),
+    re.compile(r"\bBearer[ \t]+(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{16,}", re.IGNORECASE),
+    re.compile(r"://[^\s/@:]*:[^\s/]+@"),
+    re.compile(rf"(?<![A-Za-z0-9])(?!/\w+/[$*{{~]){_HOME_DIR.pattern}"),
+)
+
+
+def secret_line(text: str) -> int | None:
+    """The number of the first line that holds a key, a private key, a login in a URL or a home folder, or None. For a
+    refusal. `safe_text` is for a display: it hides far more (every path, NAME=value, "password: ..."), and most of that
+    is ordinary text."""
+    found = [m.start() for p in _REAL_SECRETS if (m := p.search(text))]
+    home = str(Path.home()).rstrip("/")
+    if home and (m := re.search(rf"(?<![A-Za-z0-9]){re.escape(home)}(?![\w-])", text)):
+        found.append(m.start())
+    return text.count("\n", 0, min(found)) + 1 if found else None
+
 
 TEXT_CAP = 20_000  # characters of one input the cleaners take
 
