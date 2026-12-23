@@ -781,7 +781,11 @@ class FlowService:
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
         for role in discovery.DOC_OF_ROLE:
-            if await self._deliver(pid, role, text) is None:  # gave up: the stage line says so and the human decides
+            try:
+                run = await self._deliver(pid, role, text)
+            except (RunError, GateError):  # refused for this role: the other one still gets the note
+                run = None
+            if run is None:  # not delivered: the stage line says so and the human decides
                 with self.conn() as c:
                     audit.record(c, pid, "fix note not delivered", "discovery", role,
                                  {"round": n, "tries": self.max_tries}, actor_id=self.actor)
