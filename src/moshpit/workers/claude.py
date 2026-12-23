@@ -64,7 +64,10 @@ from moshpit.workers.base import (
 log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")  # held to the workdir by the permission callback
+# The CLI itself allows these in the workdir and, by a rule (`build_options`), in the run's own TMPDIR. It asks moshpit
+# only about other places, and the permission callback refuses every such call.
+READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
+READ_REFUSED = "You may read only files in your project folder and your own temporary folder."
 GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux) unless MOSHPIT_BASH_SANDBOX=0. Package registries stay
@@ -331,17 +334,6 @@ def inside(workdir: str, path: str) -> bool:
     root = Path(workdir).resolve()
     p = (root / Path(path).expanduser()).resolve()
     return p == root or root in p.parents
-
-
-def read_target(tool: str, tool_input: dict) -> str:
-    """The path a read tool looks at ('' means the workdir). For Glob, the fixed part of the pattern."""
-    path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
-    if tool == "Glob" and not path:
-        pattern = str(tool_input.get("pattern") or "")
-        fixed = pattern.split("*")[0].split("?")[0].split("[")[0].split("{")[0]
-        if fixed.startswith(("/", "~", "..")):
-            path = fixed.rsplit("/", 1)[0] or "/"
-    return path
 
 
 class SandboxUnavailable(RuntimeError):
@@ -776,6 +768,10 @@ class ClaudeAdapter:
                 sandbox["filesystem"] = {"allowWrite": [spec.scratch], "denyRead": [str(Path(spec.scratch).parent)],
                                          "allowRead": [spec.scratch]}
             kw["sandbox"] = sandbox
+        if spec.scratch:  # the one place outside the workdir that the read tools may read
+            merged = json.loads(settings or "{}")
+            merged.setdefault("permissions", {})["allow"] = [f"Read(/{spec.scratch}/**)"]
+            settings = json.dumps(merged)
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                       "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
@@ -987,9 +983,7 @@ class ClaudeAdapter:
             if path and not inside(sess.spec.workdir, path):
                 return PermissionResultDeny(message="Outside your worktree.")
         if tool in READ_TOOLS:
-            path = read_target(tool, tool_input)
-            if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message=OUTSIDE_DENY)
+            return PermissionResultDeny(message=READ_REFUSED)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir, _read_only(sess.spec)))
