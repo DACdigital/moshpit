@@ -53,9 +53,17 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
   const [diff, setDiff] = useState<string | null>(null)
   const [note, setNote] = useState<'saved' | 'changed' | null>(null)
   const answer = useRef<HTMLDivElement>(null)  // the newest answer: it can be far from the button that asked for it
+  const failed = useRef<HTMLDivElement>(null)
+  const start = useRef<HTMLElement | null>(null)  // the text field, or the note that says why there is none
   const act = useAction()
   useEffect(() => { if (note || diff !== null) answer.current?.scrollIntoView({ block: 'nearest' }) }, [note, diff])
+  useEffect(() => { if (act.error) failed.current?.scrollIntoView({ block: 'nearest' }) }, [act.error])
   const v = fresh ?? first.data
+  const ready = !!v && !act.busy
+  useEffect(() => {  // a button that went away or was switched off lost the focus: it would be behind the dialog
+    const at = document.activeElement
+    if (ready && (!at || at === document.body || at.matches(':disabled'))) start.current?.focus({ preventScroll: true })
+  }, [ready])
   const dirty = typed !== null && !!v && typed !== v.text
   useEffect(() => { onDirty(dirty); return () => onDirty(false) }, [dirty, onDirty])
 
@@ -80,7 +88,7 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
     <>
       <Reach v={v} />
       {v.problem && !dirty && (  /* a save of typed text loads that text, so the notice is about an unchanged one */
-        <div className="note" role="alert">
+        <div className="note" role="alert" tabIndex={-1} ref={(e) => { if (e && v.text === null) start.current = e }}>
           {v.problem}
           {v.text !== null && (
             <div className="row">
@@ -100,7 +108,7 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
         <>
           <div className="field">
             <label htmlFor="prompt-text">{FIELD[kind]}</label>
-            <textarea id="prompt-text" rows={12} value={text} disabled={act.busy} onChange={(e) => { setTyped(e.target.value); setDiff(null); if (note === 'saved') setNote(null) }} />
+            <textarea id="prompt-text" ref={(e) => { if (e) start.current = e }} rows={12} value={text} disabled={act.busy} onChange={(e) => { setTyped(e.target.value); setDiff(null); if (note === 'saved') setNote(null) }} />
           </div>
           <div className="field">
             <label htmlFor="prompt-why">Why this change</label>
@@ -114,7 +122,7 @@ export function PromptEditor({ pid, kind, id, onDirty, onSaved }: { pid: string;
           </div>
         </>
       )}
-      {act.error && <ErrorBox error={act.error} />}
+      {act.error && <div ref={failed}><ErrorBox error={act.error} /></div>}
       <Versions v={v} disabled={act.busy || v.text === null} onUse={use} />
     </>
   )
