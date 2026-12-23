@@ -75,7 +75,6 @@ def test_a_request_with_an_open_merge_gate_returns_that_gate(manual, monkeypatch
     f = manual
     _builder(f)
     tid = _task_in_review(f)
-    flow = f.c.app.state.flow
     calls = []
     real = checks.merged_with_main
     monkeypatch.setattr(checks, "merged_with_main", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
