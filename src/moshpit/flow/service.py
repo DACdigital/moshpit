@@ -134,7 +134,8 @@ class FlowService:
         self._watch_q = None
         self._start_lock = asyncio.Lock()  # one drain of the start queue at a time
         self._just_failed: set[tuple[str, str, str]] = set()  # rows the last drain counted a failure for
-        self._stall_lock = asyncio.Lock()  # one stalled pass at a time
+        self._stall_lock = asyncio.Lock()
+        self._held_lock = asyncio.Lock()  # one stalled pass at a time
         self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
@@ -176,12 +177,49 @@ class FlowService:
         if project["current_phase"] != phase:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
-    def _spawn(self, coro) -> None:
+    def _spawn(self, coro, step: tuple[str, list] | None = None) -> None:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         t = stops.dated_task(coro, kills)
         self.background.add(t)
+        if step:  # first: once `background` is empty, what was refused is stored
+            t.add_done_callback(lambda done: self._keep_refused(done, *step))
         t.add_done_callback(self.background.discard)
+
+    def _keep_refused(self, t: asyncio.Task, name: str, args: list) -> None:
+        """The one place a background step that a stop or a pause refused is kept (see `_replay_held`)."""
+        e = None if t.cancelled() else t.exception()
+        if e is None:
+            return
+        if getattr(e, "code", None) not in stops.CODES:
+            log.error("background step %s failed", name, exc_info=e)
+            return
+        with self.conn() as c:
+            stops.keep(c, args[0], name, args)
+            c.commit()
+
+    def replay_held(self) -> None:
+        """A hold may be over: run what it refused. What is still held stays."""
+        with stops.decision(self.get_mgr().kills):
+            self._later(self._replay_held)
+
+    async def _replay_held(self) -> None:
+        async with self._held_lock:
+            with self.conn() as c:
+                rows = stops.kept(c)
+            for row in rows:
+                try:
+                    with stops.decision(self.get_mgr().kills):
+                        out = getattr(self, row["step"])(*json.loads(row["args"]))
+                        if asyncio.iscoroutine(out):
+                            await out
+                except Exception as e:  # noqa: BLE001 - one step must not stop the others
+                    if getattr(e, "code", None) in stops.CODES:
+                        continue
+                    log.exception("held step %s failed", row["step"])
+                with self.conn() as c:
+                    stops.done(c, row)
+                    c.commit()
 
     def pick_agent(self, c, pid: str, role: str) -> str:
         """A free active agent of the role."""
@@ -249,14 +287,15 @@ class FlowService:
 
     def _later_now(self, coro_fn, *args) -> None:
         coro = coro_fn(*args)
+        step = (coro_fn.__name__, list(args)) if args else None  # with a project: it can be kept if refused
         try:
-            anyio.from_thread.run_sync(self._spawn, coro)
+            anyio.from_thread.run_sync(self._spawn, coro, step)
             return
         except Exception:
             pass
         try:
             asyncio.get_running_loop()
-            self._spawn(coro)
+            self._spawn(coro, step)
         except RuntimeError:
             coro.close()
 
@@ -720,9 +759,9 @@ class FlowService:
         try:
             silent = await self._ask_lead(pid, lead_text)
         except GateError as e:
-            if e.code != stops.STOPPED:
+            if e.code not in stops.CODES:
                 raise
-            silent = True  # a stop holds the lead: the person decides, as when it does not answer
+            silent = True  # a stop or a pause holds the lead: the person decides, as when it does not answer
         if silent:  # gave up: the stage line says so and the human decides
             with self.conn() as c:
                 discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
@@ -1293,6 +1332,8 @@ class FlowService:
             t = tasks.get(c, pid, tid)
             if t["status"] != "stuck" or t["status_before_stuck"] != "building" or retry.stuck_via(c, pid, tid) != stops.VIA:
                 raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a builder task the human stopped")
+            if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
+                raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             out = tasks.apply_transition(c, pid, tid, "ready", actor_type="agent", actor_id=actor_id,
                                          note="started again by the lead", via="task restart")
             c.commit()
@@ -1449,8 +1490,10 @@ class FlowService:
         """A start was refused: busy or no agent -> queued as it is; any other error -> queued with one failure
         counted (three stop it). The refusal is never only audited."""
         code = getattr(err, "code", type(err).__name__)
-        if code == stops.STOPPED:  # asked for before a Kill: it is not queued again
+        if code == stops.STOPPED:  # not queued: a Kill empties the queue
             with self.conn() as c:
+                if kind == "builder_restart" and payload.get("prompt"):  # the note sent back with it is not lost
+                    stops.keep(c, pid, "queue_start", [pid, key, kind, role, payload])
                 audit.record(c, pid, "dropped queued start", "scenarios" if key.startswith("item:") else "task", key,
                              {"kind": kind, "why": "stopped by you"}, actor_type="moshpit", actor_id="moshpit")
                 c.commit()
@@ -1511,6 +1554,7 @@ class FlowService:
         self._later(self._after_resume)
 
     async def _after_resume(self) -> None:
+        await self._replay_held()
         await self.drain_start_queue()
         await self.get_mgr().wake_queue()
 
@@ -1523,6 +1567,7 @@ class FlowService:
             await self.stalled_pass()
 
     async def _after_boot(self) -> None:
+        await self._replay_held()
         await self.drain_start_queue()
         await self.stalled_pass()
 
@@ -1989,7 +2034,9 @@ class FlowService:
             await self._start(pid, "po-agent", text)
             return True
         except GateError as e:
-            if e.code in ("AGENT_BUSY", "TASK_BUSY", *stops.CODES):  # the claim stays; it starts when a run ends
+            if e.code == stops.STOPPED:
+                return False  # not a try: the claim stays, and a pass after the lift starts it
+            if e.code in ("AGENT_BUSY", "TASK_BUSY", stops.HELD):  # the claim stays; it starts when a run ends
                 self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note}, e)
                 return True
             with self.conn() as c:
@@ -2056,6 +2103,8 @@ class FlowService:
         try:
             await self._start(pid, "po-agent", self._po_text(pid, item, note or ""))
         except GateError as e:  # busy or no agent: queued, made when a run ends or an agent is added
+            if e.code == stops.STOPPED:
+                raise  # kept with the note until the stop is lifted
             self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note or ""}, e)
         finally:
             self._po_sending.discard((pid, item))  # from here a stalled set is restarted by the dispatch pass

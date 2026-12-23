@@ -85,6 +85,9 @@ class LeadAgent:
             try:
                 audit.record(conn, project_id, "did not restart lead", "run", run_id, {"why": "stopped"},
                              actor_type="moshpit", actor_id="moshpit")
+                if not stops.stopped_at(conn, project_id):  # only a pause holds it: made on resume
+                    stops.keep(conn, project_id, "_ask_lead",
+                               [project_id, "The lead run before you failed while dispatch was paused. Carry on."])
                 conn.commit()
             finally:
                 conn.close()

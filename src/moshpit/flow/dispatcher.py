@@ -151,6 +151,9 @@ class Dispatcher:
                 h = holds[t["id"]]
                 row["reason"] = f"held by {h['by']}: {h['reason']}"
                 continue
+            if stopped := stops.blocked(c, pid, task_id=t["id"], agent_id="", lead=False, person=False, handoff=False):
+                row["reason"] = stopped[1]  # a stopped task takes no slot and no agent from the ones behind it
+                continue
             held = plan.task_hold(c, pid, t)
             if held:
                 row["reason"] = f"waits for {', '.join(held)}"

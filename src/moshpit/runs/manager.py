@@ -947,7 +947,7 @@ class RunManager:
         if not entry.manual:
             if why := self._resume_refusal(project_id, task, agent_id, entry.lead):
                 raise RunError(409, stops.STOPPED, why)
-        back = self._reopen_task(project_id, task) if entry.manual else None
+        back = self._reopen_task(project_id, task, role["id"]) if entry.manual else None
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -959,7 +959,7 @@ class RunManager:
                     self._publish_task(project_id, t)
             raise
 
-    def _reopen_task(self, pid: str, task: dict | None) -> str | None:
+    def _reopen_task(self, pid: str, task: dict | None, role: str) -> str | None:
         """A person resumes the run of a task their stop set aside: the task goes back to what it was. Returns its
         id when it moved."""
         if not task:
@@ -968,7 +968,9 @@ class RunManager:
             db.begin_write(c)
             row = c.execute("SELECT status, status_before_stuck FROM task WHERE project_id = ? AND id = ?",
                             (pid, task["id"])).fetchone()
-            if not row or row["status"] != "stuck" or retry.stuck_via(c, pid, task["id"]) != stops.VIA:
+            via = retry.stuck_via(c, pid, task["id"])  # a resumed reviewer: the review its stop broke off goes on
+            if not row or row["status"] != "stuck" or (via != stops.VIA and not (
+                    role == "reviewer" and retry.review_step_stuck(c, pid, task["id"]))):
                 return None
             for to in ("building", "review") if row["status_before_stuck"] == "review" else ("building",):
                 out = gate_tasks.apply_transition(c, pid, task["id"], to, actor_type="human", actor_id="human",
@@ -1558,6 +1560,8 @@ class RunManager:
         with self._db() as c:
             stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
             c.commit()
+        if self.flow is not None:
+            self.flow.replay_held()
 
     def _lift_project(self, pid: str) -> None:
         with self._db() as c:

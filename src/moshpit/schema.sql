@@ -477,6 +477,16 @@ CREATE TABLE IF NOT EXISTS stop_lift (
   task_id TEXT NOT NULL,
   PRIMARY KEY (project_id, task_id)
 );
+
+-- Steps of the flow a stop or a pause refused (schema 30, moshpit/stops.py): run again when the hold lifts.
+CREATE TABLE IF NOT EXISTS held_step (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  step TEXT NOT NULL,
+  args TEXT NOT NULL,
+  held_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, step, args)
+);
+
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

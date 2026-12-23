@@ -70,6 +70,24 @@ def decided(now: int) -> int:
     """The Kill count of the running decision, else `now`."""
     mark = _decision.get()
     return mark[0] if mark and mark[1] else now
+
+
+def keep(c: sqlite3.Connection, pid: str, step: str, args: list) -> None:
+    """A step of the flow that a stop or a pause refused: kept, and made when the hold lifts."""
+    c.execute("INSERT OR IGNORE INTO held_step (project_id, step, args, held_at) VALUES (?,?,?,?)",
+              (pid, step, db.dumps(args), db.now()))
+
+
+def kept(c: sqlite3.Connection) -> list[sqlite3.Row]:
+    """The held steps, oldest first."""
+    return c.execute("SELECT project_id, step, args FROM held_step ORDER BY held_at, rowid").fetchall()
+
+
+def done(c: sqlite3.Connection, row: sqlite3.Row) -> None:
+    c.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
+              (row["project_id"], row["step"], row["args"]))
+
+
 def stop(c: sqlite3.Connection, pid: str, scope: str) -> None:
     c.execute("INSERT INTO start_stop (project_id, scope, stopped_at) VALUES (?,?,?)"
               " ON CONFLICT(project_id, scope) DO UPDATE SET stopped_at = excluded.stopped_at", (pid, scope, db.now()))
