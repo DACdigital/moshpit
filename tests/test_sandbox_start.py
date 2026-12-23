@@ -1,5 +1,6 @@
 """No run starts when the system cannot make the sandbox that agent commands need."""
 
+import os
 import subprocess
 import sys
 
@@ -56,6 +57,8 @@ def test_the_start_check_passes_for_root_where_the_cli_runs_as_root():
     as_root = ["bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--bind", "/", "/",
                "--dev-bind", "/dev", "/dev", "--proc", "/proc", "--"]
     code = "from moshpit.sandbox import nested_available; print(nested_available())"
+    if os.geteuid() == 0:
+        as_root = []  # already root: one more sandbox around the check is not the case under test
 
     r = subprocess.run([*as_root, sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
 
