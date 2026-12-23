@@ -45,7 +45,8 @@ you patch.
 
 - One concern per PR. If you need "and" to describe it, split it.
 - A reviewer should read the whole diff in one sitting.
-- Refactors, new features and tests for old code go in separate PRs.
+- Refactors, new features and tests for old code go in separate PRs. A review's **Fix here too**
+  item and its test stay in the PR.
 
 ## A security mechanism gets its own PR
 
