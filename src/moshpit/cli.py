@@ -197,8 +197,8 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
                                  key=key)
         _show(pid, got, bool(remote))
         return 0
-    except config.ConfigError as e:
-        return _no(str(e))
+    except config.ConfigError:
+        return _no(f"{config.FILE} cannot be read")
     except mirror_remote.RemoteUnavailable as e:
         if e.category == "host_key":
             return _no(f"the forge host key is not confirmed, nothing was set: {trust}")
