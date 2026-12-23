@@ -280,7 +280,7 @@ def test_a_person_signing_a_gate_left_open_without_a_ready_verdict_is_marked(flo
     f.ok(f.decide(f.approvals("phase")[0]["id"]))
     gate = f.approvals("phase", status="approved")[0]
     assert gate["payload"]["override"] is True and gate["payload"]["override_reason"]
-    assert f.sql("SELECT 1 FROM audit_event WHERE action LIKE '%override sign gate'")
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE action LIKE '%override sign gate'")) == 1  # marked once
 
 
 def test_send_back_marks_the_open_gate_before_anybody_decides(flow):
@@ -290,6 +290,34 @@ def test_send_back_marks_the_open_gate_before_anybody_decides(flow):
     assert a["mode"] == "human" and a["payload"]["override_reason"] == "no verdict yet"
     assert a["payload"]["verdict"] is None
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'marked override sign gate'")
+
+
+def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypatch):
+    f = flow
+    fill_docs(f)
+    set_verdict_stage(f)
+    mgr, service = f.c.app.state.runs, f.c.app.state.flow
+    started = []
+
+    async def start_run(pid, agent_id, prompt, **kw):
+        if not started:
+            started.append("refused")
+            raise RunError(409, "START_STOPPED", "stopped by you")
+        started.append(prompt)
+        return {"id": "r-2"}
+
+    monkeypatch.setattr(mgr, "start_phase_run", start_run)
+
+    async def judge():
+        await service.verdict_write("demo", "A-lead", False, "Scope is too wide.", [])
+        async with asyncio.timeout(20):
+            while len(started) < 2:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(judge())
+    assert "Fix round 1 of" in started[1]  # the architect got the note
+    rows = f.sql("SELECT object_id FROM audit_event WHERE action = 'fix note not delivered'")
+    assert [r["object_id"] for r in rows] == ["analyst"]
 
 
 def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypatch):

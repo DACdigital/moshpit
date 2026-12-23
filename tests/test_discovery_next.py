@@ -423,6 +423,13 @@ def test_verdict_write_reply_names_the_human_when_the_lead_could_not_sign(flow, 
     assert not flow.approvals("phase") and reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
 
 
+def test_a_lost_fix_note_matters_only_while_that_role_writes():
+    """In the challenge the role has been heard from again: the line does not say that it never got the note."""
+    state = st("challenge", ready=(True, True))
+    out = next_actor(state, BOTH, False, False, fix_round=1, lost=frozenset({"analyst"}))
+    assert out["text"] == "Fix round 1: Analyst and architect challenging"
+
+
 def test_a_project_past_discovery_without_a_signed_gate_is_nobody(flow):
     with flow.c.app.state.flow.conn() as c:
         c.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (PID,))
