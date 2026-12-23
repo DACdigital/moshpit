@@ -33,13 +33,19 @@ def _events(model: str, block: dict, stop: str):
 
 
 @contextlib.contextmanager
-def serve(commands: list[str]):
-    """The base URL of a server that lives as long as the block."""
+def serve(commands: list[str], results: list | None = None):
+    """The base URL of a server that lives as long as the block. `results` gets each tool result as the CLI sent it,
+    whole: the events a run gives are shortened."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             block, stop = _reply(body, commands)
+            if results is not None:
+                for m in body.get("messages", []):
+                    for b in m["content"] if isinstance(m.get("content"), list) else []:
+                        if b.get("type") == "tool_result" and b.get("content") not in results:
+                            results.append(b.get("content"))
             if "count_tokens" in self.path:
                 kind, out = "application/json", json.dumps({"input_tokens": 1})
             elif body.get("stream"):

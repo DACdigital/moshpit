@@ -22,7 +22,8 @@ def _real_cli(monkeypatch):
 
 
 def drive(tmp_path, commands, path_front=None):
-    """One run of the real CLI in `tmp_path/work`; the events it gave."""
+    """One run of the real CLI in `tmp_path/work`: the events it gave, what the commands wrote, and the whole tool
+    results for a failure message."""
     work, config = tmp_path / "work", tmp_path / "config"
     work.mkdir()
     config.mkdir()
@@ -48,15 +49,16 @@ def drive(tmp_path, commands, path_front=None):
                     await adapter.stop(handle)
         return seen
 
-    with fake_model.serve(commands) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
+    results: list = []
+    with fake_model.serve(commands, results) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
         events = asyncio.run(go(url, short))
     ran = work / "ran"
-    return events, ran.read_text().split() if ran.exists() else []
+    return events, ran.read_text().split() if ran.exists() else [], results
 
 
 def test_bash_runs_inside_the_sandbox(tmp_path):
-    events, ran = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX])
-    assert ran == ["1", "1"], [e.data for e in events]
+    events, ran, full = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX])
+    assert ran == ["1", "1"], full
 
 
 def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_path):
@@ -65,9 +67,9 @@ def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_p
     (broken / "socat").write_text("#!/bin/sh\nexit 1\n")
     (broken / "socat").chmod(0o755)
 
-    events, ran = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX], path_front=broken)
+    events, ran, full = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX], path_front=broken)
 
-    assert ran == []
+    assert ran == [], full
     results = [e.data for e in events if e.kind == "tool_result"]
     assert [r["ok"] for r in results] == [False]
     # The CLI itself holds the rule, also before moshpit has stopped the run.
@@ -80,5 +82,5 @@ def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_p
 @pytest.mark.parametrize("text", ["Exit code 1\nSandbox is required but failed to initialize: x", "no such file"])
 def test_the_output_of_a_failed_command_stops_no_run(tmp_path, text):
     command = "printf '%s\\n' " + " ".join(f"'{line}'" for line in text.split("\n")[1:] or [text]) + "; exit 1"
-    events, ran = drive(tmp_path, [command, IN_SANDBOX])
-    assert ran == ["1"] and not [e for e in events if e.kind == "error"], [e.data for e in events]
+    events, ran, full = drive(tmp_path, [command, IN_SANDBOX])
+    assert ran == ["1"] and not [e for e in events if e.kind == "error"], full
