@@ -194,6 +194,13 @@ def test_no_usable_key_is_a_plain_note_about_host_aliases(forge, monkeypatch, ca
     assert not forge.pinned.exists() and forge.audit() == []
 
 
+def test_a_scan_with_no_usable_key_is_refused_as_a_host_key_problem(forge):
+    forge.offers(f"other.example ssh-ed25519 {BLOB}")
+    with pytest.raises(mirror_remote.RemoteUnavailable) as e:
+        mirror_remote.scan_host_key(HOST, 22)
+    assert e.value.category == "host_key"
+
+
 def test_a_scan_that_cannot_run_is_the_same_note(forge, monkeypatch, capsys):
     forge.scanner.unlink()
     assert trust(forge, monkeypatch, FPR) == 1
