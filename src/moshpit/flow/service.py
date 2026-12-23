@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, db, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
@@ -1829,6 +1829,9 @@ class FlowService:
         main_sha = branch_sha(p["repo_path"], p["main_branch"])
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
+        own = merge_guard.moshpit_paths(merge_guard.changes(p["repo_path"], main_sha, head_sha), p["worktree_dir"])
+        if own:  # the builder can fix it now; the merge itself checks again
+            found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -2165,6 +2168,13 @@ class FlowService:
             c.commit()
             gate = self._reopen_merge(c, pid, tid, moved.message)
             raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
+        except merge_guard.MoshpitPaths as e:  # only the builder can change the branch
+            audit.record(c, pid, "merge refused", "task", tid, {"reason": e.message}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+            if tasks.get(c, pid, tid)["agent_id"]:
+                self._later(self._send_back, pid, tid, f"The merge was refused. {e.message}")
+            raise
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
         return r

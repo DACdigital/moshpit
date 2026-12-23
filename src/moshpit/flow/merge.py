@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
-from moshpit.flow import hygiene, po
+from moshpit.flow import hygiene, merge_guard, po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
 from moshpit.gates import approvals, tasks
@@ -127,6 +127,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     except Exception:
         keep = False
     sha = _approved_commit(repo, main, task, approval)
+    merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             sha, check=False)

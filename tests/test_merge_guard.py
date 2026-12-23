@@ -10,7 +10,7 @@ from moshpit import db
 from moshpit.flow import merge
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
-from tests.flow_env import GOOD_ADD, builder, commit_in
+from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, build_one, flow, manual  # noqa: F401  (fixtures and helper)
 from tests.test_gates_changed import _raw_merge_gate
 
@@ -260,7 +260,7 @@ FINE = {
     "definition files": ({}, {".moshpit/specs/I-1.md": (FILE, "spec")}, {}),
     "tracked folder becomes a file": ({}, {"d/tracked": None, "d": (FILE, "b")}, {}),
     "tracked file becomes a folder": ({}, {"base.txt": None, "base.txt/x": (FILE, "b")}, {}),
-    "tracked link becomes a folder": ({"l": (LINK, "d")}, {"l": None, "l/x": (FILE, "b")}, {}),
+    "tracked link becomes a folder": ({"l": (LINK, "d")}, {"l": None, "l/tracked": (FILE, "b")}, {}),
     "submodule gets a new commit": ({"s": (SUBMODULE, "")}, {"s": (SUBMODULE, "")}, {"s/mine": "mine"}),
     "submodule goes away": ({"s": (SUBMODULE, "")}, {"s": None}, {"s/mine": "mine"}),
     "empty submodule becomes a folder": ({"s": (SUBMODULE, "")}, {"s": None, "s/x": (FILE, "b")}, {}),
