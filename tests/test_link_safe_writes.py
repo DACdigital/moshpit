@@ -141,6 +141,14 @@ def test_evidence_is_copied_in_chunks_to_a_temp_name(tmp_path, monkeypatch):
     assert copy.stat().st_size == size
 
 
+@pytest.mark.parametrize("length", [234, 255])  # bytes: the longest names leave no room for a longer temp name
+def test_evidence_with_a_very_long_file_name_is_stored(tmp_path, length):
+    name = "n" * (length - 4) + ".png"
+    out = evidence_run(tmp_path, f"echo x > {{evidence}}/test-s1/{name}")
+    assert out["ok"]
+    assert [p.name for p in (tmp_path / "data").rglob("*.png")] == [name]
+
+
 class BreaksAfterOneChunk:
     def __init__(self):
         self.sizes = []
