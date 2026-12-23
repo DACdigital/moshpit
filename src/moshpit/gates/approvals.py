@@ -147,9 +147,11 @@ def show_verdict(conn, project_id: str, approval_id: str, verdict: dict, overrid
 
 
 def _not_ready_to_sign(conn, project_id: str) -> bool:
-    """Discovery ran and has no ready verdict. A project with no Discovery row has no verdict to wait for."""
-    return conn.execute("SELECT 1 FROM discovery WHERE project_id = ? AND (stage != 'ready' OR"
-                        " json_extract(verdict, '$.best') IS NOT 1)", (project_id,)).fetchone() is not None
+    """Discovery started and has no ready verdict. Before it starts there is no verdict to wait for, and a sign
+    raised then is already marked as an override."""
+    return conn.execute("SELECT 1 FROM discovery WHERE project_id = ? AND stage != 'not_started' AND"
+                        " (stage != 'ready' OR json_extract(verdict, '$.best') IS NOT 1)",
+                        (project_id,)).fetchone() is not None
 
 
 def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, raised_by_role: str, actor_type: str,
