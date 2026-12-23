@@ -145,7 +145,7 @@ PAGE_JS = """([minTarget, minFont, maxPer, narrow]) => {
 
 def _collect_into(errors: list[str]) -> Callable[[Any], None]:
     """A pageerror handler that keeps the first 200 characters of each error in `errors`."""
-    return lambda e: errors.append(str(e)[:200])
+    return lambda e: errors.append(agent_text(str(e))[:200])
 
 
 def _load_failure(url: str, why: str) -> dict:

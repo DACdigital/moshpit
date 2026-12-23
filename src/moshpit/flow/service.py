@@ -2461,7 +2461,7 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
         ok, out = await deps.install(p["repo_path"], a["payload"]["package"], a["payload"]["version"])
-        reason = forge.safe_reason(error_block(out))  # no token, at most 300 characters
+        reason = error_block(out)
         with self.conn() as c:
             audit.record(c, pid, "installed dependency" if ok else "dependency install failed", "approval", a["id"],
                          {"package": a["payload"]["package"], "version": a["payload"]["version"], "output": reason},

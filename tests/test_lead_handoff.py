@@ -2038,7 +2038,7 @@ def test_a_message_that_cannot_be_sent_scrubs_and_cuts_the_reason(env, monkeypat
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert message.startswith("broke at <path>: xxx") and len(message) == 300
+    assert message.startswith("broke at <path>: xx xx") and len(message) == 300
 
 
 def test_a_run_that_crashes_outside_a_switch_scrubs_and_cuts_the_reason(env, monkeypatch):
@@ -2952,7 +2952,7 @@ def test_a_message_that_cannot_be_forwarded_to_the_fresh_run_scrubs_and_cuts_the
     asyncio.run(go())
     (err,) = env.q("SELECT payload FROM run_event WHERE kind = 'error'")
     message = json.loads(err["payload"])["message"]
-    assert message.startswith("broke at <path>: xxx") and len(message) == 300
+    assert message.startswith("broke at <path>: xx xx") and len(message) == 300
 
 
 def test_a_message_that_cannot_be_sent_at_the_resume_of_a_cut_turn_scrubs_and_cuts_the_reason(env, monkeypatch):
@@ -2977,4 +2977,4 @@ def test_a_message_that_cannot_be_sent_at_the_resume_of_a_cut_turn_scrubs_and_cu
     asyncio.run(go())
     (err,) = seen["errors"]
     assert err["kind"] == "message_send"
-    assert err["message"].startswith("broke at <path>: xxx") and len(err["message"]) == 300
+    assert err["message"].startswith("broke at <path>: xx xx") and len(err["message"]) == 300

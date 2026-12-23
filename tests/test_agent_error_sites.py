@@ -241,8 +241,8 @@ def test_the_review_post_audit_has_no_path(proj, tmp_path):  # noqa: F811
 
     review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CHANGES, "feat", Boom())
     detail = proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'").fetchone()["detail"]
-    assert clean(detail) and "gh api failed" in detail, detail
-    assert "ghp_" not in detail and "failed with ***" in detail, detail  # the site's own removal, not only the audit log's
+    assert clean(detail.replace("<secret>", "")) and "gh api failed" in detail, detail
+    assert "ghp_" not in detail and "failed with <secret>" in detail, detail  # the site's own removal, not only the audit log's
 
 
 def test_an_unparsable_handoff_setting_is_audited_without_a_line_of_the_file(env):  # noqa: F811

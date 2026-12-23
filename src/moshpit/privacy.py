@@ -56,12 +56,53 @@ def cut_file_quotes(text: str) -> str:
     return _YAML_QUOTE.sub("", text)
 
 
+# Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
+_TOKEN = re.compile(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", re.IGNORECASE)
+_LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
+_URL_QUERY = re.compile(r"(\b\w+://[^\s?\"'`<>]*)\?[^\s\"'`<>]*")  # a key of a package index or a remote sits there
+# The start of a new line of an installer's report. Any other line continues the one before it.
+_NEW_ITEM = re.compile(r"(?:├─▶|╰─▶|caused by:|hint:|warning:|\[stderr\]|error:|×)", re.IGNORECASE)
+
+
+def _unwrap(text: str) -> str:
+    """Undo the line wrap of an installer's report, which splits a path with spaces."""
+    lines: list[str] = []
+    new = True
+    for line in text.splitlines():
+        line = line.strip().removeprefix("│").strip()
+        if not line:
+            lines.append("")
+        elif new or _NEW_ITEM.match(line):
+            lines.append(line)
+        else:
+            lines[-1] += " " + line
+        new = not line
+    return "\n".join(lines)
+
+
+def safe_text(text: str, *, limit: int | None = None, tail: bool = False, wrapped: bool = False,
+              long_tokens: bool = False) -> str:
+    """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
+    URL queries, hide paths, and only then cut, so no cut or line break leaves a piece of a path or a key.
+    `long_tokens` also hides any long run: for command output, not for text that names files and tools."""
+    if wrapped:
+        text = _unwrap(text)
+    text = _TOKEN.sub("<secret>", _URL_QUERY.sub(r"\1", text))
+    if long_tokens:
+        text = _LONG_TOKEN.sub("<secret>", text)
+    text = hide_paths(scrub_paths(text))
+    if limit is None:
+        return text
+    return text[-limit:] if tail else text[:limit]
+
+
 def error_block(text: str) -> str:
-    """What a failed installer says went wrong: from its first `error:` or `×` line on, on one line, paths hidden.
-    With no such line, the last line."""
-    lines = [line.strip() for line in text.strip().splitlines()] or [""]
-    start = next((i for i, line in enumerate(lines) if line.startswith(("error:", "×"))), len(lines) - 1)
-    return " ".join(hide_paths("\n".join(lines[start:])).split("\n"))
+    """What a failed installer says went wrong: from its first `error:` or `×` line on, on one line, at most 300
+    characters. With no such line, the last line."""
+    lines = text.strip().splitlines() or [""]
+    start = next((i for i, line in enumerate(lines) if line.strip().startswith(("error:", "×"))), len(lines) - 1)
+    block = safe_text("\n".join(lines[start:]), wrapped=True, long_tokens=True)
+    return " ".join(block.split())[:300]
 
 
 def _cut_output(text: str) -> str:
@@ -72,7 +113,7 @@ def _cut_output(text: str) -> str:
 def agent_text(text: str) -> str:
     """Error text that an agent may read: no git or setup output, no quoted file lines, no absolute or home path.
     Relative paths and the other lines stay: the agent needs them to act."""
-    return hide_paths(cut_file_quotes(_cut_output(text)))
+    return safe_text(cut_file_quotes(_cut_output(text)))
 
 
 def agent_error(e: BaseException) -> str:
@@ -84,14 +125,10 @@ def short_reason(text: str) -> str:
     """A failure reason for a task's history or a run event: the first line, no paths, no key-like tokens, at most
     200 characters. Only a leading exception name is spared."""
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-    line = re.sub(r"\S*/\S*", "<path>", hide_paths(_cut_output(line)))  # every path, not only one under the home directory
     lead = _LEAD.match(line)
     head, line = (lead.group(0), line[lead.end():]) if lead and _exception_name(lead.group(1)) else ("", line)
-    # `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
-    line = re.sub(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", "<secret>", line,
-                  flags=re.IGNORECASE)
-    line = re.sub(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])", "<secret>", line)  # any long token, also before ": "
-    return (head + line)[:200]
+    line = safe_text(_cut_output(line), long_tokens=True)
+    return (head + re.sub(r"\S*/\S*", "<path>", line))[:200]  # every path, also a relative one
 
 
 NEUTRAL = "po"
