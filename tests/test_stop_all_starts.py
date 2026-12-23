@@ -547,3 +547,19 @@ def test_a_task_that_moved_on_is_no_stuck_review(env):  # noqa: F811
                  actor_type="moshpit", actor_id="moshpit")
     env.conn.commit()
     assert retry.review_step_stuck(env.conn, "demo", tid) is False  # its history says stuck; the task no longer is
+
+
+def test_a_resume_pressed_just_before_a_kill_leaves_the_task_set_aside(env):  # noqa: F811
+    hang(env)
+    tid = env.task("stopped", "ready")
+
+    async def go():
+        first = await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        await env.mgr.kill_all()
+        await env.until(lambda: env.run(first["id"])["status"] == "interrupted")
+        with stops.decision(env.mgr.kills - 1), pytest.raises(RunError) as e:  # decided before that Kill
+            await env.mgr.resume_run("demo", first["id"], manual=True)
+        assert e.value.code == "START_STOPPED" and task(env, tid)["status"] == "stuck"
+
+    asyncio.run(go())
