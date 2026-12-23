@@ -40,9 +40,11 @@ def api(tmp_path, repo, monkeypatch):
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
     with TestClient(app, base_url=LOCAL, headers=OWN) as c:
-        c.sdk, c.repo = sdk, repo
+        c.sdk, c.repo, c.threads = sdk, repo, []
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
         yield c
+        for t in c.threads:  # also when a test failed: the client cannot close under a running request
+            t.join(timeout=30)
 
 
 def view(api, url=ROLE):
@@ -78,9 +80,18 @@ def commit_file(api, path, text, message="outside edit"):
     run_git(api.repo, "commit", "-q", "-m", message, "--", path)
 
 
-def audit_rows(api):
+def audit_rows(api, action="edited prompt"):
     rows = api.get("/v1/projects/demo/audit?limit=200").json()["items"]
-    return [r for r in rows if r["action"] == "edited prompt"]
+    return [r for r in rows if r["action"] == action]
+
+
+def role_in_use(api):
+    """The role text as the database has it: what the next run gets."""
+    return api.get("/v1/projects/demo/agents/A-05").json()["prompt"]["role"]
+
+
+def synced_commit(api):
+    return api.get("/v1/projects").json()["items"][0]["synced_commit"]
 
 
 def test_the_view_names_the_text_and_who_gets_it(api):
@@ -180,16 +191,12 @@ def test_a_file_that_changed_meanwhile_is_not_overwritten(api):
     assert save(api, "My text.").status_code == 200
 
 
-def test_the_save_waits_for_the_repo_lock(api):
-    """Another writer holds the lock with a change that is written and not yet committed. The save must not look at that
-    state: it waits, and then sees the committed text."""
-    base, done, polls = view(api)["base"], [], []
-    f = api.repo / ROLE_FILE
-    probe = db.connect(api.app.state.db_path)
+def write_lock_held(api, done, wait_s=None):
+    """Wait until another request holds the database write lock 50 polls in a row, or has answered into `done`."""
+    polls, probe = [], db.connect(api.app.state.db_path)
     probe.execute("PRAGMA busy_timeout = 0")
 
-    def waiting():
-        """The save holds the database write lock, 50 polls in a row, or it has answered (it did not wait)."""
+    def held():
         try:
             probe.execute("BEGIN IMMEDIATE")
             probe.rollback()
@@ -198,18 +205,72 @@ def test_the_save_waits_for_the_repo_lock(api):
             polls.append(1)
         return done or len(polls) >= 50
 
-    t = threading.Thread(target=lambda: done.append(save(api, "My text.", base=base)), daemon=True)
     try:
-        with REPO_LOCK:
-            f.write_text(f.read_text() + "First.\n")
-            t.start()
-            until(waiting, "the save waits for the lock")
-            assert not done, done[0].text
-            run_git(api.repo, "commit", "-q", "-m", "first", "--", ROLE_FILE)
-        t.join(timeout=30)
+        until(held, "the write lock is held", wait_s)
     finally:
         probe.close()
+
+
+def in_thread(api, call):
+    """Run `call` in a thread. Gives the thread and the list its answer goes to."""
+    done = []
+    t = threading.Thread(target=lambda: done.append(call()), daemon=True)
+    api.threads.append(t)
+    t.start()
+    return t, done
+
+
+def test_the_save_waits_for_the_repo_lock(api):
+    """Another writer holds the lock with a change that is written and not yet committed. The save must not look at that
+    state: it waits, and then sees the committed text."""
+    base, f = view(api)["base"], api.repo / ROLE_FILE
+    with REPO_LOCK:
+        f.write_text(f.read_text() + "First.\n")
+        t, done = in_thread(api, lambda: save(api, "My text.", base=base))
+        write_lock_held(api, done)
+        assert not done, done[0].text
+        run_git(api.repo, "commit", "-q", "-m", "first", "--", ROLE_FILE)
+    t.join(timeout=30)
     refused(done[0], 409, "PROMPT_CHANGED")
+
+
+def test_the_view_and_the_preview_wait_for_the_repo_lock(api):
+    """In the middle of another writer's commit the file is not committed. That is no reason to call it so."""
+    f, polls = api.repo / ROLE_FILE, []
+    with REPO_LOCK:
+        f.write_text(f.read_text() + "First.\n")
+        a, seen = in_thread(api, lambda: api.get(ROLE))
+        b, diffs = in_thread(api, lambda: api.post(f"{ROLE}/preview", json={"text": "My text."}))
+        # a count of polls, no event tells that a request waits; both answer within it when they do not wait
+        until(lambda: polls.append(1) or (seen and diffs) or len(polls) >= 100, "both requests wait")
+        assert not seen and not diffs
+        run_git(api.repo, "commit", "-q", "-m", "first", "--", ROLE_FILE)
+    a.join(timeout=30)
+    b.join(timeout=30)
+    assert seen[0].json()["text"].endswith("First.") and "-First." in diffs[0].json()["diff"]
+
+
+def test_a_sync_cannot_put_back_a_text_older_than_the_last_save(api):
+    """A sync keeps the database write lock from before it reads the files, so a save comes before or after it whole."""
+    base = view(api)["base"]
+    with REPO_LOCK:  # stops the sync while it loads the files
+        s, synced = in_thread(api, lambda: api.post("/v1/projects/demo/sync"))
+        write_lock_held(api, synced, wait_s=10)
+        assert not synced
+        t, saved = in_thread(api, lambda: save(api, "My text.", base=base))
+    s.join(timeout=30)
+    t.join(timeout=30)
+    assert (synced[0].status_code, saved[0].status_code) == (200, 200)
+    assert view(api)["problem"] is None and role_in_use(api) == "My text."
+
+
+def test_a_sync_of_a_broken_definition_leaves_no_lock_behind(api):
+    f = api.repo / ".moshpit" / "project.yaml"
+    old = f.read_text()
+    f.write_text("[")
+    assert api.post("/v1/projects/demo/sync").status_code == 422
+    f.write_text(old)
+    assert save(api, "My text.").status_code == 200
 
 
 @pytest.mark.parametrize(("change", "code"), [
@@ -250,23 +311,63 @@ def test_a_repo_git_cannot_read_is_refused(api):
     refused(save(api, "My text.", base=base), 409, "PROMPT_UNREADABLE")
 
 
-@pytest.mark.parametrize("secret", [f"use {KEY}", f"see {Path.home()}/notes.md"], ids=["key", "home"])
-def test_text_with_a_secret_or_a_local_path(api, secret):
-    """The view hides such text, so an edit would write the hidden form over the real one."""
+DIGITS = "0123456789" * 4
+SECRETS = [  # built from parts: no literal for a secret scan
+    f"use {KEY}", "ghp" + "_" + DIGITS, "github" + "_pat_" + DIGITS, "glpat" + "-" + DIGITS, "xoxb" + "-" + DIGITS,
+    "AKIA" + "FAKE" * 4, "sk_" + "live_" + "FAKE" * 4, "AIza" + "FAKE" * 8, "Authorization: Bearer " + DIGITS,
+    "ey" + "JmYWtl.eyJmYWtl.c2lnbmF0dXJl", "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIfake\n-----END RSA " + "PRIVATE KEY-----",
+    "clone https://bob:" + "fakepass@example.com/x.git", "db is postgres://:" + "fakepass@localhost/app",
+    "notes in /home/alex/notes.md", "see `/Users/alex/x`", "file:///home/alex/x", f"see {Path.home()}/notes.md",
+]
+ORDINARY = [
+    "Call GET /v1/users for the list.", "Keep the API under /api/orders.", "Run `/review` first.",
+    "Write logs to /dev/null.", "Mount /app in docker", "Set DEBUG=true before the tests.", "Commit with LANG=C",
+    "Never print a token: hide it.", "Password: at least 12 characters.", "Use the sort_key: name",
+    "See https://example.com/search?q=riff&page=2", "Open http://localhost:5173/@vite/client",
+    "Clone ssh://git@example.com/x.git", "Use sk-learn, or sk-learn-extra for more.", "A GitHub token starts with ghp_",
+    "Use Bearer authentication on every route.", "Fixed in 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567.",
+    "Serve /api/home/page and https://example.com/home/page", "Never write to /home/$USER or ~/.ssh.",
+]
+
+
+def test_ordinary_text_is_no_secret(api):
+    for text in ORDINARY:
+        r = api.post(f"{ROLE}/preview", json={"text": text})
+        assert r.status_code == 200, (text, r.text)
+    text = "\n".join(ORDINARY)
+    assert save(api, text, reason="Call /v1/users, set DEBUG=true").status_code == 200
+    v = view(api)
+    assert v["text"] == text and v["problem"] is None and v["history"][0]["text"] == text  # shown as it is
+
+
+def test_a_real_secret_is_refused_and_its_line_is_named(api):
+    for secret in SECRETS:
+        r = api.post(f"{ROLE}/preview", json={"text": f"Play.\n\n{secret}\nStop."})
+        refused(r, 422, "PROMPT_HAS_SECRET")
+        assert "Line 3 " in r.json()["error"]["message"], secret
+        refused(save(api, "My text.", reason=secret), 422, "BAD_REASON")
+
+
+@pytest.mark.parametrize("secret", [f"use {KEY}", "see /home/alex/notes.md"], ids=["key", "home"])
+def test_a_committed_secret_is_never_shown(api, secret):
     base = view(api)["base"]
     refused(save(api, secret), 422, "PROMPT_HAS_SECRET")
-    refused(api.post(f"{ROLE}/preview", json={"text": secret}), 422, "PROMPT_HAS_SECRET")
-    text = (api.repo / ROLE_FILE).read_text() + secret + "\n"
+    front, body = (api.repo / ROLE_FILE).read_text().rsplit("---\n", 1)
+    text = f"{front}---\nPlay.\n{secret}\n"
     commit_file(api, ROLE_FILE, text)
     r = api.get(ROLE)
-    assert r.json()["text"] is None and r.json()["problem"] and r.json()["history"][0]["text"] is None
-    assert KEY not in r.text and str(Path.home()) not in r.text
+    assert r.json()["text"] is None and "Line 2 " in r.json()["problem"] and r.json()["history"][0]["text"] is None
+    assert secret not in r.text
     refused(save(api, "My text.", base=base), 409, "PROMPT_HAS_SECRET")
     assert (api.repo / ROLE_FILE).read_text() == text
 
 
-def test_a_reason_with_a_secret_is_refused(api):
-    refused(save(api, "My text.", reason=f"key {KEY}"), 422, "BAD_REASON")
+@pytest.mark.parametrize("text", ["sk-" * 6000, "Bearer " * 2800, "Bearer " + "a" * 19_000, "://" * 6000, "a://:" * 4000,
+                                  "eyJ-" * 5000, "/home/" * 3300, "-----BEGIN " * 1800],
+                         ids=["sk", "bearer", "long", "scheme", "login", "jwt", "home", "pem"])
+def test_the_check_of_large_hostile_text_ends(api, text):
+    """The per-test timeout is the check: a quadratic pattern does not end in time on these."""
+    assert api.post(f"{ROLE}/preview", json={"text": text}).status_code in (200, 422)
 
 
 @pytest.mark.parametrize(("text", "reason", "code"), [
@@ -328,8 +429,8 @@ def test_a_failed_write_changes_nothing(api):
     assert save(api, text, base=base).status_code == 200  # nothing left behind stops the next save
 
 
-def test_after_a_failed_database_write_a_sync_loads_the_committed_text(api):
-    """The file is the truth: when the row cannot be written after the commit, the next sync brings it in."""
+def lose_the_database_write(api):
+    """A save whose row cannot be written after the commit."""
     base = view(api)["base"]
     conn = db.connect(api.app.state.db_path)
     try:
@@ -338,14 +439,63 @@ def test_after_a_failed_database_write_a_sync_loads_the_committed_text(api):
         conn.commit()
         with pytest.raises(Exception, match="disk"):
             save(api, "My text.", base=base)
-        assert "My text." not in api.get("/v1/projects/demo/agents/A-05").json()["prompt"]["role"]
         conn.execute("DROP TRIGGER no_audit")
         conn.commit()
     finally:
         conn.close()
-    assert view(api)["text"] == "My text."
+
+
+def commit_outside(api):
+    front, _ = (api.repo / ROLE_FILE).read_text().rsplit("---\n", 1)
+    commit_file(api, ROLE_FILE, f"{front}---\nMy text.\n")
+
+
+@pytest.mark.parametrize("change", [lose_the_database_write, commit_outside])
+@pytest.mark.parametrize("repair", ["save", "sync"])
+def test_a_text_the_agents_do_not_run_yet_is_named_and_can_be_loaded(api, change, repair):
+    old = role_in_use(api)
+    change(api)
+    v = view(api)
+    assert v["text"] == "My text." and "older text" in v["problem"] and role_in_use(api) == old
+    head = run_git(api.repo, "rev-parse", "HEAD")
+    if repair == "save":  # the same text again
+        assert save(api, "My text.", reason="load it").status_code == 200
+        [row] = audit_rows(api, "loaded prompt")
+        assert row["detail"] == {"file": ROLE_FILE, "commit": head, "reason": "load it"}
+    else:
+        assert api.post("/v1/projects/demo/sync").status_code == 200
+    assert run_git(api.repo, "rev-parse", "HEAD") == head and synced_commit(api) == head
+    assert view(api)["problem"] is None and "My text." in sent_prompt(api)
+    refused(save(api, "My text."), 409, "PROMPT_SAME")
+
+
+def test_the_synced_commit_moves_only_when_nothing_else_waits_for_a_sync(api):
+    """A run records it as the definition it used."""
+    save(api, "One.")
+    assert synced_commit(api) == run_git(api.repo, "rev-parse", "HEAD")
+    (api.repo / "app.py").write_text("x = 1\n")
+    run_git(api.repo, "add", "app.py")
+    run_git(api.repo, "commit", "-q", "-m", "code")
+    save(api, "Two.")  # code is no definition
+    now = synced_commit(api)
+    assert now == run_git(api.repo, "rev-parse", "HEAD")
+    for path, old, new in ((ROLE_FILE, "max_turns: 60", "max_turns: 7"),  # the settings of the same file
+                           (AGENT_FILE, "seed: 1185", "seed: 7")):
+        commit_file(api, path, (api.repo / path).read_text().replace(old, new))
+        save(api, f"After {path}.")
+        assert synced_commit(api) == now, path
+        assert api.post("/v1/projects/demo/sync").status_code == 200
+        now = synced_commit(api)
+        assert now == run_git(api.repo, "rev-parse", "HEAD")
+
+
+def test_the_names_are_cleaned(api):
+    for path, name in ((ROLE_FILE, "name: Backend developer"), (AGENT_FILE, "stage_name: Garage Gus")):
+        commit_file(api, path, (api.repo / path).read_text().replace(name, f"{name.split(':')[0]}: Gus {KEY}"))
     assert api.post("/v1/projects/demo/sync").status_code == 200
-    assert "My text." in sent_prompt(api)
+    v = view(api)
+    assert v["name"] == "Gus <secret>" and v["agents"][0]["stage_name"] == "Gus <secret>"
+    assert view(api, AGENT)["name"] == "Gus <secret>"
 
 
 def test_the_preview_shows_the_difference_and_writes_nothing(api):
