@@ -235,7 +235,7 @@ def test_a_scenario_note_sent_back_during_a_kill_reaches_the_writer_after_it(env
     asyncio.run(go())
 
 
-def test_a_background_step_that_succeeds_reports_no_failure(env, caplog):  # noqa: F811
+def test_a_background_step_that_succeeds_is_not_kept_and_reports_no_failure(env, caplog):  # noqa: F811
     hang(env)
     with env.mgr._db() as c:
         assert acceptance.claim(c, "demo", "R-1")
@@ -250,3 +250,4 @@ def test_a_background_step_that_succeeds_reports_no_failure(env, caplog):  # noq
 
     asyncio.run(go())
     assert [r.message for r in caplog.records if r.message.startswith("background step")] == []
+    assert env.q("SELECT * FROM held_step") == []
