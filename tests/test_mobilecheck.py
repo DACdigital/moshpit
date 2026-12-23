@@ -5,6 +5,7 @@ import functools
 import http.server
 import json
 import threading
+from urllib.parse import quote, unquote
 
 import pytest
 import yaml
@@ -138,6 +139,34 @@ def site(tmp_path_factory):
     srv.shutdown()
 
 
+@pytest.fixture
+def redirect_sites(tmp_path_factory):
+    """Two servers that both serve GOOD at /dest.html; the first 302-redirects /go/<urlencoded url> to that url.
+    The second listens on 127.0.0.2: a reachable host that is not 127.0.0.1 or localhost."""
+    root = tmp_path_factory.mktemp("redirect")
+    (root / "dest.html").write_text(GOOD)
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a, **k):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/go/"):
+                self.send_response(302)
+                self.send_header("Location", unquote(self.path[len("/go/"):]))
+                self.end_headers()
+                return
+            super().do_GET()
+
+    servers = [http.server.ThreadingHTTPServer((host, 0), functools.partial(Handler, directory=str(root)))
+               for host in ("127.0.0.1", "127.0.0.2")]
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield [f"http://{srv.server_address[0]}:{srv.server_address[1]}" for srv in servers]
+    for srv in servers:
+        srv.shutdown()
+
+
 def kinds(res):
     return {f["kind"] for f in res["findings"]}
 
@@ -230,6 +259,26 @@ def test_load_problems_are_findings_not_skips(site):
     assert "empty-page" in kinds(check(site, "empty"))
     down = mobilecheck.check_pages(["http://127.0.0.1:1/"], "phone")
     assert down["findings"][0]["kind"] == "page-load-failed" and "page did not load" in down["findings"][0]["detail"]
+
+
+def test_a_redirect_to_another_host_is_a_finding(redirect_sites):
+    pytest.importorskip("playwright")
+    if not find_chrome():
+        pytest.skip("no browser")
+    first, second = redirect_sites
+    res = mobilecheck.check_pages([f"{first}/go/{quote(second + '/dest.html', safe='')}"], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"]
+    assert "127.0.0.2" in res["findings"][0]["detail"]
+
+
+def test_a_redirect_that_stays_on_loopback_is_not_a_finding(redirect_sites):
+    pytest.importorskip("playwright")
+    if not find_chrome():
+        pytest.skip("no browser")
+    first, _second = redirect_sites
+    alias = first.replace("//127.0.0.1", "//localhost")
+    res = mobilecheck.check_pages([f"{first}/go/{quote(alias + '/dest.html', safe='')}"], "phone")
+    assert res["findings"] == []
 
 
 def test_the_script_prints_json(site, capsys):
@@ -464,7 +513,8 @@ def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, mo
 def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     for cfg in ({"url": "http://example.org:{port}/"}, {"url": "http://127.0.0.1:{port}/", "paths": ["http://x.test/"]},
-                {"url": "http://127.0.0.1:{port}/", "paths": ["//x.test/"]}):
+                {"url": "http://127.0.0.1:{port}/", "paths": ["//x.test/"]},
+                {"url": "http://127.0.0.1:{port}/", "paths": ["foo:bar"]}):
         r = mobilecheck.run_project({"config": {"start_command": "true", **cfg}, "viewports": ["phone"]}, tmp_path)
         assert r["status"] == "fail" and "mobile_check" in r["message"]
 
