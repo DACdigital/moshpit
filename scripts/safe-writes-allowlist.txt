@@ -11,9 +11,6 @@ src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadm
 src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/sources.py:_write:write: pending: write part 3 (discovery and agent files)
-src/moshpit/flow/po.py:_write:write: pending: write part 3 (discovery and agent files)
-src/moshpit/api.py:create_agent:write: pending: write part 3 (discovery and agent files)
 src/moshpit/flow/acceptance.py:run:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:prune:write: pending: write part 4 (open-PR files)
 src/moshpit/worktree.py:create:write: pending: write part 4 (open-PR files); the base is .worktrees or worktree_dir of the checkout. check_worktree_dir checks it at one moment; part 4 walks the base with a descriptor
