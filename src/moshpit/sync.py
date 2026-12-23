@@ -102,14 +102,12 @@ def _role_file(role_id: str) -> str:
 def _as_committed(repo: Path, commit: str | None, paths: list[str]) -> set[str]:
     """The files whose working text is what `commit` holds: only a proposal from one of these may name it."""
     same = set()
-    with REPO_LOCK:
-        for path in paths:
-            try:
-                r = git(repo, "show", f"{commit}:{path}", check=False)
-                if r.returncode == 0 and _text(r.stdout) == read_text_safe(repo / path):
-                    same.add(path)
-            except (UnicodeDecodeError, ReadError):  # one side is not readable text: they are not the same
-                pass
+    for path in paths:
+        try:  # a file the commit lacks shows as empty text
+            if git(repo, "show", f"{commit}:{path}", check=False).stdout == read_text_safe(repo / path):
+                same.add(path)
+        except (UnicodeDecodeError, ReadError):  # one side is not readable text: they are not the same
+            pass
     return same
 
 

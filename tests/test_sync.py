@@ -197,7 +197,7 @@ def test_a_definition_whose_file_is_gone_is_proposed_without_a_commit(conn, repo
     assert offered(conn) == {"setup": ("make setup", ".moshpit/project.yaml", None)}
 
 
-@pytest.mark.parametrize("at_head", [b"",b"# \xff not UTF-8\n"], ids=["edited", "head-is-not-utf-8"])
+@pytest.mark.parametrize("at_head", [b"", b"#\xff not UTF-8\n"], ids=["edited", "head-is-not-utf-8"])
 def test_a_proposal_names_a_commit_only_when_that_commit_holds_the_file(conn, repo, at_head):
     write_template(repo, "Demo")
     write_commands(repo, role="make eval")
