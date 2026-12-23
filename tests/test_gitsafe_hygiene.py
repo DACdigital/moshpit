@@ -546,8 +546,9 @@ def _packed(mirror: Path, *lines: str) -> None:
 def test_a_replace_ref_in_packed_refs_is_refused(mirror):
     sha = "a" * 40
     _packed(mirror, f"{sha} refs/heads/main", f"{sha} refs/replace/{sha}")
-    with pytest.raises(gitsafe.MirrorRefused, match="refs/replace"):
+    with pytest.raises(gitsafe.MirrorRefused, match="refs/replace") as e:
         gitsafe.check_mirror(mirror)
+    assert e.value.category == "replace"
 
 
 def test_a_peeled_line_and_plain_packed_refs_pass(mirror):
@@ -560,8 +561,9 @@ def test_a_packed_refs_that_is_a_symlink_is_refused(mirror, tmp_path):
     real = tmp_path / "elsewhere"
     real.write_text("# pack-refs\n")
     (mirror / "packed-refs").symlink_to(real)
-    with pytest.raises(gitsafe.MirrorRefused):
+    with pytest.raises(gitsafe.MirrorRefused) as e:
         gitsafe.check_mirror(mirror)
+    assert e.value.category == "symlink"
 
 
 def test_an_unreadable_packed_refs_is_refused(mirror, monkeypatch):
