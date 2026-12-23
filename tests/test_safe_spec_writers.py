@@ -133,6 +133,7 @@ def test_a_roadmap_behind_a_linked_project_folder_is_not_read(conn, project, rep
 
 def test_the_advisor_does_not_read_a_roadmap_behind_a_linked_project_folder(conn, project, repo, outside):
     write(conn, project)
+    project = {**project, "name": "Demo"}
     assert "- M1 Core" in advisor.prompt(conn, project, [])
     move_out_and_link(repo / ".moshpit", outside)
     assert "- M1 Core" not in advisor.prompt(conn, project, [])
