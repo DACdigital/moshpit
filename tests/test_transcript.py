@@ -29,9 +29,11 @@ def test_repeated_message_id_counts_usage_and_tool_once(tmp_path):
     once (not per line) and a tool id seen before is not added to tool_calls again."""
     u = {"input_tokens": 100, "output_tokens": 40, "cache_read_input_tokens": 1000,
          "cache_creation_input_tokens": 50}
+    text = _assistant("m1", u)
+    text["message"]["content"] = [{"type": "text", "text": "hi"}]  # not a tool call
     path = _write(tmp_path, "sess", [
         _assistant("m1", u, ("t1", "Read")),
-        _assistant("m1", u),
+        text,
         _assistant("m1", u, ("t1", "Read")),
         _assistant("m2", {"input_tokens": 50, "output_tokens": 20}, ("t2", "Bash")),
     ])
@@ -67,6 +69,15 @@ def test_skipped_line_contributes_nothing(tmp_path, bad):
     assert s.cache_read == 0
     assert s.cache_write == 0
     assert s.tool_calls == [{"id": "t1", "name": "Read"}]
+
+
+def test_bad_byte_does_not_stop_the_read(tmp_path):
+    """A byte that is not UTF-8 does not make summarize raise: the good line after it still counts."""
+    path = tmp_path / "sess.jsonl"
+    good = json.dumps(_assistant("m1", {"input_tokens": 10, "output_tokens": 5}))
+    path.write_bytes(b"\xff\n" + good.encode() + b"\n")
+    s = transcript.summarize(path)
+    assert (s.calls, s.tokens_in, s.tokens_out) == (1, 10, 5)
 
 
 def test_context_sum_and_max_per_call(tmp_path):
