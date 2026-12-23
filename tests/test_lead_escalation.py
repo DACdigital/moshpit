@@ -404,7 +404,7 @@ def test_one_row_that_cannot_be_escalated_does_not_stop_the_others(world):
 def test_a_bad_setting_is_audited_once_per_project_not_once_per_scan(world):
     """The scan runs every minute: a setting that cannot be read is audited once per project, not once per scan."""
     world.lead_section(answer_timeout_min=0)
-    old = world.ask()
+    world.ask()
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 5)
     fresh = world.ask()  # not overdue, so the next scan reads the setting for this project again
     world.lead.escalate_unanswered()

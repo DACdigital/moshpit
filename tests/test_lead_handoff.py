@@ -954,7 +954,7 @@ def test_no_more_than_three_handoffs_an_hour(env):
         lead = la(env, clock=lead_clock(env))
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
-        for i in range(6):
+        for _ in range(6):
             env.now += 301
             await lead.tick()
             await env.until(lambda: len(env.mgr.lead_runs("demo")) == 1)

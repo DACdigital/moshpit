@@ -476,7 +476,7 @@ def test_a_started_row_older_than_the_limit_opens_no_window(build):
     from moshpit.flow import replan
     f = build
     r, agent = ended_replan(f)
-    detail = '{"planner": "%s"}' % agent
+    detail = f'{{"planner": "{agent}"}}'
     old = (datetime.now(UTC) - timedelta(seconds=replan.START_LIMIT_S + 30)).isoformat(timespec="seconds")
     audit_row(f, "started replan", r.aid, detail, ts=old)
     with pytest.raises(GateError) as e:
