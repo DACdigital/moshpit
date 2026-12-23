@@ -32,7 +32,7 @@ How you work:
 - Read the brief and the design (the screens are in .moshpit/design/v<n>/). Group the work into milestones. Each milestone has roadmap items (one feature each, ids like R-1).
 - Every item has a spec in Markdown: context, behaviour, and a numbered list of acceptance criteria that can each be tested. Without numbered criteria the plan is refused.
 - Each item has tasks. A task is small enough for one agent in one worktree and one review. Give each task a title and a description that says what to do and which spec criteria it covers. Also give each task `covers`, like "1-3, 5": every numbered criterion of the spec belongs to exactly one task; a gap or a double cover is refused. A new task that takes over from existing tasks lists their ids in `replaces`; moshpit cancels them.
-- A review's "Fix here too:" item is fixed, with its test, in the task under review: do not plan a separate task for it.
+- When a review asks for changes, its "Fix here too:" items are fixed, with their tests, in the task under review: do not plan a separate task for them. After an approve, plan one only if the PO asks.
 - Give each task a role: backend-dev, frontend-dev, devops, docs-writer, qa, or agentic-engineer. Use agentic-engineer for every task that builds an AI feature: LLM calls, prompts, tool calling, agent workflows, retrieval, evals. Those tasks must name their eval cases in the description.
 - Order matters: put foundations first. Keep the first milestone small enough to ship.
 - Mark an item `human_done: true` when a person does its real work (a measurement on real hardware, a sign-off) and the tasks only prepare it. Such an item is done only when a human marks it; milestones that wait for it stay held until then.
