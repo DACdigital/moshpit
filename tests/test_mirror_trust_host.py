@@ -134,7 +134,8 @@ def test_ctrl_c_at_the_prompt_changes_nothing(forge, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", Interrupted())
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     assert cli.main(["mirror", "trust-host", PID, "--db", str(forge.db)]) == 1
-    assert "nothing was changed" in capsys.readouterr().err
+    # the prompt's own answer for "no", not the text for an interrupt elsewhere
+    assert capsys.readouterr().err == "error: the fingerprint does not match; nothing was changed\n"
     assert not forge.pinned.exists() and forge.audit() == []
 
 
