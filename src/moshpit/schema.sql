@@ -471,14 +471,12 @@ CREATE TABLE IF NOT EXISTS stop_work (
   PRIMARY KEY (project_id, work)
 );
 
-
 -- Tasks a person started work on during a Kill the amps (schema 29, moshpit/stops.py): the Kill no longer holds them.
 CREATE TABLE IF NOT EXISTS stop_lift (
   project_id TEXT NOT NULL REFERENCES project(id),
   task_id TEXT NOT NULL,
   PRIMARY KEY (project_id, task_id)
 );
-
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

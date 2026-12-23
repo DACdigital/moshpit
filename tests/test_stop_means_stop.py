@@ -13,8 +13,11 @@ from fastapi.testclient import TestClient
 from moshpit import db, stops
 from moshpit.api import create_app
 from moshpit.flow import retry
+from moshpit.flow import start_queue
 from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
+from moshpit.lead import STOPPING_WAIT_S
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError, RunManager
 from moshpit.sync import sync_project
 from moshpit.template import write_template
@@ -843,3 +846,105 @@ def test_a_start_while_the_kill_is_still_stopping_workers_gets_a_new_lead(env): 
         await env.mgr.stop_all()
 
     asyncio.run(go())
+
+
+def test_kill_ends_the_runs_side_by_side(env):  # noqa: F811
+    env.sdk.behavior = hang_behavior()
+    tids = [env.task("one", "ready"), env.task("two", "ready")]
+
+    async def go():
+        for agent, tid in zip(("A-05", "A-06"), tids, strict=True):
+            await env.mgr.start_run("demo", agent, tid)
+        await env.settle()
+        entered, release = [], asyncio.Event()
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):
+            entered.append(args)
+            await release.wait()
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
+        kill = asyncio.create_task(env.mgr.kill_all())
+        try:  # one slow worker must not hold up the next: a person's start waits for the lead's end only so long
+            await env.until(lambda: len(entered) == 2, 5, "both stops asked")
+        finally:
+            release.set()
+            await kill
+
+    asyncio.run(go())
+
+
+def retire_lead_agent(env):
+    env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND id = 'A-01'")
+    env.conn.commit()
+
+
+def test_a_verdict_ask_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        retire_lead_agent(env)
+        with pytest.raises(GateError) as e:
+            await flow._start_verdict("demo")
+        return e.value.code
+
+    assert asyncio.run(go()) == "NO_LEAD_AGENT"
+
+
+def test_a_kill_during_a_drain_drops_the_next_queued_start_uncounted(env):  # noqa: F811
+    hang(env)
+    first, second = env.task("one", "building"), env.task("two", "building")
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        for tid, agent in ((first, "A-05"), (second, "A-06")):
+            start_queue.enqueue(env.conn, "demo", tid, "builder_restart", "backend", {"agent_id": agent})
+        env.conn.commit()
+        launching, release, start = asyncio.Event(), asyncio.Event(), env.mgr.adapter.start
+
+        async def held(*args, **kwargs):
+            launching.set()
+            await release.wait()
+            return await start(*args, **kwargs)
+
+        env.mgr.adapter.start = held
+        drain = asyncio.create_task(flow.drain_start_queue())
+        await asyncio.wait_for(launching.wait(), 10)
+        kill = asyncio.create_task(env.mgr.kill_all())
+        await env.until(lambda: env.mgr.kills == 1, 5, "the Kill is pressed")
+        release.set()
+        await asyncio.wait_for(asyncio.gather(drain, kill), 30)
+
+    asyncio.run(go())
+    assert env.q("SELECT * FROM start_queue WHERE task_id = ?", second) == []
+    assert env.q("SELECT id FROM run WHERE agent_id = 'A-06'") == []
+    # Kill empties the queue itself; the drain, which had read the row, drops it too instead of counting a failure
+    logged = env.q("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'dropped queued start'", second)
+    assert any('"why": "stopped by you"' in r["detail"] for r in logged)
+
+
+def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env):  # noqa: F811
+    hang(env)
+
+    async def go():
+        lead = wire(env)
+        await lead.ensure("demo", manual=True)
+        await env.settle()
+        release, stop = asyncio.Event(), env.mgr.adapter.stop
+
+        async def held(*args):
+            await release.wait()
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
+        kill = asyncio.create_task(env.mgr.kill_all())
+        try:
+            await env.until(lambda: env.mgr.lead_stopping("demo"), 5, "the lead is being stopped")
+            with pytest.raises(RunError) as e:  # bounded here, so a wait without end fails instead of hanging
+                await asyncio.wait_for(lead.ensure("demo", manual=True), STOPPING_WAIT_S * 2)
+            return e.value.code
+        finally:
+            release.set()
+            await kill
+
+    assert asyncio.run(go()) == "LEAD_STOPPING"
