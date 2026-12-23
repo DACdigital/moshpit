@@ -146,3 +146,8 @@ ignored_imports = [
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
+# Check the bodies of untyped defs too, and keep the config honest: an ignore that no longer
+# silences anything, or a cast that adds nothing, is reported instead of rotting.
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
