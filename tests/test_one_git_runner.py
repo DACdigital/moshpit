@@ -70,7 +70,11 @@ SSH_ENV_NAMES = {"GIT_SSH_COMMAND", "GIT_SSH"}
 
 def ssh_builders(source: str, rel: str) -> list[str]:
     """Every place in `source` that can build an ssh command: an argv or a command line that starts with ssh, the env
-    variables and the git setting that name one, and the runner's program path."""
+    variables (as a string or a keyword name) and the git setting that name one, and the runner's program path, read
+    from `gitsafe` or imported from it.
+
+    Known limits, not seen: a program name held in a variable or returned by `which`, `env ssh`, a command line with
+    anything before `ssh` (`exec`, a space, another folder), and a name put together from parts."""
     if rel == RUNNER:
         return []
     bad = []
@@ -80,10 +84,15 @@ def ssh_builders(source: str, rel: str) -> list[str]:
             hit = n.elts[0].value in SSH_PROGRAMS
         elif isinstance(n, ast.Constant) and isinstance(n.value, str):  # an f-string's text parts are constants too
             text = n.value
-            hit = (text in SSH_ENV_NAMES or text.lower().startswith("core.sshcommand=")
+            hit = (text in SSH_ENV_NAMES or text.lower() == "core.sshcommand"
+                   or text.lower().startswith("core.sshcommand=")
                    or any(text.startswith(f"{p} ") for p in SSH_PROGRAMS))
         elif isinstance(n, ast.Attribute):
             hit = n.attr == "SSH" and ast.unparse(n.value).endswith("gitsafe")
+        elif isinstance(n, ast.keyword):
+            hit = n.arg in SSH_ENV_NAMES
+        elif isinstance(n, ast.ImportFrom):
+            hit = (n.module or "").endswith("gitsafe") and any(a.name == "SSH" for a in n.names)
         if hit:
             bad.append(f"{rel}:{n.lineno}")
     return bad

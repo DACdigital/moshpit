@@ -315,13 +315,16 @@ def _env(cfg, data_dir=None, pid: str = "") -> dict:
                 GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")  # only the repo config is read, and vetted
     if data_dir is None:
         return base
-    key = Path(str(cfg["key"])).expanduser()
-    hosts = mirror_remote.known_hosts_path(data_dir, pid)
     try:
+        key = Path(str(cfg["key"])).expanduser()
+    except (RuntimeError, ValueError):  # a user that does not exist, or a NUL byte after `~`
+        raise PushRefused(gitsafe.KeyFileRefused.TEXT) from None
+    try:
+        hosts = mirror_remote.known_hosts_file(data_dir, pid)
         gitsafe.check_key_file(key)
         gitsafe.check_known_hosts(hosts)
         return {**base, **gitsafe.ssh_env(key, hosts)}
-    except gitsafe.HostKeyNotTrusted:
+    except (gitsafe.HostKeyNotTrusted, mirror_remote.RemoteUnavailable):
         raise PushRefused(HOST_NOT_CONFIRMED) from None
     except gitsafe.KeyFileRefused:
         raise PushRefused(gitsafe.KeyFileRefused.TEXT) from None
