@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useInterval, useProjectEvents } from '../hooks'
@@ -110,8 +110,9 @@ function durLabel(total: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-/** One row of the log: an event at its index, and for a tool call its result when one has arrived. */
-type LogRow = { e: RunEvent; i: number; result?: RunEvent }
+/** One row of the log: an event, for a tool call its result when one has arrived, and the index of the event that
+ * ends the row's time (none while it has not ended). */
+type LogRow = { e: RunEvent; result?: RunEvent; end?: number }
 
 /** The tool a call names. */
 const toolName = (e: RunEvent): string => String(e.payload?.name ?? e.payload?.tool ?? 'tool')
@@ -131,9 +132,9 @@ const resultText = (e: RunEvent): string => {
 /** A result the adapter reports as failed: visible without opening the row. */
 const resultFailed = (e: RunEvent): boolean => e.payload?.ok === false
 
-/** The first line of text, capped: the one-line preview a collapsed tool row shows. */
+/** The first line of text that is not blank, capped: the one-line preview a collapsed tool row shows. */
 function short(t: string, cap = 160): string {
-  const s = (t.split('\n')[0] ?? '').trim()
+  const s = (t.split('\n').find((l) => l.trim()) ?? '').trim()
   return s.length > cap ? `${s.slice(0, cap)}…` : s
 }
 
@@ -165,30 +166,49 @@ function pairRows(events: RunEvent[]): LogRow[] {
       taken.add(j)
     }
   })
-  const paired = new Set(pair.values())
-  const out: LogRow[] = []
-  events.forEach((e, i) => {
-    if (paired.has(i)) return // consumed as someone's result
-    const j = pair.get(i)
-    out.push(j != null ? { e, i, result: events[j] } : { e, i })
+  // the index of the next real step after each event: records do not end a step
+  const next: (number | undefined)[] = []
+  for (let n = events.length - 1, step: number | undefined; n >= 0; n--) {
+    next[n] = step
+    if (!BOOKKEEPING.has(events[n].kind)) step = n
+  }
+  // the calls still out: their results, or the end of their turn, close them
+  const callOf = new Map([...pair].map(([i, j]) => [j, i]))
+  const out = new Set<number>()
+  const last = new Set<number>() // results that leave no call out
+  const cut = new Map<number, number>() // call without a result -> the turn end that closed it
+  events.forEach((e, n) => {
+    const call = callOf.get(n)
+    if (e.kind === 'tool_call') out.add(n)
+    else if (call != null) {
+      out.delete(call)
+      if (out.size === 0) last.add(n)
+    } else if (e.kind === 'turn_end') {
+      out.forEach((i) => cut.set(i, n))
+      out.clear()
+    }
   })
-  return out
+  const rows: LogRow[] = []
+  events.forEach((e, i) => {
+    if (callOf.has(i)) return // consumed as someone's result
+    const j = pair.get(i)
+    // an answered call runs to the next step; with other calls still out, the wait from here is theirs
+    if (j != null) rows.push({ e, result: events[j], end: last.has(j) ? next[j] : j })
+    // a call waits for its own result, whatever lands after it
+    else rows.push({ e, end: e.kind === 'tool_call' ? cut.get(i) : next[i] })
+  })
+  return rows
 }
 
-/** How long step i took: until the next real step began; records after it do not end it; the last real step of a
- * live run counts up; the last real step of a finished run ends with the run. null for a record, or when the
- * timestamps do not say. */
-function stepSeconds(events: RunEvent[], i: number, live: boolean, nowMs: number, endedAt?: string | null): number | null {
-  if (BOOKKEEPING.has(events[i].kind)) return null
-  const start = Date.parse(events[i].ts)
-  if (Number.isNaN(start)) return null
-  let end: number | null = null
-  let j = i + 1
-  while (j < events.length && BOOKKEEPING.has(events[j].kind)) j++
-  if (j < events.length) end = Date.parse(events[j].ts)
-  else if (live) end = nowMs
-  else if (endedAt) end = Date.parse(endedAt)
-  return end == null || Number.isNaN(end) ? null : (end - start) / 1000
+/** How long a row took, and whether it still counts up: a row that has not ended counts up on a live run and ends
+ * with a finished one. No seconds for a record, or when the timestamps do not say. */
+function rowSpan(events: RunEvent[], row: LogRow, live: boolean, nowMs: number, endedAt?: string | null): { secs: number | null; ticking: boolean } {
+  if (BOOKKEEPING.has(row.e.kind)) return { secs: null, ticking: false }
+  const ticking = row.end == null && live
+  const start = Date.parse(row.e.ts)
+  const end = row.end != null ? Date.parse(events[row.end].ts) : live ? nowMs : Date.parse(endedAt ?? '')
+  const secs = (end - start) / 1000
+  return { secs: Number.isNaN(secs) ? null : secs, ticking }
 }
 
 function line(e: RunEvent): string {
@@ -215,6 +235,12 @@ function line(e: RunEvent): string {
   }
 }
 
+/** A click that works with text rather than the row: inside the opened text, or ending a selection. */
+function selecting(click: MouseEvent<HTMLElement>): boolean {
+  if ((click.target as HTMLElement).closest('.tool-in, .tool-res')) return true
+  return window.getSelection()?.isCollapsed === false
+}
+
 export function RunView() {
   const { pid, detail } = useProject()
   const { rid } = useParams()
@@ -230,12 +256,14 @@ export function RunView() {
   const busy = useRef(false)
   const q = useAsync(() => { busy.current = true; return api.run(pid!, rid!).finally(() => { busy.current = false }) }, [pid, rid])
   useEffect(() => { setEvents(q.data?.events ?? []) }, [q.data])
-  // rows the person opened, keyed by the call's seq: they stay open while new events arrive and replace the list
-  const [openRows, setOpenRows] = useState<Set<number>>(new Set())
+  // rows the person opened, keyed by run and the call's seq: they stay open while new events arrive and replace
+  // the list, and another run shown by this page starts closed
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set())
   const toggleRow = (seq: number) => setOpenRows((cur) => {
     const next = new Set(cur)
-    if (next.has(seq)) next.delete(seq)
-    else next.add(seq)
+    const key = `${rid}/${seq}`
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
     return next
   })
   const rows = useMemo(() => pairRows(events), [events])
@@ -315,12 +343,11 @@ export function RunView() {
                 {events.length === 0 && <div className="muted">No output yet. The log fills as the agent works.</div>}
                 {rows.map((row) => {
                   const e = row.e
-                  const secs = stepSeconds(events, row.i, live, now, run?.ended_at)
-                  const ticking = live && e.seq === last?.seq
+                  const { secs, ticking } = rowSpan(events, row, live, now, run?.ended_at)
                   const over = !held && secs != null && secs > OVER_S
                   // a tool call and its result are one row, collapsed to a single line until it is opened
                   const isTool = e.kind === 'tool_call'
-                  const open = isTool && openRows.has(e.seq)
+                  const open = isTool && openRows.has(`${rid}/${e.seq}`)
                   const failed = row.result != null && resultFailed(row.result)
                   const input = toolInput(e)
                   const full = row.result != null ? resultText(row.result) : ''
@@ -330,13 +357,13 @@ export function RunView() {
                       className={`ev ${e.kind}${isTool ? ' toolrow' : ''}${open ? ' open' : ''}`}
                       role={isTool ? 'button' : undefined} tabIndex={isTool ? 0 : undefined}
                       aria-expanded={isTool ? open : undefined}
-                      onClick={isTool ? () => toggleRow(e.seq) : undefined}
+                      onClick={isTool ? (me) => { if (!selecting(me)) toggleRow(e.seq) } : undefined}
                       onKeyDown={isTool ? (ke) => { if (ke.key === 'Enter' || ke.key === ' ') { ke.preventDefault(); toggleRow(e.seq) } } : undefined}>
                       {/* the label breaks at its underscores, never mid-word: one column width at every width */}
                       <span className="k">{e.kind.split(/(?<=_)/).map((p, i, a) => <Fragment key={i}>{p}{i < a.length - 1 && <wbr />}</Fragment>)}</span>
                       {isTool ? (
                         <div className="tool-body">
-                          <pre className="tool-sum"><span className="nm">{toolName(e)}</span>{preview ? <span className={failed ? ' bad' : ''}> · {preview}</span> : null}</pre>
+                          <pre className="tool-sum"><span className="nm">{toolName(e)}</span>{preview || failed ? <span className={failed ? ' bad' : ''}> · {preview || 'failed'}</span> : null}</pre>
                           {open && <>
                             {input && <pre className="tool-in">{input.length > 600 ? `${input.slice(0, 600)}…` : input}</pre>}
                             {row.result != null && <pre className={`tool-res${failed ? ' bad' : ''}`}>{full.length > 4000 ? `${full.slice(0, 4000)}…` : full}</pre>}

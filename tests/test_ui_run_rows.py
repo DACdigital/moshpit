@@ -491,6 +491,8 @@ def _seconds(label: str) -> int:
                  id="never-answered-in-a-finished-run"),
     pytest.param([_call("a", 700), ("turn_end", {"reason": "interrupted"}, 690)], None, False, ["10s", None],
                  id="turn-over-without-a-result"),
+    pytest.param([_call("a", 700), ("turn_end", {"reason": "interrupted"}, 690), _call("b", 100), _result("b", 90),
+                  _say(70)], 10, False, ["10s", None, "30s", "1m"], id="a-lost-call-does-not-outlive-its-turn"),
     pytest.param([_call("a", 400), _call("b", 399), _result("b", 398)], None, True, [None, "1s"],
                  id="held-run-counts-nothing"),
 ])

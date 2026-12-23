@@ -309,6 +309,7 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .runlog .tool-sum .nm { color: var(--gold); font-weight: 700; }
 .runlog .tool-sum .bad, .runlog .tool-res.bad { color: var(--danger); }
 .runlog .tool-in { color: var(--text-2); }
+.runlog .tool-in, .runlog .tool-res { cursor: text; }
 /* the pinned "doing now" strip: what the agent works on and for how long, above the scrolling log */
 .nowline { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; padding: 8px 12px; border: 1.5px solid var(--seam-soft); border-radius: 6px; background: var(--well); }
 .nowline .lbl { flex: none; }
