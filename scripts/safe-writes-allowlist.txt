@@ -7,10 +7,6 @@
 # A line that matches no site is a warning: remove it. A site that is not listed fails the check.
 
 # pending: write sites (spec, roadmap, material, agents, evidence, worktrees), moved in later parts
-src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/acceptance.py:run:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:prune:write: pending: write part 4 (open-PR files)
 src/moshpit/worktree.py:create:write: pending: write part 4 (open-PR files); the base is .worktrees or worktree_dir of the checkout. check_worktree_dir checks it at one moment; part 4 walks the base with a descriptor
@@ -20,9 +16,6 @@ src/moshpit/flow/checks.py:run_checks:write: pending: write part 4 (open-PR file
 src/moshpit/flow/checks.py:_run_cmds:write: pending: write part 4 (open-PR files); check logs in the operator's data folder, named by a checked task id. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 src/moshpit/runs/manager.py:handoff:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
 src/moshpit/runs/manager.py:_switch_locked:write: pending: write part 4 (open-PR files); a note in the operator's data folder. check_worktree_dir refuses a link or file in the worktree base at create time; a swap of the worktree base after create can move a stored worktree_path into the data folder
-
-# pending: serve sites, moved in the serve parts
-src/moshpit/flow/routes.py:evidence_file:serve: pending: serve part 2 (evidence files)
 
 # the UI bundle: files of the operator's build, not written by an agent
 src/moshpit/api.py:SpaFiles:serve: not agent-writable: serves the built UI folder of the operator
