@@ -243,11 +243,22 @@ def protect(data_dir: Path | str, db_path: Path | str | None = None) -> None:
         _seat_dbs.append(Path(db_path).resolve())
 
 
+def _names_and_targets(paths: Sequence[Path]) -> list[Path]:
+    """Each path as named and, when a symlink leads elsewhere, resolved. A path that leads to /dev/null (a config file
+    switched off) is left out: it holds nothing, and every command may need /dev/null."""
+    out: dict[Path, None] = {}
+    for p in paths:
+        real = Path(os.path.realpath(p))
+        if real != Path(os.devnull):
+            out.update({Path(os.path.abspath(p)): None, real: None})
+    return list(out)
+
+
 def private_home_paths() -> list[Path]:
     """The operator's private home files: HIDDEN_IN_HOME, and the same tools' places below $XDG_CONFIG_HOME and at
-    $GH_CONFIG_DIR when set (an empty or relative value is ignored). Each as named and, when a symlink leads
-    elsewhere, resolved. A $GH_CONFIG_DIR that is or holds HOME gives only its GH_FILES, or no project command could
-    run."""
+    $GH_CONFIG_DIR when set (an empty or relative value is ignored), see _names_and_targets. A $GH_CONFIG_DIR that is
+    or holds HOME gives only its GH_FILES, or no project command could run. A symlink inside a listed folder is not
+    followed: its target is not on the list."""
     home = Path.home()
     named = [home / h for h in HIDDEN_IN_HOME]
     config_home, gh = os.environ.get("XDG_CONFIG_HOME", ""), os.environ.get("GH_CONFIG_DIR", "")
@@ -257,7 +268,7 @@ def private_home_paths() -> list[Path]:
         named += [Path(gh) / n for n in GH_FILES]
         if not Path(os.path.realpath(home)).is_relative_to(os.path.realpath(gh)):
             named.append(Path(gh))
-    return list(dict.fromkeys(p for n in named for p in (Path(os.path.abspath(n)), Path(os.path.realpath(n)))))
+    return _names_and_targets(named)
 
 
 def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
@@ -273,15 +284,8 @@ def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
 
 
 def hidden_config_paths(seat_dirs: Sequence[object] = ()) -> list[Path]:
-    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, each as named and, when a symlink leads elsewhere,
-    resolved."""
-    out: list[Path] = []
-    for cfg in claude_config_dirs(seat_dirs):
-        for name in HIDDEN_IN_CONFIG_DIR:
-            for p in (cfg / name, Path(os.path.realpath(cfg / name))):
-                if p not in out:
-                    out.append(p)
-    return out
+    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, see _names_and_targets."""
+    return _names_and_targets([cfg / name for cfg in claude_config_dirs(seat_dirs) for name in HIDDEN_IN_CONFIG_DIR])
 
 
 def _seat_config_dirs() -> list[object]:
@@ -458,8 +462,8 @@ def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
     for p in out:
         try:
             rp = p.expanduser().resolve()
-        except OSError:
-            continue
+        except (OSError, RuntimeError):  # RuntimeError: a symlink loop; its name stays on the list
+            rp = p.expanduser()
         for q in {p.expanduser(), rp}:
             if q not in seen:
                 seen.add(q)
