@@ -172,7 +172,7 @@ def test_many_wrapped_lines_are_joined_in_linear_time():
 
 
 def test_only_the_start_of_a_long_error_block_is_cleaned():
-    assert error_block("error: " + '"file:///a ' * 400_000).startswith('error: "file://')
+    assert error_block("error: " + '"file:///a ' * 400_000).startswith('error: "<path> "<path>')
 
 
 def test_many_url_starts_without_an_end_are_read_in_linear_time():
