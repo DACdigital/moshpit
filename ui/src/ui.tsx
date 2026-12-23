@@ -36,9 +36,10 @@ export function NotBuilt({ what, error }: { what: string; error?: unknown }) {
   )
 }
 
-/** A unified diff, as git gives it. Lines above the first @@ of a file are its header and get no colour. */
+/** A unified diff, as git gives it. The header of a file, up to its first @@, gets no colour. A new file can come
+ *  as + lines alone, with no header. */
 export function Diff({ text }: { text: string }) {
-  let body = false
+  let body = !/^(diff |--- )/.test(text)
   return (
     <pre className="diff">
       {text.split('\n').map((l, i) => {

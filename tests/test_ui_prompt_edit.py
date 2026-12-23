@@ -190,3 +190,19 @@ def test_a_text_that_cannot_be_edited_says_why(site, page):
     dialog = open_editor(page, site)
     expect(dialog.get_by_role("alert")).to_contain_text("not committed")
     expect(dialog.get_by_label("Role text")).to_have_count(0)
+
+
+def test_the_spec_review_screen_colours_every_changed_line(site, page):
+    """The same component. A new spec has no header, and a changed line can itself start with dashes."""
+    from playwright.sync_api import expect
+
+    git = "diff --git a/s.md b/s.md\n--- a/s.md\n+++ b/s.md\n@@ -1,2 +1,2 @@\n kept\n--- old rule\n+++ new rule\n"
+    items = [{"approval_id": f"AP-{n}", "title": f"Spec {n}", "item_id": None, "held_tasks": [], "diff": diff,
+              "spec_path": "s.md", "created_at": "2026-01-01T00:00:00Z"}
+             for n, diff in enumerate(["+# New\n+line\n", git])]
+    page.route("**/v1/projects/demo/spec-review", lambda r: r.fulfill(json={"items": items}))
+    page.goto(f"{site.url}/#/p/demo/spec-review")
+    cards = page.locator(".spec-review")
+    expect(cards.nth(0).locator("pre.diff .add")).to_have_text(["+# New\n", "+line\n"])
+    expect(cards.nth(1).locator("pre.diff .add")).to_have_text(["+++ new rule\n"])
+    expect(cards.nth(1).locator("pre.diff .del")).to_have_text(["--- old rule\n"])
