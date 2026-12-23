@@ -1,0 +1,79 @@
+"""The import of the agent clone's main into the mirror, by exact sha (the first step of the bootstrap).
+
+The clone's main is only a claim: it lands in `refs/moshpit/holding/main`, never in the mirror's main. A later step
+compares it with the forge's main, or a human confirms it. While the holding ref is set nothing rewrites it, so the
+sha a human is shown stays the one they confirm.
+
+The clone is read twice, both times inside the project-command sandbox: the sha (`gitsafe.run_agent`), then the
+objects (`gitsafe.fetch_import`). Both mirror locks are held for the whole import. A refusal is an `ImportRefused`
+with a fixed category and a fixed text, never a path or git's output. The caller writes the audit row.
+"""
+
+import re
+from pathlib import Path
+
+from moshpit import gitsafe, mirror, sandbox
+
+HOLDING = "refs/moshpit/holding/main"
+INCOMING = "refs/moshpit/incoming/main"
+TIMEOUT_S = 300  # the fetch; the runner kills git and the sandbox when it is over
+
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
+_NONE = "0" * 40  # the old value of a ref that must not exist yet
+
+
+class ImportRefused(mirror.MirrorUnavailable):
+    """An import that did not happen: same shape as `MirrorUnavailable` (`category`, `state`)."""
+
+
+def _value(m: Path, ref: str) -> str:
+    return gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[ref]).stdout.strip()
+
+
+def _claimed_head(repo: Path | str, main_branch: str, data_dir: Path | str) -> str:
+    r = gitsafe.run_agent(repo, "rev-parse", "--verify", "--quiet", operation="read_head",
+                          refs=[f"refs/heads/{main_branch}^{{commit}}"], data_dir=data_dir)
+    sha = r.stdout.strip()
+    if r.returncode != 0 or not _SHA.match(sha):
+        raise ImportRefused("no_branch")
+    return sha
+
+
+def _drop_incoming(m: Path) -> None:
+    gitsafe.run_mirror(m, "update-ref", "-d", INCOMING)
+
+
+def _fetch(m: Path, repo: Path | str, sha: str, data_dir: Path | str, timeout: float) -> None:
+    """Fetch `sha` into the incoming ref and check it arrived whole. git can exit 0 and still leave the ref unset (a
+    shallow repo), so the ref is read back."""
+    r = gitsafe.fetch_import(m, repo, sha, INCOMING, data_dir=data_dir, timeout=timeout)
+    if (r.returncode != 0 or _value(m, INCOMING) != sha
+            or gitsafe.run_mirror(m, "cat-file", "-t", refs=[sha]).stdout.strip() != "commit"):
+        raise ImportRefused("import_failed")
+
+
+@mirror.refusals(ImportRefused)
+def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path | str,
+                timeout: float = TIMEOUT_S) -> str:
+    """Bring the commit of the clone's `main_branch` into the mirror as the holding ref, and return its sha. When a
+    sha is held already, it is returned and the clone is not read. A mirror that has a main is refused."""
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        if _value(m, f"refs/heads/{main_branch}"):
+            raise ImportRefused("main_set")
+        held = _value(m, HOLDING)
+        if held:
+            return held
+        try:
+            sha = _claimed_head(repo_path, main_branch, data_dir)
+            _drop_incoming(m)  # one left by a crash would refuse the fetch as a non-fast-forward
+            try:
+                _fetch(m, repo_path, sha, data_dir, timeout)
+                if gitsafe.run_mirror(m, "update-ref", HOLDING, sha, _NONE).returncode != 0:
+                    raise ImportRefused("import_failed")
+            finally:
+                _drop_incoming(m)
+        except gitsafe.SandboxUnavailable:  # also how the runner reports a repo the sandbox will not bind
+            raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
+        except gitsafe.AgentRepoRefused:
+            raise ImportRefused("agent_repo") from None
+    return sha

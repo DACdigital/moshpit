@@ -132,10 +132,12 @@ def _feed(proc: subprocess.Popen, data: bytes) -> None:
 
 
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
-                   input_data: bytes | None = None) -> RunResult:
+                   input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
-    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given."""
-    return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data)
+    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given.
+    `pass_fds`: the bind fds of a build_bwrap command that a child of `argv` starts."""
+    return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data,
+                      pass_fds=pass_fds)
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
