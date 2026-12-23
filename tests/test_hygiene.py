@@ -172,10 +172,20 @@ def test_a_seat_token_blocks_in_every_kind_of_file(repo, files):
     assert len(found) == 1 and "b.bin" in found[0] and OAUTH_VALUE not in found[0]
 
 
-def test_a_home_path_inside_a_binary_file_does_not_block(repo):
+@pytest.mark.parametrize("name", ["logo.png", 'logo "v2".png', "logo\\v2.png", "logo\tv2.png", "logo v2.png ", "żółć.png"])
+def test_a_home_path_inside_a_binary_file_does_not_block(repo, name):
     """Images and other binaries carry the path of the tool that made them; only text is checked for home paths."""
-    commit(repo, {"logo.png": b"\0\n/home/" + b"someone/x\n"})
+    commit(repo, {name: b"\0\n/home/" + b"someone/x\n"})
     assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
+
+
+@pytest.mark.parametrize("folder", ["q", 'q "x"', "q\\x", "q\tx", "q\nx", "żółć"])
+def test_the_rules_for_file_names_hold_in_a_folder_with_any_name(repo, folder):
+    commit(repo, {f"{folder}/.credentials.json": "{}\n", f"{folder}/a.pyc": "x\n", f"{folder}/package.json": "{}\n"})
+    found = hygiene.scan(str(repo), "main", "task/T-1")
+    assert [b.split(":")[0] for b in found["blockers"]] == ["build output committed", "seat credential file committed"]
+    assert found["dependency_files"] == [f"{folder}/package.json"]
+    assert hygiene.outside_owns(str(repo), "main", "task/T-1", [folder]) == []
 
 
 def test_claude_credentials_file_reference_blocks(repo):

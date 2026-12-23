@@ -201,6 +201,37 @@ def test_commits_over_the_size_limit_are_refused(repo):
     assert str(e.value) == push_scan.ScanFailed.TOO_LARGE
 
 
+def test_more_commits_than_the_limit_are_refused(repo):
+    repo.commit({"b.txt": "two\n"})
+    assert repo.scan(max_commits=2) is None
+    repo.commit({"b.txt": "three\n"})
+    with pytest.raises(push_scan.ScanFailed) as e:
+        repo.scan(max_commits=2)
+    assert str(e.value) == push_scan.ScanFailed.TOO_LARGE
+
+
+def test_the_size_limit_holds_for_all_commit_objects_together(repo):
+    repo.commit({}, message="x" * 3000)
+    assert repo.scan(max_output=5000) is None
+    repo.commit({}, message="y" * 3000)
+    with pytest.raises(push_scan.ScanFailed) as e:
+        repo.scan(max_output=5000)
+    assert str(e.value) == push_scan.ScanFailed.TOO_LARGE
+
+
+def test_a_file_that_is_moved_is_scanned_as_a_new_file(repo):
+    """Read in full under its new name, and not judged by the old one."""
+    repo.git("checkout", "-q", "main")
+    repo.commit({"doc.txt": f"about {FAKE_TOKEN}\n", f"d/{CRED_FILE}": "sample\n"})
+    repo.git("checkout", "-q", "-B", "task")
+    repo.git("mv", f"d/{CRED_FILE}", "d/sample.json")
+    repo.git("commit", "-q", "-m", "move")
+    assert repo.scan() is None
+    repo.git("mv", "doc.txt", "moved.txt")
+    repo.git("commit", "-q", "-m", "move")
+    assert repo.scan() == (TOKEN, repo.git("rev-parse", "HEAD"))
+
+
 @pytest.mark.parametrize("bad", ["f" * 40, "main", "--all", ""], ids=["unknown", "name", "option", "empty"])
 def test_a_commit_that_cannot_be_read_is_refused_with_a_fixed_text(repo, bad):
     repo.scan()
