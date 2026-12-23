@@ -23,7 +23,7 @@ src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e))
 src/moshpit/flow/forge_flow.py :: raise ValueError(f"forge_error {error!r} is not one of {FORGE_ERRORS}") :: response; a function argument, not an exception
 src/moshpit/flow/merge.py :: branches = {"local": "failed", "error": short_reason(f"{type(e).__name__}: {e}")} :: response; scrubbed by short_reason
 src/moshpit/flow/merge.py :: branches["error"] = short_reason(f"{type(e).__name__}: {e}") :: response; scrubbed by short_reason
-src/moshpit/flow/mobilecheck.py :: return lambda e: errors.append(agent_text(str(e))[:200]) :: stored field; scrubbed by agent_text
+src/moshpit/flow/mobilecheck.py :: return lambda e: errors.append(str(e)[:200]) :: stored field
 src/moshpit/flow/mobilecheck.py :: findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")) :: stored field
 src/moshpit/flow/mobilecheck.py :: res = {"viewport": a.viewport, "findings": [_load_failure(a.urls[0], f"{type(e).__name__}: {e}")]} :: stored field
 src/moshpit/flow/mobilecheck.py :: return {"status": "fail", "message": str(e), "findings": [], "start_failed": True} :: response
