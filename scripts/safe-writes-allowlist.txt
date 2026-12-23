@@ -7,10 +7,6 @@
 # A line that matches no site is a warning: remove it. A site that is not listed fails the check.
 
 # pending: write sites (spec, roadmap, material, agents, evidence, worktrees), moved in later parts
-src/moshpit/flow/plan.py:write_plan:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/plan.py:set_after:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/roadmap_view.py:reorder:write: pending: write part 2 (spec and roadmap writers)
-src/moshpit/flow/roadmap_view.py:_restore:write: pending: write part 2 (spec and roadmap writers)
 src/moshpit/flow/acceptance.py:write_scenarios:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:_ingest:write: pending: write part 4 (open-PR files)
 src/moshpit/flow/acceptance.py:_copy_regular:write: pending: write part 4 (open-PR files); copies one evidence file, opened with mode x, into the data folder

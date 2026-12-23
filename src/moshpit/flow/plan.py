@@ -10,12 +10,12 @@ import yaml
 
 from moshpit import audit, db
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import REPO_LOCK, commit_paths
+from moshpit.flow.gitio import REPO_LOCK, clean_error, commit_paths
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
@@ -30,6 +30,15 @@ def roadmap_text(doc: dict) -> str:
     """roadmap.yaml as text: the generated-file header over the scrubbed dump. PyYAML has no round-trip mode
     and no round-trip writer is a dependency, so a rewrite drops comments; the header says what the file is."""
     return ROADMAP_HEADER + yaml.safe_dump(scrub_data(doc), sort_keys=False)
+
+
+def _save(repo: Path, rel: str, text: str, code: str) -> None:
+    """Replace one repo file. No link below the repo is followed. The error holds no path."""
+    *parts, name = rel.split("/")
+    try:
+        write_bytes_under(repo, parts, name, text.encode())
+    except (ReadError, OSError) as e:
+        raise GateError(409, code, f"{name} could not be written: {clean_error(e, repo)}") from None
 
 
 def criteria_numbers(spec: str) -> list[int]:
@@ -264,7 +273,6 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in commit_paths)
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
-    (repo / ".moshpit" / "specs").mkdir(parents=True, exist_ok=True)
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
@@ -280,7 +288,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
                           json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
             body = scrub_paths(it["spec"].strip()) + "\n"
-            (repo / ".moshpit" / spec_rel).write_text(body)
+            _save(repo, f".moshpit/{spec_rel}", body, "PLAN_NOT_SAVED")
             old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
                                (pid, it["id"])).fetchone()
             if not old or old["body"] != body:
@@ -332,7 +340,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         cancelled.append(out["id"])
         cancelled_rows.append(out)
     with REPO_LOCK:  # write and commit as one step; the database write lock is already held (lock order)
-        (repo / ".moshpit" / "roadmap.yaml").write_text(roadmap_text(doc))
+        _save(repo, ".moshpit/roadmap.yaml", roadmap_text(doc), "PLAN_NOT_SAVED")
         commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
@@ -548,7 +556,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
                         node["after"] = after
                     else:
                         node.pop("after", None)
-            path.write_text(roadmap_text(doc))
+            _save(repo, ".moshpit/roadmap.yaml", roadmap_text(doc), "ROADMAP_WRITE_FAILED")
         commit = commit_paths(repo, [".moshpit/roadmap.yaml"],
                               f"Set {target} to wait for {', '.join(after) or 'nothing'}")
     audit.record(conn, pid, "set hold", kind, target, {"after": after, "commit": commit}, actor_type="human", actor_id=actor_id)

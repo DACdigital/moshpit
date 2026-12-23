@@ -126,17 +126,18 @@ def test_a_move_to_the_same_place_is_refused(planned):
     assert order(planned, kind="milestone", id="M0", position=1, reason="x").status_code == 409
 
 
-def test_if_the_file_cannot_be_written_nothing_changes(planned, monkeypatch):
+def test_if_the_file_cannot_be_written_nothing_changes(planned):
     import os
-    from moshpit.flow import roadmap_view
 
-    def boom(*a, **k):
-        raise OSError("disk full at /home/someone/repo")
-
-    monkeypatch.setattr(roadmap_view.os, "replace", boom)
-    before = (planned.repo / ".moshpit/roadmap.yaml").read_text()
-    r = order(planned, kind="milestone", id="M2", position=1, reason="x")
-    assert r.status_code == 500 and "/home" not in r.text and "disk full" not in r.text
+    folder = planned.repo / ".moshpit"
+    before = (folder / "roadmap.yaml").read_text()
+    folder.chmod(0o555)  # no new file can be made beside roadmap.yaml
+    try:
+        r = order(planned, kind="milestone", id="M2", position=1, reason="x")
+    finally:
+        folder.chmod(0o755)
+    assert r.status_code == 500 and r.json()["error"]["code"] == "ROADMAP_WRITE_FAILED", r.text
+    assert str(planned.repo) not in r.text and "Permission denied" not in r.text
     assert ids(planned) == ["M0", "M1", "M2"]
     assert (planned.repo / ".moshpit/roadmap.yaml").read_text() == before
     assert not any(d["kind"] == "reorder" for d in planned.get("/decisions").json()["items"])

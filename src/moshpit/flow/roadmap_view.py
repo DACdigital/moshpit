@@ -7,7 +7,6 @@ scenarios only; the view has no hours and no dates.
 import asyncio
 import json
 import logging
-import os
 import re
 import sqlite3
 from contextlib import asynccontextmanager
@@ -21,11 +20,11 @@ from pydantic import BaseModel, Field
 
 from moshpit import audit
 from moshpit.flow import acceptance, discovery, plan, po, roadmap_draft
-from moshpit.flow.gitio import REPO_LOCK, commit_paths, git
+from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, unlink_under, write_bytes_under
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/projects/{pid}")
@@ -223,9 +222,22 @@ def _restore(repo: Path, rels: list[str], saved: dict[Path, bytes | None], commi
         step("drop commit", drop_commit)
     step("unstage", lambda: git(repo, "reset", "-q", "--", *rels, check=False))
     for f, old in saved.items():
-        step(f"restore {f.name}", (lambda f=f: f.unlink(missing_ok=True)) if old is None
-             else (lambda f=f, old=old: f.write_bytes(old)))
+        step(f"restore {f.name}", lambda f=f, old=old: _put_back(repo, f.relative_to(repo).as_posix(), old))
     return ok
+
+
+def _put_back(repo: Path, rel: str, old: bytes | None) -> None:
+    """One file back to `old` (removed when there was none). No link below the repo is followed."""
+    try:
+        if snapshot(repo, rel) == old:
+            return  # never changed: a write here could only fail for the reason the move failed
+    except ReadError:
+        pass  # a link or the like: the write replaces a link at the name and refuses a linked folder
+    *parts, name = rel.split("/")
+    if old is None:
+        unlink_under(repo, parts, name)
+    else:
+        write_bytes_under(repo, parts, name, old)
 
 
 def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id: str) -> dict:
@@ -259,16 +271,12 @@ def reorder(conn: sqlite3.Connection, project: dict, body: Reorder, *, actor_id:
     with REPO_LOCK:
         saved: dict[Path, bytes | None] = {}
         commit: str | None = None
-        tmp = path.with_name("roadmap.yaml.tmp")
         try:
             text = _yaml_text(path, body.kind, new, mid)  # read inside the lock: no change lands between read and write
-            saved = {path: path.read_bytes(),
-                     po.path(repo): po.path(repo).read_bytes() if po.path(repo).exists() else None}
+            saved = {repo / rel: snapshot(repo, rel) for rel in rels}  # a linked file is refused, never copied
             try:
-                tmp.write_text(text, encoding="utf-8")
-                os.replace(tmp, path)
+                write_bytes_under(repo, (".moshpit",), "roadmap.yaml", text.encode())
             except OSError:
-                tmp.unlink(missing_ok=True)
                 raise GateError(500, "ROADMAP_WRITE_FAILED", "roadmap.yaml could not be written, so the order was not changed")
             for n, i in enumerate(new, 1):
                 where = "id = ?" if body.kind == "milestone" else "id = ? AND milestone_id = ?"

@@ -75,6 +75,13 @@ def test_a_plan_write_into_a_linked_specs_folder_is_refused_with_no_path(conn, p
     assert list(outside.iterdir()) == []
 
 
+def test_a_plan_write_over_a_folder_at_a_spec_name_is_refused_with_no_path(conn, project, repo):
+    (repo / ".moshpit" / "specs" / "R-1.md").mkdir(parents=True)
+    with pytest.raises(GateError) as e:
+        write(conn, project)
+    assert e.value.code == "PLAN_NOT_SAVED" and str(repo) not in e.value.message
+
+
 def test_a_hold_does_not_write_into_a_hard_linked_roadmap(conn, project, repo, outside):
     write(conn, project)
     path, other = repo / ".moshpit" / "roadmap.yaml", outside / "other.yaml"
