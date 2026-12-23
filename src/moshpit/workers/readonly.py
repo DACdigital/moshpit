@@ -334,7 +334,7 @@ def _chars(command: str):
 def _has_glob(command: str) -> bool:
     """An unquoted `*`, `?` or `[` (a pathname glob: `find . -e*` can expand to a file named `-exec`), an unquoted
     `^`, or a `#` or `~` that is not the first character of a word (zsh with EXTENDED_GLOB: `find . -delete#` expands
-    to `-delete`; the shell snapshot of the CLI replays the operator's `setopt` lines), or an unquoted `(` glued to
+    to `-delete`; a builder's shell snapshot replays the operator's `setopt` lines), or an unquoted `(` glued to
     a word character or to `@ + !` (zsh `c(d|x)`, bash extglob `@(cd)`). Quoted text is plain: no listed program
     runs its arguments as code (see `listed_only`)."""
     prev = ""

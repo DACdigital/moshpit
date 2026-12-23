@@ -12,6 +12,10 @@ from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg
                          tool_result_msg)
 
 
+# What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
+ASK = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}}
+
+
 def spec(tmp_path, **kw):
     base = dict(run_id="A-01.1", agent_id="A-01", workdir=str(tmp_path), prompt="go",
                 system_append="be good", model="haiku", mode="build",
@@ -543,8 +547,7 @@ def test_read_only_role_hook_lets_other_commands_and_build_roles_through(tmp_pat
     a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(git diff*)"])
     for cmd in ("git diff", "cat x | head", "cat abcd pushdown cdrom", "ls a/cd", "grep -rn cd src", "grep cd f | wc -l",
                 "grep 'a b' f", "git log -S 'foo' --oneline"):
-        assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == {
-            "continue_": True}, cmd
+        assert asyncio.run(hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, "t1", None)) == ASK, cmd
     sdk = FakeSDK()
     ad = ClaudeAdapter(sdk)
 
@@ -582,10 +585,12 @@ def test_after_a_cd_attempt_reads_stay_in_the_root_and_run_with_the_prefix(tmp_p
     assert out["cd"] is False and out["up"] is False
     assert isinstance(out["x"], PermissionResultAllow)
     prefix = f"builtin cd -- {shlex.quote(os.path.realpath(root))} || exit 1\n"
+    prefix += "[[ ${MOSHPIT_CLEAN_SHELL-} == 1 ]] || builtin exit 1\n"  # read-only: only in the clean shell
     updated = out["x"].updated_input["command"]
     assert updated == prefix + "cat x | head -1 && ls"
     import subprocess
-    run = subprocess.run(["bash", "-c", "cd a\n" + prefix + "cat x"], cwd=root, capture_output=True, text=True)
+    run = subprocess.run(["bash", "-c", "cd a\n" + prefix + "cat x"], cwd=root, capture_output=True, text=True,
+                         env={"MOSHPIT_CLEAN_SHELL": "1", "PATH": os.environ["PATH"]})
     assert run.stdout == "ROOT\n"
     run = subprocess.run(["bash", "-c", "cd a && cat x"], cwd=root, capture_output=True, text=True)
     assert run.stdout == "OUT\n"  # the same command without the prefix reads outside: this is what the prefix stops
@@ -631,7 +636,7 @@ def test_a_plan_mode_call_the_guard_rejects_but_the_allow_list_matches_runs_with
 
     r = asyncio.run(go())
     assert isinstance(r, PermissionResultAllow)
-    assert r.updated_input["command"].startswith("builtin cd -- ") and r.updated_input["command"].endswith("\n" + cmd)
+    assert r.updated_input["command"].startswith("builtin cd -- ") and r.updated_input["command"].endswith(" builtin exit 1\n" + cmd)
 
 
 def test_plan_mode_leaves_no_bash_pattern_in_allowed_tools_so_the_callback_adds_the_prefix(tmp_path):
@@ -669,7 +674,7 @@ def test_a_command_a_human_approves_once_in_a_read_only_role_runs_with_the_prefi
 
     edited, plain = asyncio.run(go())
     assert edited.updated_input["command"].startswith("builtin cd -- ")
-    assert edited.updated_input["command"].endswith(" || exit 1\ngit -C dir show")
+    assert edited.updated_input["command"].endswith(" builtin exit 1\ngit -C dir show")
     assert plain.updated_input["command"].startswith("builtin cd -- ") and plain.updated_input["command"].endswith("\ngit -C dir log")
 
 
@@ -749,7 +754,7 @@ def test_a_command_with_an_unlisted_word_leaves_a_program_class_in_its_audit_sha
 @pytest.mark.parametrize("cmd", __import__("tests.test_readonly", fromlist=["ASKABLE"]).ASKABLE)
 def test_read_only_role_hook_lets_listed_reads_through_to_the_gate(tmp_path, cmd):
     a, h, c, hook = _plan_hook(tmp_path, ["Read"])
-    assert _decide(hook, cmd) == {"continue_": True}, cmd
+    assert _decide(hook, cmd) == ASK, cmd
 
 
 def test_the_deny_message_names_the_listed_programs_rule():
@@ -769,12 +774,12 @@ def test_a_program_a_human_added_is_askable_in_a_read_only_role(tmp_path):
 
     cmd = "column -t a"  # not a plain read of the guard's own list
     assert _decide(asyncio.run(go(DEFAULT_PROGRAMS)), cmd)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert _decide(asyncio.run(go(DEFAULT_PROGRAMS | {"column"})), cmd) == {"continue_": True}
+    assert _decide(asyncio.run(go(DEFAULT_PROGRAMS | {"column"})), cmd) == ASK
 
 
 def test_role_rules_still_run_tests_but_not_with_an_unlisted_part(tmp_path):
     a, h, c, hook = _plan_hook(tmp_path, ["Read", "Bash(uv run*)"])
-    assert _decide(hook, "uv run pytest -q") == {"continue_": True}
+    assert _decide(hook, "uv run pytest -q") == ASK
     for cmd in ("uv run pytest; mapfile -c 1 -C eval a < <(printf x)", "uv run pytest && fc -e : -1",
                 "cat a && uv run pytest", "uv run pytest -q 2>&1 | tail -5"):
         assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
@@ -794,7 +799,7 @@ def test_the_reviewer_rules_do_not_let_a_difftool_or_an_output_option_through(tm
 def test_the_reviewer_rules_still_let_the_reads_a_reviewer_does_through(tmp_path):
     a, h, c, hook = _plan_hook(tmp_path, REVIEWER_RULES)
     for cmd in ("git diff main...branch --stat", "git log -p --oneline", "git show HEAD:x", "cat a | head"):
-        assert _decide(hook, cmd) == {"continue_": True}, cmd
+        assert _decide(hook, cmd) == ASK, cmd
 
 
 def test_a_rule_pattern_covers_a_command_up_to_a_word_boundary_only():
