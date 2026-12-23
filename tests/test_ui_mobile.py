@@ -66,6 +66,7 @@ def open_page(browser, base_url, path, viewport):
     page = ctx.new_page()
     page.goto(f"{base_url}/#{path}")
     page.wait_for_selector("main.content *")
+    page.wait_for_function("!document.querySelector('main.content .spin')")
     page.wait_for_timeout(400)
     return ctx, page
 
@@ -178,6 +179,7 @@ def long_path_url(tmp_path_factory):
 def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url):
     ctx, page = open_page(browser, long_path_url, f"/p/{DEMO_ID}", PHONE)
     try:
+        page.wait_for_selector(".page-h .sub")  # the path row shows up only when the project detail has loaded
         assert page.evaluate("document.querySelector('.page-h .sub').textContent.length") > 100  # the path is on screen
         assert page.evaluate("innerWidth") == PHONE["width"], "a long path made the phone page wider than the screen"
         page.get_by_role("button", name="Menu").click()

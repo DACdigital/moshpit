@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import stops
-from moshpit.flow import acceptance
+from moshpit.flow import acceptance, discovery
 from moshpit.flow.service import FlowService
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
@@ -250,4 +250,227 @@ def test_a_background_step_that_succeeds_is_not_kept_and_reports_no_failure(env,
 
     asyncio.run(go())
     assert [r.message for r in caplog.records if r.message.startswith("background step")] == []
+    assert env.q("SELECT * FROM held_step") == []
+
+
+def prompts(env) -> list:
+    return [p for client in env.sdk.clients for p in client.prompts]
+
+
+async def in_review(env, tid):
+    """A task whose builder has finished: nothing runs on it and it waits for its merge."""
+    run = await env.mgr.start_run("demo", "A-05", tid)
+    await env.settle()
+    await env.mgr.stop("demo", run["id"], by_moshpit=True)
+    await env.until(lambda: env.run(run["id"])["status"] == "interrupted")
+    env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+    env.conn.commit()
+
+
+NOTE = "The merge was rejected. The note: rename the flag"
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "another task"])
+def test_a_note_sent_back_during_a_kill_reaches_the_builder(env, meanwhile):  # noqa: F811
+    hang(env)
+    one, two = env.task("one", "ready"), env.task("two", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        await in_review(env, one)
+        env.mgr.flow = flow
+        await env.mgr.kill_all()
+        await flow._send_back("demo", one, NOTE)
+        if meanwhile == "another task":  # its lift replays what is held, while the Kill still holds the first task
+            with stops.by_person():
+                other = await env.mgr.start_run("demo", "A-06", two)
+            await env.until(lambda: audited(env, "dropped queued start") and not flow.background, 10, "the replay")
+            await env.mgr.stop("demo", other["id"], by_moshpit=True)
+            await env.until(lambda: env.run(other["id"])["status"] == "interrupted" and not flow.background)
+        await wire(env).ensure("demo", manual=True)
+        await env.until(lambda: any("rename the flag" in p for p in prompts(env)), 10, "the note")
+        if meanwhile == "nothing":  # the kept start itself was made, not a stalled restart
+            assert not audited(env, "restarted stalled task")
+        assert all(p.count("rename the flag") <= 1 for p in prompts(env))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_note_parked_by_a_pause_outlives_a_kill(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        await in_review(env, tid)
+        env.mgr.flow = flow
+        pause(env)
+        await flow._send_back("demo", tid, NOTE)
+        assert env.q("SELECT 1 FROM start_queue")
+        await env.mgr.kill_all()
+        flow.dispatcher.resume("demo", "human", "go on")
+        await wire(env).ensure("demo", manual=True)
+        await flow.restart_stopped("demo", tid, actor_id="A-01")
+        await flow.dispatcher.run_pass("demo")
+        await env.until(lambda: any("rename the flag" in p for p in prompts(env)), 10, "the note")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_note_is_gone_once_the_builder_is_done(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        await in_review(env, tid)
+        env.mgr.flow = flow
+        await env.mgr.kill_all()
+        await flow._send_back("demo", tid, NOTE)
+        tasks.transition(env.conn, env.bus, "demo", tid, "review", actor_id="human")
+        tasks.transition(env.conn, env.bus, "demo", tid, "building", actor_id="human")
+        with stops.by_person():
+            await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        assert not any("rename the flag" in p for p in prompts(env))
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("how", ["pause", "kill"])
+def test_a_verdict_with_a_challenge_and_no_live_analyst_waits_for_the_human(env, how):  # noqa: F811
+    hang(env)
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    for role, _ in discovery.CHALLENGES.values():
+        discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
+
+    async def go():
+        flow = flow_of(env)
+        env.mgr.flow = flow
+        if how == "pause":
+            pause(env)
+        else:
+            await env.mgr.kill_all()
+        await flow._start_verdict("demo")
+
+    asyncio.run(go())
+    assert env.q("SELECT lead_silent FROM discovery WHERE project_id = 'demo'")[0]["lead_silent"] == 1
+
+
+def test_a_challenge_no_agent_can_take_is_still_a_failed_step(env):  # noqa: F811
+    hang(env)
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    for role, _ in discovery.CHALLENGES.values():
+        discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
+    env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'analyst'")
+    env.conn.commit()
+
+    async def go():
+        with pytest.raises(GateError) as refused:
+            await flow_of(env)._start_verdict("demo")
+        assert refused.value.code == "NO_AGENT"
+
+    asyncio.run(go())
+
+
+def test_a_persons_pass_during_a_kill_starts_the_ready_task(env):  # noqa: F811
+    hang(env)
+    env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        await env.mgr.kill_all()
+        assert (await flow.dispatcher.run_pass("demo"))["started"] == []
+        with stops.by_person():
+            assert (await flow.dispatcher.run_pass("demo"))["started"]
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_what_is_still_held_stays_held_after_another_lift(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+    with env.mgr._db() as c:
+        assert acceptance.claim(c, "demo", "R-1")
+        c.commit()
+
+    async def go():
+        flow = flow_of(env)
+        env.mgr.flow = flow
+        await env.mgr.kill_all()
+        with flow.conn() as c:
+            flow.scenarios_rejected(c, {"project_id": "demo", "payload": {"item_id": "R-1"}, "decision_note": "more"})
+        await env.until(lambda: env.q("SELECT 1 FROM held_step"), 10, "the note is kept")
+        with stops.by_person():
+            await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: not flow.background, 10, "the replay")
+        assert env.q("SELECT step FROM held_step")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_persons_start_of_a_stopped_worker_makes_what_its_stop_refused(env):  # noqa: F811
+    hang(env)
+    with env.mgr._db() as c:
+        assert acceptance.claim(c, "demo", "R-1")
+        c.commit()
+
+    async def go():
+        flow = flow_of(env)
+        env.mgr.flow = flow
+        with stops.by_person():
+            first = await flow._start("demo", "po-agent", "write")
+        await env.settle()
+        await env.mgr.stop("demo", first["id"])
+        await env.until(lambda: env.run(first["id"])["status"] == "interrupted")
+        with flow.conn() as c:
+            flow.scenarios_rejected(c, {"project_id": "demo", "payload": {"item_id": "R-1"}, "decision_note": "more"})
+        await env.until(lambda: env.q("SELECT 1 FROM held_step"), 10, "the note is kept")
+        with stops.by_person():
+            await flow._start("demo", "po-agent", "write")
+        await env.until(lambda: not env.q("SELECT 1 FROM held_step"), 10, "nothing is left held")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_resume_run_of_a_builder_leaves_a_stuck_review_as_it_is(env):  # noqa: F811
+    hang(env)
+    tid = env.task("one", "ready")
+
+    async def go():
+        flow = flow_of(env)
+        first = await env.mgr.start_run("demo", "A-05", tid)
+        await env.settle()
+        await env.mgr.stop("demo", first["id"], by_moshpit=True)
+        await env.until(lambda: env.run(first["id"])["status"] == "interrupted")
+        env.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        env.conn.commit()
+        await flow.review_step_failed("demo", tid, "TEST_FAILURES", "tests failed")
+        assert task(env, tid)["status"] == "stuck"
+        await env.mgr.resume_run("demo", first["id"], manual=True)
+        await env.settle()
+        assert task(env, tid)["status"] == "stuck"
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_lead_stopped_in_its_restart_wait_keeps_nothing_to_restart_it(env):  # noqa: F811
+    crash_then_hang(env)
+
+    async def go():
+        lead = wire(env, backoff=0.3)
+        env.mgr.flow = flow_of(env)
+        await lead.ensure("demo")
+        await env.until(lambda: env.run(LEAD_RUN)["status"] == "failed")
+        await env.mgr.kill_all()
+        await env.until(lambda: audited(env, "did not restart lead"))
+
+    asyncio.run(go())
     assert env.q("SELECT * FROM held_step") == []
