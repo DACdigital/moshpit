@@ -605,6 +605,10 @@ PUBLIC = {
     "ls_remote": lambda d, key: mirror_remote.ls_remote(d, PID, MAIN, remote=REMOTE_URL, key=key),
     "push_ref": lambda d, key: mirror_remote.push_ref(d, PID, MAIN, remote=REMOTE_URL, key=key,
                                                      ref="refs/heads/task/a"),
+    # the host key scan of `mirror trust-host`: tests/test_mirror_trust_host.py
+    "remote_host": lambda d, key: mirror_remote.remote_host(REMOTE_URL),
+    "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
+    "pinned_host_key": lambda d, key: mirror_remote.pinned_host_key(d, PID),
 }
 NETWORK = ["ls_remote", "push_ref"]
 
@@ -622,7 +626,8 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 
 @pytest.mark.parametrize("entry,arg,category", [
     *((e, "nul", "unreadable") for e in ["trust_host", *NETWORK]),
-    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "trust_host", *NETWORK]),
+    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "pinned_host_key", "trust_host",
+                                        *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])
 def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):
