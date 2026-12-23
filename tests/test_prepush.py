@@ -81,6 +81,32 @@ def test_prepush_runs_from_any_directory_with_a_relative_path(fake, tmp_path, cw
     assert "tests/test_a.py" in log
 
 
+def test_prepush_started_through_a_symlink_resolves_to_the_real_repo_root(fake, tmp_path):
+    # the repo is reached through a symlinked directory; the start path must resolve to the real repo, not the link
+    _commit(fake, "tests/test_a.py")
+    link = tmp_path / "link"
+    link.symlink_to(fake, target_is_directory=True)
+    proc, log = _run(fake, tmp_path, script=str(link / "scripts" / "prepush.sh"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "uv run pytest" in log
+    # the wrapped script is the real repo's file, so no symlinked start path is carried into the run
+    assert str(link) not in log
+    assert str(fake / "scripts" / "prepush.sh") in log
+
+
+@pytest.mark.parametrize("changed,expect", [
+    (["tests/test_a.py"], "prepush: 1 related test file:"),
+    (["tests/test_a.py", "tests/test_b.py"], "prepush: 2 related test files:"),
+], ids=["one test", "two tests"])
+def test_the_related_test_count_line_is_singular_or_plural(fake, tmp_path, changed, expect):
+    # the count line reads "1 related test file:" for one test and "N related test files:" for many
+    for rel in changed:
+        _commit(fake, rel)
+    proc, _ = _run(fake, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert expect in proc.stdout.splitlines()
+
+
 def test_an_inherited_prepush_wrapped_does_not_skip_the_scope(fake, tmp_path):
     _commit(fake, "tests/test_a.py")
     proc, log = _run(fake, tmp_path, env={"PREPUSH_WRAPPED": "1"})
