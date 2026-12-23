@@ -697,7 +697,7 @@ ITS_OWN = {gitsafe.HostKeyNotTrusted: "host_key", gitsafe.KeyFileRefused: "bad_k
 def _fails_with(cls: type):
     def call(*args, **kwargs):
         if cls in (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge, gitsafe.AgentRepoRefused, gitsafe.SshPathRefused,
-                   gitsafe.KeyFileRefused):
+                   gitsafe.KeyFileRefused, gitsafe.PackTooLarge):
             raise cls()
         raise cls("/host/secret/path")
     return call

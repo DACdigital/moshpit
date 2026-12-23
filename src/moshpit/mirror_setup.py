@@ -86,7 +86,12 @@ def setup(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_branch:
     forge = mirror_remote.fetch_main(data_dir, pid, main_branch, remote=remote, key=key or "") if remote else None
     with mirror.opened(data_dir, pid, main_branch) as m:
         held = _value(m, HOLDING)
-    sha = mirror_import.import_main(data_dir, pid, main_branch, repo_path=repo_path)
+    try:
+        sha = mirror_import.import_main(data_dir, pid, main_branch, repo_path=repo_path)
+    except mirror_import.ImportRefused as e:
+        if e.category == "too_large":
+            _record(conn, pid, "import", {"refused": e.category})
+        raise
     if not held:
         _record(conn, pid, "import", {"sha": sha})
     with mirror.opened(data_dir, pid, main_branch) as m:

@@ -37,7 +37,7 @@ from pathlib import Path
 from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import git_env
-from moshpit.safe_read import read_text_safe, write_new_under
+from moshpit.safe_read import read_text_safe, unlink_under, write_new_under
 
 NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
 
@@ -212,6 +212,14 @@ class OutputTooLarge(RunnerError):
 class AgentRepoRefused(RunnerError):
     """The agent repo is not a checkout, or the directory is no worktree the repo lists."""
     TEXT = "the agent repo or worktree is not one that moshpit knows"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
+class PackTooLarge(RunnerError):
+    """An import sent more than IMPORT_MAX_BYTES: the upload was stopped."""
+    TEXT = "the project repo's history is larger than the import limit"
 
     def __init__(self) -> None:
         super().__init__(self.TEXT)
@@ -797,6 +805,7 @@ def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] 
 
 IMPORT_URL = "file:///moshpit-agent-repo"  # names no repo: what is read is decided by the upload command alone
 _UPLOAD_WRAPPER = Path(__file__).resolve().with_name("upload_pack_wrapper.py")
+IMPORT_MAX_BYTES = 2 * 1024**3  # what one import may send (compressed): the mirror is on moshpit's own disk
 
 
 def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, data_dir: Path | str,
@@ -806,8 +815,8 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
     `upload-pack` inside the project-command sandbox (operation `upload`: the repo read-only, no network, the data dir
     hidden), so whatever the repo's links, alternates or config name, only what an agent could read itself comes out.
     Every received object is checked. A failed fetch is a non-zero return code, not an exception.
-    Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout and
-    OutputTooLarge."""
+    Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout,
+    OutputTooLarge and PackTooLarge (the upload is over IMPORT_MAX_BYTES)."""
     _limits(timeout, MAX_OUTPUT)
     if not _SHA_RE.fullmatch(sha) or not _INCOMING.fullmatch(dest):
         raise ArgRefused("an import takes a full commit sha and an incoming ref")
@@ -834,13 +843,20 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
         except (sandbox.BindRefused, ValueError):
             raise AgentRepoRefused from None
         with _scratch_dir(None) as sc, _scratch_dir(None) as plan:  # HOME stays empty; the command sits beside it
-            write_new_under(plan, (), "upload.json", json.dumps(boxed).encode())
+            over = plan / "over"  # the wrapper makes it when it stops an upload
+            spec = {"command": boxed, "max_bytes": IMPORT_MAX_BYTES, "over": str(over)}
+            write_new_under(plan, (), "upload.json", json.dumps(spec).encode())
             wrapper = shlex.join([sys.executable, "-I", str(_UPLOAD_WRAPPER), str(plan / "upload.json")])
             argv = ["git", *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
                     "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
                     "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
                     IMPORT_URL, f"{sha}:{dest}"]
-            return _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            done = _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            if over.exists():
+                for part in (m / "objects").glob("*/tmp_*"):  # what the stopped fetch had written so far
+                    unlink_under(m, part.relative_to(m).parts[:-1], part.name)
+                raise PackTooLarge
+            return done
     finally:
         for fd in fds:
             os.close(fd)

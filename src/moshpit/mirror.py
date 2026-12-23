@@ -78,6 +78,7 @@ MESSAGES = {
     "no_branch": "no commit could be read on the main branch of the project repo",
     "main_set": "the mirror already has a main branch",
     "import_failed": "the commit could not be imported from the project repo",
+    "too_large": gitsafe.PackTooLarge.TEXT,
     "not_waiting": "no commit waits for confirmation",
     "sha_mismatch": "that sha is not the one that waits for confirmation",
 }

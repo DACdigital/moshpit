@@ -76,4 +76,6 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
             raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
         except gitsafe.AgentRepoRefused:
             raise ImportRefused("agent_repo") from None
+        except gitsafe.PackTooLarge:
+            raise ImportRefused("too_large") from None
     return sha

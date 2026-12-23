@@ -432,3 +432,21 @@ def test_real_sshd_a_project_is_set_up_and_confirmed(tmp_path, monkeypatch):
     finally:
         server.stop()
         shutil.rmtree(served, ignore_errors=True)
+
+
+def test_an_import_over_the_size_cap_is_stopped_recorded_and_leaves_nothing(project, monkeypatch, capsys):
+    (project.clone / "big.bin").write_bytes(os.urandom(400_000))  # random: it does not compress
+    run_git(project.clone, "add", ".")
+    run_git(project.clone, "commit", "-q", "-m", "big")
+    cap = gitsafe.IMPORT_MAX_BYTES
+    monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", 100_000)
+    assert project.setup() == 1
+    err = capsys.readouterr().err
+    assert "larger than the import limit" in err
+    errors_name_nothing(project, err)
+    assert project.ref(MAIN) == "" and project.ref(HOLDING) == "" and project.ref("refs/moshpit/incoming/main") == ""
+    assert not list((project.mirror / "objects").rglob("tmp_*"))
+    assert project.audit()[-1] == ("mirror import", "human", {"refused": "too_large"})
+    monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", cap)
+    assert project.setup() == 0
+    assert project.ref(HOLDING) == project.head()
