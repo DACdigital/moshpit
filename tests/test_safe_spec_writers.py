@@ -85,7 +85,7 @@ def test_a_plan_write_over_a_folder_at_a_spec_name_is_refused_with_no_path(conn,
 
 
 def assert_says_what_to_fix(message, part):
-    assert part in message and "not a link" in message and "can read and write" in message and "try again" in message, message
+    assert part in message and "not a link" in message and "access" not in message and "try again" in message, message
     assert "ReadError" not in message, message
 
 
@@ -137,6 +137,26 @@ def test_the_advisor_does_not_read_a_roadmap_behind_a_linked_project_folder(conn
     assert "- M1 Core" in advisor.prompt(conn, project, [])
     move_out_and_link(repo / ".moshpit", outside)
     assert "- M1 Core" not in advisor.prompt(conn, project, [])
+
+
+@pytest.mark.parametrize("change", [hold, reorder])
+@pytest.mark.parametrize("name", ["roadmap.yaml", ".moshpit"])
+def test_a_roadmap_with_no_permission_is_answered_with_a_hint_about_access(conn, project, repo, monkeypatch, change, name):
+    """The denial is made by the call, so it holds when the tests run as root."""
+    write(conn, project)
+    real = os.open
+
+    def denied(path, *a, **kw):
+        if path == name:
+            raise PermissionError(13, "Permission denied")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", denied)
+    with pytest.raises(GateError) as e:
+        change(conn, project)
+    assert (e.value.status, e.value.code) == (409, "ROADMAP_WRITE_FAILED") and str(repo) not in e.value.message
+    assert name in e.value.message and "read and write access" in e.value.message
+    assert "not a link" not in e.value.message
 
 
 def link_it(path, outside):
