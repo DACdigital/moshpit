@@ -156,3 +156,30 @@ def test_prepush_fails_when_a_check_fails(fake, tmp_path):
     assert proc.returncode == 1
     assert "prepush: FAIL at scripts/check-safe-reads.sh" in proc.stderr
     assert "PASS" not in proc.stdout
+
+
+def _mutation_exit(tmp_path: Path, code: int) -> None:
+    """A fake uv that ends the guard-mutation command with `code` and logs it with its arguments."""
+    _exe(tmp_path / "bin" / "uv",
+         f'echo "uv $*" >> "$FAKE_LOG"\ncase "$*" in *guard_mutation*) exit {code} ;; esac')
+
+
+@pytest.mark.parametrize("code,ok,last", [
+    (0, True, "prepush: PASS"),
+    (3, True, "prepush: PASS (skipped: guard mutation incomplete)"),
+    (1, False, None),
+    (2, False, None),
+], ids=["none survived", "incomplete", "a guard survived", "tool error"])
+def test_the_guard_mutation_exit_code_decides_the_prepush_result(fake, tmp_path, code, ok, last):
+    _commit(fake, "tests/test_a.py")
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+    _mutation_exit(tmp_path, code)
+    proc, log = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)})
+    assert f"-m tools.guard_mutation --base origin/main --pr-body-file {body}" in log
+    if ok:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert proc.stdout.splitlines()[-1] == last
+    else:
+        assert proc.returncode == 1
+        assert "prepush: FAIL at guard mutation" in proc.stderr and "PASS" not in proc.stdout
