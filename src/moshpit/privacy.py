@@ -122,7 +122,8 @@ def error_block(text: str) -> str:
     characters. With no such line, the last line."""
     lines = text.strip().splitlines() or [""]
     start = next((i for i, line in enumerate(lines) if line.strip().startswith(("error:", "×"))), len(lines) - 1)
-    block = safe_text("\n".join(lines[start:]), wrapped=True, long_tokens=True)
+    # only the start is cleaned: 300 characters are kept, and the cost of a rule grows with the input
+    block = safe_text("\n".join(lines[start:])[:20_000], wrapped=True, long_tokens=True)
     return " ".join(block.split())[:300]
 
 
