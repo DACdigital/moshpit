@@ -9,6 +9,7 @@ from claude_agent_sdk import PermissionResultDeny
 
 from moshpit.control_mcp import guarded
 from moshpit.flow.gitio import git
+from moshpit.flow.gitio import clean_error
 from moshpit.gates.errors import GateError
 from moshpit.privacy import safe_text, short_reason
 from moshpit.runs.manager import RunError
@@ -158,3 +159,8 @@ def test_safe_text_unwraps_hides_and_then_cuts(text, options, expected):
 def test_a_tool_error_hides_a_token_and_a_url_query():
     error = ValueError("push to https://host.example/r.git?private_token=abc with glpat-abc failed")
     assert reply(raising(error)) == "ValueError: push to https://host.example/r.git with <secret> failed"
+
+
+def test_a_flow_result_hides_a_token_and_a_url_query():
+    error = GateError(422, "SOURCE_UNREADABLE", "cannot fetch https://host.example/a?key=abc with glpat-abc")
+    assert clean_error(error, "/srv/repo") == "cannot fetch https://host.example/a with <secret>"
