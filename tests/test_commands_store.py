@@ -372,7 +372,8 @@ def test_the_write_lock_is_taken_before_the_first_read(store, step):
     store.set_trace_callback(seen.append)
     {"set": lambda: commands.set(store, "p", "test", ["pytest"], by="local"),
      "propose_again": lambda: propose(store, "test", "pytest"),
-     "adopt": lambda: commands.adopt(store, "p", "test", sha("pytest"), by="local")}[step]()
+     "adopt": lambda: commands.adopt(store, "p", "test", sha("pytest"), by="local"),
+     "withdraw": lambda: commands.withdraw(store, "p", "test")}[step]()
     store.set_trace_callback(None)
     assert seen[0] == "BEGIN IMMEDIATE"
 
