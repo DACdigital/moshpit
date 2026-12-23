@@ -781,7 +781,7 @@ class FlowService:
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
         for role in discovery.DOC_OF_ROLE:
-            why = {"tries": self.max_tries}
+            why: dict[str, object] = {"tries": self.max_tries}
             try:
                 run = await self._deliver(pid, role, text)
             except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
