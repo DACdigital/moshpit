@@ -86,7 +86,8 @@ MESSAGES = {
 }
 # The category of each runner error that has one of its own, the base class last. MirrorRefused carries its own.
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
-           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),           (gitsafe.RunnerError, "git_failed"))
+           (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),
+           (gitsafe.RunnerError, "git_failed"))
 CATEGORIES = tuple(MESSAGES)
 
 log = logging.getLogger(__name__)
@@ -94,6 +95,11 @@ log = logging.getLogger(__name__)
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SMALL = 4096  # the config and the check file are tiny; a bigger one is not ours
 _open = threading.local()  # the lock files this thread holds, as (device, inode)
+
+
+def _time_limit_ok(timeout: object) -> bool:
+    """A time limit for a git call that leaves or enters the mirror: a positive, finite number of seconds."""
+    return not isinstance(timeout, bool) and isinstance(timeout, (int, float)) and 0 < timeout < float("inf")
 
 
 class MirrorUnavailable(Exception):

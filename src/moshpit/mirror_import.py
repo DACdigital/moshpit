@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from moshpit import gitsafe, mirror, sandbox
+from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
 INCOMING = "refs/moshpit/incoming"  # + `/main` or `/<task id>`
@@ -57,6 +58,17 @@ def _clone_refusals() -> Iterator[None]:
         raise ImportRefused("agent_repo") from None
 
 
+# What a fetch that was killed leaves in the mirror: partial packs and objects, a pack's keep file, a ref's lock.
+_LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock")
+
+
+def _drop_leftovers(m: Path) -> None:
+    """Only under the mirror locks: no other git writes in the mirror then."""
+    for pattern in _LEFTOVERS:
+        for p in m.glob(pattern):
+            unlink_under(m, p.relative_to(m).parts[:-1], p.name)
+
+
 @contextmanager
 def _fetched(m: Path, repo: Path | str, sha: str, name: str, data_dir: Path | str, timeout: float) -> Iterator[None]:
     """Fetch `sha` into the incoming ref `name` and check it arrived whole. git can exit 0 and still leave the ref
@@ -64,9 +76,10 @@ def _fetched(m: Path, repo: Path | str, sha: str, name: str, data_dir: Path | st
     incoming = f"{INCOMING}/{name}"
 
     def drop() -> None:
+        _drop_leftovers(m)  # a crash can leave the ref's lock, which also stops the delete below
         gitsafe.run_mirror(m, "update-ref", "-d", incoming)
 
-    drop()  # one left by a crash would refuse the fetch as a non-fast-forward
+    drop()  # a ref left by a crash would refuse the fetch as a non-fast-forward
     try:
         r = gitsafe.fetch_import(m, repo, sha, incoming, data_dir=data_dir, timeout=timeout)
         if (r.returncode != 0 or _value(m, incoming) != sha
@@ -82,6 +95,8 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
                 timeout: float = TIMEOUT_S) -> str:
     """Bring the commit of the clone's `main_branch` into the mirror as the holding ref, and return its sha. When a
     sha is held already, it is returned and the clone is not read. A mirror that has a main is refused."""
+    if not mirror._time_limit_ok(timeout):
+        raise ImportRefused("bad_timeout")
     with mirror.opened(data_dir, pid, main_branch) as m:
         if _value(m, f"refs/heads/{main_branch}"):
             raise ImportRefused("main_set")
@@ -115,6 +130,8 @@ def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, 
     common with the mirror's main, and any task while the mirror has no main. A refusal leaves the ref as it was."""
     if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
         raise ImportRefused("bad_task_id")
+    if not mirror._time_limit_ok(timeout):
+        raise ImportRefused("bad_timeout")
     branch = f"task/{task_id}"
     ref = f"refs/heads/{branch}"
     with mirror.opened(data_dir, pid, main_branch) as m:

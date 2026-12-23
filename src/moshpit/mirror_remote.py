@@ -138,7 +138,7 @@ def _remote_ok(remote: str) -> str:
 
 def _timeout_ok(timeout: float) -> None:
     """The runner refuses a bad limit as it refuses a bad argument, so it is named here, before the URL is."""
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
+    if not mirror._time_limit_ok(timeout):
         raise RemoteUnavailable("bad_timeout")
 
 

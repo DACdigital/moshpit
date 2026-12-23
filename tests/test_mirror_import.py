@@ -122,8 +122,83 @@ def test_a_holding_ref_that_cannot_be_written_is_a_refusal_not_a_success(data, m
 @needs_sandbox
 def test_a_left_over_incoming_ref_does_not_block_a_new_import(data, made, clone):
     tree = gitsafe.run_mirror(made, "mktree", input="").stdout.strip()
-    assert gitsafe.run_mirror(made, "update-ref", "refs/moshpit/incoming/main", tree).returncode == 0
+    stale = run_git(made, "commit-tree", tree, "-m", "unrelated")  # a fetch over it would be a non-fast-forward
+    assert gitsafe.run_mirror(made, "update-ref", "refs/moshpit/incoming/main", stale).returncode == 0
     assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+
+
+LEFTOVERS = ["objects/pack/tmp_pack_abc123", "objects/pack/tmp_idx_abc123", "objects/ab/tmp_obj_abc123",
+             "objects/pack/pack-abc123.keep", "refs/moshpit/incoming/main.lock"]
+
+
+@needs_sandbox
+def test_what_a_killed_fetch_leaves_behind_is_removed(data, made, clone):
+    for name in LEFTOVERS:
+        (made / name).parent.mkdir(parents=True, exist_ok=True)
+        (made / name).write_text("partial\n")
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        imp(data, clone, timeout=0.001)
+    assert e.value.category == "git_failed"
+    assert [n for n in LEFTOVERS if (made / n).exists()] == []
+    assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+
+
+@needs_sandbox
+def test_a_ref_lock_left_by_a_crash_does_not_fail_the_next_import(data, made, clone):
+    lock = made / "refs" / "moshpit" / "incoming" / "main.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("")
+    assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan"), True, "5"])
+def test_a_time_limit_that_is_no_positive_number_is_refused_before_the_clone_is_read(tmp_path, data, made, timeout):
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        imp(data, tmp_path / "no-such-repo", timeout=timeout)
+    assert e.value.category == "bad_timeout"
+
+
+# ---------------------------------------------------------------- the fetch on its own: the sha read does not guard it
+
+
+def _direct(made, repo, sha, data):
+    return gitsafe.fetch_import(made, repo, sha, "refs/moshpit/incoming/main", data_dir=data)
+
+
+def _borrow(clone: Path, other: Path, sha: str) -> None:
+    """Make `sha` of `other` the clone's main through alternates."""
+    info = clone / ".git" / "objects" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "alternates").write_text(f"{other}/.git/objects\n")
+    (clone / ".git" / "refs" / "heads" / "main").write_text(sha + "\n")
+
+
+@needs_sandbox
+def test_the_upload_side_of_the_fetch_cannot_see_a_repo_outside_the_project(tmp_path, data, made, clone):
+    other, secret = _other_repo(tmp_path / "other")
+    _borrow(clone, other, secret)
+    assert _direct(made, clone, secret, data).returncode != 0
+    assert not has(made, secret)
+
+
+@needs_sandbox
+def test_the_upload_side_of_the_fetch_cannot_see_the_data_dir_even_inside_the_project(clone):
+    data = clone / "moshpit-data"
+    data.mkdir(mode=0o700)
+    data.chmod(0o700)
+    made = mirror.create(data, PID, "main", repo_path=None)
+    other, secret = _other_repo(data / "other")
+    _borrow(clone, other, secret)
+    assert _direct(made, clone, secret, data).returncode != 0
+    assert not has(made, secret)
+
+
+@needs_sandbox
+def test_the_sha_is_fetched_even_when_main_moved_after_it_was_read(data, made, clone):
+    read = run_git(clone, "rev-parse", "HEAD")
+    run_git(clone, "commit", "-q", "--amend", "-m", "moved on")
+    assert _direct(made, clone, read, data).returncode == 0
+    assert ref(made, "refs/moshpit/incoming/main") == read
 
 
 @needs_sandbox
@@ -306,33 +381,69 @@ def test_the_fetch_itself_refuses_a_repo_that_the_sandbox_will_not_bind(made, cl
         _fetch(made, clone, data)
 
 
-def _strings(tree: ast.AST) -> list[tuple[str, int]]:
-    return [(n.value, n.lineno) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+FETCH_WORDS = {"fetch", "pull", "clone"}
+FETCH_PAIRS = {("remote", "update"), ("submodule", "update")}
+
+
+def _words(elements: list[ast.expr]) -> list[object]:
+    """The constants of an argument list or a sequence, a starred literal spread out; None for anything computed."""
+    out: list[object] = []
+    for e in elements:
+        if isinstance(e, ast.Starred) and isinstance(e.value, (ast.List, ast.Tuple)):
+            out += _words(e.value.elts)
+        else:
+            out.append(e.value if isinstance(e, ast.Constant) else None)
+    return out
+
+
+def fetches(source: str, name: str) -> list[str]:
+    """Every place in `source` (a file called `name`) that can make git fetch: the word as a positional argument of any
+    call, an argv that starts with it or names git, the two-word forms, and --upload-pack. Nothing inside
+    `gitsafe.fetch_import` counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
+    tree = ast.parse(source)
+    allowed = range(0)
+    for n in ast.walk(tree):
+        if name == "gitsafe.py" and isinstance(n, ast.FunctionDef) and n.name == "fetch_import":
+            allowed = range(n.lineno, (n.end_lineno or n.lineno) + 1)
+    found: list[tuple[int, str]] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("--upload-pack"):
+            found.append((n.lineno, n.value))
+        if isinstance(n, ast.Call):
+            words = _words(n.args)
+            found += [(n.lineno, w) for w in words if isinstance(w, str) and w in FETCH_WORDS]
+        elif isinstance(n, (ast.List, ast.Tuple)):
+            words = _words(n.elts)
+            starts = isinstance(n, ast.List) and words[:1] and words[0] in FETCH_WORDS
+            if starts or {"git", "/usr/bin/git"} & {w for w in words if isinstance(w, str)}:
+                found += [(n.lineno, w) for w in words if isinstance(w, str) and w in FETCH_WORDS]
+        else:
+            continue
+        if isinstance(n, (ast.Call, ast.List, ast.Tuple)):
+            found += [(n.lineno, " ".join(p)) for p in zip(words, words[1:], strict=False) if p in FETCH_PAIRS]
+    return [f"{name}:{line} {word}" for line, word in found if line not in allowed]
+
+
+@pytest.mark.parametrize("source", [
+    'gitsafe.run(r, "fetch", "origin")', 'gitio.git(r, "fetch", "origin")', 'git(r, "pull")', 'anything(r, "clone", url)',
+    'gitsafe.run(r, *("fetch", "origin"))', 'gitsafe.run(r, "remote", "update")', 'git(r, "submodule", "update")',
+    'argv = ["fetch", url]', 'argv = ["git", "-C", r, "fetch"]', 'argv = ["git", "remote", "update"]',
+    'argv = ["x", "--upload-pack=y"]',
+])
+def test_the_fetch_detector_sees_each_form(source):
+    assert fetches(source, "new.py")
+
+
+@pytest.mark.parametrize("source", [
+    'gitsafe.run(r, "remote", "get-url", "origin")', 'if sub in ("fetch", "pull"): pass', 'out = {"fetch": None}',
+    'f(fetch=True)', 'git(r, "status")',
+])
+def test_the_fetch_detector_leaves_other_code_alone(source):
+    assert not fetches(source, "new.py")
 
 
 def test_no_code_but_the_sandboxed_import_fetches():
-    """Structural: a fetch, pull or clone word given to a git runner or put in an argv, and any --upload-pack, exists
-    only inside `gitsafe.fetch_import`."""
-    words = {"fetch", "pull", "clone"}
-    runners = {"run", "run_mirror", "run_remote", "run_agent", "_git", "_run"}
-    found = []
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text())
-        allowed = range(0)
-        for n in ast.walk(tree):
-            if path.name == "gitsafe.py" and isinstance(n, ast.FunctionDef) and n.name == "fetch_import":
-                allowed = range(n.lineno, (n.end_lineno or n.lineno) + 1)
-        hits = [(v, line) for v, line in _strings(tree) if v.startswith("--upload-pack")]
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in runners:
-                hits += [(a.value, a.lineno) for a in n.args if isinstance(a, ast.Constant) and a.value in words]
-            if isinstance(n, (ast.List, ast.Tuple)) and n.elts:
-                first = n.elts[0]
-                if isinstance(n, ast.List) and isinstance(first, ast.Constant) and first.value in words:
-                    hits.append((first.value, n.lineno))
-                if any(isinstance(e, ast.Constant) and e.value in ("git", "/usr/bin/git") for e in n.elts):
-                    hits += [(e.value, e.lineno) for e in n.elts if isinstance(e, ast.Constant) and e.value in words]
-        found += [f"{path.name}:{line} {value}" for value, line in hits if line not in allowed]
+    found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")
 
@@ -466,3 +577,21 @@ def test_merge_base_takes_two_full_shas_only():
     for args in (["--is-ancestor", sha], ["--is-ancestor", "HEAD", sha], ["main", sha], ["--all", sha, sha], [sha]):
         with pytest.raises(gitsafe.ArgRefused):
             gitsafe.guard_call("mirror", ["merge-base", *args])
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), True, "5"])
+def test_a_task_import_refuses_a_bad_time_limit_before_the_clone_is_read(tmp_path, data, made, timeout):
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        imp_task(data, tmp_path / "no-such-repo", timeout=timeout)
+    assert e.value.category == "bad_timeout"
+
+
+@needs_sandbox
+def test_what_a_killed_task_fetch_leaves_behind_does_not_fail_the_next_one(data, made, clone, based):
+    head = task_branch(clone)
+    left = [made / "objects" / "pack" / "tmp_pack_abc123", made / "refs" / "moshpit" / "incoming" / f"{TASK}.lock"]
+    for p in left:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("partial\n")
+    assert imp_task(data, clone) == head
+    assert [p.name for p in left if p.exists()] == []
