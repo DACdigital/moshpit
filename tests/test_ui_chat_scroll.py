@@ -409,9 +409,8 @@ def test_a_redraw_without_new_content_does_not_move_the_reader(browser, chat):
         }""", LOG)
         until(lambda: gap_to_bottom(page) == 30, "the chat held 30 px above the bottom",
               observe=lambda: gap_to_bottom(page), pump=pump(page))
-        before = top(page)
         page.get_by_role("tab", name="Architecture").click()
         next_frames(page)
-        assert top(page) == before
+        assert gap_to_bottom(page) == 30
     finally:
         ctx.close()
