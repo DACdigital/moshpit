@@ -33,6 +33,30 @@ SECRETS = [
     ("opaque 0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"),
     (PEM, "MIIfakefakefake"),
     (f"notes in {HOME}/private/notes.md", HOME),
+    # the value runs to the next space, whatever it holds
+    ("password: fake,tailpart1", "tailpart1"), ("password: fake;tailpart2", "tailpart2"),
+    ("password: fa'tailpart3", "tailpart3"), ('API_TOKEN=fa"tailpart4', "tailpart4"),
+    ("API_TOKEN=fake,tailpart5", "tailpart5"), ('password: "fa\\"tailpart6"', "tailpart6"),
+    ('password: "fake words"tailpart7', "tailpart7"), ("password: `fakebt123`", "fakebt123"),
+    # the login of a URL runs to the last @
+    ("https://bob:pa@sstail8@example.com/x", "sstail8"), ("https://bob:pa/sstail9@example.com/x", "sstail9"),
+    ('https://bob:pa"sstail10@example.com/x', "sstail10"),
+    # names, one row for each word and prefix
+    ("token: fakeword1", "fakeword1"), ("secret: fakeword2", "fakeword2"), ("passwd: fakeword3", "fakeword3"),
+    ("apikey: fakeword4", "fakeword4"), ("signing_key: fakeword5", "fakeword5"), ("my-key: fakeword6", "fakeword6"),
+    ("accessToken: fakeword7", "fakeword7"), ("clientSecret: fakeword8", "fakeword8"),
+    ('"clientSecret": "fakeword9"', "fakeword9"), ("secretKey: fakeword10", "fakeword10"),
+    ("dbPassword=fakeword11", "fakeword11"), ("DB_PASS: fakeword12", "fakeword12"), ("pwd=fakeword13", "fakeword13"),
+    ("passphrase: fakeword14", "fakeword14"), ("**password**: fakeword15", "fakeword15"),
+    ("`API_TOKEN`: fakeword16", "fakeword16"), ("password:\n  fakeword17", "fakeword17"),
+    ("run --password fakeword18", "fakeword18"), ("run --token fakeword19", "fakeword19"),
+    ("Authorization: Basic fakeword20", "fakeword20"), ("Authorization: token fakeword21", "fakeword21"),
+    ("sk_live_FAKEFAKEFAKEFAKE0000", "FAKEFAKEFAKEFAKE0000"), ("rk_live_FAKEFAKEFAKEFAKE0001", "FAKEFAKE0001"),
+    ("ASIAFAKEFAKEFAKE0002", "ASIAFAKEFAKEFAKE0002"), ("AIza" + "FAKE" * 8, "AIza" + "FAKE" * 8),
+    ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakepgpbody\n-----END PGP PRIVATE KEY BLOCK-----", "fakepgpbody"),
+    # a home path after _ - > <
+    (f"_{HOME}/notes_", HOME), (f"-{HOME}/x", HOME), ("2>/home/alex/log", "alex"), ("</home/alex/log", "alex"),
+    ("_/Users/alex/notes_", "alex"),
 ]
 PLANTED = "\n".join(text for text, _ in SECRETS)
 
@@ -107,6 +131,12 @@ def test_system_prompt_is_the_one_a_run_gets(api):
     assert d["session"]["run_id"] == "A-05.1" and d["session"]["started_at"]
 
 
+@pytest.mark.parametrize(("text", "secret"), SECRETS)
+def test_a_recognised_secret_is_hidden_whole(text, secret):
+    """Each row alone, so no other row can hide it by accident."""
+    assert secret not in safe_text(text, secrets=True)
+
+
 def _sql(api, query, *args):
     conn = db.connect(api.app.state.db_path)
     try:
@@ -145,7 +175,32 @@ def test_seat_follows_the_auth_setting_and_never_shows_the_key(api, monkeypatch,
 def test_a_local_model_is_named_with_its_endpoint(api):
     _sql(api, "UPDATE agent SET model = 'local:box/qwen' WHERE project_id = 'demo' AND id = 'A-05'")
     d = detail(api)
-    assert d["seat"] == "Local model on box" and d["runs_on"] == "local:box" and d["model"] == "local:box/qwen"
+    assert d["seat"] == "Local model on box" and d["model"] == "local:box/qwen" and "runs_on" not in d
+
+
+def test_the_endpoint_the_worktree_and_the_stage_name_are_cleaned(api):
+    repo = str(api.repo)
+    api.post("/v1/projects/demo/tasks", json={"title": "Add add()"})
+    _sql(api, "UPDATE task SET worktree_path = ? WHERE id = 'T-1'", f"{repo}/.worktrees/API_TOKEN=fakevalue")
+    _sql(api, "UPDATE agent SET model = 'local:API_TOKEN=fakevalue/qwen', task_id = 'T-1',"
+              " stage_name = 'API_TOKEN=fakevalue' WHERE id = 'A-05'")
+    d = detail(api)
+    assert d["seat"] == "Local model on API_TOKEN=<secret>"
+    assert d["worktree"]["path"] == ".worktrees/API_TOKEN=<secret>" and d["stage_name"] == "API_TOKEN=<secret>"
+
+
+def test_the_last_session_is_the_newest_run(api):
+    for n, day in ((1, "2026-01-02"), (2, "2026-01-01")):  # the newer one is stored first
+        _sql(api, "INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
+                  " VALUES ('demo', ?, ?, 'A-05', 'build', 'finished', ?, ?)", f"A-05.{n}", f"u{n}", day, day)
+    assert detail(api)["session"]["run_id"] == "A-05.1"
+
+
+def test_a_long_text_is_cleaned_too(api):
+    _sql(api, "UPDATE role SET prompt = ? WHERE id = 'backend-dev'",
+         "API_TOKEN=fakevalue\n" + "plain words\n" * 3000)
+    text = detail(api)["prompt"]["role"]
+    assert "fakevalue" not in text and text.endswith(CUT)
 
 
 @pytest.mark.parametrize(("url", "code"), [("/v1/projects/demo/agents/A-99", "AGENT_NOT_FOUND"),
