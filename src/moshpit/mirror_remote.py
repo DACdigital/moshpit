@@ -1,0 +1,211 @@
+"""The mirror's network side: the pinned host key of a project, `ls-remote` and the push of one task branch.
+
+All git runs through `gitsafe.run_remote` (fixed env, the one pinned ssh, the deploy key only). This module adds:
+- `trust_host`: writes `<data dir>/known_hosts/<project id>`, moshpit's own file. It reads and writes nothing else:
+  no user ssh folder, no ssh config. A human confirms a host key by its fingerprint; the confirmation is bound to the
+  key line, so a different key cannot ride on an earlier "yes".
+- `ls_remote` and `push_ref`: allow lists for the remote URL and the ref. `push_ref` pushes exactly one branch,
+  `refs/heads/task/<id>`, as the commit sha it read from the mirror, never forced, never a delete. Which project may
+  push, to which remote, and the flag that switches it on are the caller's rules (a later slice).
+
+moshpit never reads the key file: its path goes to ssh and nowhere else. A failure is a fixed text plus the exit code
+and a short hash of git's output; the output itself, the URL, the key path and the data dir are never in an error or a
+log line. Nothing here reads the process environment.
+"""
+
+import base64
+import hashlib
+import logging
+import os
+import re
+import stat
+from collections.abc import Sequence
+from pathlib import Path
+
+from moshpit import gitsafe, mirror
+from moshpit.mirror import _data, _project_id, _real_dir
+
+log = logging.getLogger(__name__)
+
+TIMEOUT_S = 300  # one network call; the runner kills git when it is over
+
+_HOST = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[A-Za-z0-9][A-Za-z0-9.-]{0,252}\]:[0-9]{1,5})\Z")
+_KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
+_SSH_URL = re.compile(r"ssh://(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?/[A-Za-z0-9_./~-]+\Z")
+_SCP_URL = re.compile(r"[A-Za-z0-9_.-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
+_FILE_URL = re.compile(r"file:///[A-Za-z0-9_./+-]+\Z")  # the test seam only
+_TASK_REF = re.compile(r"refs/heads/task/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
+
+
+class RemoteUnavailable(mirror.MirrorUnavailable):
+    """A remote-side refusal: same shape as `MirrorUnavailable` (`category`, `state`, text from its MESSAGES)."""
+
+
+class RemoteFailed(RemoteUnavailable):
+    """The remote call ran and failed (or timed out). `exit_code` is None for a timeout; `output_hash` is 8 hex
+    characters of a hash of what git printed, to tell failures apart without keeping the text."""
+
+    def __init__(self, exit_code: int | None, output_hash: str):
+        super().__init__("remote_failed")
+        self.exit_code = exit_code
+        self.output_hash = output_hash
+
+
+@mirror.refusals(RemoteUnavailable)
+def known_hosts_path(data_dir: Path | str, pid: str) -> Path:
+    return _data(data_dir) / "known_hosts" / _project_id(pid)
+
+
+@mirror.refusals(RemoteUnavailable)
+def host_key_fingerprint(line: str) -> str:
+    """`SHA256:...` of the key in one known_hosts line, as ssh shows it. Allowed: exactly `host keytype base64`, one
+    plain host (a name or `[name]:port`: no wildcard, list, negation, hash or marker), a known key type, and a blob
+    that says the same type. Raises MirrorUnavailable(host_key)."""
+    bad = RemoteUnavailable("host_key")
+    if not isinstance(line, str) or "\0" in line or "\r" in line:
+        raise bad
+    text = line[:-1] if line.endswith("\n") else line
+    parts = text.split(" ")
+    if "\n" in text or len(parts) != 3 or not all(parts):
+        raise bad
+    host, keytype, b64 = parts
+    if not _HOST.match(host) or keytype not in _KEY_TYPES:
+        raise bad
+    try:
+        blob = base64.b64decode(b64, validate=True)
+    except ValueError:
+        raise bad from None
+    n = int.from_bytes(blob[:4], "big")
+    if len(blob) < 4 + n + 4 or blob[4:4 + n] != keytype.encode():
+        raise bad
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def _known_hosts_dir(data: Path, *, make: bool) -> Path:
+    d = data / "known_hosts"
+    try:
+        if make and not os.path.lexists(d):
+            os.mkdir(d, 0o700)
+            os.chmod(d, 0o700)
+        st = os.lstat(d)
+    except OSError:
+        raise RemoteUnavailable("host_key") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise RemoteUnavailable("host_key")
+    return d
+
+
+@mirror.refusals(RemoteUnavailable)
+def trust_host(data_dir: Path | str, pid: str, host_key_line: str, *, confirmed_fingerprint: str) -> str:
+    """Write the project's pinned known_hosts file (0600, replaced atomically; a symlink at its path is replaced, never
+    followed). `confirmed_fingerprint` is what the human saw and said yes to; it must equal the key line's own
+    fingerprint, which is returned. Writes nothing otherwise."""
+    _project_id(pid)
+    fingerprint = host_key_fingerprint(host_key_line)
+    if confirmed_fingerprint != fingerprint:
+        raise RemoteUnavailable("host_key")
+    data = _data(data_dir)
+    _real_dir(data)
+    kh_dir = _known_hosts_dir(data, make=True)
+    final = kh_dir / pid
+    tmp = kh_dir / f"{pid}.tmp-{os.urandom(6).hex()}"
+    text = (host_key_line[:-1] if host_key_line.endswith("\n") else host_key_line) + "\n"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, text.encode())
+        finally:
+            os.close(fd)
+        os.replace(tmp, final)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise RemoteUnavailable("host_key") from None  # an OSError text names a path
+    return fingerprint
+
+
+def _remote_ok(remote: str) -> str:
+    if (not isinstance(remote, str) or ".." in remote
+            or not (_SSH_URL.match(remote) or _SCP_URL.match(remote)
+                    or ("file" in gitsafe.EXTRA_PROTOCOLS and _FILE_URL.match(remote)))):
+        raise RemoteUnavailable("bad_remote")
+    return remote
+
+
+def _timeout_ok(timeout: float) -> None:
+    """The runner refuses a bad limit as it refuses a bad argument, so it is named here, before the URL is."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
+        raise RemoteUnavailable("bad_timeout")
+
+
+def _ref_ok(ref: str) -> str:
+    if not isinstance(ref, str) or not _TASK_REF.match(ref):
+        raise RemoteUnavailable("bad_ref")
+    return ref
+
+
+def _known_hosts_file(data_dir: Path | str, pid: str) -> Path:
+    path = known_hosts_path(data_dir, pid)
+    _known_hosts_dir(_data(data_dir), make=False)
+    return path
+
+
+def _run(m: Path, args: Sequence[str], refs: Sequence[str], key: Path | str, known_hosts: Path,
+         timeout: float) -> str:
+    try:
+        r = gitsafe.run_remote(m, *args, refs=refs, key=key, known_hosts=known_hosts, timeout=timeout)
+    except gitsafe.ArgRefused:  # the ref is checked above and the pattern is fixed: it is the URL that was refused
+        raise RemoteUnavailable("bad_remote") from None
+    except (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge):  # a limit of the runner: fixed text, no argv in it
+        log.warning("mirror remote call hit a runner limit")
+        raise RemoteFailed(None, "00000000") from None
+    if r.returncode != 0:
+        digest = hashlib.sha256(((r.stderr or "") + (r.stdout or "")).encode("utf-8", "replace")).hexdigest()[:8]
+        log.warning("mirror remote call failed: exit=%s output=%s", r.returncode, digest)
+        raise RemoteFailed(r.returncode, digest)
+    return r.stdout
+
+
+def _verified_mirror(data_dir: Path | str, pid: str, main_branch: str) -> Path:
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        return m
+
+
+@mirror.refusals(RemoteUnavailable)
+def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str,
+              timeout: float = TIMEOUT_S) -> dict[str, str]:
+    """The remote's task branches: `{refs/heads/task/<id>: sha}`. Nothing else the remote advertises is returned."""
+    _timeout_ok(timeout)
+    _remote_ok(remote)
+    kh = _known_hosts_file(data_dir, pid)
+    m = _verified_mirror(data_dir, pid, main_branch)
+    out = _run(m, ("ls-remote", "--refs"), [remote, "refs/heads/task/*"], key, kh, timeout)
+    found: dict[str, str] = {}
+    for line in out.splitlines():
+        sha, _, ref = line.partition("\t")
+        if _SHA.match(sha) and _TASK_REF.match(ref):
+            found[ref] = sha
+    return found
+
+
+@mirror.refusals(RemoteUnavailable)
+def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str,
+             timeout: float = TIMEOUT_S) -> str:
+    """Push the mirror's `ref` (only `refs/heads/task/<id>`) to `remote` and return the sha pushed. The sha is read
+    once, under the mirror locks, and that sha is what is pushed: the ref cannot move between the check and the use.
+    The push itself runs after the locks are released. No `+`, no force, no delete: git refuses a non-fast-forward."""
+    _timeout_ok(timeout)
+    _remote_ok(remote)
+    _ref_ok(ref)
+    kh = _known_hosts_file(data_dir, pid)
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        r = gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"{ref}^{{commit}}"])
+        sha = r.stdout.strip()
+        if r.returncode != 0 or not _SHA.match(sha):
+            raise RemoteUnavailable("missing_ref")
+    _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh, timeout)
+    return sha
