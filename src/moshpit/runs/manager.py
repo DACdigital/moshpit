@@ -1539,8 +1539,9 @@ class RunManager:
     async def _drive(self, live: _Live) -> None:
         e = live.entry
         tmp: Path | None = None
+        lock = -1
         try:
-            tmp = scratch.create(self.data_dir)
+            tmp, lock = scratch.create(self.data_dir)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp))
             if e.resume_session_id:
                 live.turn_active = bool(live.spec.prompt)
@@ -1575,6 +1576,7 @@ class RunManager:
             finally:
                 if tmp:  # the CLI process is gone by now
                     await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
+                    os.close(lock)
 
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no

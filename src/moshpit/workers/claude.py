@@ -644,6 +644,9 @@ class _Session:
 
 class ClaudeAdapter:
     name = "claude"
+    # The CLI puts the sockets of its sandbox under the run's TMPDIR. With a longer path they cannot be made and the
+    # CLI goes on without a sandbox (seen with CLI 2.1.357: 72 bytes work, 75 do not).
+    max_scratch_bytes = 72
 
     def __init__(self, client_factory: Callable[[ClaudeAgentOptions], Any] = ClaudeSDKClient,
                  cli_version: str | None = None):
@@ -740,7 +743,7 @@ class ClaudeAdapter:
         if spec.scratch:  # the CLI gives sandboxed Bash a TMPDIR under CLAUDE_CODE_TMPDIR
             run_env["TMPDIR"] = run_env["CLAUDE_CODE_TMPDIR"] = spec.scratch
         cli_path, cli_env = cli_launch(run_env)
-        kw:dict[str, Any] = dict(
+        kw: dict[str, Any] = dict(
             cwd=spec.workdir,
             cli_path=cli_path,
             model=spec.model,
@@ -767,6 +770,9 @@ class ClaudeAdapter:
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
+            if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
+                raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
+                                         "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
             if spec.scratch:  # write and read its own folder; the other runs' folders beside it stay closed
                 sandbox["filesystem"] = {"allowWrite": [spec.scratch], "denyRead": [str(Path(spec.scratch).parent)],
                                          "allowRead": [spec.scratch]}
