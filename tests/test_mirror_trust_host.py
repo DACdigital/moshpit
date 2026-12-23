@@ -226,6 +226,13 @@ def test_a_missing_remote_project_database_or_a_broken_config_say_so(forge, monk
     assert not forge.log.exists()
 
 
+def test_a_database_that_cannot_be_read_is_a_plain_error(forge, monkeypatch, capsys):
+    forge.db.write_bytes(b"this is not a database, only FAKE bytes " * 30)
+    assert trust(forge, monkeypatch, FPR) == 1
+    assert capsys.readouterr().err == "error: the moshpit database cannot be read or written\n"
+    assert not forge.pinned.exists()
+
+
 def test_a_write_that_fails_leaves_no_audit_row(forge, monkeypatch, capsys):
     forge.pinned.parent.mkdir(mode=0o755)
     forge.pinned.parent.chmod(0o755)  # not private: trust_host refuses it

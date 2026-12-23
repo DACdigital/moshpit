@@ -1,6 +1,7 @@
 """Command line: `moshpit serve`, `moshpit init <repo>` and `moshpit mirror trust-host <project id>`."""
 
 import argparse
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -116,6 +117,8 @@ def _trust_host(pid: str, db_path: Path) -> int:
         return _no(str(e))
     except mirror.MirrorUnavailable as e:
         return _no(str(e))
+    except sqlite3.Error:  # its text can name the file
+        return _no("the moshpit database cannot be read or written")
     finally:
         conn.close()  # rolls back an open transaction
 
