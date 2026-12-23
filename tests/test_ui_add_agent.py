@@ -151,6 +151,8 @@ def test_the_dialog_fits_a_390px_screen(crew, browser):
     page = open_crew(browser, base_url, PHONE)
     try:
         _page, dialog, submit = open_dialog(page)
+        sw = dialog.evaluate("e => [e.scrollWidth, e.clientWidth]")  # the dialog scrolls itself; check before scrolling
+        assert sw[0] <= sw[1], f"the dialog scrolls sideways: {sw}"
         w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         assert w[0] <= w[1], f"the crew page scrolls sideways with the dialog open: {w[0]} > {w[1]}"
         box = dialog.bounding_box()
