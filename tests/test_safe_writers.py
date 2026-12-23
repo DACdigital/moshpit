@@ -4,11 +4,12 @@ import asyncio
 import os
 import resource
 import threading
+from pathlib import Path
 
 import pytest
 
 from moshpit.flow import acceptance
-from moshpit.safe_read import ReadError
+from moshpit.safe_read import ReadError, write_bytes_under
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.flow_env import PLAN
 from tests.test_acceptance import acc, to_scenario_gate  # noqa: F401  (fixture)
@@ -88,6 +89,76 @@ def test_a_git_info_exclude_that_cannot_be_written_stops_the_create_with_no_path
     assert str(repo) not in str(e.value)
     assert (info / "exclude").read_text() == before and sorted(p.name for p in info.iterdir()) == names
     assert not (repo / ".worktrees").exists()
+
+
+@pytest.mark.parametrize("plant", [
+    lambda path, outside: path.symlink_to(outside / "exclude"),
+    lambda path, outside: os.mkfifo(path),
+], ids=["link", "fifo"])
+def test_an_exclude_file_that_is_no_regular_file_stops_the_create_cleanly(repo, outside, plant):
+    (outside / "exclude").write_text("keep\n")
+    path = repo / ".git" / "info" / "exclude"
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    plant(path, outside)
+    with pytest.raises(WorktreeError, match=r"info/exclude: exclude cannot be read: NotARegularFile") as e:
+        WorktreeManager(repo).create("T-1")
+    assert str(repo) not in str(e.value)
+    assert (outside / "exclude").read_text() == "keep\n" and not (repo / ".worktrees").exists()
+
+
+def evidence_run(tmp_path, command):
+    wt, data = tmp_path / "wt", tmp_path / "data"
+    wt.mkdir()
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}],
+            "command": "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command}
+    return acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
+
+
+def test_evidence_over_the_size_cap_is_refused_and_nothing_is_left(tmp_path, monkeypatch):
+    monkeypatch.setattr(acceptance, "MAX_EVIDENCE_BYTES", 10)
+    with pytest.raises(ReadError, match="FileTooLarge"):
+        evidence_run(tmp_path, "printf 12345678901 > {evidence}/test-s1/shot.png")
+    assert [p for p in (tmp_path / "data").rglob("*") if p.is_file()] == []
+    assert not Path((tmp_path / "wt" / "where.txt").read_text()).parent.exists()  # the run's temp folder
+
+
+def test_evidence_is_copied_in_chunks_to_a_temp_name(tmp_path, monkeypatch):
+    size, chunk = 3 * 1024 * 1024 + 5, 1024 * 1024
+    writes, real = [], os.write
+
+    def counting(fd, data):
+        if bytes(data[:4]) == b"EEEE":
+            writes.append((len(data), list((tmp_path / "data").rglob("shot.png"))))
+        return real(fd, data)
+
+    monkeypatch.setattr(os, "write", counting)
+    out = evidence_run(tmp_path, f"head -c {size} /dev/zero | tr '\\0' E > {{evidence}}/test-s1/shot.png")
+    assert out["ok"]
+    assert sum(n for n, _ in writes) == size and max(n for n, _ in writes) <= chunk
+    assert [seen for _, seen in writes if seen] == []  # the name appears only when the copy is whole
+    (copy,) = (tmp_path / "data").rglob("shot.png")
+    assert copy.stat().st_size == size
+
+
+class BreaksAfterOneChunk:
+    def __init__(self):
+        self.sizes = []
+
+    def read(self, n):
+        if self.sizes:
+            raise OSError(5, "Input/output error")
+        self.sizes.append(n)
+        return b"half"
+
+
+def test_a_copy_whose_read_fails_leaves_the_folder_as_it_was(tmp_path):
+    (tmp_path / "f").write_text("old")
+    reader = BreaksAfterOneChunk()
+    with pytest.raises(OSError, match="Input/output error"):
+        write_bytes_under(tmp_path, (), "f", reader)
+    assert [p.name for p in tmp_path.iterdir()] == ["f"] and (tmp_path / "f").read_text() == "old"
+    assert reader.sizes == [1024 * 1024]
 
 
 def test_a_linked_spec_file_is_replaced_on_withdraw(build_flow, outside):  # noqa: F811
