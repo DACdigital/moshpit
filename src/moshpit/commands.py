@@ -82,7 +82,7 @@ def _scripts(argv: list[str]) -> frozenset[int]:
             if not option.startswith("--"):
                 command = command or (option[0] == "-" and "c" in option)
                 i += option[-1] in "oO"  # -o pipefail: the next word belongs to the option
-        if command and i < len(argv):
+        if command:
             found.append(i)
     return frozenset(found)
 

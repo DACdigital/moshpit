@@ -459,7 +459,7 @@ def test_parse_line_refuses(text, code):
 @pytest.mark.parametrize("text", [
     "CI=1 npm ci", "  A_1=x make", "PATH+=/x make", "pytest # all", "# nothing", "~/bin/run", "run --out ~/x",
     "pytest tests/*.py", "ls file?.txt", "ls [ab].txt", "(make)", "cd ui", ". ./env", "source env", "export CI",
-    "exec make", "! grep x f", "set -e", "ulimit -n 100", "eval make",
+    "exec make", "! grep x f", "set -e", "ulimit -n 100", "eval make", "ls 'a\\' *.py",
 ])
 def test_a_line_that_needs_a_shell_is_adopted_as_sh_c(store, text):
     propose(store, "test", text)
@@ -488,6 +488,7 @@ def test_whatever_pending_offers_set_accepts_and_runs(store, text):
 @pytest.mark.parametrize("argv", [
     ["sh", "-c", "check {item} | cat"], ["/bin/bash", "-lc", "echo {port}"], ["env", "sh", "-c", "echo {results}"],
     ["bash", "-euo", "pipefail", "-c", "echo {evidence}"], ["bash", "-o", "pipefail", "-c", "--", "echo {item}"],
+    ["sh", "-c", "--", "-n; echo {item}"],
 ])
 def test_a_value_is_never_placed_in_shell_text(store, argv):
     with pytest.raises(CommandError) as e:
@@ -503,6 +504,8 @@ def test_a_value_is_never_placed_in_shell_text(store, argv):
      ["sh", "-c", 'check "$1" ${port} | awk \'{print}\'', "sh", "AC-3"]),
     (["sh", "run.sh", "{item}"], ["sh", "run.sh", "AC-3"]),
     (["grep", "-c", "{item}"], ["grep", "-c", "AC-3"]),
+    (["bash", "--norc", "{evidence}/run.sh"], ["bash", "--norc", "/tmp/ev/run.sh"]),
+    (["sh", "-e", "{evidence}/run.sh"], ["sh", "-e", "/tmp/ev/run.sh"]),
 ])
 def test_values_go_after_the_script_and_the_script_is_left_alone(store, argv, expected):
     commands.set(store, "p", "test", argv, by="local")
