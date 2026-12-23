@@ -1131,12 +1131,11 @@ def test_a_prompt_context_file_that_cannot_be_read_falls_back(tmp_path):
 
 
 def test_the_worktree_exclude_file_that_cannot_be_read_raises_a_clean_error(repo):
-    from moshpit.worktree import WorktreeManager
+    from moshpit.worktree import WorktreeError, WorktreeManager
     (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_bytes(BAD)
-    mgr = WorktreeManager(repo, ".wt")
-    with pytest.raises(ReadError) as e:
-        mgr._exclude_root()
+    with pytest.raises(WorktreeError) as e:
+        WorktreeManager(repo, ".wt").create("T-1")
     _clean([str(e.value)], repo)
 
 

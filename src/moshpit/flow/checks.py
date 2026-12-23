@@ -1,7 +1,7 @@
 """Run the project's test command (and the role's eval command) in a task worktree and store the results."""
 
+import contextlib
 import secrets
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -10,6 +10,7 @@ from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
 
 branch_sha = gitsafe.branch_sha  # pinned: no git is started in an agent's worktree to find a commit
 
@@ -52,7 +53,14 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     finally:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
-        shutil.rmtree(scratch, ignore_errors=True)
+        _remove_scratch(scratch)
+
+
+def _remove_scratch(path: Path) -> None:
+    """Remove what git left of a scratch checkout. The path is moshpit's own, made from the resolved repo path, so a
+    link anywhere in it was put there later: then nothing is removed."""
+    with contextlib.suppress(ReadError):
+        rmtree_under("/", path.parent.parts[1:], path.name)
 
 
 def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, cwd: Path, commit: str,
@@ -67,8 +75,12 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
         else:
             outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.output
         log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(text)
+        Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+        try:
+            write_bytes_under(data_dir, ("tests", task["id"]), log.name, text.encode())
+        except ReadError:
+            raise GateError(409, "LOG_NOT_SAVED", "the check log could not be saved: there is a link or a file in place "
+                            "of its folder in the data folder") from None
         uid = db.new_uid()
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
                      " log_ref, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -184,7 +196,7 @@ def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
         try:
             if old.is_dir() and old.stat().st_mtime < now - age:
                 git("worktree", "remove", "--force", str(old))
-                shutil.rmtree(old, ignore_errors=True)
+                _remove_scratch(old)
         except OSError:
             continue
     git("worktree", "prune")
