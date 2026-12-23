@@ -376,6 +376,14 @@ def _known_hosts(tmp_path, mode=0o600) -> Path:
     return kh
 
 
+def test_a_known_hosts_file_of_another_user_is_not_trusted(tmp_path, monkeypatch):
+    kh = _known_hosts(tmp_path)
+    gitsafe.check_known_hosts(kh)  # the same file passes for its owner
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(kh).st_uid + 1)
+    with pytest.raises(gitsafe.HostKeyNotTrusted):
+        gitsafe.check_known_hosts(kh)
+
+
 def test_remote_mode_runs_the_pinned_ssh_through_the_seam(mirror, scratch, tmp_path, monkeypatch):
     prog, log = _fake_ssh(tmp_path)
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
