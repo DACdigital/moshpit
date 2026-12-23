@@ -49,6 +49,13 @@ def _git(repo: str, *args: str) -> str:
     return out.decode("utf-8", errors="replace")
 
 
+def _changed_files(repo: str, base: str, branch: str, *options: str) -> list[str]:
+    """The files the branch changes, by their real names: without -z git puts quotes around an odd name, and no rule
+    for names matches it. --no-renames lists both names of a move."""
+    out = _git(repo, "diff", "--name-only", "--no-renames", "-z", *options, f"{base}...{branch}")
+    return [f for f in out.split("\0") if f]
+
+
 def attribution_rule_on(project: dict) -> bool:
     """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
     user config, else off."""
@@ -75,8 +82,7 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
         m = ATTRIBUTION.search(body) if attribution else None
         if m:
             blockers.append(f"commit {sha} has AI attribution: {m.group(0).strip()[:120]}")
-    files = [f for f in _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM",
-                             f"{base}...{branch}").splitlines() if f]
+    files = _changed_files(repo, base, branch, "--diff-filter=AM")
     blockers += [f"build output committed: {f}" for f in files if BYTECODE.search(f)]
     if guard_acceptance:
         from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
@@ -92,7 +98,9 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
-            path = line[4:].removeprefix("b/").rstrip("\t")  # git ends a name with a space in a tab, and quotes odd ones
+            # As --numstat writes it: an odd name stays in quotes, with its b/ inside them. git ends a name with a space
+            # in a tab.
+            path = re.sub(r'^("?)b/', r"\1", line[4:]).rstrip("\t")
         elif line.startswith("@@"):
             in_header = False
         elif line.startswith("+") and not in_header and path:
@@ -103,10 +111,8 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
 
 
 def dependency_files(repo: str, base: str, branch: str) -> list[str]:
-    """Dependency files the branch adds, changes, deletes or moves. --no-renames lists both names of a move, so
-    moving one away is not hidden."""
-    changed = [f for f in _git(repo, "diff", "--name-only", "--no-renames", f"{base}...{branch}").splitlines() if f]
-    return [f for f in changed if is_dep_file(f)]
+    """Dependency files the branch adds, changes, deletes or moves; moving one away is not hidden."""
+    return [f for f in _changed_files(repo, base, branch) if is_dep_file(f)]
 
 
 def message(found: dict) -> str:
@@ -123,7 +129,7 @@ def outside_owns(repo: str, base: str, branch: str, owns: list[str]) -> list[str
     owned = [o.strip().strip("/").removeprefix("./") for o in owns if o.strip()]
     if not owned:
         return []
-    files = [f for f in _git(repo, "diff", "--name-only", "--no-renames", f"{base}...{branch}").splitlines() if f]
+    files = _changed_files(repo, base, branch)
     return [f for f in files if not any(f == o or f.startswith(o + "/") for o in owned)]
 
 
@@ -161,8 +167,7 @@ def gates_changed(repo: str, base: str, branch: str) -> list[str]:
     """The keys of .moshpit/gates.yaml the branch changes against its merge-base with base, as dotted paths; [] when
     the branch does not touch the file. ["unparseable"] when either version cannot be read as a mapping. A change
     made on base after the branch started does not count."""
-    files = _git(repo, "diff", "--name-only", "--no-renames", f"{base}...{branch}").splitlines()
-    if GATES_FILE not in files:
+    if GATES_FILE not in _changed_files(repo, base, branch):
         return []
     old = _gates_at(repo, _git(repo, "merge-base", base, branch).strip())
     new = _gates_at(repo, branch)

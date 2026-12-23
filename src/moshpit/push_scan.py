@@ -18,6 +18,7 @@ from moshpit import gitsafe
 from moshpit.flow.hygiene import seat_credential_hits
 
 MAX_OUTPUT = 32_000_000  # bytes git may print for one push; more is refused, not cut
+MAX_COMMITS = 2000  # each is read by a git call of its own
 
 _SECTION = re.compile(r"([0-9a-f]{40})((?: [0-9a-f]{40})*) ?")  # `%H %P`: the commit and its parents
 _Found = set[tuple[str, str]]  # (pattern, the name or line it is in)
@@ -81,8 +82,10 @@ def _sections(log: str) -> Iterator[tuple[str, int, list[str]]]:
         yield commit, parents, diff
 
 
-def find_credential(mirror: Path, main: str, sha: str, *, max_output: int = MAX_OUTPUT) -> Hit | None:
-    """The first seat credential in the commits of `main..sha` (two full shas), or None. Raises ScanFailed."""
+def find_credential(mirror: Path, main: str, sha: str, *, max_output: int = MAX_OUTPUT,
+                    max_commits: int = MAX_COMMITS) -> Hit | None:
+    """The first seat credential in the commits of `main..sha` (two full shas), or None. Raises ScanFailed, also over a
+    limit. `main` must be a commit the server has: what it holds is not read."""
     # -m: without it git prints no diff for a merge commit. --text: else a NUL byte hides a file's content.
     log = _git(mirror, "log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
                refs=[f"{main}..{sha}"], max_output=max_output)
@@ -91,9 +94,14 @@ def find_credential(mirror: Path, main: str, sha: str, *, max_output: int = MAX_
     for commit, count, diff in _sections(log):
         parents[commit] = count
         found.setdefault(commit, []).append({(p, text) for text in _new_text(diff) for p in seat_credential_hits(text)})
+    if len(parents) > max_commits:
+        raise ScanFailed(ScanFailed.TOO_LARGE)
+    left = max_output  # for all the commit objects together
     for commit, count in parents.items():
         # cat-file gives the bytes as stored; log cuts a message at a NUL and converts it from its declared encoding.
-        for pattern in seat_credential_hits(_git(mirror, "cat-file", "-p", refs=[commit], max_output=max_output)):
+        stored = _git(mirror, "cat-file", "-p", refs=[commit], max_output=max(left, 1))
+        left -= len(stored)
+        for pattern in seat_credential_hits(stored):
             return Hit(pattern, commit)
         if len(found[commit]) < count:
             continue  # the merge equals one of its parents: git prints no diff against that one
