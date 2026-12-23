@@ -149,6 +149,10 @@ ignore_missing_imports = true
 # Check the bodies of untyped defs too, and keep the config honest: an ignore that no longer
 # silences anything, or a cast that adds nothing, is reported instead of rotting.
 check_untyped_defs = true
+# Every function carries annotations. The modules that had untyped defs before the flag went on are exempt in
+# the list below; a new module must be fully typed from day one. Do not add entries to that list - remove one
+# when its module is typed.
+disallow_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 
@@ -158,3 +162,73 @@ warn_redundant_casts = true
 [[tool.mypy.overrides]]
 module = ["tests.*"]
 ignore_missing_imports = false
+
+# The modules that had untyped defs when disallow_untyped_defs went on (recounted 2026-12-23 on e606192:
+# 59 in src, plus tests.fakes and tests.run_env, which mypy follows through the TYPE_CHECKING import in
+# src/moshpit/workers/base.py). Exempt so the flag does not force typing them all at once; their bodies are
+# still checked (check_untyped_defs). A module outside this list fails the type check on one untyped def.
+[[tool.mypy.overrides]]
+module = [
+    "moshpit.api",
+    "moshpit.audit",
+    "moshpit.compare",
+    "moshpit.control_mcp",
+    "moshpit.db",
+    "moshpit.digest",
+    "moshpit.flow.acceptance",
+    "moshpit.flow.advisor",
+    "moshpit.flow.checks",
+    "moshpit.flow.design",
+    "moshpit.flow.discovery",
+    "moshpit.flow.discovery_next",
+    "moshpit.flow.dispatcher",
+    "moshpit.flow.forge_flow",
+    "moshpit.flow.gitio",
+    "moshpit.flow.hygiene",
+    "moshpit.flow.merge",
+    "moshpit.flow.mobilecheck",
+    "moshpit.flow.mockup_server",
+    "moshpit.flow.next_action",
+    "moshpit.flow.plan",
+    "moshpit.flow.po",
+    "moshpit.flow.render_driver",
+    "moshpit.flow.roadmap_view",
+    "moshpit.flow.routes",
+    "moshpit.flow.service",
+    "moshpit.flow.stall",
+    "moshpit.flow.start_queue",
+    "moshpit.folder_dialog",
+    "moshpit.fs_routes",
+    "moshpit.gates.approvals",
+    "moshpit.gates.autonomy",
+    "moshpit.gates.client",
+    "moshpit.gates.phases",
+    "moshpit.gates.questions",
+    "moshpit.gates.routes",
+    "moshpit.gates.routing",
+    "moshpit.gates.tasks",
+    "moshpit.gitsafe",
+    "moshpit.handoff",
+    "moshpit.integrations.forge",
+    "moshpit.integrations.forge_config",
+    "moshpit.integrations.gitlab",
+    "moshpit.integrations.plane",
+    "moshpit.integrations.push",
+    "moshpit.integrations.review_post",
+    "moshpit.lead",
+    "moshpit.loader",
+    "moshpit.privacy",
+    "moshpit.runs.manager",
+    "moshpit.runs.routes",
+    "moshpit.sandbox",
+    "moshpit.stops",
+    "moshpit.sync",
+    "moshpit.template",
+    "moshpit.workers.claude",
+    "moshpit.workers.connectors",
+    "moshpit.workers.mcp",
+    "moshpit.workers.readonly",
+    "tests.fakes",
+    "tests.run_env",
+]
+disallow_untyped_defs = false
