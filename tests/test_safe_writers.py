@@ -1,5 +1,5 @@
 """The source, decision, agent and upload writers: two writers at once, a link in place of a folder, and what
-each commit holds."""
+each commit holds. The agent and upload writers are routes of moshpit.api and moshpit.flow.routes."""
 
 import threading
 
@@ -84,6 +84,21 @@ def test_a_failure_reported_during_a_snapshot_is_refused(repo, monkeypatch):
     refused = finished(thread, out)
     assert isinstance(refused, GateError) and refused.code == "SOURCE_ALREADY_FETCHED"
     assert sources.read(repo, sid)[0]["status"] == "fetched"
+
+
+def test_an_empty_snapshot_is_refused_and_the_source_stays_pending(repo):
+    p, sid = linked_source(repo)
+    with pytest.raises(GateError) as e:
+        sources.save_snapshot(p, sid, "T", "  \n", fetched_by="a")
+    assert e.value.code == "SOURCE_EMPTY" and sources.read(repo, sid)[0]["status"] == "pending"
+
+
+def test_only_a_failed_source_can_be_retried(repo):
+    p, sid = linked_source(repo)
+    sources.save_snapshot(p, sid, "T", "the text", fetched_by="a")
+    with pytest.raises(GateError) as e:
+        sources.retry(p, sid)
+    assert e.value.code == "SOURCE_NOT_FAILED" and sources.read(repo, sid)[0]["status"] == "fetched"
 
 
 def move_out_and_link(folder, outside):
