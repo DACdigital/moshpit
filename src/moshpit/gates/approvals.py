@@ -58,9 +58,9 @@ class StepFailures:
 
 def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, StepFailures]:
     """Approval id -> what failed after the decision: its note, cover or exception entry (or accepted design file) was
-    not saved, or its merge did not happen. A merge counts until the task is done. Derived from the failure audit rows, so it holds after a reload, in
-    another tab and for another human. A reverse of the approval starts it over: the warning is gone until a step
-    fails again. The text has no path."""
+    not saved, or its merge did not happen. A merge counts until the task is done. Derived from the failure audit
+    rows, so it holds after a reload, in another tab and for another human. A reverse of the approval starts it over:
+    the warning is gone until a step fails again. The text has no path."""
     sql = "SELECT object_id, action, detail FROM audit_event WHERE project_id = ? AND object_type = 'approval' AND action IN (?, ?)"
     args: list = [project_id, STEP_FAILED, "reversed approval"]
     if approval_id:
