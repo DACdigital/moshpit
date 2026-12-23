@@ -11,7 +11,6 @@ open, so a check and the write after it are one step.
 
 import hashlib
 import json
-import os
 import re
 import shlex
 import sqlite3
@@ -25,9 +24,8 @@ MAX_LINE = 8192  # characters of a command line, and of the whole argv
 SHELL_CHARS = "|&;<>`$\n\r"  # refused anywhere in a line, quoted or not: no shell runs it, so none of it would work
 
 _ROLE = re.compile(r"[a-z0-9][a-z0-9-]*")  # the loader's role id pattern
-_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
-_SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
-_SHELL_VALUE = re.compile(r"(?<!\$)\{(" + "|".join(PLACEHOLDERS) + r")\}")  # ${port} is the shell's own variable
+_PLACEHOLDER = re.compile(r"(?<!\$)\{([a-z_]+)\}")  # ${port} is the shell's own variable
+_SAFE_VALUE = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./-]*")  # one plain word: nothing a shell or a program reads
 _ASSIGNMENT = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_]*\+?=")
 _UNUSABLE = re.compile(r"[\0\ud800-\udfff]")  # NUL and lone surrogates: no program or database takes them
 # first words that only mean something to a shell
@@ -68,34 +66,15 @@ def _check_placeholders(element: str) -> None:
                                "placeholders are " + ", ".join("{" + p + "}" for p in PLACEHOLDERS))
 
 
-def _scripts(argv: list[str]) -> frozenset[int]:
-    """The positions of the script a shell in argv is given with -c, also behind a wrapper such as env."""
-    found = []
-    for start, word in enumerate(argv):
-        if os.path.basename(word) not in _SHELLS:
-            continue
-        i, command = start + 1, False
-        while i < len(argv) and len(argv[i]) > 1 and argv[i][0] in "-+":
-            option, i = argv[i], i + 1
-            if option == "--":
-                break
-            if not option.startswith("--"):
-                command = command or (option[0] == "-" and "c" in option)
-                i += option[-1] in "oO"  # -o pipefail: the next word belongs to the option
-        if command:
-            found.append(i)
-    return frozenset(found)
+def _is_script(argv: list[str], i: int) -> bool:
+    """The line of ["sh", "-c", line], the form a shell line is stored in: braces in it may be the shell's own."""
+    return i == 2 and argv[:2] == ["sh", "-c"]
 
 
 def _check_elements(argv: list[str]) -> None:
-    """Known placeholders only. A script gets none: its value would run as shell text. Other braces in it are its own."""
-    scripts = _scripts(argv)
     for i, element in enumerate(argv):
-        if i not in scripts:
+        if not _is_script(argv, i):
             _check_placeholders(element)
-        elif _SHELL_VALUE.search(element):
-            raise CommandError("SHELL_PLACEHOLDER", "a placeholder inside a shell script would run its value as code",
-                               'pass it after the script: ["sh", "-c", "check \\"$1\\"", "sh", "{item}"]')
 
 
 def _needs_shell(text: str) -> bool:
@@ -155,21 +134,26 @@ def check_argv(argv) -> list[str]:
 
 
 def substitute(argv: list[str], mapping: dict[str, str]) -> list[str]:
-    """Replace {port} {item} {results} {evidence} inside each element, once, with the value as is: no quoting, so a
-    value stays one argument whatever it holds. A shell script is left as it is, and a placeholder in one is refused.
-    An unknown placeholder or a missing value is refused."""
+    """Replace {port} {item} {results} {evidence} inside each element, once. A value must be one plain word (letters,
+    digits, _ . / -, not starting with -), so it is data wherever the command puts it, a shell line included. This is
+    the boundary: nothing here tries to tell how a command reads its arguments. An unsafe value, an unknown
+    placeholder or a missing value is refused."""
     for key in mapping:
         if key not in PLACEHOLDERS:
             raise CommandError("UNKNOWN_PLACEHOLDER", f"unknown placeholder {{{key}}}")
+        if not _SAFE_VALUE.fullmatch(str(mapping[key])):
+            raise CommandError("UNSAFE_VALUE", f"the value of {{{key}}} is not a plain word",
+                               "use letters, digits, _ . / - and no leading -")
 
     def one(m: re.Match) -> str:
         key = m.group(1)
+        if key not in PLACEHOLDERS:
+            return m.group(0)  # only in a shell line: elsewhere it is refused above
         if key not in mapping:
             raise CommandError("MISSING_VALUE", f"no value for {{{key}}}")
         return str(mapping[key])
     _check_elements(argv)
-    scripts = _scripts(argv)
-    return [element if i in scripts else _PLACEHOLDER.sub(one, element) for i, element in enumerate(argv)]
+    return [_PLACEHOLDER.sub(one, element) for element in argv]
 
 
 def _lock(conn: sqlite3.Connection) -> None:
