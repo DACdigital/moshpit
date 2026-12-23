@@ -301,7 +301,13 @@ export default function Discovery() {
               <div className="row wrap">
                 <div style={{ flex: 1, minWidth: 220 }}>
                   <b>Sign the brief and architecture</b>
-                  <div className="muted" style={{ fontSize: 13 }}>{bothReady ? 'Both documents have their required sections.' : 'Some required sections are still open. Signing then is possible once both documents are complete.'}{failing.length > 0 && ` ${failing.length} check${failing.length > 1 ? 's' : ''} failing; the gate shows them.`}{warnings.length > 0 && ` ${warnings.length} warning${warnings.length > 1 ? 's' : ''}.`}{stage !== 'ready' && stage !== 'not_started' && bothReady ? ' The challenge or verdict step is not finished and will be skipped.' : ''}</div>
+                  <div className="muted" style={{ fontSize: 13 }}>{bothReady ? 'Both documents have their required sections.' : 'Some required sections are still open. Signing then is possible once both documents are complete.'}{warnings.length > 0 && ` ${warnings.length} warning${warnings.length > 1 ? 's' : ''}.`}{stage !== 'ready' && stage !== 'not_started' && bothReady ? ' The challenge or verdict step is not finished and will be skipped.' : ''}</div>
+                  {failing.length > 0 && <>
+                    <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>{failing.length} check{failing.length > 1 ? 's' : ''} failing before you sign:</div>
+                    <ul style={{ margin: '2px 0 0', paddingLeft: 18, fontSize: 13 }}>
+                      {failing.map((f) => <li key={f.id}>{f.id.replace(/_/g, ' ')}{f.detail ? `: ${f.detail}` : ''}</li>)}
+                    </ul>
+                  </>}
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
                 <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{notBest ? 'Sign anyway' : 'Sign it'}</button>
@@ -315,7 +321,7 @@ export default function Discovery() {
         </div>
       </Guard>
       {backAsk && <NoteDialog title="Send Discovery back to fix" ok="Send back" required text="Both roles get your note, update their documents and run the challenge again. Nothing is signed." onCancel={() => setBackAsk(false)} onOk={doBack} />}
-      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing (${failing.map((f) => f.id).join(', ')}). ` : ''}You decide on it in Approvals.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
+      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You decide on it in Approvals.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
     </>
   )
 }
