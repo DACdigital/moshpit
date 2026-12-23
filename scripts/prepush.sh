@@ -116,6 +116,15 @@ else
   skipped+=("fail-to-pass")
 fi
 
+# Guard mutation: each guard the branch adds under src/ is removed in a scratch copy; a guard no related test notices
+# fails the run (exit 1). Guards over a cap, or that cannot be mutated, are named and counted as skipped (exit 3).
+echo "prepush: step guard mutation"
+mutation=(uv run python -m tools.guard_mutation --base "$base")
+if [ -n "${PR_BODY_FILE:-}" ]; then mutation+=(--pr-body-file "$PR_BODY_FILE"); elif [ -n "${pr:-}" ]; then mutation+=(--pr "$pr"); fi
+rc=0
+"${mutation[@]}" || rc=$?
+case "$rc" in 0) ;; 3) skipped+=("guard mutation incomplete") ;; *) fail "guard mutation" ;; esac
+
 notes=()
 if [ "${#skipped[@]}" -gt 0 ]; then
   list="${skipped[0]}"
