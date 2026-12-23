@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe, sandbox
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 
 SETUP_TIMEOUT_S = 900
 
@@ -149,8 +149,12 @@ class WorktreeManager:
         exclude = Path(_git(self.repo, "rev-parse", "--git-path", "info/exclude"))
         if not exclude.is_absolute():
             exclude = self.repo / exclude
-        exclude.parent.mkdir(parents=True, exist_ok=True)
         line = f"/{rel}/"
         existing = read_text_safe(exclude, default="")
         if line not in existing.splitlines():
-            exclude.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n") + line + "\n")
+            new = existing + ("" if existing.endswith("\n") or not existing else "\n") + line + "\n"
+            try:  # from the git folder down, no link is followed
+                write_bytes_under(exclude.parent.parent, (exclude.parent.name,), exclude.name, new.encode())
+            except (ReadError, OSError) as e:
+                why = e.strerror if isinstance(e, OSError) else e  # no path in the text
+                raise WorktreeError(f"could not add the worktree folder to .git/info/exclude: {why}") from None
