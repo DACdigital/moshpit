@@ -90,6 +90,15 @@ def test_a_directory_in_place_of_the_copy_is_refused_by_name_without_a_path(pkg,
     assert str(data) not in str(e.value) and not isinstance(e.value, FileExistsError)
 
 
+@pytest.mark.timeout(10)  # an open that waits for a writer of the pipe never returns
+def test_a_named_pipe_in_place_of_the_copy_is_refused_without_waiting(pkg, data):
+    path = staged_path(data)
+    path.unlink()
+    os.mkfifo(path, 0o500)
+    with pytest.raises(RuntimeError, match="not a regular file"):
+        claude.cli_wrapper()
+
+
 def test_another_server_creating_the_target_meanwhile_does_not_break_staging(pkg, data, monkeypatch):
     """A second server on the same data dir may create the target between our removal and our create."""
     staged_path(data)

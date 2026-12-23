@@ -191,6 +191,8 @@ export default function Discovery() {
   const failing = (c.data?.checks ?? []).filter((x) => !x.ok && !x.warning)
   const warnings = (c.data?.checks ?? []).filter((x) => !x.ok && x.warning)
   const notBest = stage === 'ready' && disc?.verdict?.best === false
+  // why a signature now would be an override (the server marks the pass with the same words)
+  const override = stage === 'ready' && disc?.verdict?.best ? '' : disc?.verdict?.best === false ? 'the last verdict is not yet' : 'no verdict yet'
   const signed = disc?.next.actor === 'signed' && !!disc.signed  // signed: who and when come from the approved gate
   const closed = signed || disc?.next.actor === 'nobody'  // the phase is past Discovery: read-only, nothing to send or sign
   const phaseId = detail?.current_phase ?? ''
@@ -310,9 +312,9 @@ export default function Discovery() {
                   </>}
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
-                <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{notBest ? 'Sign anyway' : 'Sign it'}</button>
+                <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
               </div>
-              {notBest && <div className="note" style={{ marginTop: 8 }}>The verdict says this is not the best we can ship yet. Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
+              {notBest && <div className="note" style={{ marginTop: 8 }}>The lead says not yet: {disc!.verdict!.summary?.slice(0, 300)} Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
               <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to {afterDiscovery}.</div>
@@ -321,7 +323,7 @@ export default function Discovery() {
         </div>
       </Guard>
       {backAsk && <NoteDialog title="Send Discovery back to fix" ok="Send back" required text="Both roles get your note, update their documents and run the challenge again. Nothing is signed." onCancel={() => setBackAsk(false)} onOk={doBack} />}
-      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You decide on it in Approvals.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
+      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${override ? `It is an override: ${override}. ` : ''}${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You decide on it in Approvals.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
     </>
   )
 }

@@ -330,7 +330,7 @@ def silent_verdict(f):
 
 def test_the_verdict_landing_clears_lead_did_not_answer(flow, svc):
     silent_verdict(flow)
-    asyncio.run(svc.verdict_write(PID, "A-01", False, "not yet", []))
+    asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
     assert project_state(flow)["lead_silent"] is False
     assert nxt(flow)["text"] == "Waiting for you: Send back or Sign"
 
@@ -402,7 +402,7 @@ def test_start_verdict_texts_name_the_lead(flow, svc):
 
 def test_verdict_write_reply_names_the_human(flow, svc):
     project_state(flow, stage="verdict", **DONE)
-    reply = asyncio.run(svc.verdict_write(PID, "A-01", False, "not yet", []))
+    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
     assert reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
 
 
@@ -421,6 +421,13 @@ def test_verdict_write_reply_names_the_human_when_the_lead_could_not_sign(flow, 
     project_state(flow, stage="verdict", **DONE)
     reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
     assert not flow.approvals("phase") and reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
+
+
+def test_a_lost_fix_note_matters_only_while_that_role_writes():
+    """In the challenge the role has been heard from again: the line does not say that it never got the note."""
+    state = st("challenge", ready=(True, True))
+    out = next_actor(state, BOTH, False, False, fix_round=1, lost=frozenset({"analyst"}))
+    assert out["text"] == "Fix round 1: Analyst and architect challenging"
 
 
 def test_a_project_past_discovery_without_a_signed_gate_is_nobody(flow):
