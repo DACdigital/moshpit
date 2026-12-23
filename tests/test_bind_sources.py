@@ -262,7 +262,7 @@ PATH_BIND_FUNCS = {"_bind_system", "available", "nested_available"}
 
 
 def test_no_path_bind_outside_the_fixed_system_dirs():
-    """Every source an agent can write is bound by fd: a path-bind flag appears nowhere in src/ but in the two
+    """Every source an agent can write is bound by fd: a path-bind flag appears nowhere in src/ but in the
     functions above. Every fd bind in build_bwrap names its source, and the names are sandbox.BIND_SOURCES."""
     import ast
     found, labels = set(), set()
