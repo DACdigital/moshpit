@@ -187,7 +187,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                             if urlparse(req.url).hostname not in LOOPBACK:  # a redirect must not lead to another host
                                 offsite = req.url
                                 break
-                            req = req.redirected_from
+                            req = req.redirected_from  # type: ignore[assignment]  # the walk ends at None; the loop stops there
                         if offsite is not None:
                             findings.append({"url": url, "kind": "offsite-redirect", "where": "page",
                                              "detail": f"the page redirects to another host: {offsite}"[:300]})
