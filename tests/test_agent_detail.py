@@ -175,6 +175,13 @@ def test_cleaning_large_hostile_text_ends(text):
     safe_text(text, secrets=True)
 
 
+def test_the_cut_leaves_no_half_of_a_key(api):
+    head = "kept\n"
+    _sql(api, "UPDATE role SET prompt = ? WHERE id = 'backend-dev'",
+         head + " " * (50_000 - len(head) - 8) + "sk-FAKE0000000000")  # the cap falls inside the key
+    assert detail(api)["prompt"]["role"] == "kept\n(cut: too long to show)"
+
+
 def test_a_huge_file_is_cut_at_a_line(api):
     role = api.repo / ".moshpit" / "roles" / "backend-dev.md"
     role.write_text(role.read_text() + "plain words\n" * 20_000 + "LAST-LINE\n")
