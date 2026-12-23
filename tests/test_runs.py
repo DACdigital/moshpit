@@ -664,7 +664,8 @@ def test_resuming_runs_go_before_new_ones(env):
 
 def test_queue_when_seat_utilization_high_then_drain_on_reset(env):
     env.sdk.behavior = finish_behavior()
-    t1, t2 = env.task("a"), env.task("b")
+    t1 = env.task("a")
+    env.task("b")
     env.mgr.seats["default"] = {"windows": {"five_hour": {"utilization": 0.9, "resets_at": env.now + 100},
                                             "seven_day": {"utilization": 0.3, "resets_at": env.now + 9000}}}
 
@@ -858,7 +859,7 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     r1, r2 = env.run("A-05.1"), env.run("A-05.2")
     assert r1["exit_reason"] == "handoff" and r1["context_used"] == pytest.approx(0.82)
     assert r1["context_peak"] == pytest.approx(0.82)
-    assert env.client(0).prompts == ["Task %s: Add add()\n\nBranch: task/%s\n\ntiny" % (tid, tid), HANDOFF_PROMPT]
+    assert env.client(0).prompts == [f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny", HANDOFF_PROMPT]
     assert r2["handoff_from"] == "A-05.1" and r2["handoff_note_ref"].endswith("A-05.1.md")
     assert r2["session_id"] != r1["session_id"]
     assert "goal: add()" in env.client(1).prompts[0]
@@ -1056,7 +1057,7 @@ def test_crash_marks_run_failed(env):
 
 
 def test_recover_marks_leftover_runs_interrupted(env):
-    tid = env.task()
+    env.task()
     env.conn.execute(
         "INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
         " VALUES ('demo', 'A-05.9', 'u9', 'A-05', 'build', 'running', 'x', 'x')")
