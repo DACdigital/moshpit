@@ -40,3 +40,9 @@ def test_no_run_starts_and_the_reason_is_plain(tmp_path, monkeypatch):
     assert not sdk.clients
     assert "No run starts without it" in str(e.value) and "the system refused" in str(e.value)
     assert "MOSHPIT_BASH_SANDBOX" not in str(e.value) and "apparmor" not in str(e.value).lower()
+
+
+def test_a_system_with_nothing_to_check_with_is_not_refused_by_this_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no bwrap, no unshare: the missing tool has its own refusal
+
+    assert nested_available() == (True, "")
