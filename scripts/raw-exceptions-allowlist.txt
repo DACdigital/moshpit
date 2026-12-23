@@ -50,6 +50,9 @@ src/moshpit/integrations/plane.py :: return {"status": "failed", "error": str(e)
 src/moshpit/integrations/push.py :: raise config.ConfigError(f"push.branches entry {e!r}: use an exact branch name or a pattern ending in '/*'") :: response; a config value, not an exception
 src/moshpit/integrations/push.py :: return f"{type(e).__name__}: {e}" if isinstance(e, config.ConfigError) else type(e).__name__ :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
+src/moshpit/integrations/push.py :: return refuse(str(e)) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
+src/moshpit/integrations/push.py :: problem = str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
+src/moshpit/integrations/push.py :: return "refused", str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]): :: comparison; a branch name, not an exception
 src/moshpit/integrations/push.py :: return "refused", f"push.branches is invalid: {e}" :: response
 src/moshpit/integrations/review_post.py :: return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}")) :: stored field; scrubbed by agent_text and safe_reason

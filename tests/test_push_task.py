@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from moshpit import audit
+from moshpit import audit, gitsafe
 from moshpit.integrations import config, push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
@@ -446,14 +446,12 @@ exec sh -c "$(printf '%s' "$cmd" | sed "s#'[^']*'\\$#'@BARE@'#")"
 @pytest.fixture
 def sx(env, monkeypatch):
     """`env` with an ssh-form remote (git ignores remote names that start with '/', so a path would hide bugs)."""
-    import os
-
     bindir = env.dir / "bin"
     bindir.mkdir()
     ssh = bindir / "ssh"
     ssh.write_text(FAKE_SSH.replace("@BARE@", str(env.bare)))
     ssh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(gitsafe, "SSH", str(ssh))  # the runner's test seam: it names ssh by its full path
     run_git(env.repo, "remote", "set-url", "origin", URL)
     env.configure(remote=URL, branches=["task/*"])
     env.marker = env.dir / "ran"
