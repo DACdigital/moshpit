@@ -361,6 +361,22 @@ def test_a_verdict_with_a_challenge_and_no_live_analyst_waits_for_the_human(env,
     assert env.q("SELECT lead_silent FROM discovery WHERE project_id = 'demo'")[0]["lead_silent"] == 1
 
 
+def test_a_challenge_no_agent_can_take_is_still_a_failed_step(env):  # noqa: F811
+    hang(env)
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    for role, _ in discovery.CHALLENGES.values():
+        discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
+    env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'analyst'")
+    env.conn.commit()
+
+    async def go():
+        with pytest.raises(GateError) as refused:
+            await flow_of(env)._start_verdict("demo")
+        assert refused.value.code == "NO_AGENT"
+
+    asyncio.run(go())
+
+
 def test_a_persons_pass_during_a_kill_starts_the_ready_task(env):  # noqa: F811
     hang(env)
     env.task("one", "ready")
