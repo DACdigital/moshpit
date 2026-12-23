@@ -706,3 +706,35 @@ def test_an_unreadable_new_file_next_to_a_deleted_one_is_named(tmp_path, capsys,
     code, out = check(r, capsys)
 
     assert code == 3 and "cannot mutate src/sums.py: cannot be read" in out, out
+
+
+# the lines of ONE_GUARD and more, in another order: alike enough for a count of lines, not for a move
+LINES_IN_ANOTHER_ORDER = 'def g(a):\n    return a / b\n    for x in a:\n        raise ValueError("b is zero")\n    pass\nx = 1\n'
+
+
+def test_shared_lines_in_another_order_are_not_a_move(tmp_path, capsys):
+    r = _guarded_base(tmp_path)
+    (r / "src" / "calc.py").unlink()
+    write(r, {"src/other.py": LINES_IN_ANOTHER_ORDER})
+
+    code, out = check(r, capsys)
+
+    assert code == 1 and "NO TEST src/other.py:4 " in out, out
+
+
+def test_a_symlink_that_points_at_itself_is_refused_like_any_symlink(repo, capsys):
+    (repo / "src" / "loop.py").symlink_to("loop.py")
+
+    code, out = check(repo, capsys)
+
+    assert code == 3 and "cannot mutate src/loop.py: not a regular file" in out, out
+
+
+def test_a_folder_that_became_a_symlink_loop_does_not_stop_the_copy(repo, capsys):
+    commit(repo, {"data/pkg/mod.txt": "x\n", **UNTESTED})
+    shutil.rmtree(repo / "data" / "pkg")
+    (repo / "data" / "pkg").symlink_to("pkg")
+
+    code, out = check(repo, capsys)
+
+    assert code == 1 and "caught src/calc.py:2 " in out, out

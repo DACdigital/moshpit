@@ -31,6 +31,7 @@ import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import git_env
 from moshpit.safe_read import read_text_safe
@@ -153,11 +154,35 @@ class GitTooOld(RunnerError):
 
 
 class MirrorRefused(RunnerError):
-    """The mirror fails its check: no host call runs on it."""
+    """The mirror fails its check: no host call runs on it. `category` is a fixed word (symlink, owner_or_mode,
+    commondir, alternates, grafts, shallow, attributes, replace, missing, unreadable): callers use it and never parse
+    the message."""
+
+    def __init__(self, message: str, category: str | None = None):
+        super().__init__(message)
+        self.category = category
+
+
+class SshPathRefused(RunnerError):
+    """The known_hosts path or the key path holds a character that ssh cannot take."""
+    TEXT = 'the data folder or deploy key path holds a double quote, a line break or "${", which ssh cannot take'
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
+class KeyFileRefused(RunnerError):
+    """The deploy key is not a file ssh can be given: no network call runs."""
+    TEXT = "the deploy key must be a readable plain file that only its owner can reach, named by its absolute path"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
 
 
 class HostKeyNotTrusted(RunnerError):
     """No pinned known_hosts file for this remote: no network call runs."""
+
+    category = "host_key"
 
 
 class SandboxUnavailable(RunnerError):
@@ -236,7 +261,7 @@ def fixed_options(protocols: Sequence[str] = ()) -> list[str]:
 # Every pattern below is a grammar of what may appear (a name is dotted segments, a dot never first, last or doubled,
 # and a name never starts with `-`): there is no "except" clause anywhere, so a spelling nobody thought of is refused.
 _SHA = r"[0-9a-f]{40}"
-_SEG = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*"   # one name segment: a ref part, a task id
+_SEG = branchname.SEG                                                   # one name segment: a ref part, a task id
 _PSEG = r"\.?[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*"                    # one path segment (`.git` fine, `..` no)
 _WORD = rf"{_SEG}(?:/{_SEG})*/?"
 _TASK_ID = _SEG
@@ -427,11 +452,24 @@ def _build(prog: str, mode: str, args: Sequence[str], refs: Sequence[str], paths
     return argv
 
 
+def _ssh_path(path: Path | str) -> str:
+    """`path` as an ssh option value that ssh reads back unchanged. ssh parses the value again after the shell: it splits
+    at spaces, reads backslash escapes, and expands `%` tokens and `${VAR}`. Raises SshPathRefused for what no escape
+    covers."""
+    text = str(path)
+    if '"' in text or "\n" in text or "${" in text:
+        raise SshPathRefused()
+    return '"' + text.replace("\\", "\\\\").replace("%", "%%") + '"'
+
+
 def ssh_command(key: Path | str, known_hosts: Path | str) -> str:
     """The value of GIT_SSH_COMMAND: ssh without a config file, with the deploy key only, no agent, no prompt, and the
-    host key checked against one pinned known_hosts file. moshpit never reads the key."""
-    words = [SSH, "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+    host key checked against one pinned known_hosts file. moshpit never reads the key.
+
+    The key is `-o IdentityFile`, not `-i`: `-i` looks for the file before it reads `%%`, drops an option whose file it
+    does not find, and ssh then offers the user's own keys."""
+    words = [SSH, "-F", "/dev/null", "-o", f"IdentityFile={_ssh_path(key)}", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={_ssh_path(known_hosts)}",
              "-o", "GlobalKnownHostsFile=/dev/null"]
     return " ".join(shlex.quote(w) for w in words)
 
@@ -470,17 +508,18 @@ def require_git() -> None:
     _version_ok = True
 
 
-_FORBIDDEN_IN_MIRROR = ("commondir", "objects/info/alternates", "info/grafts", "shallow", "info/attributes")
+_FORBIDDEN_IN_MIRROR = {"commondir": "commondir", "objects/info/alternates": "alternates", "info/grafts": "grafts",
+                        "shallow": "shallow", "info/attributes": "attributes"}
 
 
 def _own_private_dir(p: Path, what: str) -> None:
     st = os.lstat(p)
     if not stat.S_ISDIR(st.st_mode):
-        raise MirrorRefused(f"{what} is not a directory")
+        raise MirrorRefused(f"{what} is not a directory", "unreadable")
     if st.st_uid != os.getuid():
-        raise MirrorRefused(f"{what} has the wrong owner")
+        raise MirrorRefused(f"{what} has the wrong owner", "owner_or_mode")
     if stat.S_IMODE(st.st_mode) != 0o700:
-        raise MirrorRefused(f"{what} has the wrong mode (0700 is required)")
+        raise MirrorRefused(f"{what} has the wrong mode (0700 is required)", "owner_or_mode")
 
 
 def _check_packed_refs(path: Path) -> None:
@@ -492,14 +531,14 @@ def _check_packed_refs(path: Path) -> None:
         return
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise MirrorRefused("the mirror has a symlinked packed-refs") from None
+            raise MirrorRefused("the mirror has a symlinked packed-refs", "symlink") from None
         raise
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise MirrorRefused("the mirror's packed-refs is not a regular file")
+            raise MirrorRefused("the mirror's packed-refs is not a regular file", "unreadable")
         for line in f:
             if line.split(b" ", 1)[-1].startswith(b"refs/replace/"):
-                raise MirrorRefused("the mirror has refs/replace in packed-refs")
+                raise MirrorRefused("the mirror has refs/replace in packed-refs", "replace")
 
 
 def check_mirror(mirror: Path | str) -> Path:
@@ -508,32 +547,32 @@ def check_mirror(mirror: Path | str) -> Path:
     replace ref. Raises MirrorRefused. (Its config hash is the mirror module's own check.)"""
     p = Path(mirror)
     if not p.is_absolute():
-        raise MirrorRefused("the mirror path is not absolute")
+        raise MirrorRefused("the mirror path is not absolute", "unreadable")
     cur = Path(p.anchor)
     for part in p.parts[1:]:
         cur = cur / part
         try:
             if stat.S_ISLNK(os.lstat(cur).st_mode):
-                raise MirrorRefused("the mirror path goes through a symlink")
+                raise MirrorRefused("the mirror path goes through a symlink", "symlink")
         except FileNotFoundError:
-            raise MirrorRefused("the mirror does not exist") from None
+            raise MirrorRefused("the mirror does not exist", "missing") from None
         except OSError as e:
-            raise MirrorRefused(f"the mirror cannot be read: {e.strerror}") from None
+            raise MirrorRefused(f"the mirror cannot be read: {e.strerror}", "unreadable") from None
     try:
         _own_private_dir(p.parent, "the mirrors dir")
         _own_private_dir(p, "the mirror")
-        for rel in _FORBIDDEN_IN_MIRROR:
+        for rel, category in _FORBIDDEN_IN_MIRROR.items():
             if os.path.lexists(p / rel):
-                raise MirrorRefused(f"the mirror has {rel}")
+                raise MirrorRefused(f"the mirror has {rel}", category)
         replace = p / "refs" / "replace"
         if os.path.lexists(replace):
             if not replace.is_dir() or replace.is_symlink():
-                raise MirrorRefused("the mirror has refs/replace")
+                raise MirrorRefused("the mirror has refs/replace", "replace")
             for entry in os.scandir(replace):
-                raise MirrorRefused(f"the mirror has refs/replace/{entry.name}")
+                raise MirrorRefused(f"the mirror has refs/replace/{entry.name}", "replace")
         _check_packed_refs(p / "packed-refs")
     except OSError as e:
-        raise MirrorRefused(f"the mirror cannot be read: {e.strerror}") from None
+        raise MirrorRefused(f"the mirror cannot be read: {e.strerror}", "unreadable") from None
     return p
 
 
@@ -616,12 +655,32 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
         return _spawn(argv, fixed_env("mirror", m, sc), sc, input, timeout, max_output)
 
 
+def _check_key_file(key: Path | str) -> None:
+    """Refuse a deploy key that is missing, unreadable, not a plain file, or open to group or others (ssh would ignore
+    it), before ssh starts. It is opened without
+    following a symlink and closed at once: never read. The path must be absolute, because ssh runs in another
+    directory. Raises KeyFileRefused."""
+    try:
+        if not os.path.isabs(key):
+            raise KeyFileRefused()
+        fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (OSError, ValueError, TypeError):  # ValueError: a NUL byte; TypeError: not a path
+        raise KeyFileRefused() from None  # an OSError text names a path
+    try:
+        mode = os.fstat(fd).st_mode
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(mode) or not mode & stat.S_IRUSR or mode & 0o077:
+        raise KeyFileRefused()
+
+
 def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Path | str,
                refs: Sequence[str] = (), paths: Sequence[str] = (), scratch: Path | str | None = None,
                input: str | bytes | None = None, timeout: float = 300,
                max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
     """Like `run_mirror`, plus the network over the one pinned ssh (and the test seam's protocols). `known_hosts` must
-    be a regular 0600 file that a human wrote; without it no call runs. Raises HostKeyNotTrusted."""
+    be a regular 0600 file that a human wrote; without it no call runs. Raises HostKeyNotTrusted, and KeyFileRefused
+    for a key that is no readable plain file."""
     _limits(timeout, max_output)
     argv = _build("git", "remote", args, refs, paths, ("ssh", *EXTRA_PROTOCOLS))
     require_git()
@@ -633,6 +692,7 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
         raise HostKeyNotTrusted("the forge host key is not trusted") from None
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.getuid():
         raise HostKeyNotTrusted("the known_hosts file is not a private regular file")
+    _check_key_file(key)
     with _scratch_dir(scratch) as sc:
         return _spawn(argv, fixed_env("remote", m, sc, ssh_command=ssh_command(key, kh)), sc, input, timeout,
                       max_output)
