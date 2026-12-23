@@ -243,6 +243,35 @@ def ls_remote(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, 
     return found
 
 
+FORGE = "refs/moshpit/forge/main"  # the forge's main as last fetched: a scratch ref, deleted by the caller
+
+
+@mirror.refusals(RemoteUnavailable)
+def check_access(data_dir: Path | str, pid: str, key: Path | str) -> None:
+    """Refuses, before anything is made, a host key that no person confirmed or a key ssh cannot be given."""
+    gitsafe.check_known_hosts(known_hosts_file(data_dir, pid))
+    gitsafe.check_key_file(key)
+
+
+@mirror.refusals(RemoteUnavailable)
+def fetch_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str,
+               timeout: float = TIMEOUT_S) -> str:
+    """Fetch the forge's `main_branch` into the mirror and return its sha. Every object is checked. The mirror stays
+    locked for the whole call, so two runs cannot mix their answers."""
+    _timeout_ok(timeout)
+    _remote_ok(remote)
+    kh = known_hosts_file(data_dir, pid)
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        gitsafe.run_mirror(m, "update-ref", "-d", FORGE)  # a left-over one could refuse the fetch
+        _run(m, ("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc",
+                 "--no-auto-maintenance"), [remote, f"refs/heads/{main_branch}:{FORGE}"], key, kh, timeout)
+        sha = gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"{FORGE}^{{commit}}"]).stdout.strip()
+        gitsafe.run_mirror(m, "update-ref", "-d", FORGE)  # the objects stay; the sha is all the caller needs
+        if not _SHA.match(sha):
+            raise RemoteUnavailable("missing_ref")
+        return sha
+
+
 @mirror.refusals(RemoteUnavailable)
 def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str,
              timeout: float = TIMEOUT_S) -> str:

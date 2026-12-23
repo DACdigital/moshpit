@@ -281,6 +281,9 @@ _SHA_RE = re.compile(_SHA)
 _REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
 _LOCAL_REF = re.compile(r"refs/(?:heads|moshpit)/" + _WORD)
 _INCOMING = re.compile(rf"refs/moshpit/incoming/{_SEG}")
+_SCRATCH = re.compile(rf"refs/moshpit/(?:incoming/{_SEG}|holding/main|forge/main)")  # the only refs ever deleted
+_NOT_SHA = re.compile(rf"\^{_SHA}")
+_FORGE_SPEC = re.compile(rf"refs/heads/{_SEG}(?:/{_SEG})*:refs/moshpit/forge/main")  # one branch, no `+`
 _HEAD = re.compile(r"HEAD")
 _PRUNE = re.compile(r"(?:now|[0-9]{1,3}\.(?:days?|hours?|minutes?)\.ago)")
 _USER = r"[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"
@@ -322,6 +325,11 @@ def _refs_ls_remote(refs: Sequence[str], protocols: Sequence[str]) -> None:
 def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
     if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(_PUSH_SPEC.fullmatch(s) for s in refs[1:]):
         raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
+
+
+def _refs_fetch(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    if len(refs) != 2 or not _url_ok(refs[0], protocols) or not _FORGE_SPEC.fullmatch(refs[1]):
+        raise ArgRefused("fetch takes an allowed remote URL and the forge main refspec")
 
 
 class _Sub:
@@ -370,13 +378,20 @@ class _Sub:
             raise ArgRefused(f"this call needs {', '.join(sorted(self.need - seen))}")
 
 
+_FETCH_FLAGS = ("--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc",
+                "--no-auto-maintenance")
+_FSCK = ("-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "submodule.recurse=false")
 _DIFF_FLAGS = ("--stat", "--name-only", "--name-status", "--no-color", "-p")
 _SUBS_MIRROR: dict[str, _Sub] = {
     "rev-parse": _Sub(flags=("--verify", "--quiet", "--is-bare-repository", "--abbrev-ref"), words=(_HEAD,),
                       refs=_refs_names),
     "cat-file": _Sub(flags=("-p", "-t", "-s", "-e"), refs=_refs_names),
     "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat"),
-                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names),
+                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names,
+                # the commits one sha has that another lacks, for the person who confirms
+                also=((re.compile("--format=%H %s"), re.compile("--max-count=50"), _SHA_RE, _NOT_SHA),)),
+    "rev-list": _Sub(shapes=((re.compile("--count"), _SHA_RE), (re.compile("--count"), _SHA_RE, _NOT_SHA))),
+    "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),)),
     "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
                  refs=_refs_names),
     "diff": _Sub(flags=_DIFF_FLAGS, paths=True, refs=_refs_names),
@@ -386,18 +401,19 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "mktree": _Sub(refs=_refs_none),
     "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}, refs=_refs_names),
     "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE),  # its words only: no refs slot
-                       also=((re.compile("-d"), _INCOMING),)),  # the import's scratch ref is the only one deleted
+                       also=((re.compile("-d"), _SCRATCH),)),  # never a branch
     "merge-tree": _Sub(flags=("--write-tree", "-z"), refs=_refs_names),
     "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}),
     "for-each-ref": _Sub(eq={"--format": _REF_FORMAT}, refs=_refs_names),
     "symbolic-ref": _Sub(words=(_HEAD,)),
     "fsck": _Sub(flags=("--strict",)),
-    # No fetch, no clone, no pull: host git never reads an agent repo (an upload-pack on it follows its alternates).
+    # No fetch (the forge's is in remote mode), no clone, no pull: host git never reads an agent repo (an upload-pack on it follows its alternates).
     # Agent commits come in only through `fetch_import`, whose upload side runs in the sandbox.
 }
 _SUBS_REMOTE: dict[str, _Sub] = {
     "ls-remote": _Sub(flags=("--refs",), refs=_refs_ls_remote),
     "push": _Sub(refs=_refs_push),
+    "fetch": _Sub(flags=_FETCH_FLAGS, need=_FETCH_FLAGS, refs=_refs_fetch),  # the forge's main into the mirror
 }
 # Agent mode: the operation (the spec 4.1 table) picks the subcommands, and below, the mounts.
 _SUBS_AGENT: dict[str, dict[str, _Sub]] = {
@@ -460,7 +476,7 @@ def _build(prog: str, mode: str, args: Sequence[str], refs: Sequence[str], paths
     sub, rest = args[0], list(args[1:])
     if sub in DIFF_LIKE:
         rest = ["--no-textconv", "--no-ext-diff", *rest]
-    argv = [prog, *fixed_options(protocols), sub, *rest, *refs]
+    argv = [prog, *fixed_options(protocols), *(_FSCK if sub == "fetch" else ()), sub, *rest, *refs]
     if paths:
         argv += ["--", *paths]
     return argv

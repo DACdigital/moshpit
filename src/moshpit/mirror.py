@@ -78,6 +78,8 @@ MESSAGES = {
     "no_branch": "no commit could be read on the main branch of the project repo",
     "main_set": "the mirror already has a main branch",
     "import_failed": "the commit could not be imported from the project repo",
+    "not_waiting": "no commit waits for confirmation",
+    "sha_mismatch": "that sha is not the one that waits for confirmation",
 }
 # The category of each runner error that has one of its own, the base class last. MirrorRefused carries its own.
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),

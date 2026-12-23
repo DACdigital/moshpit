@@ -609,8 +609,11 @@ PUBLIC = {
     "remote_host": lambda d, key: mirror_remote.remote_host(REMOTE_URL),
     "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
     "pinned_host_key": lambda d, key: mirror_remote.pinned_host_key(d, PID),
+    # the forge's side of `mirror setup`: tests/test_mirror_setup.py
+    "check_access": lambda d, key: mirror_remote.check_access(d, PID, key),
+    "fetch_main": lambda d, key: mirror_remote.fetch_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
 }
-NETWORK = ["ls_remote", "push_ref"]
+NETWORK = ["ls_remote", "push_ref", "fetch_main"]
 
 
 def _fixed(err: mirror.MirrorUnavailable, tmp_path: Path, category: str) -> None:
@@ -626,7 +629,7 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 
 @pytest.mark.parametrize("entry,arg,category", [
     *((e, "nul", "unreadable") for e in ["trust_host", *NETWORK]),
-    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "pinned_host_key", "trust_host",
+    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "pinned_host_key", "trust_host", "check_access",
                                         *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])

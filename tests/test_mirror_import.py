@@ -262,10 +262,11 @@ def test_the_upload_operation_runs_upload_pack_on_the_clone_and_nothing_else():
     assert gitsafe.agent_mounts("upload", Path("/p")) == {"cwd_rw": False, "ro": [Path("/p")], "rw": []}
 
 
-def test_only_the_incoming_ref_can_be_deleted():
+def test_only_moshpits_own_passing_refs_can_be_deleted():
     sha = "a" * 40
-    gitsafe.guard_call("mirror", ["update-ref", "-d", "refs/moshpit/incoming/main"])
-    for name in ("refs/heads/main", "refs/moshpit/holding/main", "refs/moshpit/incoming/a/b"):
+    for name in ("refs/moshpit/incoming/main", "refs/moshpit/holding/main", "refs/moshpit/forge/main"):
+        gitsafe.guard_call("mirror", ["update-ref", "-d", name])
+    for name in ("refs/heads/main", "refs/moshpit/holding/other", "refs/moshpit/incoming/a/b"):
         with pytest.raises(gitsafe.ArgRefused):
             gitsafe.guard_call("mirror", ["update-ref", "-d", name])
     with pytest.raises(gitsafe.ArgRefused):

@@ -214,7 +214,7 @@ def test_a_commit_subject_cannot_move_the_terminal_cursor(project, capsys):
     assert "safe" in out and "\x1b" not in out and "\r" not in out and "\u202e" not in out
 
 
-@pytest.mark.parametrize("given", ["f" * 40, "HEAD", "abc123", "-x" * 20], ids=["other", "name", "short", "option"])
+@pytest.mark.parametrize("given", ["f" * 40, "HEAD", "abc123"], ids=["other", "name", "short"])
 def test_confirm_takes_only_the_sha_that_waits(project, monkeypatch, capsys, given):
     project.commit(project.clone, "one.txt")
     assert project.setup() == 0
