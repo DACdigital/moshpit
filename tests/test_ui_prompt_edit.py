@@ -3,6 +3,7 @@ a desktop, on the real server with a fake agent SDK.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
 import shutil
 import socket
 import threading
@@ -180,6 +181,22 @@ def test_typed_text_is_not_lost_by_closing(site, page):
     expect(dialog.get_by_text("Tools allowed")).to_be_visible()
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
+
+
+def test_a_text_the_agents_do_not_run_yet_can_be_loaded(site, page):
+    from playwright.sync_api import expect
+
+    f = site.repo / ROLE_FILE
+    f.write_text(f.read_text() + "Outside line.\n")
+    run_git(site.repo, "commit", "-q", "-m", "outside", "--", ROLE_FILE)
+    dialog = open_editor(page, site)
+    expect(dialog.get_by_role("alert")).to_contain_text("still run an older text")
+    expect(dialog.get_by_label("Role text")).to_have_value(re.compile("Outside line.$"))
+    assert fits(page, dialog)
+    dialog.get_by_role("button", name="Save this text again").click()
+    expect(dialog.get_by_role("status")).to_contain_text("Saved")
+    expect(dialog.get_by_role("alert")).to_have_count(0)
+    assert "Outside line." in site.next_prompt("A-05")
 
 
 def test_a_text_that_cannot_be_edited_says_why(site, page):
