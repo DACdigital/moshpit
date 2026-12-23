@@ -127,6 +127,7 @@ def test_a_lost_attachment_notice_has_no_buttons_and_a_closed_chat_no_resend(bro
         page.reload()
         page.get_by_text("Discovery is closed").wait_for()
         lost = page.locator(".msg", has_text="This one was lost")
+        lost.wait_for()  # after the reload the chat is its own request: the banner proves only the discovery one
         assert lost.get_by_role("button", name="Copy text").count() == 1
         assert lost.get_by_role("button", name="Send again").count() == 0
     finally:
