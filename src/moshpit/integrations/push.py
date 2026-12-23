@@ -323,8 +323,10 @@ def _env(cfg, data_dir=None, pid: str = "") -> dict:
         return {**base, **gitsafe.ssh_env(key, hosts)}
     except gitsafe.HostKeyNotTrusted:
         raise PushRefused(HOST_NOT_CONFIRMED) from None
-    except (gitsafe.KeyFileRefused, gitsafe.SshPathRefused) as e:
-        raise PushRefused(str(e)) from None
+    except gitsafe.KeyFileRefused:
+        raise PushRefused(gitsafe.KeyFileRefused.TEXT) from None
+    except gitsafe.SshPathRefused:
+        raise PushRefused(gitsafe.SshPathRefused.TEXT) from None
 
 
 def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit: str, *, actor_type: str,
