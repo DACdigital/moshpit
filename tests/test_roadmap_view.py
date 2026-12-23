@@ -128,16 +128,21 @@ def test_a_move_to_the_same_place_is_refused(planned):
 
 def test_if_the_file_cannot_be_written_nothing_changes(planned):
     import os
+    import resource
 
-    folder = planned.repo / ".moshpit"
-    before = (folder / "roadmap.yaml").read_text()
-    folder.chmod(0o555)  # no new file can be made beside roadmap.yaml
+    path = planned.repo / ".moshpit/roadmap.yaml"
+    before = path.read_text() + f"note: {'x' * 1_000_000}\n"  # kept by a reorder: the new file is over the limit
+    path.write_text(before)
+    # A file size limit fails the write for root too, where folder permissions do not. Python ignores SIGXFSZ, so
+    # the write raises OSError. Every other write of the request is far below the limit.
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (900_000, limits[1]))
     try:
         r = order(planned, kind="milestone", id="M2", position=1, reason="x")
     finally:
-        folder.chmod(0o755)
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
     assert r.status_code == 500 and r.json()["error"]["code"] == "ROADMAP_WRITE_FAILED", r.text
-    assert str(planned.repo) not in r.text and "Permission denied" not in r.text
+    assert str(planned.repo) not in r.text and "File too large" not in r.text
     assert ids(planned) == ["M0", "M1", "M2"]
     assert (planned.repo / ".moshpit/roadmap.yaml").read_text() == before
     assert not any(d["kind"] == "reorder" for d in planned.get("/decisions").json()["items"])
