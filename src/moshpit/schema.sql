@@ -463,7 +463,6 @@ CREATE TABLE IF NOT EXISTS start_stop (
   PRIMARY KEY (project_id, scope)
 );
 
-
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

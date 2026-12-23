@@ -2467,11 +2467,14 @@ class RunManager:
         runs = list(self.live.items())
         for _, lv in runs:  # all before the first await: a lead whose turn comes later is not up for a person either
             lv.exit_reason = "stopped"  # a run that still starts stops as soon as it is up
-        for (pid, rid), lv in runs:
-            if lv.handle:
-                with contextlib.suppress(Exception):
-                    await self.adapter.stop(lv.run_handle, "stopped")
-                    stopped.append({"project_id": pid, "run_id": rid})
+
+        async def end(pid: str, rid: str, lv: _Live) -> None:
+            with contextlib.suppress(Exception):
+                await self.adapter.stop(lv.run_handle, "stopped")
+                stopped.append({"project_id": pid, "run_id": rid})
+
+        # Side by side: a stop can take seconds, and a person's lead start waits only so long for the old lead.
+        await asyncio.gather(*(end(pid, rid, lv) for (pid, rid), lv in runs if lv.handle))
         with self._db() as c:
             dead = c.execute("SELECT project_id, id FROM run WHERE status = 'running'").fetchall()
         for r in dead:
