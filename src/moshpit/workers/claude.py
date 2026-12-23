@@ -267,9 +267,11 @@ def _probe_clean_shell(shell: str) -> None:
                "BASH_FUNC_moshpit_probe_function%%": "() { echo LOADED; }"}
         out = project_sandbox.probe_shell([shell, "-c", "-l", script], env=env, cwd=home)
         if out is None:
-            raise RuntimeError("the clean shell does not run, so no read-only run starts")
+            raise RuntimeError("the clean shell does not run, so no read-only run starts: check that /bin/bash is there "
+                               "and that the disk of <data dir>-shell allows programs to run (not mounted noexec)")
     if out != "clean=1\n":
-        raise RuntimeError("the clean shell loads aliases or functions, so no read-only run starts")
+        raise RuntimeError("the clean shell loads aliases or functions, so no read-only run starts: check that "
+                           "/bin/bash is an unchanged GNU bash")
 
 
 def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
@@ -279,12 +281,15 @@ def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
     d = data.parent / f"{data.name}-shell"
     try:
         staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
-        shell = _verify(staged, "clean shell")
+        shell = staged["path"]
         if sandbox_enabled() and any(p and Path(shell).is_relative_to(p) for p in deny_read):
-            raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts")
+            raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts: move "
+                               "the moshpit data dir, or take that path out of MOSHPIT_DENY_READ")
         _probe_clean_shell(shell)
     except OSError:
-        raise RuntimeError("the clean shell cannot be set up, so no read-only run starts") from None
+        raise RuntimeError("the clean shell cannot be set up, so no read-only run starts: make the parent folder of "
+                           "the moshpit data dir writable for this user (the shell goes into <data dir>-shell beside "
+                           "it), and check that the disk is not full") from None
     return shell
 
 
@@ -719,6 +724,8 @@ class ClaudeAdapter:
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": hit}}
+                if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}}
             return {"continue_": True}
 
         run_env = {**clean_env(os.environ, spec.seat), **spec.env,
@@ -757,6 +764,10 @@ class ClaudeAdapter:
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
             kw["sandbox"] = sandbox
+        if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
+            pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
+                      "CLAUDE_ENV_FILE": ""}
+            settings = json.dumps({**json.loads(settings or "{}"), "env": pinned})
         if settings:
             kw["settings"] = settings
         if resume:
