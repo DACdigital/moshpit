@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 import moshpit
 from moshpit import agent_view, audit, db, models, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
+from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -304,6 +305,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_run_routes(app, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
+    app.include_router(command_router)
     install_compare_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
