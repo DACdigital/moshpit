@@ -22,6 +22,7 @@ MAX_OUTPUT = 32_000_000  # bytes git may print for one push; more is refused, no
 MAX_COMMITS = 2000  # each is read by a git call of its own
 
 _SECTION = re.compile(r"([0-9a-f]{40})((?: [0-9a-f]{40})*) ?")  # `%H %P`: the commit and its parents
+_SHA = re.compile(r"[0-9a-f]{40}")
 _Found = set[tuple[str, str]]  # (pattern, the name or line it is in)
 
 
@@ -87,6 +88,9 @@ def find_credential(mirror: Path, base: str | None, sha: str, *, max_output: int
                     max_commits: int = MAX_COMMITS) -> Hit | None:
     """The first seat credential in the commits of `base..sha` (two full shas), or None. Raises ScanFailed, also over a
     limit. What `base` holds is not read, so it must be a commit the server has; None reads the whole history."""
+    for given in (sha,) if base is None else (sha, base):  # a name can move, a range or a tree reads less: "no hit"
+        if not _SHA.fullmatch(given) or _git(mirror, "cat-file", "-t", refs=[given], max_output=max_output) != "commit\n":
+            raise ScanFailed(ScanFailed.TEXT)
     # -m: without it git prints no diff for a merge commit. --text: else a NUL byte hides a file's content.
     log = _git(mirror, "log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
                refs=[sha if base is None else f"{base}..{sha}"], max_output=max_output)

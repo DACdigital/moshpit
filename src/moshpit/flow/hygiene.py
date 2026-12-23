@@ -56,6 +56,12 @@ def _changed_files(repo: str, base: str, branch: str, *options: str) -> list[str
     return [f for f in out.split("\0") if f]
 
 
+def shown(text: str) -> str:
+    """Text an agent wrote, for a message or a prompt: a character that does not print (a line break, a terminal code,
+    a change of writing direction) becomes its escape."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
 def attribution_rule_on(project: dict) -> bool:
     """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
     user config, else off."""
@@ -107,7 +113,7 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
             if path not in binary and HOME.search(line):
                 blockers.append(f"absolute home path in {path}: {line[1:].strip()[:120]}")
             blockers += [f"seat credential in {path}: {hit}" for hit in seat_credential_hits(line[1:])]
-    return {"blockers": blockers[:50], "dependency_files": dependency_files(repo, base, branch)}
+    return {"blockers": [shown(b) for b in blockers[:50]], "dependency_files": dependency_files(repo, base, branch)}
 
 
 def dependency_files(repo: str, base: str, branch: str) -> list[str]:
@@ -124,13 +130,13 @@ __all__ = ["scan", "message", "Path"]
 
 
 def outside_owns(repo: str, base: str, branch: str, owns: list[str]) -> list[str]:
-    """Files the branch changes that the task does not own (a file, or a file inside an owned folder). Empty
-    when the task has no owns list (older plans)."""
+    """Files the branch changes that the task does not own (a file, or a file inside an owned folder), as `shown`: the
+    names go into a prompt and onto the gate card. Empty when the task has no owns list (older plans)."""
     owned = [o.strip().strip("/").removeprefix("./") for o in owns if o.strip()]
     if not owned:
         return []
     files = _changed_files(repo, base, branch)
-    return [f for f in files if not any(f == o or f.startswith(o + "/") for o in owned)]
+    return [shown(f) for f in files if not any(f == o or f.startswith(o + "/") for o in owned)]
 
 
 GATES_FILE = ".moshpit/gates.yaml"
