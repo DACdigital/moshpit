@@ -412,7 +412,7 @@ def fetches(source: str, name: str) -> list[str]:
         else:
             continue
         if isinstance(n, (ast.Call, ast.List, ast.Tuple)):
-            found += [(n.lineno, " ".join(p)) for p in zip(words, words[1:]) if p in FETCH_PAIRS]
+            found += [(n.lineno, " ".join(p)) for p in zip(words, words[1:], strict=False) if p in FETCH_PAIRS]
     return [f"{name}:{line} {word}" for line, word in found if line not in allowed]
 
 

@@ -329,21 +329,15 @@ class _Sub:
 
     def __init__(self, *, flags: Sequence[str] = (), eq: dict[str, re.Pattern] | None = None,
                  sep: dict[str, re.Pattern] | None = None, words: Sequence[re.Pattern] = (), need: Sequence[str] = (),
-                 refs=_refs_none, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = (),
-                 also: Sequence[Sequence[re.Pattern]] = ()) -> None:
+                 refs=_refs_none, paths: bool = False, shapes: Sequence[Sequence[re.Pattern]] = ()) -> None:
         self.flags, self.eq, self.sep = frozenset(flags), eq or {}, sep or {}
         self.words, self.need, self.refs, self.paths = tuple(words), frozenset(need), refs, paths
         self.shapes = tuple(tuple(s) for s in shapes)
-        self.also = tuple(tuple(s) for s in also)  # fixed sequences allowed besides the flags and words
 
     def check(self, rest: Sequence[str]) -> None:
-        def fits(shape: Sequence[re.Pattern]) -> bool:
-            return len(shape) == len(rest) and all(p.fullmatch(t) for p, t in zip(shape, rest, strict=True))
-
-        if any(fits(s) for s in self.also):
-            return
         if self.shapes:  # a fixed token sequence: every token has its own pattern
-            if not any(fits(s) for s in self.shapes):
+            if not any(len(s) == len(rest) and all(p.fullmatch(t) for p, t in zip(s, rest, strict=True))
+                       for s in self.shapes):
                 raise ArgRefused("the arguments are not an allowed shape for this subcommand")
             return
         seen: set[str] = set()
@@ -385,8 +379,10 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "write-tree": _Sub(refs=_refs_none),
     "mktree": _Sub(refs=_refs_none),
     "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}, refs=_refs_names),
-    "update-ref": _Sub(words=(_LOCAL_REF, _SHA_RE, _SHA_RE),  # its words only: no refs slot
-                       also=((re.compile("-d"), _INCOMING),)),  # the import's scratch ref is the only one deleted
+    "update-ref": _Sub(shapes=(  # these words only: no refs slot
+        (_LOCAL_REF, _SHA_RE), (_LOCAL_REF, _SHA_RE, _SHA_RE),
+        (re.compile("-d"), _INCOMING),  # the import's scratch ref is the only one deleted
+    )),
     "merge-tree": _Sub(flags=("--write-tree", "-z"), refs=_refs_names),
     "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}),
     "for-each-ref": _Sub(eq={"--format": _REF_FORMAT}, refs=_refs_names),
