@@ -2199,11 +2199,17 @@ class FlowService:
         """A rejected merge goes back to the agent that built it, with the human's note as its prompt."""
         pid, tid = a["project_id"], a["task_id"]
         t = tasks.get(c, pid, tid)
-        if t["status"] != "review" or not t["agent_id"]:
+        aside = t["status"] == "stuck" and retry.stuck_via(c, pid, tid) == stops.VIA
+        if (t["status"] != "review" and not aside) or not t["agent_id"]:
             return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
-        self._later(self._send_back, pid, tid, f"The merge was rejected ({a['id']}). The note:\n\n{note}\n\n"
-                    "Change only what the note asks for, and rerun the tests.")
+        text = (f"The merge was rejected ({a['id']}). The note:\n\n{note}\n\n"
+                "Change only what the note asks for, and rerun the tests.")
+        if aside:  # nothing starts now; it comes back to its builder, not to the review
+            c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
+            c.execute("UPDATE task SET status_before_stuck = 'building' WHERE project_id = ? AND id = ?", (pid, tid))
+            return {"kept_for": tid}
+        self._later(self._send_back, pid, tid, text)
         return {"sent_back": tid}
 
     def _reopen_merge(self, c, pid: str, tid: str, why: str) -> dict:
