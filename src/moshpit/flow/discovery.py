@@ -477,8 +477,41 @@ def write_challenge(conn: sqlite3.Connection, bus, project: dict, role: str, tex
     return cur
 
 
+LEAD_ROUNDS = 3  # how often the lead judges before the person has to decide
+NOTE_MAX = 2000
+
+
+def ready_verdict(st: dict) -> bool:
+    return st["stage"] == "ready" and (st["verdict"] or {}).get("best") is True
+
+
+def override_reason(st: dict) -> str | None:
+    """Why a signature now would be an override, or None after a ready verdict."""
+    if ready_verdict(st):
+        return None
+    return "the last verdict is not yet" if (st["verdict"] or {}).get("best") is False else "no verdict yet"
+
+
+def fix_rounds(conn: sqlite3.Connection, pid: str) -> int:
+    """Fix rounds the lead opened since the person last sent Discovery back. Audit rows cannot be changed or deleted."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM audit_event WHERE project_id = ?1 AND action = 'opened fix round' AND rowid > COALESCE("
+        "(SELECT MAX(rowid) FROM audit_event WHERE project_id = ?1 AND action = 'sent back discovery'), 0)",
+        (pid,)).fetchone()[0]
+
+
+def lost_notes(conn: sqlite3.Connection, pid: str) -> set[str]:
+    """Roles that did not get the note of the running fix round: nothing works on it for them."""
+    return {r["object_id"] for r in conn.execute(
+        "SELECT object_id FROM audit_event WHERE project_id = ?1 AND action = 'fix note not delivered' AND rowid > "
+        "(SELECT COALESCE(MAX(rowid), 0) FROM audit_event WHERE project_id = ?1 AND action IN"
+        " ('opened fix round', 'sent back discovery'))", (pid,))}
+
+
 def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summary: str, tradeoffs: list[str], *,
-                  actor_id: str) -> dict:
+                  actor_id: str, then=None) -> dict:
+    """`then(verdict)` runs under the write lock before anything is written: it may refuse, add rows, and returns
+    state fields. They, its rows and the verdict are one commit."""
     if not summary.strip():
         raise GateError(422, "BAD_TEXT", "give a summary")
     tradeoffs = [str(t).strip() for t in tradeoffs if str(t).strip()]
@@ -488,13 +521,13 @@ def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summ
             "## tradeoffs\n\n" + ("\n".join(f"- {t}" for t in tradeoffs) or "none") + "\n")
     # The database write lock, then the repo lock. Held until set_state commits, so the file and the row are one writer's.
     db.begin_write(conn)
+    fields = then(v) if then else {}
     with _saving(repo, "verdict.md"):
         _write(repo, "verdict.md", scrub_paths(body))
         commit = commit_paths(repo, [rel("verdict.md")], "Write verdict")
-    set_state(conn, project, bus, verdict=v)
     audit.record(conn, project["id"], "wrote verdict", "verdict", "verdict", {"best": v["best"], "commit": commit},
                  actor_type="agent", actor_id=actor_id)
-    conn.commit()
+    set_state(conn, project, bus, verdict=v, **fields)  # commits
     return v
 
 
