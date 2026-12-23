@@ -278,6 +278,7 @@ _LOG_FORMAT = re.compile(rf"(?:{_LOG_PLACEHOLDER}|{_LITERAL}){{1,80}}")
 _REF_FORMAT = re.compile(rf"(?:{_REF_PLACEHOLDER}|{_LITERAL}){{1,80}}")
 _MESSAGE = re.compile(r"[ -,.-~][ -~]{0,199}")   # printable ASCII, not starting with `-`
 _SHA_RE = re.compile(_SHA)
+_RANGE = re.compile(rf"{_SHA}\.\.{_SHA}")
 _REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
 _LOCAL_REF = re.compile(r"refs/(?:heads|moshpit)/" + _WORD)
 _INCOMING = re.compile(rf"refs/moshpit/incoming/{_SEG}")
@@ -301,6 +302,12 @@ def _refs_names(refs: Sequence[str], protocols: Sequence[str]) -> None:
     for r in refs:
         if not _REFNAME.fullmatch(r):
             raise ArgRefused("a ref is not a plain ref name")
+
+
+def _refs_log(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    """Plain names, or one range of two full shas: the commits of the second that the first does not have."""
+    if not (len(refs) == 1 and _RANGE.fullmatch(refs[0])):
+        _refs_names(refs, protocols)
 
 
 def _refs_none(refs: Sequence[str], protocols: Sequence[str]) -> None:
@@ -369,8 +376,9 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "rev-parse": _Sub(flags=("--verify", "--quiet", "--is-bare-repository", "--abbrev-ref"), words=(_HEAD,),
                       refs=_refs_names),
     "cat-file": _Sub(flags=("-p", "-t", "-s", "-e"), refs=_refs_names),
-    "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat"),
-                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_names),
+    "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat",
+                       "-m", "--text", "--no-renames", "-U0"),  # the last four: the push scan reads every added byte
+                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_log),
     "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),
                                (_SHA_RE, _SHA_RE))),  # the plain form: do two commits share history
     "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
