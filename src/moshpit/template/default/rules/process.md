@@ -4,3 +4,4 @@
 - Never fetch or pull. The main branch is local and current: to update your branch, run `git rebase __MAIN_BRANCH__` in your worktree.
 - If the spec is unclear, ask through the stuck gate instead of guessing.
 - Write the test first when you add behaviour.
+- What a review finds is fixed in the same task by default. A follow-up is fine when it makes sense; do not stretch a task only to avoid one.
