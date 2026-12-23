@@ -8,6 +8,7 @@ import itertools
 import queue
 import signal
 import threading
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -632,8 +633,7 @@ def test_no_dialog_timeout_key_means_120_seconds(tmp_path, home, monkeypatch):
 
 
 # Exception chaining (B904): every raise inside an except block of folder_dialog says `from err` or `from None`,
-# never an implicit chain. Each of the four is triggered here and its exception must carry __cause__ or
-# __suppress_context__. The module's own seams carry the tests (_popen/_stop through `use`, the clock as a fake):
+# never an implicit chain. Each of the four is triggered here and pins which of the two it says. The module's own seams carry the tests (_popen/_stop through `use`, the clock as a fake):
 # _Unavailable is caught inside choose_folder, so only a direct _portal call sees the object it was raised from.
 
 
@@ -644,13 +644,21 @@ class FakeClock:
         return 0.0
 
 
+class ImpatientQueue(queue.Queue):
+    """The same boundary for a bounded wait: a timed get gives up almost at once instead of after its real seconds."""
+
+    def get(self, block=True, timeout=None):
+        return super().get(block, None if timeout is None else 0.01)
+
+
 def test_a_silent_monitor_leaves_the_portal_unavailable_with_a_clean_exception(monkeypatch):
     use(monkeypatch, World(portal="mute"))
-    # The monitor wait is 5 s inside _portal and the fake never emits, so it ends in queue.Empty; the deadline
+    monkeypatch.setattr(folder_dialog, "queue", SimpleNamespace(Queue=ImpatientQueue, Empty=queue.Empty))
+    # The fake never emits, so the monitor wait (5 s inside _portal, cut short here) ends in queue.Empty; the deadline
     # argument is not read on this path.
     with pytest.raises(folder_dialog._Unavailable) as caught:
         folder_dialog._portal("/usr/bin/gdbus", 0.0)
-    assert caught.value.__cause__ is not None or caught.value.__suppress_context__
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
 
 
 def test_a_hanging_portal_call_leaves_the_portal_unavailable_with_a_clean_exception(monkeypatch):
@@ -658,7 +666,7 @@ def test_a_hanging_portal_call_leaves_the_portal_unavailable_with_a_clean_except
     # deadline 0.0 is in the past: the call gets the 0.01 s floor of _run and the hanging fake never answers in time.
     with pytest.raises(folder_dialog._Unavailable) as caught:
         folder_dialog._portal("/usr/bin/gdbus", 0.0)
-    assert caught.value.__cause__ is not None or caught.value.__suppress_context__
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
 
 
 def test_a_portal_that_stops_answering_times_out_with_a_clean_exception(monkeypatch):
@@ -666,14 +674,14 @@ def test_a_portal_that_stops_answering_times_out_with_a_clean_exception(monkeypa
     monkeypatch.setattr(folder_dialog, "time", FakeClock())  # a fixed timestamp: the response wait gets its full 0.3 s
     with pytest.raises(TimeoutError) as caught:
         folder_dialog._portal("/usr/bin/gdbus", 0.3)
-    assert caught.value.__cause__ is not None or caught.value.__suppress_context__
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
 
 
-def test_the_folder_dialog_timeout_error_is_raised_with_a_clean_exception(home, monkeypatch):
+def test_the_folder_dialog_timeout_error_keeps_its_cause(home, monkeypatch):
     use(monkeypatch, World(portal="hang", path=str(home)))
     with pytest.raises(folder_dialog.DialogError) as caught:
         folder_dialog.choose_folder(timeout=0.4)
     err = caught.value
     assert (err.status, err.code) == (504, "FOLDER_DIALOG_TIMEOUT")
-    assert err.__cause__ is not None or err.__suppress_context__
+    assert isinstance(err.__cause__, TimeoutError)
     assert slot_is_free()
