@@ -12,7 +12,7 @@ with a fixed category and a fixed text, never a path or git's output. The caller
 import re
 from pathlib import Path
 
-from moshpit import gitsafe, mirror
+from moshpit import gitsafe, mirror, sandbox
 
 HOLDING = "refs/moshpit/holding/main"
 INCOMING = "refs/moshpit/incoming/main"
@@ -72,8 +72,8 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
                     raise ImportRefused("import_failed")
             finally:
                 _drop_incoming(m)
-        except gitsafe.SandboxUnavailable:
-            raise ImportRefused("no_sandbox") from None
+        except gitsafe.SandboxUnavailable:  # also how the runner reports a repo the sandbox will not bind
+            raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
         except gitsafe.AgentRepoRefused:
             raise ImportRefused("agent_repo") from None
     return sha

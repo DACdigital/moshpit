@@ -4,6 +4,7 @@
 import ast
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,23 @@ def test_the_clone_main_lands_in_the_holding_ref_with_its_history_and_main_stays
     assert has(made, first)
     assert ref(made, "refs/moshpit/incoming/main") == ""
     assert gitsafe.run_mirror(made, "fsck", "--strict").returncode == 0
+
+
+@needs_sandbox
+@pytest.mark.parametrize("name", ["pro ject", "it's; $(touch ran)", "-dash", "zażółć", "a%41b"])
+def test_odd_characters_in_the_paths_change_nothing(tmp_path, name, monkeypatch):
+    root = tmp_path / name
+    root.mkdir()
+    data = root / "data"
+    data.mkdir(mode=0o700)
+    data.chmod(0o700)
+    mirror.create(data, PID, "main", repo_path=None)
+    clone = init_repo(root / "proj")
+    scratch = root / "tmp dir's"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))  # the upload command names a file under the temp dir
+    assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+    assert not list(tmp_path.rglob("ran"))
 
 
 @needs_sandbox
@@ -160,6 +178,12 @@ def test_a_symlinked_object_store_out_of_the_project_brings_nothing_in(tmp_path,
         imp(data, clone)
     assert not has(made, secret)
     nothing_imported(data, made)
+
+
+@needs_sandbox
+def test_a_repo_the_sandbox_will_not_bind_is_not_reported_as_a_missing_sandbox(data, made, clone, monkeypatch):
+    monkeypatch.setenv("HOME", str(clone))  # HOME is never bound
+    refused(data, clone, "agent_repo")
 
 
 @needs_sandbox
