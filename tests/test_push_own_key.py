@@ -123,6 +123,11 @@ def _symlink(tmp_path):
     return tmp_path / "link.key"
 
 
+def test_a_local_git_env_runs_no_ssh_and_takes_none_from_the_caller(monkeypatch):
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i /FAKE/theirs")
+    assert push._env({})["GIT_SSH_COMMAND"] == "/bin/false"
+
+
 BAD_KEYS = {"missing": _missing, "directory": _folder, "unreadable": lambda t: _file(t, 0o000),
             "open-to-others": lambda t: _file(t, 0o644), "symlink": _symlink, "relative": lambda t: "keys/push.key"}
 
