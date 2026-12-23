@@ -2,3 +2,5 @@
 5ef1b19be246460ab01790f01da4dc4e506aeb2d:tests/test_forge_config.py:generic-api-key:11
 # fake token fixture in forge tests, not a credential
 5ef1b19be246460ab01790f01da4dc4e506aeb2d:tests/test_forge_pr.py:generic-api-key:14
+# made-up key shapes in the text cleaner tests, not a credential
+b54c2915dee5e80f692bfce79260bede668d435c:tests/test_agent_detail.py:stripe-access-token:54
