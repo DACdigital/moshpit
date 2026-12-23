@@ -86,7 +86,7 @@ def test_a_role_rule_never_auto_allows_a_path_outside_the_root(tmp_path, cmd):
 def test_a_role_rule_still_allows_one_simple_command_inside_the_root(tmp_path):
     hook, c, root = _setup(tmp_path)
     for cmd in ("uv run pytest -q", "uv run pytest -q tests/a.py", "uv run pytest -k 'a or b' tests/a.py"):
-        assert _decide(hook, cmd) == {"continue_": True}, cmd
+        assert _decide(hook, cmd)["hookSpecificOutput"]["permissionDecision"] == "ask", cmd
         assert _callback(c, cmd) == "allow", cmd
 
 
