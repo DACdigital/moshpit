@@ -56,7 +56,7 @@ SECRETS = [
     ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakepgpbody\n-----END PGP PRIVATE KEY BLOCK-----", "fakepgpbody"),
     # a home path after _ - > <
     (f"_{HOME}/notes_", HOME), (f"-{HOME}/x", HOME), ("2>/home/alex/log", "alex"), ("</home/alex/log", "alex"),
-    ("_/Users/alex/notes_", "alex"),
+    ("_/Users/alex/notes_", "alex"), ("sessionKey: fakeword22", "fakeword22"),
 ]
 PLANTED = "\n".join(text for text, _ in SECRETS)
 
@@ -136,6 +136,11 @@ def test_system_prompt_is_the_one_a_run_gets(api):
 def test_a_recognised_secret_is_hidden_whole(text, secret):
     """Each row alone, so no other row can hide it by accident."""
     assert secret not in safe_text(text, secrets=True)
+
+
+def test_a_home_outside_the_usual_folders_is_hidden_too(monkeypatch):
+    monkeypatch.setenv("HOME", "/srv/people/zed")
+    assert safe_text("_/srv/people/zed/notes_", secrets=True) == "_~/notes_"
 
 
 def _sql(api, query, *args):
