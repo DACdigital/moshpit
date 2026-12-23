@@ -3,6 +3,7 @@ the internal check id (owners_dates) never appears.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
 import shutil
 import socket
 import threading
@@ -148,6 +149,7 @@ def test_signing_without_a_ready_verdict_is_marked_as_an_override_in_the_dialog_
         dialog = page.get_by_role("dialog")
         dialog.get_by_text("It is an override: no verdict yet.").wait_for()
         dialog.get_by_role("button", name="Raise the pass").click()
-        page.get_by_text("Override: no verdict yet.").wait_for()  # the pass, in Approvals
+        # the pass, in Approvals: its text starts with the mark. A plain string would also match the closing dialog.
+        page.get_by_text(re.compile(r"^Override: no verdict yet\.")).wait_for()
     finally:
         close_page(page)
