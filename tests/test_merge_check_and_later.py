@@ -243,31 +243,33 @@ def _in_worker(fn):
 
 
 def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env):
+    """The coroutine must not start before the commit. It records the write's state where it starts, and its own
+    connection has no lock wait (timeout=0), so a start too early is an error, not a wait. No order is asserted
+    between the threads: the commit itself starts the coroutine, so the loop may finish it before the worker
+    thread resumes - that order between "coro" and "committed" was the flake."""
     flow, c, path = later_env
-    log = []
+    started = []
 
     async def touch_db():
+        started.append(c.in_transaction)  # False: the commit closed the write before the coroutine ran
         other = sqlite3.connect(str(path), timeout=0)  # no lock wait at all: a held lock is an error here, at once
         other.execute("INSERT INTO scratch VALUES (2)")
         other.commit()
         other.close()
-        log.append(("coro", None))
 
     def worker():
         c.execute("INSERT INTO scratch VALUES (1)")  # write transaction stays open
         flow._later(touch_db)
-        time.sleep(0.3)  # noqa: TID251  not a wait for a condition: the loop gets time to run the coroutine too early, if it would
-        log.append(("before commit", len(flow.background)))
+        assert not flow.background, "nothing may be spawned while the write is open"
         c.commit()
-        log.append(("committed", None))
 
     async def main():
         await _in_worker(worker)
         await asyncio.wait_for(asyncio.gather(*list(flow.background)), 5)
 
     asyncio.run(main())
-    assert [k for k, _ in log] == ["before commit", "committed", "coro"]
-    assert log[0][1] == 0
+    assert started == [False]  # one start, and it saw the write closed: it started after the commit
+    assert db.connect(path).execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 2  # both writes landed
 
 
 def test_later_is_dropped_on_rollback(later_env):
