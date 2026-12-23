@@ -1553,19 +1553,24 @@ class RunManager:
 
     def _lift(self, e: _Entry) -> None:
         """A person's run is up: what they stopped of it is not stopped any more. The lead's: the whole project."""
+        if e.lead:
+            return self._lift_project(e.project_id)
         with self._db() as c:
-            if e.lead:
-                stops.lift(c, e.project_id)
-            else:
-                stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
+            stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
             c.commit()
+
+    def _lift_project(self, pid: str) -> None:
+        with self._db() as c:
+            was_stopped = stops.stopped_at(c, pid)
+            stops.lift(c, pid)
+            c.commit()
+        if was_stopped and self.flow is not None:
+            self.flow.pick_up_left_work()
 
     def lift_for_live_lead(self, pid: str) -> None:
         """A person asked for the lead and it is up already: the stop left over from before goes."""
         if any((lv := self.live[k]).handle and lv.exit_reason is None for k in self.lead_runs(pid) if k in self.live):
-            with self._db() as c:
-                stops.lift(c, pid)
-                c.commit()
+            self._lift_project(pid)
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere

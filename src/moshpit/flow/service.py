@@ -1442,6 +1442,12 @@ class FlowService:
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
 
+    def pick_up_left_work(self) -> None:
+        """A stop is lifted: the queue and one stalled pass, for work the stop left in building or review with nothing
+        on it. A new decision, so the Kill that came before does not refuse these starts."""
+        with stops.decision(self.get_mgr().kills):
+            self._later(self._after_boot)
+
     def dispatch_resumed(self) -> None:
         """A person resumed dispatch: try what the pause held."""
         self._later(self._after_resume)
@@ -1464,7 +1470,7 @@ class FlowService:
 
     async def stalled_pass(self) -> None:
         """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
-        queue, the second time it is marked stuck. Runs at server start and when the last live run ends; never on a timer."""
+        queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
