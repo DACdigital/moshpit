@@ -199,7 +199,7 @@ def test_a_tag_that_exists_is_recomputed_once_and_retried():
 
 def test_a_tag_that_exists_twice_fails_loudly():
     def somebody_tagged(r):
-        r.tags["v0.1.%d" % (len(r.tags))] = OTHER
+        r.tags[f"v0.1.{len(r.tags)}"] = OTHER
         r.ancestors.add((OTHER, HEAD))
 
     r = FakeRunner({"v0.1.0": OLD}, ancestors={(OLD, HEAD), (OLD, OTHER)}, create_results=("exists", "exists"),
