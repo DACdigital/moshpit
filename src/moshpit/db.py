@@ -256,6 +256,29 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
             log.warning("not migrated: %s of project %s (%s)", name, pid, e.code)
 
 
+def skipped_commands(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
+    """Old setup, test and eval values that cannot be a command, so they never became a proposal: name, text, and why.
+    A name that has a proposal or a stored command since is left out."""
+    from moshpit import commands
+    old = conn.execute("SELECT setup_command, test_command FROM project WHERE id = ?", (project_id,)).fetchone()
+    found = [("setup", old["setup_command"]), ("test", old["test_command"])]
+    found += [(f"eval:{r['id']}", r["eval_command"]) for r in
+              conn.execute("SELECT id, eval_command FROM role WHERE project_id = ? ORDER BY id", (project_id,))]
+    handled = {r["name"] for r in conn.execute(
+        "SELECT name FROM command_proposal WHERE project_id = ? UNION SELECT name FROM project_command"
+        " WHERE project_id = ?", (project_id, project_id))}
+    out = []
+    for name, text in found:
+        if name in handled or text is None or not text.strip():
+            continue
+        try:
+            commands.check_name(name)
+            commands.offer(text)
+        except commands.CommandError as e:
+            out.append({"name": name, "text": text, "code": e.code, "reason": e.message})
+    return out
+
+
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     """SQLite cannot change a CHECK, so a table is rebuilt from schema.sql when its CHECK lacks a marker. Rows are kept.
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
