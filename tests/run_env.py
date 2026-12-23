@@ -23,6 +23,7 @@ class FakeGate:
         self.calls: list[tuple] = []
         self.hold: asyncio.Event | None = None
         self.decided: list[tuple] = []
+        self.answered: list[tuple] = []
         self.escalated: list[tuple] = []
 
     async def request_decision(self, gate_point, role, action, context):
@@ -35,6 +36,10 @@ class FakeGate:
     async def decide(self, approval_id, decision, reason, decided_by, *, project_id):
         self.decided.append((approval_id, decision, reason, decided_by))
         return {"id": approval_id, "status": "approved"}
+
+    async def answer(self, approval_id, answer, reason, decided_by, *, project_id):
+        self.answered.append((approval_id, answer, reason, decided_by))
+        return {"id": approval_id, "status": "answered"}
 
     async def escalate(self, approval_id, reason, decided_by, *, project_id):
         self.escalated.append((approval_id, reason, decided_by))
