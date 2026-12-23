@@ -383,3 +383,26 @@ def test_accepted_commands_fit_a_phone_and_can_be_tapped(server, open_home):
     button.wait_for()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert button.bounding_box()["height"] >= 44
+
+
+def test_remove_is_off_while_a_removal_is_on_its_way(server, open_home):
+    change(server[1])
+    accept(server[1], "test", "pytest", offered=False)
+    page, _ = open_home()
+    held = []
+    page.route("**/commands/remove", held.append)
+    page.get_by_role("button", name="Remove test").click()
+    yes = page.get_by_role("button", name="Yes, remove test")
+    yes.click()
+    until(lambda: held, "the request", pump=pump(page))
+    assert yes.is_disabled()
+    held[0].continue_()
+    page.get_by_role("group", name="Accepted command test").wait_for(state="detached")
+
+
+def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, review = open_home()
+    review.wait_for()
+    page.get_by_role("region", name="Your move").wait_for()
+    assert page.get_by_role("button", name="Show the command").count() == 0
