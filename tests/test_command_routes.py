@@ -2,13 +2,20 @@
 
 import contextlib
 import hashlib
+import re
+import socket
 import sqlite3
+import subprocess
+import threading
+from pathlib import Path
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
-from moshpit import audit, commands, db
+from moshpit import audit, commands, db, sandbox
 from moshpit.api import create_app
+from tests.waiting import until
 
 LOCAL = "http://127.0.0.1:8787"
 OWN = {"origin": LOCAL, "sec-fetch-site": "same-origin"}
@@ -147,3 +154,67 @@ def test_only_the_local_ui_may_call(api, path, proposed, method, url, headers, c
     assert (r.status_code, r.json()["error"]["code"]) == (403, code), r.text
     assert TEXT not in r.text
     assert stored(path) is None
+
+
+BLOCKED = ("Agents run without the sandbox, so commands cannot be accepted. "
+           "Start moshpit with the sandbox on.")
+
+
+def test_without_the_bash_sandbox_nothing_is_adopted_and_the_list_says_why(api, path, proposed, monkeypatch):
+    assert api.get(LIST, headers=OWN).json()["blocked"] is None
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    r = api.post(ADOPT, json={"name": "setup", "sha256": SHA}, headers=OWN)
+    assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["message"]) == (403, "SANDBOX_OFF", BLOCKED)
+    assert stored(path) is None
+    body = api.get(LIST, headers=OWN).json()
+    assert body["blocked"] == BLOCKED
+    assert [p["text"] for p in body["proposals"]] == [TEXT]
+
+
+def test_only_the_operator_routes_adopt_or_set_a_command():
+    """Neither the control MCP nor the worker MCP has a way in: no other module calls the two store writers."""
+    src = Path(commands.__file__).parent
+    uses = re.compile(r"\bcommands\.(adopt|set)\b|from moshpit\.commands import[^\n]*\b(adopt|set)\b"
+                      r"|(INTO|UPDATE)\s+project_command\b")
+    found = {str(f.relative_to(src)) for f in src.rglob("*.py")
+             if f.name != "commands.py" and uses.search(f.read_text())}
+    assert found == {"command_routes.py"}
+
+
+# Run with python3 inside the sandbox: the request the UI would send, headers forged.
+FORGED = """
+import json, sys, urllib.request
+base = sys.argv[1]
+req = urllib.request.Request(base + "/v1/projects/p/commands/adopt", method="POST",
+    data=json.dumps({"name": "setup", "sha256": sys.argv[2]}).encode(),
+    headers={"Origin": base, "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"})
+try:
+    print("REACHED", urllib.request.urlopen(req, timeout=10).status)
+except OSError as e:
+    print("NOT REACHED", e)
+"""
+
+
+def test_a_sandboxed_project_command_cannot_reach_the_adopt_route(path, tmp_path, real_home):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(path), host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        until(lambda: server.started, "the server to start")
+        with database(path) as conn:
+            add_project(conn, setup=TEXT)
+            commands.propose(conn, "p", "setup", TEXT, None, None, "r")
+        work = tmp_path / "work"
+        work.mkdir()
+        argv = ["python3", "-c", FORGED, f"http://127.0.0.1:{port}", SHA]
+        inside = sandbox.run_project_command(argv, kind="test", cwd=work, timeout=60)
+        assert inside.returncode == 0 and "NOT REACHED" in inside.stdout, (inside.stdout, inside.stderr, inside.reason)
+        assert stored(path) is None
+        outside = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        assert outside.stdout.startswith("REACHED 200"), outside.stdout  # the same request does work from the host
+    finally:
+        server.should_exit = True
+        thread.join(30)
