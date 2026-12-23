@@ -599,6 +599,7 @@ def test_the_module_reads_no_environment_and_no_home():
 
 PUBLIC = {
     "known_hosts_path": lambda d, key: mirror_remote.known_hosts_path(d, PID),
+    "known_hosts_file": lambda d, key: mirror_remote.known_hosts_file(d, PID),
     "host_key_fingerprint": lambda d, key: mirror_remote.host_key_fingerprint(d),
     "trust_host": lambda d, key: mirror_remote.trust_host(d, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR),
     "ls_remote": lambda d, key: mirror_remote.ls_remote(d, PID, MAIN, remote=REMOTE_URL, key=key),
@@ -621,7 +622,7 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 
 @pytest.mark.parametrize("entry,arg,category", [
     *((e, "nul", "unreadable") for e in ["trust_host", *NETWORK]),
-    *((e, None, "unreadable") for e in ["known_hosts_path", "trust_host", *NETWORK]),
+    *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "trust_host", *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])
 def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):

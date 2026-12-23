@@ -463,7 +463,7 @@ CREATE TABLE IF NOT EXISTS start_stop (
   PRIMARY KEY (project_id, scope)
 );
 
--- A worker a person stopped (schema 29, moshpit/stops.py): `work` is its task, or its agent when it has none.
+-- A worker a person stopped (schema 30, moshpit/stops.py): `work` is its task, or its agent when it has none.
 CREATE TABLE IF NOT EXISTS stop_work (
   project_id TEXT NOT NULL REFERENCES project(id),
   work TEXT NOT NULL,
@@ -471,7 +471,7 @@ CREATE TABLE IF NOT EXISTS stop_work (
   PRIMARY KEY (project_id, work)
 );
 
--- Tasks a person started work on during a Kill the amps (schema 29, moshpit/stops.py): the Kill no longer holds them.
+-- Tasks a person started work on during a Kill the amps (schema 30, moshpit/stops.py): the Kill no longer holds them.
 CREATE TABLE IF NOT EXISTS stop_lift (
   project_id TEXT NOT NULL REFERENCES project(id),
   task_id TEXT NOT NULL,
@@ -492,4 +492,43 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   exempt TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project_id, item_id)
+);
+
+-- Operator command store (schema 29). Only the operator writes it (commands.py); agent text from the repo becomes a
+-- command_proposal and is never run. Names: setup, test, acceptance, mobile_start, eval:<role>.
+CREATE TABLE IF NOT EXISTS project_command (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  name TEXT NOT NULL,
+  argv TEXT NOT NULL,  -- JSON list of strings, run without a shell
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS command_proposal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,  -- the command line as written in the repo
+  argv TEXT,  -- JSON list from the line; NULL when the line has shell syntax (adopt stores ["sh","-c",text])
+  sha256 TEXT NOT NULL,  -- of text, UTF-8, as written
+  source_file TEXT,
+  source_commit TEXT,
+  reason TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','adopted','superseded')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS command_proposal_one_pending ON command_proposal (project_id, name) WHERE state = 'pending';
+
+-- Operator policy settings such as sandbox_hosts and seat_owner (schema 29), written only by the operator.
+CREATE TABLE IF NOT EXISTS project_setting (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,  -- JSON
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, key)
 );

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -139,6 +139,8 @@ def init_db(path: Path | str) -> None:
             conn.executescript(schema)
             _add_columns(conn)
             migrate_project_types(conn)
+            if current < 29:
+                migrate_command_proposals(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
@@ -158,7 +160,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v25 adds discovery.lead_silent. v26 adds start_queue (a new table only).
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
     v28 adds start_stop (a new table only).
-    v29 adds stop_work and stop_lift (new tables only)."""
+    v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
+    v30 adds stop_work and stop_lift (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -215,6 +218,40 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
     from moshpit.project_types import dump_stored, parse_stored
     for pid, value in conn.execute("SELECT project_id, project_type FROM discovery").fetchall():
         conn.execute("UPDATE discovery SET project_type = ? WHERE project_id = ?", (dump_stored(parse_stored(value)), pid))
+
+
+MIGRATED_REASON = "migrated: not approved"
+
+
+def migrate_command_proposals(conn: sqlite3.Connection) -> None:
+    """v29: project.setup_command, project.test_command and role.eval_command become proposals, never store rows.
+    An agent merge may have written them, and the database does not say who did, so the operator adopts each one.
+    The old columns stay. A command that already has a proposal or a store row is skipped, so a second run adds nothing.
+    A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""
+    from moshpit import commands
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks some
+    cols = ", ".join(c if c in have else f"NULL AS {c}" for c in ("setup_command", "test_command", "synced_commit"))
+    found: list[tuple[str, str, str, str, str | None]] = []
+    synced: dict[str, str | None] = {}
+    for r in conn.execute(f"SELECT id, {cols} FROM project ORDER BY id").fetchall():
+        synced[r["id"]] = r["synced_commit"]
+        for name, text in (("setup", r["setup_command"]), ("test", r["test_command"])):
+            found.append((r["id"], name, text, ".moshpit/project.yaml", r["synced_commit"]))
+    for r in conn.execute("SELECT project_id, id, eval_command FROM role ORDER BY project_id, id").fetchall():
+        if r["project_id"] in synced:
+            found.append((r["project_id"], f"eval:{r['id']}", r["eval_command"], f".moshpit/roles/{r['id']}.md",
+                          synced[r["project_id"]]))
+    for pid, name, text, source, commit in found:
+        if text is None or not text.strip():
+            continue
+        if conn.execute("SELECT 1 FROM command_proposal WHERE project_id = ? AND name = ? UNION ALL"
+                        " SELECT 1 FROM project_command WHERE project_id = ? AND name = ?", (pid, name, pid, name)).fetchone():
+            continue
+        try:
+            commands.propose(conn, pid, name, text, source_file=source, source_commit=commit, reason=MIGRATED_REASON,
+                             actor_id="migration")
+        except commands.CommandError as e:
+            log.warning("not migrated: %s of project %s (%s)", name, pid, e.code)
 
 
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
