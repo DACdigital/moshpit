@@ -8,6 +8,7 @@ import pytest
 
 from moshpit import stops
 from moshpit.flow import acceptance
+from moshpit.flow.service import FlowService
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 from tests.test_flow import PLAN, build_flow  # noqa: F401  (build_flow is a fixture)
@@ -209,3 +210,43 @@ def test_the_stalled_pass_leaves_stopped_work_alone(env):  # noqa: F811
     asyncio.run(go())
     assert task(env, tid)["status"] == "building"
     assert env.q("SELECT 1 FROM audit_event WHERE action = 'restarted stalled task'") == []
+
+
+def test_a_scenario_note_sent_back_during_a_kill_reaches_the_writer_after_it(env):  # noqa: F811
+    hang(env)
+    with env.mgr._db() as c:
+        assert acceptance.claim(c, "demo", "R-1")
+        c.commit()
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        await env.mgr.kill_all()
+        with flow.conn() as c:
+            flow.scenarios_rejected(c, {"project_id": "demo", "payload": {"item_id": "R-1"},
+                                        "decision_note": "cover a negative sum"})
+        await env.until(lambda: env.q("SELECT 1 FROM held_step"), 10, "the note is kept")
+        assert runs(env) == []
+        await wire(env).ensure("demo", manual=True)
+        flow.replay_held()
+        await env.until(lambda: not env.q("SELECT 1 FROM held_step"), 10, "nothing is left held")
+        assert env.q("SELECT 1 FROM run WHERE agent_id != 'A-01'")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+
+
+def test_a_background_step_that_succeeds_reports_no_failure(env, caplog):  # noqa: F811
+    hang(env)
+    with env.mgr._db() as c:
+        assert acceptance.claim(c, "demo", "R-1")
+        c.commit()
+
+    async def go():
+        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
+        with flow.conn() as c:
+            flow.scenarios_rejected(c, {"project_id": "demo", "payload": {"item_id": "R-1"}, "decision_note": "again"})
+        await env.until(lambda: env.q("SELECT 1 FROM run") and not flow.background, 10, "the step ended")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert [r.message for r in caplog.records if r.message.startswith("background step")] == []
