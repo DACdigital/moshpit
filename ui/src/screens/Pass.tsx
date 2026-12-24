@@ -188,8 +188,8 @@ function SetupChange({ p }: { p: any }) {
   return (
     <div className="promptchange">
       <Diff text={String(p.config_diff)} />
-      {cut.length > 0 && <div className="note warn-note">Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
-      {hidden.length > 0 && <div className="note warn-note">Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
+      {cut.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
+      {hidden.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
     </div>
   )
 }

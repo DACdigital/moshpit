@@ -187,8 +187,10 @@ def _file_diff(repo: Path | str, main_sha: str, tree: str, c: Change) -> Iterato
             a, b = int(m[1]), int(m[2])
             yield m[0], 0  # git adds a line from higher up here, which can be a part of a key
         elif not (a or b):
+            if line.startswith(("--- ", "+++ ")) and line[4:] != "/dev/null":  # git puts an odd name in quotes
+                line = f"{line[:4]}{'a' if line[0] == '-' else 'b'}/{name}"
             if not line.startswith("index "):  # ids for git, which can get longer
-                yield (f"{line[:6]}{name}" if line.startswith(("--- a/", "+++ b/", '--- "', '+++ "')) else line), 0
+                yield line, 0
         else:
             sign = line[:1]
             too_long = len(line) > DIFF_CHARS  # it is cut, so do not search it
