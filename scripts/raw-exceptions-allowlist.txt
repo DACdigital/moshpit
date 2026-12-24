@@ -54,7 +54,7 @@ src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: problem = str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]): :: comparison; a branch name, not an exception
-src/moshpit/integrations/task_push.py :: outcome, code, text = "failed", "PUSH_CONFIG", str(e) :: response; a ConfigError is moshpit's own text
+src/moshpit/integrations/task_push.py :: return _Stop("failed", "PUSH_CONFIG", str(e)) :: response; a ConfigError is moshpit's own text
 src/moshpit/integrations/review_post.py :: return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}")) :: stored field; scrubbed by agent_text and safe_reason
 src/moshpit/runs/manager.py :: problem = str(e) :: stored field
 src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again." :: response
