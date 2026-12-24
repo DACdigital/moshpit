@@ -6,8 +6,10 @@ All git runs through `gitsafe.run_remote` (fixed env, the one pinned ssh, the de
   key line, so a different key cannot ride on an earlier "yes".
 - `ls_remote` and `push_ref`: allow lists for the remote URL and the ref. `push_ref` pushes exactly one branch,
   `refs/heads/task/<id>`, as the commit sha the caller names and the mirror holds, never forced, never a delete. Which
-  project may push, to which remote, and the flag that switches it on are the caller's rules (a later slice).
+  project may push, to which remote, and the flag that switches it on are the caller's rules
+  (`integrations/task_push.py`).
 - `server_main`: the server's main, and the newest commit of it that the mirror has.
+- `check_ready`, `contains` and `count_ahead`: what a push asks the mirror first. No network.
 - `pushed_sha` and `set_pushed`: what moshpit last saw on the remote, kept in the mirror. No network.
 
 moshpit never reads the key file: its path goes to ssh and nowhere else. A failure is a fixed text plus the exit code
@@ -27,6 +29,7 @@ from typing import NamedTuple
 
 from moshpit import gitsafe, mirror
 from moshpit.mirror import _data, _project_id, _read_small, _real_dir
+from moshpit.mirror_import import HOLDING
 
 log = logging.getLogger(__name__)
 
@@ -251,6 +254,10 @@ def _value(m: Path, ref: str) -> str | None:
     return sha if r.returncode == 0 and _SHA.match(sha) else None
 
 
+def _is_ancestor(m: Path, older: str, sha: str) -> bool:
+    return bool(_SHA.match(older)) and gitsafe.run_mirror(m, "merge-base", "--is-ancestor", older, sha).returncode == 0
+
+
 @mirror.refusals(RemoteUnavailable)
 def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str, sha: str,
              timeout: float = TIMEOUT_S) -> None:
@@ -269,6 +276,45 @@ def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, k
     if held != sha:
         raise RemoteUnavailable("moved")
     _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh, timeout)
+
+
+@mirror.refusals(RemoteUnavailable)
+def check_ready(data_dir: Path | str, pid: str, main_branch: str, *, ref: str, sha: str) -> Path:
+    """The checked mirror, when a push of `sha` as `ref` may start: its main is set and none waits for a person
+    (`no_main`, `main_pending`), and the task branch is at `sha` (`missing_ref`, `moved`). No network."""
+    _ref_ok(ref)
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        if _value(m, f"refs/heads/{main_branch}") is None:
+            raise RemoteUnavailable("no_main")
+        if _value(m, HOLDING) is not None:
+            raise RemoteUnavailable("main_pending")
+        held = _value(m, ref)
+        if held is None:
+            raise RemoteUnavailable("missing_ref")
+        if held != sha:
+            raise RemoteUnavailable("moved")
+        return m
+
+
+@mirror.refusals(RemoteUnavailable)
+def contains(data_dir: Path | str, pid: str, main_branch: str, *, sha: str, older: str) -> bool:
+    """`older` is in the history of `sha`. False also when the mirror does not have `older`."""
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        return _is_ancestor(m, older, sha)
+
+
+@mirror.refusals(RemoteUnavailable)
+def count_ahead(data_dir: Path | str, pid: str, main_branch: str, *, base: str | None, start: str | None,
+                sha: str) -> int | None:
+    """How many commits of main a push of `sha` carries: those of `start`, where the task began, that `base` lacks. None
+    when it cannot be told: no base, no start, or a start that is not in the history of `sha`."""
+    if base is None or start is None:
+        return None
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        if not _is_ancestor(m, start, sha):
+            return None
+        r = gitsafe.run_mirror(m, "log", "--format=%H", refs=[f"{base}..{start}"])
+        return len(r.stdout.split()) if r.returncode == 0 else None
 
 
 class ServerMain(NamedTuple):

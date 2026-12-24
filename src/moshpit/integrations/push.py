@@ -1,4 +1,5 @@
-"""Guarded git push after a successful merge. A push problem never undoes the merge.
+"""Guarded git push after a successful merge. A push problem never undoes the merge. The push of a task branch is
+not here: it runs from the mirror (`task_push.py`).
 
 Guards: the `origin` URL must equal the configured remote, the branch must be on the allow list, and the
 argv never has a force flag or a "+" refspec. moshpit never reads the ssh key; it only gives its path to ssh.
@@ -16,8 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from moshpit import audit, db, gitsafe, mirror_remote
-from moshpit.flow.gitio import REPO_LOCK
+from moshpit import audit, gitsafe, mirror_remote
 from moshpit.integrations import config
 from moshpit.privacy import git_env, scrub_paths
 
@@ -29,14 +29,14 @@ class PushRefused(Exception):
 
 
 NEEDS_MIRROR = "push needs the moshpit mirror"
-PUSH_NOTE = "pushing is off until the moshpit mirror lands"
+PUSH_NOTE = "pushing the main branch is off until merges run in the moshpit mirror"
 
 
 def mirror_source(project: dict) -> Path | None:
     """The repo a push may run from: a moshpit-owned mirror of the project that agents cannot write, or None.
-    Today there is none, so every push is refused (NEEDS_MIRROR). A later item provides the mirror and returns its
-    path here. The repo in `project["repo_path"]` is never a source: an agent writes its `.git`, and pinning git to a
-    `.git` the agent can write cannot be made safe."""
+    Always None for now, also when the project has a mirror: merges do not run in the mirror yet, so the push of main and
+    the remote branch delete are refused (NEEDS_MIRROR). The repo in `project["repo_path"]` is never a source: an agent
+    writes its `.git`, and pinning git to a `.git` the agent can write cannot be made safe."""
     return None
 
 
@@ -138,8 +138,8 @@ def _net_opts(extra: tuple[str, ...] | None = None) -> list[str]:
 # What a normal repo has in its own config. Anything else is refused: a repo config can route a push elsewhere or
 # run code. The keys below are only present, never used: the push goes to the configured URL with an explicit
 # refspec, so another remote's url or fetch, a submodule's url or path, and the sparse-checkout, lfs and pull keys
-# change nothing. A remote name other than origin must be a plain word, so a name like a URL (which the task push
-# would treat as that remote) or `origin.url=x` is refused. No gc.* or maintenance.* key (gc.recentObjectsHook
+# change nothing. A remote name other than origin must be a plain word, so a name like a URL or `origin.url=x` is
+# refused. No gc.* or maintenance.* key (gc.recentObjectsHook
 # runs a command), no uploadpack, receivepack, pushurl, proxy or submodule.*.update. No core.worktree, with any
 # value: it points git at another directory as the work tree. The push needs no work tree, moshpit never sets it.
 _ALLOWED_KEYS = re.compile(
@@ -289,7 +289,7 @@ def _url_problem(repo, remote, env=None) -> str | None:
 
 
 def _repo_problem(repo, remote, env) -> str | None:
-    """The check before any network call, the same for the main push, the branch delete and the task push."""
+    """The check before any network call, the same for the main push and the branch delete."""
     if _pinned_git_dir(repo) is None:  # category only, never a path; every _git call below is then pinned
         return GIT_DIR_MISMATCH
     bad = _config_problem(repo, env) or _url_problem(repo, remote, env)
@@ -441,96 +441,3 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
     audit.record(conn, pid, action, "branch", branch, detail, actor_type=actor_type, actor_id=actor_id)
     conn.commit()
     return {"outcome": outcome, **detail}
-
-
-_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_NOT_FF = "not a fast-forward of the remote branch; moshpit never forces a push"
-
-
-def _valid_task_id(task_id: str) -> bool:
-    return (isinstance(task_id, str) and _TASK_ID.fullmatch(task_id) is not None and ".." not in task_id
-            and not task_id.endswith((".", ".lock")))
-
-
-def _task_push(project: dict, cfg: dict | None, branch: str, data_dir) -> tuple[str, str]:
-    """The guarded push of one task branch, no database. Returns (outcome, reason).
-
-    The repo's own .git/config is not trusted (an agent can write it): the push goes to the configured URL
-    given on the command line (so remote.<name>.* is not read), with an explicit `<sha>:refs/heads/<branch>`
-    refspec and flags that switch off tags, submodules and push options. A url.*.insteadOf rewrite is refused.
-
-    REPO_LOCK covers the local checks and the read of the commit, never a network call: every writer that commits
-    waits for that lock, most of them with the database write lock held."""
-    repo = project["repo_path"]
-    remote = str(cfg.get("remote") or "") if cfg else ""
-    if not cfg or not remote or not cfg.get("key"):
-        return "refused", "push config needs remote and key"
-    if mirror_source(project) is None:  # the gate: before any git call
-        return "refused", NEEDS_MIRROR
-    try:
-        allowed = branch_allowed(cfg.get("branches") or [], branch)
-    except config.ConfigError as e:
-        return "refused", f"push.branches is invalid: {e}"
-    if not allowed:
-        return "skipped", "branch not allowed"
-    try:
-        env = {**_env(cfg, data_dir, project["id"]), "LC_ALL": "C"}  # LC_ALL: the refusal check reads English
-    except PushRefused as e:
-        return "refused", str(e)
-    ref = f"refs/heads/{branch}"
-    with REPO_LOCK:  # local git only
-        bad = _repo_problem(repo, remote, env)
-        if bad:
-            return "refused", bad
-        local = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
-    if local.returncode != 0:
-        return "failed", f"local branch '{branch}' not found"
-    sha = local.stdout.strip()
-    # Whether the forge has the commit is asked of the forge; a tracking ref may be stale.
-    ls = _git(repo, *_net_opts(), "ls-remote", remote, ref, env=env)
-    if ls.returncode != 0:
-        return "failed", _failure("ls-remote failed", ls)
-    for line in ls.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[1] == ref and parts[0] == sha:
-            return "skipped", "no new commits"
-    argv = build_argv(branch, remote, sha)
-    r = _git(repo, *_net_opts(), *argv, env=env)
-    if r.returncode == 0:
-        return "ok", ""
-    err = (r.stderr or r.stdout).strip()
-    if "non-fast-forward" in err or "fetch first" in err or "[rejected]" in err:
-        return "refused", _NOT_FF
-    return "failed", _failure("push failed", r)
-
-
-def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str) -> dict:
-    """Push local `task/<task_id>` with the guards of the main push, fast-forward only. Never raises.
-    Writes one `forge push` audit row. Returns {ok, outcome, reason}; outcome is ok, skipped, failed or refused.
-    If the caller has a transaction open, nothing is pushed and nothing is written: outcome failed."""
-    if conn.in_transaction:  # the audit write needs the lock; a rollback would drop the caller's work
-        return {"ok": False, "outcome": "failed", "reason": "a database transaction is open; nothing was pushed"}
-    branch = f"task/{task_id}"
-    repo = str(project.get("repo_path") or "")
-    try:
-        if not _valid_task_id(task_id):
-            outcome, reason = "refused", "task id is not a plain name"
-        else:
-            cfg = config.section(config.data_dir_of(conn), project["id"], "push")
-            outcome, reason = _task_push(project, cfg, branch, config.data_dir_of(conn))
-    except Exception as e:  # incl. the timeout and an unreadable integrations.yaml
-        outcome, reason = "failed", _exc_text(e)
-    if repo:
-        reason = reason.replace(repo, "<repo>")
-    reason = scrub_paths(reason)
-    try:
-        db.begin_write(conn)
-        audit.record(conn, project["id"], "forge push", "task", str(task_id),
-                     {"task": task_id, "step": "push", "outcome": outcome, "reason": reason},
-                     actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
-    except Exception as e:  # the push outcome stands; only the row is missing
-        conn.rollback()
-        note = scrub_paths(f"audit write failed: {type(e).__name__}")
-        reason = f"{reason}; {note}" if reason else note
-    return {"ok": outcome in ("ok", "skipped"), "outcome": outcome, "reason": reason}
