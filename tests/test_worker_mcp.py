@@ -72,6 +72,20 @@ def test_the_roadmap_draft_tool_passes_the_object_on_and_survives_a_missing_one(
     assert rec.calls[-1] == ("roadmap_draft_write", None)
 
 
+def test_the_review_tool_offers_rework_and_passes_it_on():
+    class Reviews(Recorder):
+        async def review_report(self, verdict, summary, findings, rework):
+            self.calls.append(rework)
+            return "ok"
+
+    rec = Reviews()
+    t = by_name(build_tools(rec, False, "reviewer"))["moshpit_review_report"]
+    assert t.input_schema["properties"]["rework"]["type"] == "boolean" and "rework" not in t.input_schema["required"]
+    for extra in ({"rework": True}, {}):
+        asyncio.run(t.handler({"verdict": "changes", "summary": "s", **extra}))
+    assert rec.calls == [True, None]
+
+
 def test_worker_gets_four_tools_and_lead_gets_seven():
     assert sorted(by_name(build_tools(Recorder(), lead=False))) == sorted(tool_names(False))
     assert sorted(by_name(build_tools(Recorder(), lead=True))) == sorted(tool_names(True))

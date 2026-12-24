@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from moshpit.integrations.forge import (ForgeError, Runner, clean, context_old_lines, default_runner, diff_lines, http_status,
-                                        ends_with_marker, marker, review_body, run_tool, split_findings)
+                                        ends_with_marker, marker, neutralise, review_body, run_tool, split_findings)
 
 _MR = "projects/:id/merge_requests"
 _REJECTED = (400, 422)
@@ -24,7 +24,7 @@ _JSON = ["-H", "Content-Type: application/json"]  # without it GitLab reads a ne
 def _listed_in(summary: str, finding: dict, root: str | Path | None) -> bool:
     """Whether the summary note lists the finding under "Other findings"."""
     line = review_body({}, [finding], root).split("Other findings:\n", 1)[-1]
-    return line in summary
+    return neutralise(line) in summary  # the note on the host went through it
 
 
 class GitLab:
@@ -110,7 +110,7 @@ class GitLab:
         for c in candidates:
             if c["index"] in ids:
                 continue
-            want = f"{c['body']}\n\n{marker(uid)}"
+            want = neutralise(f"{c['body']}\n\n{marker(uid)}")
             for d in discussions:
                 first = self._first(d)
                 line = (first.get("position") or {}).get("new_line")

@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import edit_scopes, sandbox_enabled
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sandbox_enabled, sets_custom_headers
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -251,9 +251,10 @@ def extra_read_paths(c: sqlite3.Connection, data_dir: Path) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def ignored_env_files(repo: Path) -> tuple[str, ...]:
+def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) -> tuple[str, ...]:
     """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there. In a
-    submodule or another repo inside it, which git does not look into, every such file. Task worktrees are left out."""
+    submodule or another repo inside it, which git does not look into, every such file. Worktrees are left out, and so
+    are the `task_folders` that are directly in `worktree_dir` and are no links, whatever `.git` they hold."""
     def listed(*args: str) -> list[str]:
         try:
             r = gitsafe.run(repo, *args, "-z", text=False)
@@ -269,9 +270,11 @@ def ignored_env_files(repo: Path) -> tuple[str, ...]:
     repos = [n for n in (*ignored, *listed("ls-files", "--others", "--exclude-standard")) if n.endswith("/")]
     repos += [n.partition("\t")[2] for n in listed("ls-files", "--stage") if n.startswith("160000 ")]
     worktrees = {n.removeprefix("worktree ") for n in listed("worktree", "list", "--porcelain")}
+    skipped = worktrees | {str(p) for p in map(Path, task_folders)
+                           if p.parent == top / worktree_dir and not os.path.islink(p)}
     files = [top / n for n in ignored]
     for inner in (top / n for n in repos):
-        if str(inner) not in worktrees:
+        if str(inner) not in skipped:
             files += [Path(folder, name) for folder, _, names in os.walk(inner) for name in names]
     out = [str(p) for p in sandbox.names_and_targets([f for f in files if f"{f.name}.".startswith(".env.")])]
     if any(os.fsencode(p).decode(errors="replace") != p for p in out):
@@ -569,6 +572,7 @@ class RunManager:
         self._cache_lock = asyncio.Lock()  # a prune never runs while a run takes its task's uv cache
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
+        self._said_headers_ignored = False
         self._launching = 0
         # (project, task) -> launches between the queue and `live`. A count, not a set: resume_run has no TASK_BUSY
         # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
@@ -647,6 +651,7 @@ class RunManager:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
             setup = resolve_setup(role, agent)
             self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
+            self._refuse_filters(project, task)
             lead = project["lead_role"] == role["id"]
             why = self._blocked(project_id, task_id, agent_id, lead, manual or stops.asked())
             if why:  # before the task moves or a worktree is made
@@ -1435,6 +1440,8 @@ class RunManager:
         return sorted(self.queue, key=key)
 
     async def _drain(self) -> None:
+        if (task := asyncio.current_task()) and task.cancelling():  # loop closing: nothing would end what starts now
+            return
         while True:
             nxt = next((e for e in self._ordered() if self._can_start(e)), None)
             if nxt is None:
@@ -1593,6 +1600,8 @@ class RunManager:
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
             read_paths = extra_read_paths(c, self.data_dir) if sandbox_enabled() else ()
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
+            task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
+                                                    "worktree_path IS NOT NULL", (e.project_id,))]
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1608,9 +1617,10 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
+        await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
-            denied += await asyncio.to_thread(ignored_env_files, repo)
+            denied += await asyncio.to_thread(ignored_env_files, repo, project["worktree_dir"], task_folders)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -1657,6 +1667,8 @@ class RunManager:
         self.live[(e.project_id, e.run_id)] = live
         if e.task_id and live.role_id != "reviewer":  # before the worker starts: see task_push.run_commit
             self.task_run[(e.project_id, e.task_id)] = e.run_id
+        if auth_mode == "api_key" and not self._said_headers_ignored and sets_custom_headers(seat):
+            self._said_headers_ignored, warning = True, HEADERS_IGNORED  # said once while moshpit runs
         if warning:
             log.warning("%s", warning)
             self._event(live, None, "system", {"event": "warning", "message": warning})
@@ -1736,6 +1748,15 @@ class RunManager:
                            f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
                            " operator config comes in a later release")
         return {}
+
+    @staticmethod
+    def _refuse_filters(project, task) -> None:
+        try:
+            gitsafe.check_filters(project["repo_path"], project["main_branch"],
+                                  WorktreeManager.branch_for(task["id"]) if task else None,
+                                  task["worktree_path"] if task else None)
+        except GateError as e:
+            raise RunError(e.status, e.code, e.message) from None
 
     # driver ----------------------------------------------------------------------------------
 
@@ -3242,11 +3263,11 @@ class _Tools:
         self.m.watch_done(self.lv)
         return out
 
-    async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str:
+    async def review_report(self, verdict: str, summary: str, findings: list[dict], rework: object = None) -> str:
         if self.lv.lead or self.lv.role_id != "reviewer":  # a review is never the lead's own work
             raise ValueError("only a reviewer agent reports a review; the lead delegates reviews")
         out = await self._flow().review_report(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
-                                               self.lv.task_id, verdict, summary, findings)
+                                               self.lv.task_id, verdict, summary, findings, rework)
         self.lv.done = True  # the review is the reviewer's whole job: the run ends at the turn end
         self.m.watch_done(self.lv)
         return out

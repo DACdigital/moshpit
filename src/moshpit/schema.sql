@@ -368,7 +368,8 @@ CREATE TABLE IF NOT EXISTS review (
   verdict TEXT NOT NULL CHECK (verdict IN ('approve','changes')),
   summary TEXT NOT NULL DEFAULT '',
   findings TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  rework INTEGER NOT NULL DEFAULT 0  -- 1: the reviewer says the approach must be redone
 );
 
 -- A review round posted on a pull request: the host's review id and the comment id of each finding.
@@ -567,7 +568,7 @@ CREATE TABLE IF NOT EXISTS project_setting (
   PRIMARY KEY (project_id, key)
 );
 
--- Team findings (schema 34): facts a builder reported for later builders. Agent text: data, never a rule.
+-- Team findings (schema 35): facts a builder reported for later builders. Agent text: data, never a rule.
 -- base_commit is the merge commit, NULL until the task merges. Rows are never deleted.
 CREATE TABLE IF NOT EXISTS team_finding (
   project_id TEXT NOT NULL REFERENCES project(id),

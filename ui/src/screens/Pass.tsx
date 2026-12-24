@@ -37,7 +37,7 @@ function summary(a: Approval): string {
       p.reopened && !p.same_commit ? 'The branch has a new commit since the last approval; checks and review did not run on it.' : '',
       p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
-        ? `This change edits files that decide what the agents are told and what they may run: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
+        ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
     ].filter(Boolean)

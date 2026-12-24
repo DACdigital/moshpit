@@ -41,7 +41,9 @@ FAKE_PARENT_ENV = {
     "LD_PRELOAD": "/fake/lib.so",
 }
 FIXED_KEYS = {"PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL",
-              "GIT_TERMINAL_PROMPT", "GIT_NO_REPLACE_OBJECTS", "GIT_NO_LAZY_FETCH", "GIT_DIR", "GIT_ATTR_SOURCE"}
+              "GIT_TERMINAL_PROMPT", "GIT_NO_REPLACE_OBJECTS", "GIT_NO_LAZY_FETCH", "GIT_DIR", "GIT_ATTR_SOURCE",
+              "GIT_LFS_SKIP_SMUDGE",
+              "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"}
 # what git itself adds to the env of a child it starts
 GIT_ADDS = {"GIT_EXEC_PATH", "GIT_PREFIX", "GIT_CONFIG_PARAMETERS", "PWD", "OLDPWD", "SHLVL", "_"}
 
@@ -495,17 +497,17 @@ def test_remote_mode_allows_ssh_and_the_test_seam_protocols_only(mirror, scratch
 # ---------------------------------------------------------------- the git version
 
 @pytest.mark.parametrize("text", ["git version 2.39.5", "git version 2.30.0", "git version 1.9.1",
-                                  "git version 2.39.9.windows.1", "git version 0.99"])
-def test_git_older_than_2_40_is_refused(text):
+                                  "git version 2.40.0", "git version 2.42.9", "git version 0.99"])
+def test_git_older_than_2_43_is_refused(text):
     with pytest.raises(gitsafe.GitTooOld) as e:
         gitsafe.check_git_version(text)
-    assert "2.40" in str(e.value)
+    assert "2.43" in str(e.value)
 
 
-@pytest.mark.parametrize("text", ["git version 2.40.0", "git version 2.43.0", "git version 2.51.2.windows.1",
-                                  "git version 3.0.1", "git version 2.40.0-rc1"])
-def test_git_2_40_or_newer_passes(text):
-    assert gitsafe.check_git_version(text) >= (2, 40)
+@pytest.mark.parametrize("text", ["git version 2.43.0", "git version 2.44.1", "git version 2.51.2.windows.1",
+                                  "git version 3.0.1", "git version 2.43.0-rc1"])
+def test_git_2_43_or_newer_passes(text):
+    assert gitsafe.check_git_version(text) >= (2, 43)
 
 
 @pytest.mark.parametrize("text", ["", "hello", "git version", "git version x.y"])

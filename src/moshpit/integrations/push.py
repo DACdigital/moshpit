@@ -316,8 +316,10 @@ def _env(cfg, data_dir=None, pid: str = "") -> dict:
     for a call that reaches the network, ssh is gitsafe's one command, with the configured key and the project's
     confirmed host key file; raises PushRefused (a plain reason, no path) before any network call."""
     # No identity or GIT_CONFIG_* variables, and no forge or product tokens: git and ssh never need them.
+    # Not the GIT_CONFIG_* of `git_env` either: the check of the repo's config below reads every setting in force and
+    # would refuse them. A push checks out and merges nothing.
     base = {k: v for k, v in git_env().items()
-            if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_")) and not _dropped_var(k)}
+            if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_", "GIT_CONFIG_")) and not _dropped_var(k)}
     base.update(gitsafe.no_ssh_env(), GIT_TERMINAL_PROMPT="0",
                 GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")  # only the repo config is read, and vetted
     if data_dir is None:

@@ -45,3 +45,27 @@ def test_the_reason_shows_on_the_project_page_and_goes_away_after_the_next_push(
     finally:
         close_page(page)
         conn.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_an_autonomous_project_shows_what_the_push_still_needs(browser, app_url, tmp_path, width):  # noqa: F811
+    base_url, _ = app_url
+    conn = db.connect(tmp_path / "m.db")
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
+        page.get_by_role("heading").first.wait_for()
+        assert page.locator(BLOCK).count() == 0
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/gates")
+        page.get_by_role("button", name="Let it rip").get_by_text("Task branches are pushed to your git server").wait_for()
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = ?", (DEMO_ID,))
+        conn.commit()
+        page.reload()
+        block = page.locator(BLOCK)
+        block.get_by_text("Task branches are not pushed yet").wait_for()
+        assert f"moshpit mirror setup {DEMO_ID}" in block.inner_text() and "push.key" in block.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        close_page(page)
+        conn.close()
