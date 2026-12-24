@@ -2,16 +2,20 @@
 
 import contextlib
 import json
+import logging
 import re
 import subprocess
 from importlib import resources
 from pathlib import Path
 
 from moshpit import branchname
-from moshpit.gitsafe import no_programs
+from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe, write_new_under
+
+
+log = logging.getLogger(__name__)
 
 
 class TemplateError(Exception):
@@ -35,7 +39,7 @@ def slugify(name: str) -> str:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, text=True, check=check, env=git_env())
+    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, text=True, check=check, env=host_env(repo))
 
 
 def identity_args(repo: Path) -> list[str]:
@@ -133,7 +137,7 @@ def _is_repo_top(repo: Path) -> bool:
     and not a linked worktree (its `git config --local` writes the config shared with the main repo). The parent
     is a ceiling, so git cannot look above `repo` for an enclosing repo."""
     real = Path(repo).resolve()
-    env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
+    env = {**host_env(real), "GIT_CEILING_DIRECTORIES": str(real.parent)}
     r = subprocess.run(["git", "-C", str(real), *no_programs(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
                         "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
     lines = r.stdout.splitlines()
@@ -144,17 +148,32 @@ def _is_repo_top(repo: Path) -> bool:
 
 
 def ensure_identity(repo: Path, project_id: str) -> bool:
-    """Give the repo a neutral local git identity if it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output. True when it was set.
+    """Give the repo a neutral local git name and email where it has none. Claude Code shows the repo's git user to every
+    agent, so a person's name there reaches the crew and its output, and the global git config is hidden from agents. A
+    value from a file that the repo's config includes is copied: that file is hidden too.
+    True when something was set.
     Only a path that is itself the top of a repo gets an identity: a plain directory inside another repo would
     otherwise write into that repo's config."""
     if not _is_repo_top(repo):
         return False
-    if git(repo, "config", "--local", "--get", "user.name", check=False).stdout.strip():
-        return False
-    git(repo, "config", "--local", "user.name", f"{project_id}-po")
-    git(repo, "config", "--local", "user.email", f"{project_id}-po@noreply.invalid")
-    return True
+    def local(key: str, *more: str) -> str:
+        return git(repo, "config", "--local", *more, "--get", key, check=False).stdout.strip()
+
+    missing = {k: local(k, "--includes") or v for k, v in (
+        ("user.name", f"{project_id}-po"), ("user.email", f"{project_id}-po@noreply.invalid")) if not local(k)}
+    for key, value in missing.items():
+        git(repo, "config", "--local", key, value)
+    return bool(missing)
+
+
+def give_identity(repo: Path, project_id: str) -> None:
+    """ensure_identity at a run start: an agent cannot read the global git config, so its commits need an identity in
+    the repo. A failed write is only logged: another run may hold the config at this moment, and it sets the same.
+    Raises GateError for a repo whose config has a conditional include: moshpit runs no git there, so no run starts."""
+    try:
+        ensure_identity(repo, project_id)
+    except (OSError, subprocess.CalledProcessError) as ex:
+        log.warning("the git identity of the repo could not be set: %s", type(ex).__name__)
 
 
 def git_init(repo: Path, project_id: str | None = None) -> None:
@@ -207,6 +226,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
     if commit:
         try:
+            check_add(repo, host_env(repo), [".moshpit", ".gitignore"])
             git(repo, "add", ".moshpit", ".gitignore")
             msg = "Add moshpit project definition"
             git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")

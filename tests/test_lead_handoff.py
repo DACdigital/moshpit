@@ -467,8 +467,8 @@ def test_a_start_that_fails_leaves_the_agent_row_and_the_restart_budget_alone(en
         await env.until(lambda: crew.lead_prompts)
         env.now += 1000
         await merged(lead, 3)
+        await env.until(lambda: env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'"))
         await env.settle()
-        await asyncio.sleep(0.05)
         seen["restarts"] = list(lead._restarts["demo"])
         seen["agent"] = env.agent("A-01")
         assert env.mgr.lead_runs("demo")[0][1] == "A-01.1"
@@ -901,8 +901,8 @@ def test_the_model_restore_does_not_overwrite_a_change_made_in_between(env, monk
         await env.until(lambda: crew.lead_prompts)
         env.now += 1000
         await merged(lead, 3)
+        await env.until(lambda: env.q("SELECT id FROM audit_event WHERE action = 'lead handoff failed'"))
         await env.settle()
-        await asyncio.sleep(0.05)
         await env.mgr.stop_all()
 
     asyncio.run(go())

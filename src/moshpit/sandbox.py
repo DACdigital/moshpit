@@ -298,7 +298,7 @@ def protect(data_dir: Path | str, db_path: Path | str | None = None) -> None:
         _seat_dbs.append(Path(db_path).resolve())
 
 
-def _names_and_targets(paths: Sequence[Path]) -> list[Path]:
+def names_and_targets(paths: Sequence[Path]) -> list[Path]:
     """Each path as named and, when a symlink leads elsewhere, resolved. A path that leads to /dev/null (a config file
     switched off) is left out: it holds nothing, and every command may need /dev/null."""
     out: dict[Path, None] = {}
@@ -311,7 +311,7 @@ def _names_and_targets(paths: Sequence[Path]) -> list[Path]:
 
 def private_home_paths() -> list[Path]:
     """The operator's private home files: HIDDEN_IN_HOME, and the same tools' places below $XDG_CONFIG_HOME and at
-    $GH_CONFIG_DIR when set (an empty or relative value is ignored), see _names_and_targets. A $GH_CONFIG_DIR that is
+    $GH_CONFIG_DIR when set (an empty or relative value is ignored), see names_and_targets. A $GH_CONFIG_DIR that is
     or holds HOME gives only its GH_FILES, or no project command could run. A symlink inside a listed folder is not
     followed: its target is not on the list."""
     home = Path.home()
@@ -323,7 +323,7 @@ def private_home_paths() -> list[Path]:
         named += [Path(gh) / n for n in GH_FILES]
         if not Path(os.path.realpath(home)).is_relative_to(os.path.realpath(gh)):
             named.append(Path(gh))
-    return _names_and_targets(named)
+    return names_and_targets(named)
 
 
 def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
@@ -339,8 +339,8 @@ def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
 
 
 def hidden_config_paths(seat_dirs: Sequence[object] = ()) -> list[Path]:
-    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, see _names_and_targets."""
-    return _names_and_targets([cfg / name for cfg in claude_config_dirs(seat_dirs) for name in HIDDEN_IN_CONFIG_DIR])
+    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, see names_and_targets."""
+    return names_and_targets([cfg / name for cfg in claude_config_dirs(seat_dirs) for name in HIDDEN_IN_CONFIG_DIR])
 
 
 def _seat_config_dirs() -> list[object]:
@@ -763,7 +763,7 @@ _NODE_VERSION = re.compile(r"v?\d+(\.\d+)+", re.ASCII)
 
 def _in_tool_config(p: Path) -> bool:
     """Agent and tool config, also where a linked config folder leads: never a tool folder for a command."""
-    return _inside(p, _names_and_targets([Path.home() / ".claude", Path.home() / ".config"]))
+    return _inside(p, names_and_targets([Path.home() / ".claude", Path.home() / ".config"]))
 
 
 def toolchain_ro() -> list[Path]:
@@ -788,6 +788,80 @@ def toolchain_ro() -> list[Path]:
         if not lib.is_symlink():
             out.append(lib)
     return out
+
+
+def run_read_paths(workdir: str, own: Sequence[str], deny: Sequence[str], repo: str | None = None) -> list[str]:
+    """What the Bash of an agent run may read; the rest of the disk is hidden from it: the system dirs, the run's
+    `workdir` and `own` folders, and the tools of `toolchain_ro`. Links are followed first. BindRefused when the
+    workdir or an own folder is HOME, the root, above HOME, or in a `deny` path. A tool like that is left out, and so
+    is one inside the main checkout `repo`."""
+    home, closed = Path(os.path.realpath(Path.home())), names_and_targets([Path(d) for d in deny])
+    out = [d for d in (*SYSTEM_RO, "/etc", *SYSTEM_LINKS) if os.path.exists(d)]
+    for d in (workdir, *own):
+        real = Path(os.path.realpath(d))
+        if why := _unsafe_source(real, home, closed, inside_secret=True):
+            raise BindRefused(f"a folder of the run {why}")
+        out.append(str(real))
+    for tool in toolchain_ro():
+        real = Path(os.path.realpath(tool))
+        if not _unsafe_source(real, home, closed, inside_secret=True) and not (
+                repo and _inside(real, [Path(os.path.realpath(repo))])):
+            out.append(str(real))
+    return out
+
+
+MAX_LINKS = 40  # as Linux does in one lookup
+
+
+def steps_to(path: Path) -> list[Path]:
+    """Every folder, link and file that a lookup of the absolute `path` passes, in order; the last one is the real path.
+    Whoever can write in one of them can change what `path` leads to. ValueError for a link loop."""
+    out, at, links = [], Path("/"), 0
+    todo = list(reversed(path.parts[1:]))
+    while todo:
+        part = todo.pop()
+        at = at.parent if part == ".." else at / part
+        out.append(at)
+        if at.is_symlink():
+            links += 1
+            if links > MAX_LINKS:
+                raise ValueError("too many links")
+            target = Path(os.readlink(at))
+            todo += reversed(target.parts[1:] if target.is_absolute() else target.parts)
+            at = Path("/") if target.is_absolute() else at.parent
+    return [*out, at]
+
+
+def operator_read_paths(paths: Sequence[str], deny: Sequence[str], repo: str | None = None) -> list[str]:
+    """The operator's extra read paths for the Bash of an agent run. BindRefused when one is HOME, the root, above HOME or
+    in a `deny` path, or is in or around the main checkout `repo`: that would open other tasks. Also when one is a link
+    or passes through one: whoever can change the link would choose what is opened."""
+    home, closed = Path(os.path.realpath(Path.home())), names_and_targets([Path(d) for d in deny])
+    checkout = Path(os.path.realpath(repo)) if repo else None
+    out = [Path(os.path.realpath(p)) for p in paths]
+    for named, p in zip(paths, out, strict=True):
+        if os.path.normpath(named) != str(p):
+            raise BindRefused("an extra read path is a link or passes through one")
+        if why := _unsafe_source(p, home, closed, inside_secret=True):
+            raise BindRefused(f"an extra read path {why}")
+        if checkout and (p.is_relative_to(checkout) or checkout.is_relative_to(p)):
+            raise BindRefused("an extra read path is in or around the main checkout")
+    return [str(p) for p in out]
+
+
+def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None) -> tuple[str, list[str]]:
+    """The PATH for the Bash of an agent run, and the link names to open with it. A tool is opened where it really is, and
+    a link on the way there does not exist in the sandbox: so each entry is its real folder, and the real folder of node
+    comes before the one node was found in. `uv`, `uvx` and `socat` may be links to a file with another name: their own
+    name is opened too (it shows only that file), unless it is in a `deny` path or the main checkout `repo`."""
+    closed = names_and_targets([Path(d) for d in deny]) + ([Path(os.path.realpath(repo))] if repo else [])
+    entries = [os.path.realpath(d) if d.startswith("/") else d for d in path.split(":")]
+    found = {name: exe for name in ("node", "uv", "uvx", "socat")
+             if (exe := shutil.which(name, path=":".join(d for d in entries if d.startswith("/"))))}
+    if (node := found.pop("node", None)) and (folder := os.path.dirname(os.path.realpath(node))) in readable:
+        entries.insert(entries.index(os.path.dirname(node)), folder)
+    return ":".join(entries), [exe for exe in found.values() if os.path.islink(exe) and os.path.realpath(exe) in readable
+                               and not _inside(Path(exe), closed)]
 
 
 def python_runtime() -> list[Path]:

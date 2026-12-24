@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, commands, db, models, sandbox, seats, stops
+from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -35,6 +35,7 @@ from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.template import give_identity
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
@@ -48,6 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
+from moshpit.workers.claude import edit_scopes, sandbox_enabled
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -96,6 +98,9 @@ RULES_FOOTER = (
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
+# For a role that may edit: the CLI words some refused edits itself and no hook can add to them.
+EDIT_NOTE = ("\n\nIf an edit is refused for a file under .claude, or for a tool setting, shell start or git file, do "
+             "not work around it: name the file in your report and say that a person has to make the change.")
 
 
 def build_system_prompt(role_prompt: str, additions: str, rules: list[str]) -> str:
@@ -114,16 +119,22 @@ def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
 
 def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
+    allow = list(setup["tools"].get("allow", []))
+    edits = setup["mode"] != "plan" and edit_scopes(allow)
     return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
-        + bash_hint(list(setup["tools"].get("allow", [])))
+        + bash_hint(allow) + (EDIT_NOTE if edits else "")
 
 
 def bash_hint(allow: list[str]) -> str:
     """One line on Bash use, from the role's allow list. Agents that probe with pwd or ls waste turns
     on refused gate requests (usage test, 2026-12-07)."""
     cmds = [p[5:-1] for p in allow if p.startswith("Bash(") and p.endswith(")")]
-    line = ("\n\nYour working directory is already set. Use Read, Glob and Grep to look at files, "
-            "not Bash (no pwd, ls, cat or find).")
+    line = ("\n\nYour working directory is already set. Use Read to look at a file, and `grep` and `find` "
+            "in Bash to search (no pwd, ls or cat).")
+    if sandbox_enabled():
+        line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
+                 "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
+                 "add its path.")
     if "Bash" in allow:
         return line
     if cmds:
@@ -208,15 +219,65 @@ def decisions_block(repo) -> str:
 
 
 def _claude_binaries() -> list[Path]:
-    """The claude launcher on PATH and the folder of its real binary (for example ~/.local/share/claude)."""
+    """Every claude launcher on PATH and the folder of its real binary (for example ~/.local/share/claude, or the
+    @anthropic-ai folder of an npm install)."""
     import shutil
     out = []
-    found = shutil.which("claude")
-    if found:
-        out.append(Path(found))
-        real = Path(found).resolve()
-        out.append(real.parent.parent if real.parent.name == "versions" else real)
+    for folder in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if folder and (found := shutil.which("claude", path=folder)):
+            real = Path(found).resolve()
+            npm = next((p for p in real.parents if p.name == "@anthropic-ai"), None)
+            out += [Path(found), npm or (real.parent.parent if real.parent.name == "versions" else real)]
     return out
+
+
+def extra_read_paths(c: sqlite3.Connection, data_dir: Path) -> tuple[str, ...]:
+    """`sandbox.read_paths` of the user config. Refused when the file, or a link or folder on the way to it, is where
+    agents write: the repo of a project, or the run folders and uv caches. The file that was checked is the one read."""
+    try:
+        steps = sandbox.steps_to(Path.cwd() / userconfig.path())
+    except (OSError, ValueError):
+        raise RunError(409, "READ_PATHS", "sandbox.read_paths: the user config cannot be found: check the links on the "
+                       "way to it") from None
+    try:
+        paths = userconfig.sandbox_read_paths(steps[-1])
+    except userconfig.ConfigError as ex:
+        raise RunError(409, "READ_PATHS", str(ex)) from None
+    written = [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project")]
+    written += [scratch.root(data_dir), uvcache.root(data_dir)]
+    if paths and any(p.is_relative_to(w) for p in steps for w in written):
+        raise RunError(409, "READ_PATHS", "sandbox.read_paths works only in a user config outside every project and run "
+                       "folder, with no link that passes through one: move the config file")
+    return tuple(paths)
+
+
+def ignored_env_files(repo: Path) -> tuple[str, ...]:
+    """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there. In a
+    submodule or another repo inside it, which git does not look into, every such file. Task worktrees are left out."""
+    def listed(*args: str) -> list[str]:
+        try:
+            r = gitsafe.run(repo, *args, "-z", text=False)
+        except (OSError, ValueError):
+            r = None
+        if r is None or r.returncode != 0:
+            raise RunError(409, "ENV_FILES", "git cannot list the ignored files of the main checkout, so no run starts "
+                           "there: check the repo with `git status`")
+        return os.fsdecode(r.stdout).split("\0")
+
+    top = repo.resolve()
+    ignored = listed("ls-files", "--others", "--ignored", "--exclude-standard")
+    repos = [n for n in (*ignored, *listed("ls-files", "--others", "--exclude-standard")) if n.endswith("/")]
+    repos += [n.partition("\t")[2] for n in listed("ls-files", "--stage") if n.startswith("160000 ")]
+    worktrees = {n.removeprefix("worktree ") for n in listed("worktree", "list", "--porcelain")}
+    files = [top / n for n in ignored]
+    for inner in (top / n for n in repos):
+        if str(inner) not in worktrees:
+            files += [Path(folder, name) for folder, _, names in os.walk(inner) for name in names]
+    out = [str(p) for p in sandbox.names_and_targets([f for f in files if f"{f.name}.".startswith(".env.")])]
+    if any(os.fsencode(p).decode(errors="replace") != p for p in out):
+        raise RunError(409, "ENV_FILES", "the main checkout has an ignored .env file with a path that is not valid UTF-8, "
+                       "so it cannot be closed and no run starts there: rename it or its folder")
+    return tuple(out)
 
 
 def _deploy_keys(c, data_dir) -> list[Path]:
@@ -1530,6 +1591,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            read_paths = extra_read_paths(c, self.data_dir) if sandbox_enabled() else ()
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
@@ -1546,6 +1608,9 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
+        await asyncio.to_thread(give_identity, repo, e.project_id)
+        if not task:
+            denied += await asyncio.to_thread(ignored_env_files, repo)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -1569,7 +1634,7 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs)
+            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths)
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
@@ -1686,7 +1751,7 @@ class RunManager:
                 async with self._cache_lock:
                     cache, held = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
-                                            closed_roots=(str(closed),))
+                                            closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
                 live.turn_active = bool(live.spec.prompt)
                 live.handle = await self.adapter.resume(SessionRef(e.resume_session_id, live.spec.workdir), live.spec)

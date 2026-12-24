@@ -1147,7 +1147,7 @@ def test_only_the_lead_run_can_decide_or_escalate(env):
 def test_bash_hint_lists_allowed_commands():
     from moshpit.runs.manager import bash_hint
     h = bash_hint(["Read", "Bash(pytest*)", "Bash(git status)"])
-    assert "no pwd, ls, cat or find" in h and "`pytest*`, `git status`" in h and "may be refused" in h
+    assert "`grep` and `find`" in h and "no pwd, ls or cat" in h and "`pytest*`, `git status`" in h and "may be refused" in h
     assert "without asking" not in bash_hint(["Read"]) and "may be refused" in bash_hint(["Read"])
     assert "refused" not in bash_hint(["Bash"])
 

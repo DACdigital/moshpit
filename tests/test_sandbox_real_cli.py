@@ -2,17 +2,19 @@
 fail, and do not skip, on a machine without the sandbox tools."""
 
 import asyncio
+import dataclasses
 import os
 import tempfile
 from pathlib import Path
 
 import pytest
-from claude_agent_sdk import ClaudeSDKClient
+from claude_agent_sdk import ClaudeSDKClient, PermissionResultAllow
 
 from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path, resolve_cli, stage_wrapper
 from tests import fake_model
+from tests.conftest import init_repo
 
 IN_SANDBOX = "grep -c '^Seccomp:.2' /proc/self/status >> ran"
 
@@ -30,12 +32,12 @@ def disk():
         yield Path(folder)
 
 
-def drive(folder, commands, path_front=None):
+def drive(folder, commands, path_front=None, client=None, main_checkout=False):
     """One run of the real CLI in `folder/work`: the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = folder / "work", folder / "config"
-    work.mkdir()
-    config.mkdir()
+    work.mkdir(exist_ok=True)
+    config.mkdir(exist_ok=True)
     stage_wrapper(folder / "data")
 
     async def go(url, short):
@@ -44,10 +46,10 @@ def drive(folder, commands, path_front=None):
         if path_front:
             env["PATH"] = os.pathsep.join(p for p in (str(path_front), extra_path(), os.environ["PATH"]) if p)
         # The suite refuses the default SDK client because a session costs money and needs a seat; this one has neither.
-        adapter = ClaudeAdapter(lambda options: ClaudeSDKClient(options))
+        adapter = ClaudeAdapter(client or (lambda options: ClaudeSDKClient(options)))
         handle = await adapter.start(RunSpec(
             run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode="build", prompt="go",
-            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env))
+            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout))
         seen = []
         async with asyncio.timeout(90):
             async for event in adapter.events(handle):
@@ -94,3 +96,40 @@ def test_the_output_of_a_failed_command_stops_no_run(disk, text):
     succeeds = command.removesuffix("; exit 1")  # the same words from a command that did not fail
     events, ran, full = drive(disk, [command, succeeds, IN_SANDBOX])
     assert ran == ["1"] and not [e for e in events if e.kind == "error"], full
+
+
+def _every_command_allowed(options):
+    """A client whose command check lets every command through, so only the sandbox is left to hold the run."""
+    async def allow(_tool, _input, _ctx):
+        return PermissionResultAllow()
+
+    return ClaudeSDKClient(dataclasses.replace(options, can_use_tool=allow))
+
+
+def _files(top):
+    return {str(p.relative_to(top)): p.read_bytes() if p.is_file() else None for p in top.rglob("*")}
+
+
+@pytest.mark.parametrize("main_checkout", [True, False])
+def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log(disk, main_checkout):
+    """The run of a task is the control: the same commands change the folder there."""
+    work = init_repo(disk / "work")
+    (work / ".moshpit").mkdir()
+    (work / ".moshpit" / "project.yaml").write_text("name: x\n")
+    before, own = _files(work / ".git"), _files(work / ".moshpit")
+    commands = ["git log -1 --format=%s > log", "cat .moshpit/project.yaml > read", "git status --porcelain > status", "echo x > new && git add new",
+                "git -c user.name=t -c user.email=t@example.invalid commit -q -m x", "git update-ref refs/heads/other HEAD", "echo x >> .git/info/exclude",
+                "touch .git/made", "mv .git moved", "echo x >> .moshpit/project.yaml",
+                "touch .moshpit/made", "mv .moshpit moved-too", IN_SANDBOX]
+
+    _, ran, full = drive(disk, commands, client=_every_command_allowed, main_checkout=main_checkout)
+
+    assert ran == ["1"], full
+    assert (work / "log").read_text() == "init\n" and (work / "read").read_text().startswith("name: x"), full
+    assert "?? .moshpit/" in (work / "status").read_text(), full
+    now = _files(work / ".git")
+    # The CLI itself leaves empty stand-ins on paths it protects, so a new empty entry says nothing.
+    written = [k for k, v in before.items() if now.get(k) != v] + [k for k, v in now.items() if k not in before and v]
+    written += ["made"] if "made" in now else []
+    assert (written == []) is main_checkout, (written, full)
+    assert ((work / ".moshpit").is_dir() and _files(work / ".moshpit") == own) is main_checkout, full
