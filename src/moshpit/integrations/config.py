@@ -2,7 +2,8 @@
 repo files through merged work, so they must not be able to change where code is pushed.
 
 The file is read at use time, so a change needs no restart. A missing file, project or key means the
-feature is off, except review_posting, which is on unless switched off (see review_posting_enabled)."""
+feature is off, except review_posting, which is on unless switched off (see review_posting_enabled),
+and push.task_branches, which is on in autonomous mode once push.remote and push.key are set (see task_push)."""
 
 import sqlite3
 from pathlib import Path

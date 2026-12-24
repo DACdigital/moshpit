@@ -49,9 +49,20 @@ class _Stop(Exception):
         self.outcome, self.code, self.text = outcome, code, text
 
 
+_KEYS = ("remote", "key", "branches", "task_branches")  # of the push section
+
+
 class _Settings(NamedTuple):
     remote: str
     key: Path
+
+
+def _check_keys(cfg: dict, pid: str) -> None:
+    """Raises ConfigError for a key nobody reads: with the push on by default, a misspelled `task_branches: false` would
+    not switch it off."""
+    if unknown := sorted(str(k) for k in cfg if k not in _KEYS):
+        raise config.ConfigError(f"{config.FILE}: {pid}.push has unknown keys: {', '.join(unknown)} (only "
+                                 f"{', '.join(_KEYS)} are allowed)")
 
 
 def _autonomous(conn: sqlite3.Connection, pid: str) -> bool:
@@ -71,6 +82,7 @@ def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch:
         entries = ["task/*"]
     if flag is False:
         return None
+    _check_keys(cfg, pid)
     if flag is not True:
         raise _Stop("refused", "PUSH_CONFIG", "push.task_branches must be true or false")
     if not cfg.get("remote") or not cfg.get("key"):
@@ -286,25 +298,27 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
         return []
     try:
         cfg = config.section(data_dir, pid, "push") or {}
+        if cfg.get("task_branches") is False:
+            return []
+        _check_keys(cfg, pid)
     except config.ConfigError as e:
         return [_end(e).text]
-    if cfg.get("task_branches") is False:
-        return []
-    out = []
-    if _refusal(lambda: mirror_remote.remote_host(str(cfg.get("remote") or ""))):
+    out, remote = [], str(cfg.get("remote") or "")
+    no_remote = _refusal(lambda: mirror_remote.remote_host(remote))
+    if no_remote:
         out.append(f"push.remote in {config.FILE}, the ssh address of the server")
     try:
         gitsafe.check_key_file(Path(str(cfg.get("key") or "")).expanduser())
     except (gitsafe.KeyFileRefused, RuntimeError, ValueError):  # as in `_settings`
         out.append(f"push.key in {config.FILE}, the path of a private deploy key file with mode 0600")
-    if _refusal(lambda: mirror_remote.check_host_key(data_dir, pid)):
+    if _refusal(lambda: mirror_remote.check_host_key(data_dir, pid, None if no_remote else remote)):
         out.append(f"the host key of the server, confirmed by you: run `moshpit mirror trust-host {pid}`")
     main = conn.execute("SELECT main_branch FROM project WHERE id = ?", (pid,)).fetchone()["main_branch"]
     state = _refusal(lambda: mirror_remote.check_main(data_dir, pid, main))
     if state == "missing":
         out.append(f"the push mirror: run `moshpit mirror setup {pid}`")
     elif state == "no_main":
-        out.append("a main branch in the push mirror, confirmed by you: `moshpit mirror confirm-main`")
+        out.append(f"a main branch in the push mirror, confirmed by you: run `moshpit mirror setup {pid}`")
     elif state:
         out.append(f"a push mirror that can be used ({mirror.MESSAGES[state]})")
     return out

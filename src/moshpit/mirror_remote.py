@@ -108,13 +108,18 @@ def remote_host(remote: str) -> tuple[str, int]:
     return m.group("host").lower(), port
 
 
+def _known_name(host: str, port: int) -> str:
+    """The name of a server in a known_hosts line."""
+    return host if port == 22 else f"[{host}]:{port}"
+
+
 @mirror.refusals(RemoteUnavailable)
 def scan_host_key(host: str, port: int) -> str:
     """The known_hosts line of the key `host`:`port` offers: ed25519 first, then ecdsa, then rsa. It is only what the
     other end claims; `trust_host` needs the person's confirmation. Raises RemoteUnavailable: host_key when no usable
     key came back, and the runner's category when the scan cannot run."""
     out = gitsafe.scan_host_keys(host, port)
-    name = host if port == 22 else f"[{host}]:{port}"
+    name = _known_name(host, port)
     found: dict[str, str] = {}
     for line in out.splitlines():
         parts = line.split(" ")
@@ -257,9 +262,11 @@ FORGE = "refs/moshpit/forge/main"  # the forge's main as last fetched: a scratch
 
 
 @mirror.refusals(RemoteUnavailable)
-def check_host_key(data_dir: Path | str, pid: str) -> None:
-    """Refuses a host key that no person confirmed."""
+def check_host_key(data_dir: Path | str, pid: str, remote: str | None = None) -> None:
+    """Refuses a host key that no person confirmed, and with `remote` also one that is not for its host and port."""
     gitsafe.check_known_hosts(known_hosts_file(data_dir, pid))
+    if remote is not None and (pinned_host_key(data_dir, pid) or ("",))[0] != _known_name(*remote_host(remote)):
+        raise RemoteUnavailable("host_key")
 
 
 @mirror.refusals(RemoteUnavailable)

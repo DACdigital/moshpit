@@ -28,7 +28,7 @@ export default function Gates() {
         </button>
         <button className="opt" aria-pressed={detail.autonomy === 'autonomous'} disabled={act.busy} onClick={() => set('autonomous')}>
           <b><Icon name="flame" /> Let it rip</b><span className="plain">Autonomous</span>
-          <span>The lead agent decides most gates for you and escalates the ones it is unsure about. You still see every decision in Approvals and can take one over or reverse it.</span>
+          <span>The lead agent decides most gates for you and escalates the ones it is unsure about. You still see every decision in Approvals and can take one over or reverse it. Task branches are pushed to your git server once the push is set up.</span>
         </button>
       </div>
       {act.error && <div style={{ marginTop: 10 }}><ErrorBox error={act.error} /></div>}
