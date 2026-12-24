@@ -83,7 +83,7 @@ def _hook_names(repo: Path, env: Mapping[str, str], at: str = "") -> set[str]:
     for scope, origin, key in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
         if key.startswith("includeif.") and scope in ("local", "worktree"):  # the user's own config is left alone
             _refuse_include(at, scope, origin, key)
-        if key.startswith("hook.") and key.endswith(".event") and key.count(".") > 1:
+        if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
     for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
         path = entry.partition("\t")[2]

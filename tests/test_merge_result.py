@@ -207,13 +207,12 @@ def test_a_merge_that_brings_a_refused_entry_says_that_main_has_the_commit(build
     (tree / "team.cfg").write_text('[includeIf "onbranch:task/**"]\n\tpath = other.cfg\n')
     run_git(tree, "add", "team.cfg")
     run_git(tree, "commit", "-q", "-m", "team config")
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
-    aid = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
+    f.ok(f.post(f"/tasks/{tid}/checks/run"))  # for the new commit
+    aid = f.until(lambda: f.post(f"/tasks/{tid}/merge-request").json().get("approval"), "a merge gate")["id"]
     before = run_git(f.repo, "rev-parse", "main")
-    f.ok(f.decide(aid))
-    warning, _ = shown(f, aid)
+    reply = f.ok(f.decide(aid))["effects"]["merge"]
     assert run_git(f.repo, "log", "--format=%P", "-1", "main").split()[0] == before  # main has the merge commit
-    assert "main already has the merge commit" in warning
+    assert reply["outcome"] == "failed" and "main already has the merge commit" in reply["message"]
     assert f.task(tid)["status"] == "review"
     run_git(f.repo, "config", "--unset-all", "include.path")
     f.ok(f.post(f"/tasks/{tid}/merge"))
