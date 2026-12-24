@@ -370,3 +370,61 @@ def test_remove_follows_no_link_put_in_place_of_the_worktree_dir(repo, tmp_path)
     with pytest.raises(WorktreeError, match="could not remove"):
         m.remove_own("T-1")
     assert (tmp_path / "moved/T-1/.git").is_dir() and "refs/moshpit/base/T-1" in refs(repo)
+
+
+@pytest.mark.parametrize("case", ["renamed project", "damaged worktree entry", "a folder moshpit did not make"])
+def test_remove_deletes_only_a_folder_it_made(repo, tmp_path, case):
+    m = WorktreeManager(repo)
+    if case == "a folder moshpit did not make":
+        m.path_for("T-1").mkdir(parents=True)
+    else:
+        m.create("T-1")
+    (m.path_for("T-1") / "work").write_text("x\n")
+    if case == "renamed project":
+        m = WorktreeManager(repo.rename(tmp_path / "renamed"))
+    elif case == "damaged worktree entry":
+        (repo / ".git/worktrees/T-1/gitdir").write_text("garbage\n")
+    with pytest.raises(WorktreeError, match="not a task folder moshpit made"):
+        m.remove_own("T-1", delete_branch=True)
+    assert (m.path_for("T-1") / "work").exists()
+
+
+@pytest.mark.parametrize("ref", ["refs/moshpit/base/T-1", "refs/moshpit/kept/T-1/x", "refs/heads/task/T-1"])
+def test_remove_never_deletes_what_a_symbolic_ref_points_to(repo, ref):
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    main = run_git(repo, "rev-parse", "main")
+    run_git(repo, "checkout", "-q", "--detach")
+    run_git(repo, "symbolic-ref", ref, "refs/heads/main")
+    m.remove_own("T-1", delete_branch=True)
+    assert refs(repo) == {"refs/heads/main": main}
+
+
+def test_remove_keeps_a_branch_that_is_checked_out_in_the_project(repo):
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    run_git(repo, "checkout", "-q", "task/T-1")
+    with pytest.raises(WorktreeError, match="git branch -D task/T-1 failed"):
+        m.remove_own("T-1", delete_branch=True)
+    assert set(refs(repo)) == {"refs/heads/main", "refs/heads/task/T-1"} and not m.path_for("T-1").exists()
+
+
+def test_remove_leaves_a_branch_named_below_the_task_branch(repo):
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    run_git(repo, "branch", "-qD", "task/T-1")
+    run_git(repo, "branch", "task/T-1/mine")
+    m.remove_own("T-1", delete_branch=True)
+    assert set(refs(repo)) == {"refs/heads/main", "refs/heads/task/T-1/mine"}
+
+
+def test_a_second_remove_finishes_after_a_branch_that_could_not_be_deleted(repo):
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    lock = repo / ".git/refs/heads/task/T-1.lock"
+    lock.write_text("")
+    with pytest.raises(WorktreeError, match="git branch"):
+        m.remove_own("T-1", delete_branch=True)
+    lock.unlink()
+    m.remove_own("T-1", delete_branch=True)
+    assert set(refs(repo)) == {"refs/heads/main"}
