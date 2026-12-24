@@ -205,6 +205,22 @@ def test_an_open_merge_gate_stays_the_answer_when_the_worktree_goes(f, ran):
     assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"] == gate
 
 
+def test_a_gate_raised_by_another_request_at_the_last_moment_is_the_answer_and_no_second_check_runs(f, ran, monkeypatch):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    flow, real, other = f.c.app.state.flow, checks.require_worktree, []
+
+    def another_request_first(*a):  # after the first look for an open gate, before this request has the marker
+        monkeypatch.setattr(checks, "require_worktree", real)
+        with flow.conn() as c:
+            other.append(flow.request_merge(c, "demo", tid)["approval"]["id"])
+        return real(*a)
+    before = [kind for kind, _ in ran].count("merge_check")
+    monkeypatch.setattr(checks, "require_worktree", another_request_first)
+    assert [f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]] == other
+    assert len(f.approvals("merge")) == 1 and [kind for kind, _ in ran].count("merge_check") == before + 1
+
+
 # what the merge check gets ------------------------------------------------------------------------------------------
 
 @pytest.fixture
