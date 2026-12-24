@@ -138,6 +138,18 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
                  (*fields.values(), project_id, approval_id))
 
 
+def _update_if(conn: sqlite3.Connection, project_id: str, approval_id: str, was: dict[str, str], **fields: Any) -> bool:
+    """Write only while the row still has the values `was`: another decision may have landed since the caller read it.
+    False when it did, and nothing is written."""
+    cols, still = ", ".join(f"{k} = ?" for k in fields), "".join(f" AND {k} = ?" for k in was)
+    return conn.execute(f"UPDATE approval SET {cols} WHERE project_id = ? AND id = ?{still}",
+                        (*fields.values(), project_id, approval_id, *was.values())).rowcount == 1
+
+
+def _too_late(approval_id: str) -> GateError:
+    return GateError(409, "APPROVAL_NOT_OPEN", f"approval {approval_id} was decided or taken over meanwhile")
+
+
 def show_verdict(conn, project_id: str, approval_id: str, verdict: dict | None, override: str | None) -> None:
     """Show the Discovery verdict of this moment on the sign gate, in the caller's transaction. Without a ready
     verdict the gate is an override, with an audit row: only the human decides it."""
@@ -502,13 +514,10 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
     status = OUTCOMES[outcome]
-    # only an open one: another decision may have landed since the check above, and this write waited for it
-    cur = conn.execute("UPDATE approval SET status = ?, decided_by = ?, decider_kind = ?, decision_note = ?, answer = ?,"
-                       " decided_at = ? WHERE project_id = ? AND id = ? AND status = 'open'",
-                       (status, decider_id, decider_kind, note, db.dumps(answer) if outcome == "answer" else None, db.now(),
-                        project_id, approval_id))
-    if cur.rowcount != 1:
-        raise GateError(409, "APPROVAL_NOT_OPEN", f"approval {approval_id} was decided meanwhile")
+    was = {"status": "open", "mode": "lead"} if decider_kind == "lead" else {"status": "open"}
+    if not _update_if(conn, project_id, approval_id, was, status=status, decided_by=decider_id, decider_kind=decider_kind,
+                      decision_note=note, answer=db.dumps(answer) if outcome == "answer" else None, decided_at=db.now()):
+        raise _too_late(approval_id)
     actor = _actor(decider_kind, decider_id)
     audit.record(conn, project_id, f"{status} approval", "approval", approval_id,
                  {"decider_kind": decider_kind, "note": note,
@@ -534,7 +543,8 @@ def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, no
     if a["status"] not in ("approved", "rejected") or a["decider_kind"] not in ("lead", "reviewer", "auto", "mcp"):
         raise GateError(409, "NOT_REVERSIBLE",
                         "only approved or rejected lead, reviewer, auto or mcp decisions can be reversed")
-    _update(conn, project_id, approval_id, status="reversed")
+    if not _update_if(conn, project_id, approval_id, {"status": a["status"]}, status="reversed"):
+        raise GateError(409, "NOT_REVERSIBLE", f"approval {approval_id} was reversed meanwhile")
     audit.record(conn, project_id, "reversed approval", "approval", approval_id,
                  {"previous_status": a["status"], "decider_kind": a["decider_kind"],
                   "decided_by": a["decided_by"], "note": note}, actor_type="human", actor_id=decider_id)
@@ -566,7 +576,8 @@ def take_over(conn, bus, project_id: str, approval_id: str, *, decider_id: str) 
     _check_open(conn, bus, a)
     if a["mode"] != "lead":
         raise GateError(409, "NOT_LEAD_MODE", f"approval {approval_id} is not waiting for the lead agent")
-    _update(conn, project_id, approval_id, mode="human")
+    if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human"):
+        raise _too_late(approval_id)
     audit.record(conn, project_id, "took over approval", "approval", approval_id, {},
                  actor_type="human", actor_id=decider_id)
     conn.commit()
@@ -582,7 +593,9 @@ def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, n
     _check_lead(conn, a, decider_id)
     if not (note or "").strip():
         raise GateError(422, "NOTE_REQUIRED", "an escalation needs the lead's recommendation")
-    _update(conn, project_id, approval_id, mode="human", escalated=1, decision_note=note)
+    if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human", escalated=1,
+                      decision_note=note):
+        raise _too_late(approval_id)
     audit.record(conn, project_id, "escalated approval", "approval", approval_id, {"note": note},
                  actor_type="agent", actor_id=decider_id)
     _, autonomy = load_policy(conn, project_id)
@@ -631,9 +644,11 @@ def expire_due(conn, bus, project_id: str) -> list[str]:
     """Expire open approvals past `expires_at`. The waiting agent gets a refusal."""
     rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open'"
                         " AND expires_at IS NOT NULL AND expires_at <= ?", (project_id, db.now())).fetchall()
-    ids = [r["id"] for r in rows]
-    for aid in ids:
-        _update(conn, project_id, aid, status="expired", decided_at=db.now(), decided_by="moshpit")
+    ids = []
+    for aid in [r["id"] for r in rows]:
+        if not _update_if(conn, project_id, aid, {"status": "open"}, status="expired", decided_at=db.now(), decided_by="moshpit"):
+            continue
+        ids.append(aid)
         audit.record(conn, project_id, "expired approval", "approval", aid, {},
                      actor_type="moshpit", actor_id="moshpit")
         _side_effects_rejected(conn, get(conn, project_id, aid), "moshpit", "moshpit")

@@ -84,6 +84,20 @@ def _plain(text: str) -> bool:
     return all(c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cs") for c in text)
 
 
+# drawn as nothing, though their category is a letter or a mark; U+FE0F (a coloured emoji) is harmless and stays
+_BLANK = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, 0xFFA0,
+                             *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def _hidden(text: str) -> str:
+    """Where the first character is that a person cannot see, or that changes the order of the others. "" for none."""
+    for n, line in enumerate(text.split("\n"), 1):
+        for c in line:
+            if c in _BLANK or (c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")):
+                return f"line {n} has U+{ord(c):04X}"
+    return ""
+
+
 def _row(conn: sqlite3.Connection, pid: str, kind: Kind, oid: str) -> sqlite3.Row:
     row = conn.execute(f"SELECT * FROM {kind} WHERE project_id = ? AND id = ?", (pid, oid)).fetchone()
     if not row:
@@ -212,7 +226,12 @@ def proposal(conn: sqlite3.Connection, pid: str, asked_kind: str, oid: str, text
         raise GateError(422, "BAD_PROMPT_KIND", "kind is role (the text of a role) or agent (the extra instructions of one agent)")
     kind, project = cast(Kind, asked_kind), _project(conn, pid)
     _row(conn, pid, kind, oid)
-    text, reason = _checked(kind, text), _checked_reason(reason)
+    text = _checked(kind, text)
+    if where := _hidden(text):  # an agent wrote it, and the one who decides must see all of it
+        raise GateError(422, "BAD_PROMPT_TEXT", f"The text has a character nobody can see: {where}. Take it out.")
+    if where := _hidden(_lines(reason)):
+        raise GateError(422, "BAD_REASON", f"The reason has a character nobody can see: {where}. Take it out.")
+    reason = _checked_reason(reason)
     with REPO_LOCK:
         now = _read(project, kind, oid)
     if now.body == text:

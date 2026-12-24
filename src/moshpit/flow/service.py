@@ -2134,6 +2134,7 @@ class FlowService:
         note = (note or "").strip()
         if not note:
             raise GateError(422, "NOTE_REQUIRED", "say why the acceptance of the item is waived")
+        db.begin_write(c)  # a decision on the scenarios gate lands before the checks below, or waits
         p = self.project(c, pid)
         if not c.execute("SELECT 1 FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone():
             raise GateError(404, "ITEM_NOT_FOUND", f"no roadmap item {item}")
@@ -2628,8 +2629,10 @@ class FlowService:
         `role` gate decides; returns the approval, already approved when the gate mode applied it at once."""
         with self.conn() as c:
             db.begin_write(c)  # the checks and the new gate are one step
-            prompt = prompt_edit.proposal(c, pid, kind, oid, text, reason)
             own = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?", (pid, agent_id)).fetchone()
+            if not own:
+                raise GateError(404, "AGENT_NOT_FOUND", f"agent '{agent_id}' not found")
+            prompt = prompt_edit.proposal(c, pid, kind, oid, text, reason)
             if not lead and (kind, oid) not in (("agent", agent_id), ("role", own["role_id"])):
                 raise GateError(403, "NOT_YOUR_PROMPT", "you propose only for your own role text and your own extra "
                                 "instructions; for another agent, tell the lead")
