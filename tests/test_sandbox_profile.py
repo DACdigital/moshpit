@@ -1,0 +1,46 @@
+"""The AppArmor setup the README gives for Ubuntu allows bubblewrap only, and CI runs exactly those commands."""
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE = ROOT / "packaging" / "apparmor" / "moshpit-bwrap"
+# The jobs that test on a runner's own system. The git matrix runs as root in a container and cannot load a profile.
+JOBS = [("tests.yml", "pytest"), ("fail-to-pass.yml", "fail-to-pass"), ("tests.yml", "apparmor-profile")]
+
+
+def readme_commands() -> list[str]:
+    section = (ROOT / "README.md").read_text().split("\n### Linux sandbox\n")[1].split("\n### ")[0]
+    block = re.search(r"```sh\n(.*?)```", section, re.S)
+    assert block, "the Linux sandbox part of the README has no commands"
+    return block.group(1).strip().splitlines()
+
+
+def script(workflow: str, job: str) -> list[str]:
+    steps = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text())["jobs"][job]["steps"]
+    return [line for step in steps for line in step.get("run", "").splitlines()]
+
+
+def test_the_profile_names_bubblewrap_and_nothing_else():
+    rules = [line.strip() for line in PROFILE.read_text().splitlines() if line.strip() and not line.startswith("#")]
+
+    assert rules == ["abi <abi/4.0>,", "include <tunables/global>", "profile bwrap /usr/bin/bwrap flags=(unconfined) {",
+                     "userns,", "include if exists <local/bwrap>", "}"]
+
+
+def test_no_readme_command_turns_the_protection_off_for_the_system():
+    commands = "\n".join(readme_commands())
+
+    assert "packaging/apparmor/moshpit-bwrap" in commands
+    assert "sysctl" not in commands and "/proc/sys" not in commands and "teardown" not in commands
+
+
+def test_ci_sets_the_sandbox_up_with_the_readme_commands_alone():
+    wanted = readme_commands()
+    for workflow, job in JOBS:
+        lines = script(workflow, job)
+        assert any(lines[i:i + len(wanted)] == wanted for i in range(len(lines))), (workflow, job)
+        others = [line for line in lines if line not in wanted and re.search(r"sysctl -w|apparmor_parser", line)]
+        assert not others, (workflow, job, others)
