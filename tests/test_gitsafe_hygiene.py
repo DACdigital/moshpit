@@ -130,14 +130,14 @@ def test_an_empty_scratch_the_caller_names_is_used_and_left_empty(mirror, tmp_pa
 # ---------------------------------------------------------------- host spawn: timeout, output cap, group kill
 
 
-LOCAL_RUNNERS = [gitsafe.run_mirror, gitsafe.run_objects]  # both check a call before they look at the folder
+LOCAL_RUNNERS = ["run_mirror", "run_objects"]  # both check a call before they look at the folder
 
 
 @pytest.mark.parametrize("bad", [None, 0, -1, float("inf"), float("nan"), "5", True])
 def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
     for run in LOCAL_RUNNERS:
         with pytest.raises(gitsafe.ArgRefused):
-            run(mirror, "rev-parse", timeout=bad)
+            getattr(gitsafe, run)(mirror, "rev-parse", timeout=bad)
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            timeout=bad)
@@ -147,7 +147,7 @@ def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
 def test_a_host_call_needs_a_real_output_cap(bad, mirror, tmp_path):
     for run in LOCAL_RUNNERS:
         with pytest.raises(gitsafe.ArgRefused):
-            run(mirror, "rev-parse", max_output=bad)
+            getattr(gitsafe, run)(mirror, "rev-parse", max_output=bad)
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            max_output=bad)
@@ -452,7 +452,7 @@ def test_a_known_hosts_that_is_not_0600_is_refused(mode, mirror, tmp_path):
 def test_an_empty_or_odd_ref_or_path_is_refused_by_the_runner(bad, mirror):
     for run in LOCAL_RUNNERS:
         with pytest.raises(gitsafe.ArgRefused):
-            run(mirror, "log", refs=[bad])
+            getattr(gitsafe, run)(mirror, "log", refs=[bad])
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_mirror(mirror, "log", refs=["main"], paths=[bad])
 
