@@ -4,8 +4,8 @@ it spawns anything, with one fixed reason. It never falls back to a plain sandbo
 source by path."""
 
 import asyncio
+import contextlib
 import os
-import sqlite3
 import subprocess
 
 import pytest
@@ -13,9 +13,11 @@ from fastapi.testclient import TestClient
 
 from moshpit import sandbox
 from moshpit.api import create_app
+from moshpit.db import connect
 from moshpit.flow import deps
 from moshpit.workers import claude
 from moshpit.worktree import WorktreeError, WorktreeManager
+from tests.command_store import set_command
 
 REASON = "sandboxed network not available yet"
 
@@ -52,13 +54,13 @@ def _sandbox(kind):
 
 def _create(tmp_path, repo, spawns):
     with pytest.raises(WorktreeError) as e:
-        WorktreeManager(repo, setup_command="touch ran.txt").create("T-1")
+        WorktreeManager(repo, setup=["touch", "ran.txt"]).create("T-1")
     return str(e.value), [repo / ".worktrees" / "T-1"]
 
 
 def _run_setup(tmp_path, repo, spawns):
     with pytest.raises(WorktreeError) as e:
-        WorktreeManager(repo, setup_command="touch ran.txt").run_setup(tmp_path)
+        WorktreeManager(repo, setup=["touch", "ran.txt"]).run_setup(tmp_path)
     return str(e.value), [tmp_path / "ran.txt"]
 
 
@@ -75,8 +77,8 @@ def _api(tmp_path, repo, spawns):
     with TestClient(app) as c:
         spawns.armed = True
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-        with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE project SET setup_command = 'touch ran.txt' WHERE id = 'demo'")
+        with contextlib.closing(connect(db)) as conn:
+            set_command(conn, "setup", "touch ran.txt")
         c.post("/v1/projects/demo/tasks", json={"title": "x"})
         r = c.post("/v1/projects/demo/tasks/T-1/worktree")
     assert r.status_code == 409 and r.json()["error"]["code"] == "WORKTREE_FAILED", r.text

@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db, push_scan
-from moshpit.flow import hygiene, po
+from moshpit.flow import checks, hygiene, po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
 from moshpit.gates import approvals, tasks
@@ -128,6 +128,22 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     return sha
 
 
+def _require_checks(conn, project: dict, task: dict, approval: dict, sha: str) -> None:
+    """The commands can change while the gate is open. A gate reopened for a new commit says that the checks did not
+    run on it, so there the person decides without results, but not without accepted commands. Once the checks ran on
+    that commit, their results count."""
+    try:
+        checks.commands_for(conn, project["id"], task)
+        ran = conn.execute("SELECT 1 FROM test_result WHERE project_id = ? AND task_id = ? AND commit_sha = ? LIMIT 1",
+                           (project["id"], task["id"], sha)).fetchone()
+        unchecked = approval["payload"].get("reopened") and not ran
+        ok, why = (True, "") if unchecked else checks.passing(conn, project, task, sha)
+    except GateError as e:
+        ok, why = False, e.message
+    if not ok:
+        raise GateError(409, "CHECKS_REQUIRED", f"task {task['id']}: {why}")
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
@@ -151,6 +167,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     except Exception:
         keep = False
     sha = _approved_commit(repo, main, task, approval)
+    _require_checks(conn, project, task, approval, sha)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             sha, check=False)
@@ -178,7 +195,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
                  actor_type=actor_type, actor_id=actor_id)
     removed = True
     try:
-        WorktreeManager(repo, project["worktree_dir"], main, project["setup_command"]).remove(tid, force=True)
+        WorktreeManager(repo, project["worktree_dir"], main).remove(tid, force=True)
         conn.execute("UPDATE task SET worktree_path = NULL WHERE project_id = ? AND id = ?", (pid, tid))
     except WorktreeError:
         removed = False  # the merge is done; a leftover worktree is reported, not fatal
