@@ -1,9 +1,12 @@
 """A project whose attributes files name a git filter that agents cannot run does not start. The filter here is a fake
 program that only the user's own git config names."""
 
+from pathlib import Path
+
 import pytest
 
 from moshpit import gitsafe
+from moshpit.api import project_detail
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from tests.conftest import run_git
@@ -35,6 +38,14 @@ def put(repo, name, text):
     run_git(repo, "commit", "-q", "-m", "attributes")
 
 
+def set_up_lfs(repo, **entries):
+    """What `git lfs install --local` writes to the project's config."""
+    for key, value in {"clean": "git-lfs clean -- %f", "smudge": "git-lfs smudge -- %f",
+                       "process": "git-lfs filter-process", "required": "true", **entries}.items():
+        if value is not None:
+            run_git(repo, "config", f"filter.lfs.{key}", value)
+
+
 def state(env):
     return (run_git(env.repo, "rev-parse", "HEAD"), run_git(env.repo, "branch", "--list", "task/*"),
             env.q("SELECT status, worktree_path FROM task"), env.q("SELECT id FROM run"))
@@ -46,6 +57,7 @@ def state(env):
     (".gitattributes", '"my keys/*" filter=fake\n', "`.gitattributes` on `main`"),
     (".gitattributes", "[attr]kept filter=fake\n*.cfg kept\n", "`.gitattributes` on `main`"),
     (".gitattributes", "*.big filter=lfs\n*.cfg filter=nowhere\n", "`.gitattributes` on `main`"),
+    (".gitattributes", '"*.cfg"filter=fake\n', "`.gitattributes` on `main`"),
     (".git/info/attributes", "*.cfg filter=fake\n", "`.git/info/attributes`")])
 def test_no_run_starts_and_nothing_is_committed(env, name, text, shown):
     tid = env.task()
@@ -54,6 +66,8 @@ def test_no_run_starts_and_nothing_is_committed(env, name, text, shown):
         (env.repo / name).write_text(text)
     else:
         put(env.repo, name, text)
+    if "filter=lfs" in text:
+        set_up_lfs(env.repo)
     before = state(env)
 
     with pytest.raises(RunError) as refused:
@@ -64,7 +78,8 @@ def test_no_run_starts_and_nothing_is_committed(env, name, text, shown):
     assert "does not start in a project with a git filter it cannot run" in refused.value.message
     assert f"`{filter_name}`, named in {shown}" in refused.value.message
     assert (f"Only if the filter does not protect secrets: take `filter={filter_name}` out of that file, then remove "
-            "its entries from the git config.") in refused.value.message
+            "its entry from the project's own git config, if there is one. Leave your user git config as it is."
+            ) in refused.value.message
     assert state(env) == before and not env.marker.exists()
 
 
@@ -82,6 +97,8 @@ def test_the_lead_does_not_start_either(env):
     "\ufeff# *.cfg filter=fake\n  # x filter=fake\n*.x filter=\n\"a filter=fake\" text\n"])
 def test_a_project_with_git_lfs_or_no_filter_starts(env, text):
     tid = env.task()
+    if text and "filter=lfs" in text:
+        set_up_lfs(env.repo)
     if text:
         put(env.repo, ".gitattributes", text)
 
@@ -152,3 +169,177 @@ def test_a_filter_added_while_a_run_waits_in_the_queue_stops_it(env, monkeypatch
 
     assert env.run(queued["id"])["exit_reason"] == "start" and not env.marker.exists()
     assert "git filter it cannot run" in env.agent("A-05")["step"]
+
+
+@pytest.mark.parametrize("entries", [
+    None, {"required": None}, {"required": "false"}, {"clean": None, "process": None}],
+    ids=["only in your config", "not required", "required is off", "no program"])
+def test_git_lfs_the_project_does_not_set_up_itself_is_refused(env, entries, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))  # a global `git lfs install`
+    (tmp_path / ".gitconfig").write_text('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\trequired = true\n')
+    if entries is not None:
+        set_up_lfs(env.repo, **entries)
+    put(env.repo, ".gitattributes", "*.big filter=lfs\n")
+
+    with pytest.raises(GateError) as refused:
+        gitsafe.check_filters(env.repo, "main")
+
+    assert "`lfs`, named in `.gitattributes` on `main`" in refused.value.message
+    assert "Run `git lfs install --local` in the project." in refused.value.message
+
+
+@pytest.mark.parametrize("entries", [{"process": None}, {"clean": None, "required": "yes"}])
+def test_git_lfs_with_one_program_entry_and_required_is_enough(env, entries):
+    set_up_lfs(env.repo, **entries)
+    put(env.repo, ".gitattributes", "*.big filter=lfs\n")
+
+    gitsafe.check_filters(env.repo, "main")
+
+
+@pytest.mark.parametrize("how", ["named by the config", "relative", "XDG", "home"])
+def test_a_filter_in_your_own_attributes_file_is_refused(env, tmp_path, monkeypatch, how):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    file = tmp_path / "mine"
+    if how == "relative":
+        file = env.repo / "mine"
+    elif how == "XDG":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        file = tmp_path / "xdg" / "git" / "attributes"
+    elif how == "home":
+        file = tmp_path / "home" / ".config" / "git" / "attributes"
+    if how in ("named by the config", "relative"):
+        (tmp_path / "home").mkdir()
+        (tmp_path / "home" / ".gitconfig").write_text(
+            f"[core]\n\tattributesFile = {'mine' if how == 'relative' else file}\n")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("*.cfg filter=fake\n")
+
+    with pytest.raises(RunError) as refused:
+        run(env.mgr.start_lead("demo"))
+
+    assert "`fake`, named in `" in refused.value.message
+    assert f"{file.name}` (your own attributes file)" in refused.value.message and not env.marker.exists()
+    assert "does not protect secrets in any of your projects: take" in refused.value.message
+
+
+@pytest.mark.parametrize("value", ["/dev/null", "", "/nowhere/at/all"])
+def test_no_attributes_file_of_your_own_refuses_nothing(env, value):
+    run_git(env.repo, "config", "core.attributesFile", value)
+
+    gitsafe.check_filters(env.repo, "main")
+
+
+def test_an_own_attributes_setting_git_cannot_read_stops_the_start(env):
+    run_git(env.repo, "config", "core.attributesFile", "~no-such-user-here/x")
+
+    with pytest.raises(GateError, match="it cannot read"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def test_an_attributes_file_named_by_the_projects_config_is_read(env):
+    (env.repo / "mine").write_text("*.cfg filter=fake\n")
+    run_git(env.repo, "config", "core.attributesFile", "mine")
+
+    with pytest.raises(GateError, match="`fake`, named in `.*mine` \\(your own attributes file\\)"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def test_the_system_attributes_file_is_read(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "SYSTEM_ATTRIBUTES", tmp_path / "gitattributes")
+    (tmp_path / "gitattributes").write_text("*.cfg filter=fake\n")
+
+    with pytest.raises(GateError, match="`fake`, named in `.*/gitattributes`"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def test_attr_tree_in_the_projects_config_is_refused(env):
+    run_git(env.repo, "config", "attr.tree", "HEAD")
+
+    with pytest.raises(GateError, match="Remove `attr.tree` from the project's git config"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def test_attr_tree_in_your_own_config_refuses_nothing(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".gitconfig").write_text("[attr]\n\ttree = HEAD\n")
+
+    gitsafe.check_filters(env.repo, "main")
+
+
+def test_an_empty_filter_name_is_refused_when_a_filter_has_it(env):
+    put(env.repo, ".gitattributes", "*.cfg filter=\n")
+    gitsafe.check_filters(env.repo, "main")
+    with env.config.open("a") as config:
+        config.write('[filter ""]\n\tclean = cat\n')
+    run_git(env.repo, "config", "filter..required", "true")
+
+    with pytest.raises(GateError, match="``, named in `.gitattributes`"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def test_a_main_branch_git_cannot_read_stops_the_start(env):
+    (env.repo / ".git" / "refs" / "heads" / "main").write_text("broken\n")
+
+    with pytest.raises(GateError, match="it cannot read"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def finished_task(env):
+    """A task whose first run is over: it has its branch and folder. Ready for the next run."""
+    tid = env.task()
+
+    async def go():
+        started = await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: env.run(started["id"])["status"] != "running")
+
+    run(go())
+    env.conn.execute("UPDATE task SET status = 'building' WHERE id = ?", (tid,))
+    env.conn.commit()
+    return tid, Path(env.q("SELECT worktree_path FROM task")[0]["worktree_path"])
+
+
+@pytest.mark.parametrize("where,shown", [
+    ("committed", "`sub/.gitattributes` on `task/{tid}`"), ("uncommitted", "`sub/.gitattributes` in the task folder"),
+    ("ignored", "`sub/.gitattributes` in the task folder"), ("main", "`sub/.gitattributes` on `main`")])
+@pytest.mark.parametrize("resume", [False, True], ids=["start", "launch"])
+def test_the_next_run_of_a_task_is_refused_and_keeps_the_folder(env, monkeypatch, where, shown, resume):
+    tid, folder = finished_task(env)
+    top = env.repo if where == "main" else folder
+    if where in ("main", "committed"):
+        put(top, "sub/.gitattributes", "*.cfg filter=fake\n")
+    else:
+        (folder / "sub").mkdir()
+        (folder / "sub" / ".gitattributes").write_text("*.cfg filter=fake\n")
+        if where == "ignored":
+            (env.repo / ".git" / "info").mkdir(exist_ok=True)
+            (env.repo / ".git" / "info" / "exclude").write_text("sub/\n")
+    if resume:  # past the check of start_run: the one every launch and resume goes through
+        calls = []
+        real = env.mgr._refuse_filters
+        monkeypatch.setattr(env.mgr, "_refuse_filters", lambda p, t: calls.append(1) if not calls else real(p, t))
+
+    with pytest.raises(RunError) as refused:
+        run(env.mgr.start_run("demo", "A-05", tid))
+
+    assert f"`fake`, named in {shown.format(tid=tid)}." in refused.value.message
+    assert folder.is_dir() and run_git(env.repo, "branch", "--list", f"task/{tid}")
+    assert env.q("SELECT status FROM task") == [{"status": "building"}] and not env.marker.exists()
+
+
+def test_links_and_repositories_inside_the_task_folder_are_not_read(env):
+    _, folder = finished_task(env)
+    (folder / "linked").mkdir()
+    (folder / "linked" / ".gitattributes").symlink_to(env.repo / "elsewhere")
+    (env.repo / "elsewhere").write_text("*.cfg filter=fake\n")
+    run_git(folder, "init", "-q", "inner")
+    (folder / "inner" / ".gitattributes").write_text("*.cfg filter=fake\n")
+
+    gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_the_project_page_says_that_moshpit_does_not_push_git_lfs(env):
+    assert project_detail(env.conn, "demo", None)["lfs_note"] is None
+    set_up_lfs(env.repo)
+
+    assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]

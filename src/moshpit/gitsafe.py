@@ -36,8 +36,8 @@ from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
-from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
+from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env, scrub_paths
+from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
 # ---------------------------------------------------------------- the options of a call on a repo
@@ -150,8 +150,8 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
     if key.startswith("filter."):  # no removal command: without its filter a file that it encrypts is stored plain
         raise GateError(409, code, (
             f"moshpit does not support a project with this filter: the repository's own git config has {why}, "
-            f"`{key}`{f', in the folder `{at}`' if at else ''}.{note} {ONLY_IF}take it out of the attributes file, "
-            "then remove its entries from the git config."))
+            f"`{key}`{f', in the folder `{at}`' if at else ''}.{note} Only if the filter does not protect secrets: "
+            "take it out of the attributes file, then remove its entries from the project's git config."))
     git = f"git -C {shlex.quote(at)} config" if at else "git config"
     if pulled_in:
         where = f"--file <path of {shlex.quote(file.name)}>"
@@ -167,8 +167,6 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
 # Said with a merge driver: how to keep using it.
 MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
            "Removed without that it is off, and git uses its normal merge.")
-# The one advice for a filter, in the config or in an attributes file: a filter that encrypts must not just go.
-ONLY_IF = "Only if the filter does not protect secrets: "
 
 
 def _in_project_files(path: Path, root: Path) -> bool:
@@ -222,55 +220,143 @@ def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[
 
 
 def _filters(text: str) -> Iterator[str]:
-    """The filter names that the lines of an attributes file set."""
+    """The filter names that the lines of an attributes file set, "" for `filter=`."""
     for line in text.removeprefix("\ufeff").split("\n"):
         line = line.strip(" \t\r")
         if not line.startswith("#"):
-            line = re.sub(r'\A"(?:\\.|[^"\\])*"', "pattern", line)  # a quoted pattern may hold spaces
-            yield from (word[7:] for word in re.split(r"[ \t\r]+", line)[1:] if word.startswith("filter=") and word[7:])
+            # a quoted pattern may hold spaces, and git needs no blank after it
+            line = re.sub(r'\A"(?:\\.|[^"\\])*"', "pattern ", line)
+            yield from (word[7:] for word in re.split(r"[ \t\r]+", line)[1:] if word.startswith("filter="))
 
 
-def _attribute_files(repo: Path, main_branch: str) -> Iterator[tuple[str, str]]:
-    """(how to name it, text) of every `.gitattributes` on `main_branch` and of the repo's `info/attributes`."""
+SYSTEM_ATTRIBUTES = Path("/etc/gitattributes")
+
+
+def _own_attributes(repo: Path, env: Mapping[str, str]) -> Path | None:
+    """The attributes file outside the tree, as git in `repo` picks it: `core.attributesFile` of the whole config (the
+    project's too), else the XDG default."""
+    r = _read(repo, env, "config", "--path", "--get", "core.attributesFile")
+    if r.returncode == 1:  # not set
+        config_home = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", ""), ".config")
+        value = os.path.join(config_home, "git", "attributes")
+    else:
+        r.check_returncode()
+        value = os.fsdecode(r.stdout.removesuffix(b"\n"))
+    path = repo / value  # git reads a relative value from the top of the checkout
+    return None if not value or os.path.realpath(path) == os.devnull else path
+
+
+def _lfs_in_own_config(repo: Path, env: Mapping[str, str]) -> bool:
+    """True when the repo's own config sets up git-lfs as `git lfs install --local` does. Without `required`, a git
+    that cannot start git-lfs stores the file as it is."""
+    def value(*args: str) -> bytes:
+        r = _read(repo, env, "config", "--local", *args)
+        return r.stdout.strip() if r.returncode == 0 else b""
+
+    return value("--type=bool", "--get", "filter.lfs.required") == b"true" and bool(
+        value("--get", "filter.lfs.process") or value("--get", "filter.lfs.clean"))
+
+
+def lfs_set_up(repo: Path | str) -> bool:
+    """True when the project's own config has git-lfs entries, which moshpit's push refuses."""
+    return _read(Path(repo), host_env(repo), "config", "--local", "--get-regexp", r"^filter\.lfs\.").returncode == 0
+
+
+def _tree_files(repo: Path, branch: str) -> Iterator[tuple[str, str]]:
+    """(how to name it, text) of every `.gitattributes` committed on `branch`; none when there is no such branch."""
     env = host_env(repo)
     git = ["git", "-C", str(repo), *no_programs(repo, env)]
 
     def out(*args: str) -> bytes:
         return subprocess.run([*git, *args], capture_output=True, env=env, check=True).stdout
 
-    ref = f"refs/heads/{main_branch}"
-    if subprocess.run([*git, "rev-parse", "-q", "--verify", ref], capture_output=True, env=env).returncode == 0:
-        for entry in out("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
-            meta, _, path = entry.partition(b"\t")
-            # git reads no `.gitattributes` that is a link in the tree (mode 120000)
-            if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith(b"100"):
-                yield (f"`{os.fsdecode(path)}` on `{main_branch}`",
-                       os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
+    ref = f"refs/heads/{branch}"
+    found = subprocess.run([*git, "show-ref", "--verify", "-q", ref], capture_output=True, env=env)
     common = _common_dir(repo)
-    if common:  # git follows a link here, so this read does too
-        yield ("`.git/info/attributes`",
-               read_text_safe(common / "info" / "attributes", default="", max_bytes=1_000_000,
-                              errors="replace", follow_symlinks=True))
+    if found.returncode == 1 and not (common and os.path.lexists(common / ref)):
+        return  # no such branch; a ref that is there and cannot be read refuses
+    found.check_returncode()
+    for entry in out("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        # git reads no `.gitattributes` that is a link in the tree (mode 120000)
+        if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith(b"100"):
+            yield (f"`{os.fsdecode(path)}` on `{branch}`",
+                   os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
 
 
-def check_filters(repo: Path | str, main_branch: str) -> None:
-    """Raise GateError 409 when an attributes file names a filter other than git-lfs. No such filter can run for an
-    agent: moshpit refuses one in the repo's own config (`_check_entry`), and the sandbox of agent Bash hides the
-    user's config, so the agent's git would store the files unfiltered and say nothing."""
+def _folder_files(top: Path) -> Iterator[tuple[str, str]]:
+    """Every `.gitattributes` file in the task folder `top`, committed or not. As git, it follows no link and does not
+    enter a repository inside."""
+    for folder, dirs, files in os.walk(top):
+        if folder != str(top) and (".git" in dirs or ".git" in files):
+            dirs.clear()
+            continue
+        dirs[:] = [d for d in dirs if d != ".git"]
+        path = Path(folder, ".gitattributes")
+        if ".gitattributes" in files and stat.S_ISREG(path.lstat().st_mode):
+            yield (f"`{path.relative_to(top).as_posix()}` in the task folder",
+                   read_text_safe(path, max_bytes=1_000_000, errors="replace"))
+
+
+def _outside_file(path: Path) -> str:
+    return read_text_safe(path, default="", max_bytes=1_000_000, errors="replace", follow_symlinks=True)
+
+
+def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
+                  worktree: Path | str | None = None) -> None:
+    """Raise GateError 409 when an attributes file names a filter that an agent's git would skip without an error.
+    The sandbox of agent Bash hides the user's config, and moshpit refuses a filter of the repo's own config other than
+    git-lfs (`_check_entry`): so only git-lfs set up in the repo's own config is left. Read are `main_branch`, the
+    task's `branch` and the files of its `worktree`, and what the config of the folder the agent works in adds."""
     from moshpit.gates.errors import GateError
 
     def refuse(why: str) -> None:
         raise GateError(409, "GIT_FILTER_REFUSED", f"moshpit does not start in a project {why}")
 
+    repo = Path(repo)
     try:
-        for file, text in _attribute_files(Path(repo), main_branch):
+        folder, env = repo, host_env(repo)
+        if worktree and os.path.isdir(worktree):
+            folder, env = Path(worktree), pinned(repo, worktree)[1]
+        r = _read(folder, env, "config", "-z", "--show-scope", "--get-all", "attr.tree")
+        if r.returncode != 1:  # 1: not set
+            r.check_returncode()
+            if {b"local", b"worktree"} & set(r.stdout.split(b"\0")[0::2]):
+                refuse("whose own git config sets `attr.tree`: git would read attributes from that tree, which moshpit "
+                       "does not check. Remove `attr.tree` from the project's git config.")
+
+        def sources() -> Iterator[tuple[str, str, bool]]:
+            """(how to name it, text, whether it is a file of this project)."""
+            for one in (main_branch, branch):
+                if one:
+                    yield from ((name, text, True) for name, text in _tree_files(repo, one))
+            if folder != repo:
+                yield from ((name, text, True) for name, text in _folder_files(folder))
+            common = _common_dir(repo)
+            if common:  # git follows a link here, so this read does too
+                yield "`.git/info/attributes`", _outside_file(common / "info" / "attributes"), True
+            own = _own_attributes(folder, env)
+            if own:
+                yield f"`{scrub_paths(str(own))}` (your own attributes file)", _outside_file(own), False
+            yield f"`{SYSTEM_ATTRIBUTES}`", _outside_file(SYSTEM_ATTRIBUTES), False
+
+        lfs_ready = _lfs_in_own_config(folder, env)
+        for file, text, of_project in sources():
             for name in _filters(text):
-                if name != "lfs":
-                    refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, "
-                           f"and git would skip it without an error. {ONLY_IF}take `filter={name}` out of that file, then "
-                           "remove its entries from the git config. Only git-lfs works.")
-    except (OSError, ReadError, subprocess.CalledProcessError):
-        refuse("whose git attributes it cannot read. Check `.git/info/attributes` and `git fsck`.")
+                if name == "lfs":
+                    if not lfs_ready:
+                        refuse(f"with a git filter it cannot run: `lfs`, named in {file}. The project's own git "
+                               "config does not set up git-lfs, so agents would store these files without it and say "
+                               "nothing. Run `git lfs install --local` in the project.")
+                # `filter=` runs a filter only when the config has a section with the empty name
+                elif name or _read(folder, env, "config", "--get-regexp", r"^filter\.\.").returncode == 0:
+                    scope = "" if of_project else " in any of your projects"
+                    refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, and "
+                           f"git would skip it without an error. Only if the filter does not protect secrets{scope}: "
+                           f"take `filter={name}` out of that file, then remove its entry from the project's own git "
+                           "config, if there is one. Leave your user git config as it is. Only git-lfs works.")
+    except (OSError, ValueError, subprocess.CalledProcessError):  # ValueError: a ReadError too
+        refuse("whose git attributes it cannot read. Check the project's attributes files and `git fsck`.")
 
 
 def check_add(repo: Path | str, env: Mapping[str, str], paths: Sequence[str]) -> None:
