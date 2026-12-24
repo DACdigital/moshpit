@@ -1,12 +1,16 @@
 """Take-over from a task folder with its own git dir; the sending side runs in the real sandbox. FAKE values only."""
 
+import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 
-from moshpit import gitsafe, sandbox
-from moshpit.flow import takeover
+from moshpit import db, gitsafe, sandbox
+from moshpit.flow import merge, takeover
+from moshpit.flow.gitio import REPO_LOCK
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.conftest import init_repo, run_git
 
@@ -34,7 +38,7 @@ class World:
 
     def take(self, task_id: str = "t1", **kw) -> str:
         project = {"id": "toy", "repo_path": str(self.repo), "main_branch": "main"}
-        return takeover.take_over(self.conn, project, task_id, self.folder, data_dir=self.data, **kw)
+        return takeover.take_over(self.conn, None, project, task_id, self.folder, data_dir=self.data, **kw)
 
     def ref(self, name: str) -> str:
         r = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", name)
@@ -60,8 +64,54 @@ def test_new_commits_move_the_project_branch_forward(w):
     later = w.commit("b.txt")
     assert w.take() == later and w.take() == later  # the second time nothing is left to fetch
     assert w.ref("refs/heads/task/t1") == later
-    w.commit("b.txt", "y\n", "--amend", "--no-edit")
-    w.refused("rewritten")
+
+
+def gate(w: World, status: str, gid: str) -> None:
+    w.conn.execute("PRAGMA foreign_keys=OFF")  # a bare gate row is enough here: no task or project flow
+    w.conn.execute("INSERT OR IGNORE INTO project (id, name, repo_path, created_at) VALUES ('toy', 'toy', ?, '')",
+                   (str(w.repo),))
+    w.conn.execute("INSERT INTO approval (id, uid, project_id, gate, task_id, title, mode, configured_mode, status,"
+                   " created_at) VALUES (?, ?, 'toy', 'merge', 't1', 'm', 'human', 'human', ?, '')", (gid, gid, status))
+    w.conn.commit()
+
+
+def test_a_rewrite_withdraws_the_gates_and_keeps_the_old_tip_until_dropped(w):
+    old = w.commit("a.txt")
+    w.take()
+    gate(w, "approved", "ap1")
+    gate(w, "open", "ap2")
+    new = w.commit("a.txt", "x\n", "--amend", "--no-edit", "--date=2001-01-01T00:00:00")  # same content
+    assert new != old and w.take() == new
+    assert [approvals.get(w.conn, "toy", g)["status"] for g in ("ap1", "ap2")] == ["withdrawn", "withdrawn"]
+    kept = "refs/moshpit/replaced/t1/" + old
+    assert w.ref(kept) == old and w.ref("refs/heads/task/t1") == new
+    detail = w.conn.execute("SELECT detail FROM audit_event WHERE action = 'took over task branch'"
+                            " ORDER BY id DESC").fetchone()[0]
+    assert json.loads(detail)["rewritten"] is True
+    with pytest.raises(GateError, match="needs an approved merge gate"):
+        merge.merge_task(w.conn, None, {"id": "toy", "repo_path": str(w.repo)}, {"id": "t1", "status": "review"},
+                         actor_type="human", actor_id="po")
+    takeover.drop_replaced(w.repo, "t1")
+    assert w.ref(kept) == ""
+
+
+def test_a_rewritten_branch_stays_when_the_old_tip_cannot_be_kept(w):
+    w.commit("a.txt")
+    w.take()
+    run_git(w.repo, "update-ref", "refs/moshpit/replaced/t1", "main")  # the folder of kept tips cannot be made
+    w.commit("a.txt", "y\n", "--amend", "--no-edit")
+    w.refused("import_failed")
+
+
+def test_an_lfs_pointer_needs_its_file_in_the_project(w):
+    oid = "ab" * 32
+    head = w.commit("big.bin", f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 3\n")
+    w.commit("notes.txt", f"an example:\nversion https://git-lfs.github.com/spec/v1\noid sha256:{'cd' * 32}\nsize 3\n")  # text that only quotes a pointer
+    w.refused("lfs_missing")
+    kept = w.repo / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4]
+    kept.mkdir(parents=True)
+    (kept / oid).write_bytes(b"big")
+    assert w.take() != head
 
 
 def test_what_a_crash_left_does_not_block_the_next_take_over(w):
@@ -153,3 +203,21 @@ def test_programs_that_the_folder_or_a_project_hook_names_do_not_run(tmp_path, w
         f.write(f"[core]\n\tfsmonitor = {prog}\n\talternateRefsCommand = {prog}\n[uploadpack]\n\tpackObjectsHook = {prog}\n")
     assert w.take() == head
     assert not marker.exists()
+
+
+def test_the_branch_does_not_move_while_another_holds_the_repo_lock(tmp_path, w):
+    head, done = w.commit("a.txt"), threading.Event()
+
+    def take() -> None:
+        project = {"id": "toy", "repo_path": str(w.repo), "main_branch": "main"}
+        conn = db.connect(tmp_path / "db" / "m.db")  # a connection belongs to one thread
+        takeover.take_over(conn, None, project, "t1", w.folder, data_dir=w.data)
+        conn.close()
+        done.set()
+
+    with REPO_LOCK:
+        thread = threading.Thread(target=take)
+        thread.start()
+        assert not done.wait(3) and w.ref("refs/heads/task/t1") == ""
+    thread.join(30)
+    assert done.is_set() and w.ref("refs/heads/task/t1") == head

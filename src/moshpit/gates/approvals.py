@@ -236,6 +236,19 @@ def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, ra
     return closed
 
 
+def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> list[dict]:
+    """Close every merge gate of the task that is open or approved, whoever raised or decided it, inside the caller's
+    transaction (no commit). Returns the gates it closed; the caller publishes them after its commit."""
+    rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                        " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall()
+    for r in rows:
+        _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,
+                decided_at=db.now())
+        audit.record(conn, project_id, "withdrawn approval", "approval", r["id"], {"note": note},
+                     actor_type="moshpit", actor_id="moshpit")
+    return [get(conn, project_id, r["id"]) for r in rows]
+
+
 # ---- raise ----
 
 def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: str, gate: str) -> None:
