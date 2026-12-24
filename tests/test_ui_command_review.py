@@ -358,6 +358,43 @@ def test_a_change_made_in_another_window_shows_at_once(server, open_home):
     page.get_by_role("group", name="Accepted command setup").wait_for()
 
 
+@pytest.mark.parametrize("answer", ["comes late", "is refused"])
+def test_the_button_to_the_commands_is_off_until_the_list_has_loaded(server, open_home, answer):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, review = open_home()
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "accept_command", "title": "1 ready task is waiting for you to accept the setup command",
+                   "detail": f"Accept it under {commands.WHERE}.", "screen": None, "primary": None}}))
+    held, released = [], []
+
+    def the_list(route):
+        if answer == "is refused":
+            route.fulfill(status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}})
+        elif released:
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route("**/commands", the_list)
+    page.reload()
+    go = page.get_by_role("button", name="Show the command")
+    go.wait_for()
+    if answer == "is refused":
+        page.get_by_role("alert").filter(has_text="Could not load the commands to review.").wait_for()
+        assert go.is_disabled()
+        return
+    until(lambda: held, "the request for the list", pump=pump(page))
+    assert go.is_disabled()
+    released.append(True)
+    for route in held:
+        route.continue_()
+    go.click()  # waits until the button is on
+    until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Commands to review",
+          "the focus on the commands", pump=pump(page))
+    assert review.count() == 1
+
+
 @pytest.mark.parametrize("width", [360, 1280])
 def test_the_waiting_card_leads_to_the_command(server, open_home, width):
     change(server[1], propose=[("setup", "uv run " + "x" * 300)])
@@ -451,17 +488,27 @@ def test_a_command_that_changed_after_the_question_is_not_removed_unseen(server,
     change(server[1])
     accept(server[1], "setup", "uv", "sync")
     page, _ = open_home()
+    if not redrawn:  # the page also loads the list by itself (once right after it opens): count those, to stop them
+        page.add_init_script("""
+            const real = window.fetch
+            window.listsOnTheWay = 0
+            window.holdList = false
+            window.fetch = (url, ...rest) => {
+                if (!String(url).endsWith('/commands')) return real(url, ...rest)
+                if (window.holdList) return Promise.reject(new Error('not yet'))
+                window.listsOnTheWay++
+                return real(url, ...rest).finally(() => window.listsOnTheWay--)
+            }""")
+        page.reload()
     page.get_by_role("button", name="Remove setup").click()
     yes = page.get_by_role("button", name="Yes, remove setup")
     yes.wait_for()
-    if not redrawn:  # the page also loads the list by itself: held back until the click has happened in the page
+    if not redrawn:  # no new load until the click, and none still on its way that could answer with the new words
         page.evaluate("""() => {
-            const real = window.fetch
-            let clicked = false
-            document.addEventListener('click', () => { clicked = true }, true)
-            window.fetch = (url, ...rest) => clicked || !String(url).endsWith('/commands')
-                ? real(url, ...rest) : Promise.reject(new Error('not yet'))
+            window.holdList = true
+            document.addEventListener('click', () => { window.holdList = false }, true)
         }""")
+        page.wait_for_function("window.listsOnTheWay === 0")
     accept(server[1], "setup", "make", "setup", offered=False)  # the store only: the page is not told
     if redrawn:
         something_happened(server)

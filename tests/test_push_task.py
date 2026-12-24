@@ -8,7 +8,7 @@ from functools import partial
 import pytest
 import yaml
 
-from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, push_scan, stops
+from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, mirror_setup, push_scan, stops
 from moshpit.integrations import task_push
 from tests.conftest import fake_push_files, run_git
 from tests.waiting import until
@@ -450,6 +450,31 @@ def test_a_credential_in_old_history_is_found_when_no_server_commit_is_known(w):
     someone_pushes_to_main(w)
     w.task()
     assert w.push()["code"] == "CREDENTIAL" and BRANCH not in w.refs()
+
+
+@pytest.mark.parametrize("setup_again", [True, False])
+def test_after_main_was_rewritten_on_the_server_the_old_commits_are_checked_once_setup_ran_again(w, setup_again):
+    """A key was on the server's main and a person took it out by rewriting main. A task that started before that still
+    has the key in its history. Without a new setup moshpit can take the old main for known there: the README says so."""
+    bad = w.commit({"a.txt": f"{KEY}\n"})
+    old = w.commit({"a.txt": "clean\n"})
+    w.serve("main")
+    w.in_mirror("refs/heads/main", old)
+    assert mirror_remote.server_main(w.data, "p", "main", remote=URL, key=w.key).base == old  # as an earlier push did
+    w.task()
+    run_git(w.work, "checkout", "-q", "main")
+    run_git(w.work, "reset", "-q", "--hard", w.first)
+    w.commit({"a.txt": "clean\n"}, "main without the key")
+    rewritten = w.serve("main")
+    if setup_again:
+        assert mirror_setup.setup(w.conn, w.data, "p", "main", repo_path=w.project["repo_path"], remote=URL,
+                                  key=w.key) == mirror_setup.Outcome("ready", old)
+    out = w.push()
+    if setup_again:
+        assert (out["outcome"], out["code"]) == ("refused", "CREDENTIAL") and bad[:12] in out["text"]
+        assert w.refs() == {"refs/heads/main": rewritten} and KEY not in str([out, w.rows()])
+    else:
+        assert out["outcome"] == "ok"
 
 
 @pytest.mark.parametrize("known", [True, False])
