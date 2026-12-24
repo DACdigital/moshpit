@@ -1,11 +1,12 @@
 """The tests workflow runs each suite in parts, and one job per required check stands for all the parts of its suite.
-On a pull request each git version is one part; on a push it is as many as the pytest suite's.
+On a pull request git 2.43 is one job, and the latest git is the pytest job's run unless that was on another git.
 
 The workflow file is read as data; the gate's own shell step is run as CI runs it."""
 
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,23 +23,78 @@ GATES = {"pytest": ("pytest", "pytest-part"), "git matrix (2.43)": ("git-matrix"
          "git matrix (latest)": ("git-matrix", "git-matrix-part")}
 
 
+def expr(text, context):
+    """A `${{ }}` expression of this workflow with the given context values. GitHub's && and || return an operand, as
+    Python's `and` and `or` do."""
+    if not isinstance(text, str) or "${{" not in text:
+        return text
+    body = re.fullmatch(r"(?:\$\{\{)?(.*?)(?:\}\})?", " ".join(text.split())).group(1)
+    words = {"&&": " and ", "||": " or ", "!cancelled()": "True"}
+    for ref in sorted(context, key=len, reverse=True):
+        words[ref] = repr(context[ref])
+    body = re.sub("|".join(map(re.escape, words)), lambda m: words[m.group()], body)
+    return eval(body, {"fromJSON": json.loads, "format": lambda f, *a: f.format(*a)})  # noqa: S307  (our own file)
+
+
+def context(event, leg, latest_suite, results=None):
+    """What the jobs' expressions read. latest_suite is the output of schema-versions, "" when it did not run."""
+    results = {"pytest-part": "success", "git-matrix-part": "success", "git-matrix-latest-part": "success",
+               **(results or {})}
+    return {"github.event_name": event, "matrix.git": leg, "needs.schema-versions.outputs.latest_suite": latest_suite,
+            **{f"needs.{job}.result": result for job, result in results.items()}}
+
+
+def suite_jobs(event, latest_suite):
+    """(job, git, part) of every git matrix suite job that runs."""
+    ran = []
+    for job_id in ("git-matrix-part", "git-matrix-latest-part"):
+        job, ctx = JOBS[job_id], context(event, None, latest_suite)
+        if "if" not in job or expr(f"${{{{ {job['if']} }}}}", ctx):  # an `if` is an expression without the braces
+            matrix = job["strategy"]["matrix"]
+            ran += [(job_id, git, part) for git in expr(matrix["git"], ctx) for part in expr(matrix["part"], ctx)]
+    return ran
+
+
+def gate_env(gate, event, leg, latest_suite):
+    """The env of one gate job: the workflow's, then the job's own."""
+    ctx = context(event, leg, latest_suite)
+    env = {**WF["env"], **{k: expr(v, ctx) for k, v in JOBS[gate].get("env", {}).items()}}
+    return {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in env.items()}
+
+
+@pytest.mark.parametrize(("event", "latest_suite", "jobs"), [
+    ("push", "", [("git-matrix-part", git, k) for git in ("2.43", "latest") for k in (1, 2, 3)]),
+    ("pull_request", "false", [("git-matrix-part", "2.43", 1)]),
+    ("pull_request", "true", [("git-matrix-part", "2.43", 1), ("git-matrix-latest-part", "latest", 1)]),
+    ("pull_request", "", [("git-matrix-part", "2.43", 1), ("git-matrix-latest-part", "latest", 1)]),
+], ids=["push", "pr, latest git is the pytest job's", "pr, another latest git", "pr, not known"])
+def test_the_suite_jobs_that_run(event, latest_suite, jobs):
+    assert suite_jobs(event, latest_suite) == jobs
+
+
+def test_the_latest_git_job_is_the_matrix_job_on_one_leg():
+    whole, latest = JOBS["git-matrix-part"], JOBS["git-matrix-latest-part"]
+    for key in ("name", "runs-on", "container", "defaults", "timeout-minutes", "steps"):
+        assert latest[key] == whole[key], key
+    assert latest["needs"] == ["schema-versions"] and latest["env"] == {"PARTS": "1"}
+    assert expr(whole["env"]["PARTS"], context("push", None, "")) == "3"
+    assert expr(whole["env"]["PARTS"], context("pull_request", None, "false")) == "1"
+
+
+def test_the_runner_git_is_compared_where_the_pytest_job_runs():
+    job = JOBS["schema-versions"]
+    assert job["runs-on"] == JOBS["pytest-part"]["runs-on"] and job["if"] == "github.event_name == 'pull_request'"
+    step = next(s for s in job["steps"] if s.get("id") == "latest")
+    assert step["run"] == "python3 -m tools.git_latest decide" and "if" not in step
+    assert job["steps"].index(step) == 1  # before the schema check: its failure must not hide the answer
+    assert job["outputs"] == {key: f"${{{{ steps.latest.outputs.{key} }}}}" for key in ("latest_suite", "latest_version")}
+
+
 def names_of(job_id):
     job = JOBS[job_id]
     name = job.get("name", job_id)
     legs = job.get("strategy", {}).get("matrix", {}).get("git")
     return [name.replace("${{ matrix.git }}", leg) for leg in legs] if legs else [name]
-
-
-# the git matrix jobs take the number of their parts from the event
-BY_EVENT = {"part": "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3]') }}",
-            "PARTS": "${{ github.event_name == 'pull_request' && '1' || '3' }}"}
-GIT_PARTS = {"push": PARTS, "pull_request": 1}
-
-
-def test_a_pull_request_runs_each_git_as_one_part_and_a_push_as_three():
-    assert JOBS["git-matrix-part"]["strategy"]["matrix"]["part"] == BY_EVENT["part"]
-    assert JOBS["git-matrix-part"]["env"] == JOBS["git-matrix"]["env"] == {"PARTS": BY_EVENT["PARTS"]}
-    assert PARTS == 3 and "env" not in JOBS["pytest-part"]
 
 
 def test_each_required_check_name_belongs_to_its_gate_and_to_no_other_job():
@@ -50,21 +106,33 @@ def test_each_required_check_name_belongs_to_its_gate_and_to_no_other_job():
 @pytest.mark.parametrize(("gate", "part"), sorted(set(GATES.values())))
 def test_the_gate_always_runs_after_its_parts(gate, part):
     assert JOBS[gate]["if"] == "always()"
-    assert JOBS[gate]["needs"] == [part]
+    assert part in JOBS[gate]["needs"]
     assert JOBS[part]["strategy"]["fail-fast"] is False
-    if part == "pytest-part":
-        assert JOBS[part]["strategy"]["matrix"]["part"] == list(range(1, PARTS + 1))
     assert JOBS[part]["timeout-minutes"] == 45
     assert "continue-on-error" not in str(JOBS[part]) + str(JOBS[gate])
+    if part == "pytest-part":
+        assert JOBS[part]["strategy"]["matrix"]["part"] == list(range(1, PARTS + 1))
 
 
-@pytest.mark.parametrize(("gate", "part"), sorted(set(GATES.values())))
+# (gate, event, git leg or None, schema-versions' answer, the job whose result and reports the check stands for)
+CHECKS = [("pytest", "push", None, "", "pytest-part"), ("pytest", "pull_request", None, "false", "pytest-part"),
+          ("git-matrix", "push", "2.43", "", "git-matrix-part"), ("git-matrix", "push", "latest", "", "git-matrix-part"),
+          ("git-matrix", "pull_request", "2.43", "false", "git-matrix-part"),
+          ("git-matrix", "pull_request", "2.43", "true", "git-matrix-part"),
+          ("git-matrix", "pull_request", "latest", "false", "pytest-part"),
+          ("git-matrix", "pull_request", "latest", "true", "git-matrix-latest-part"),
+          ("git-matrix", "pull_request", "latest", "", "git-matrix-latest-part")]
+CASE_IDS = [f"{gate} {leg or ''} on {event} {answer!r}" for gate, event, leg, answer, _ in CHECKS]
+
+
+@pytest.mark.parametrize(("gate", "event", "leg", "latest_suite", "job"), CHECKS, ids=CASE_IDS)
 @pytest.mark.parametrize(("result", "green"), [("success", True), ("failure", False), ("skipped", False), ("cancelled", False)])
-def test_the_gate_is_green_only_when_every_part_succeeded(gate, part, result, green):
+def test_the_gate_is_green_only_when_the_job_it_stands_for_succeeded(gate, event, leg, latest_suite, job, result, green):
     first = JOBS[gate]["steps"][0]
-    assert first["env"] == {"RESULT": f"${{{{ needs.{part}.result }}}}"}
     assert "if" not in first
-    done = subprocess.run(["bash", "-e", "-c", first["run"]], env={"RESULT": result, "PATH": "/usr/bin:/bin"},
+    others = {name: "failure" for name in ("pytest-part", "git-matrix-part", "git-matrix-latest-part") if name != job}
+    value = expr(first["env"]["RESULT"], context(event, leg, latest_suite, {**others, job: result}))
+    done = subprocess.run(["bash", "-e", "-c", first["run"]], env={"RESULT": value, "PATH": "/usr/bin:/bin"},
                           capture_output=True, timeout=30)
     assert (done.returncode == 0) is green
 
@@ -79,13 +147,8 @@ def test_each_part_runs_its_own_share_and_hands_its_reports_to_the_gate(part):
     assert upload["with"]["if-no-files-found"] == "error" and "if" not in upload
 
 
-# (gate job, part job, git leg or None): each required check with the reports it has to judge
-CHECKS = [("pytest", "pytest-part", None), ("git-matrix", "git-matrix-part", "2.43"),
-          ("git-matrix", "git-matrix-part", "latest")]
 ALL_TESTS = [f"tests/test_a.py::test_{n}" for n in range(PARTS * 2)]
-# (event, its number of parts) for each required check
-RUNS = [(gate, part, leg, parts) for gate, part, leg in CHECKS
-        for parts in (sorted(set(GIT_PARTS.values())) if leg else [PARTS])]
+LIVE_SKIP = "tests/test_live_smoke.py::test_live_start_gate_done: set MOSHPIT_LIVE=1 to run"
 
 
 def step_of(job_id, name):
@@ -98,68 +161,96 @@ def artifact(part_job, leg, part):
     return name.replace("${{ matrix.git }}", str(leg)).replace("${{ matrix.part }}", str(part))
 
 
-def listed_skip():
-    node, _, reason = step_of("git-matrix", "No skipped test outside the allow list")["env"]["ALLOWED_SKIPS"] \
-        .splitlines()[0].partition(": ")
+def listed_skip(entry):
+    node, _, reason = entry.partition(": ")
     return {"nodeid": node, "reason": reason}
 
 
-def lay_out(root, part_job, leg, parts, broken=None):
+def lay_out(root, job, leg, parts, broken=None):
     """What the download step leaves behind: reports/<artifact name>/ with each part's files."""
+    allowed = step_of("git-matrix", "No skipped test outside the allow list")["env"]
+    root_only = allowed["ALLOWED_SKIPS"].splitlines()[0]  # the first entry: a test that root cannot run
     for k in range(1, parts + 1):
-        folder = root / "reports" / artifact(part_job, leg, k)
+        folder = root / "reports" / artifact(job, leg, k)
         folder.mkdir(parents=True)
         ran = ALL_TESTS[k - 1::parts]
-        skips = [listed_skip()] if k == 1 else []
+        skips = [listed_skip(LIVE_SKIP if job == "pytest-part" else root_only)] if k == 1 else []
         if broken == "a test no part ran" and k == parts:
             ran = ran[1:]
         if broken == "a skip outside the allow list in the last part" and k == parts:
             skips = [{"nodeid": "tests/test_a.py::test_new_skip", "reason": "why not"}]
+        if broken == "a skip only the root job may have" and k == parts:
+            skips = [listed_skip(root_only)]
         if not (broken == "a part report is missing" and k == parts):
             (folder / "part.json").write_text(json.dumps({"part": k, "of": parts, "collected": ALL_TESTS, "ran": ran}))
         if not (broken == "a skip report is missing" and k == parts):
             (folder / "skips.json").write_text(json.dumps({"ran": len(ran), "skips": skips}))
+        git = "2.43.0" if broken == "a part ran on another git" and k == parts else "2.56.1"
+        if not (broken == "a git version is missing" and k == parts):
+            (folder / "git.txt").write_text(f"git version {git}\ngit version {git}\n")
 
 
-def run_gate_step(root, gate, leg, parts, name):
+def run_gate_step(root, gate, event, leg, latest_suite, name):
     """The step's shell text as the runner runs it (`bash -e`), in a folder that holds the tools and the reports."""
     step = step_of(gate, name)
     (root / "tools").symlink_to(ROOT / "tools")
     env = {"PATH": f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin", "RUNNER_TEMP": str(root),
-           "PARTS": str(parts), **{key: value.replace("${{ matrix.git }}", str(leg))
-                                   for key, value in step.get("env", {}).items()}}
+           **gate_env(gate, event, leg, latest_suite),
+           **{key: value.replace("${{ needs.schema-versions.outputs.latest_version }}", "2.56.1")
+              for key, value in step.get("env", {}).items()}}
     return subprocess.run(["bash", "-e", "-c", step["run"]], cwd=root, env=env, capture_output=True, text=True,
                           timeout=60)
 
 
-GATE_STEPS = [(gate, part, leg, parts, name) for gate, part, leg, parts in RUNS
-              for name in ["The parts ran the whole suite",
-                           *(["No skipped test outside the allow list"] if leg else [])]]
 BROKEN = {"The parts ran the whole suite": ["a test no part ran", "a part report is missing"],
           "No skipped test outside the allow list": ["a skip outside the allow list in the last part",
-                                                     "a skip report is missing"]}
+                                                     "a skip report is missing"],
+          "The pytest parts ran on the latest git": ["a part ran on another git", "a git version is missing"]}
 
 
-@pytest.mark.parametrize(("gate", "part", "leg", "parts", "name", "broken"), [
-    pytest.param(gate, part, leg, parts, name, broken,
-                 id=f"{gate} {leg or ''} of {parts} {name}: {broken or 'good reports'}")
-    for gate, part, leg, parts, name in GATE_STEPS for broken in [None, *BROKEN[name]]])
-def test_the_gate_judges_the_reports_of_every_part(tmp_path, gate, part, leg, parts, name, broken):
-    lay_out(tmp_path, part, leg, parts, broken)
+def gate_steps():
+    for case, (gate, event, leg, latest_suite, job) in zip(CASE_IDS, CHECKS, strict=True):
+        relied = gate == "git-matrix" and job == "pytest-part"
+        for name, breaks in BROKEN.items():
+            if (gate == "pytest" and name != "The parts ran the whole suite") or (
+                    name == "The pytest parts ran on the latest git" and not relied):
+                continue
+            if relied and name == "No skipped test outside the allow list":
+                breaks = [*breaks, "a skip only the root job may have"]
+            for broken in [None, *breaks]:
+                yield pytest.param(gate, event, leg, latest_suite, job, name, broken,
+                                   id=f"{case} {name}: {broken or 'good reports'}")
 
-    done = run_gate_step(tmp_path, gate, leg, parts, name)
+
+@pytest.mark.parametrize(("gate", "event", "leg", "latest_suite", "job", "name", "broken"), list(gate_steps()))
+def test_the_gate_judges_the_reports_of_every_part(tmp_path, gate, event, leg, latest_suite, job, name, broken):
+    parts = int(gate_env(gate, event, leg, latest_suite)["PARTS"])
+    lay_out(tmp_path, job, leg, parts, broken)
+
+    done = run_gate_step(tmp_path, gate, event, leg, latest_suite, name)
 
     assert (done.returncode == 0) is (broken is None), done.stdout + done.stderr
 
 
-@pytest.mark.parametrize(("gate", "part", "leg"), CHECKS)
-def test_the_gate_downloads_what_the_parts_upload_and_skips_no_step(gate, part, leg):
+@pytest.mark.parametrize(("gate", "event", "leg", "latest_suite", "job"), CHECKS, ids=CASE_IDS)
+def test_the_gate_downloads_what_the_parts_upload_and_skips_no_other_step(gate, event, leg, latest_suite, job):
     steps = JOBS[gate]["steps"]
+    env = gate_env(gate, event, leg, latest_suite)
     download = next(s for s in steps if s.get("uses", "").startswith("actions/download-artifact@"))
-    pattern = download["with"]["pattern"].replace("${{ matrix.git }}", str(leg))
+    pattern = download["with"]["pattern"].replace("${{ env.PREFIX }}", env.get("PREFIX", ""))
     assert download["with"]["path"] == "reports"
-    assert all(fnmatch.fnmatchcase(artifact(part, leg, k), pattern) for k in range(1, PARTS + 1))
-    assert all("if" not in s for s in steps)
+    ran = [k for j, git, k in suite_jobs(event, latest_suite) if j == job and git == leg] or range(1, PARTS + 1)
+    assert int(env["PARTS"]) == len(ran)
+    assert all(fnmatch.fnmatchcase(artifact(job, leg, k), pattern) for k in ran)
+    assert [(s["name"], s["if"]) for s in steps if "if" in s] == (
+        [("The pytest parts ran on the latest git", "env.RELIED == 'true'")] if gate == "git-matrix" else [])
+    assert env.get("RELIED", "false") == str(gate == "git-matrix" and job == "pytest-part").lower()
+
+
+def test_the_pytest_parts_hand_over_their_git_and_their_skips():
+    run = next(s["run"] for s in JOBS["pytest-part"]["steps"] if "scripts/test.sh" in s.get("run", ""))
+    assert '{ git --version; /usr/bin/git --version; } > "$RUNNER_TEMP/report/git.txt"' in run
+    assert '-p tests.skip_report --skip-report="$RUNNER_TEMP/report/skips.json"' in run
 
 
 @pytest.mark.parametrize("part", ["pytest-part", "git-matrix-part"])
