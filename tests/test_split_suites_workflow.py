@@ -298,6 +298,19 @@ def test_the_run_step_hands_the_picked_files_to_the_test_script(tmp_path, files,
     assert args[:args.index("-rs")] == expected
 
 
+@pytest.mark.parametrize(("picked", "said"), [("selected tests only: 3 of 10 test files",) * 2, ("", "all tests")],
+                         ids=["a selection", "no choice was made"])
+def test_the_required_check_says_which_tests_ran(tmp_path, picked, said):
+    assert JOBS["pytest-part"]["outputs"] == {"picked": "${{ steps.pick.outputs.picked }}"}
+    step = step_of("pytest", "Say which tests this was")
+    assert step["env"] == {"PICKED": "${{ needs.pytest-part.outputs.picked }}"} and "if" not in step
+
+    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True, timeout=60,
+                   env={"PATH": "/usr/bin:/bin", "PICKED": picked, "GITHUB_STEP_SUMMARY": str(tmp_path / "s")})
+
+    assert (tmp_path / "s").read_text() == said + "\n"
+
+
 def test_tests_are_picked_only_off_main_and_a_choice_that_does_not_run_leaves_every_test(tmp_path):
     step = next(s for s in JOBS["pytest-part"]["steps"] if s.get("id") == "pick")
     for event, picks in (("push", False), ("pull_request", False), ("stacked", True)):

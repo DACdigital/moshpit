@@ -35,8 +35,55 @@ def test_the_mapped_tests_and_the_guards_are_chosen(repo, changed, extra):
     assert ci_select.pick(repo, changed) == (sorted(GUARDS + extra), "")
 
 
+# file -> what it imports: a test can be another test's helper
+CHAIN = {"tests/test_base.py": "", "tests/test_uses.py": "from tests.test_base import x\n",
+         "tests/test_far.py": "from tests import test_uses\n", "tests/test_ui_two.py": "import tests.test_ui_one\n",
+         "tests/test_browser_page.py": "from tests.test_ui_one import browser\n"}
+
+
+@pytest.mark.parametrize(("changed", "deleted", "chosen"), [
+    ("tests/test_base.py", False, ["tests/test_base.py", "tests/test_far.py", "tests/test_uses.py"]),
+    ("tests/test_base.py", True, ["tests/test_far.py", "tests/test_uses.py"]),
+    ("ui/src/App.tsx", False, ["tests/test_browser_page.py", "tests/test_ui_one.py", "tests/test_ui_two.py"]),
+], ids=["importers at every level", "a deleted test", "browser tests by what they import"])
+def test_the_tests_that_import_a_chosen_test_file_are_chosen(repo, changed, deleted, chosen):
+    for name, text in CHAIN.items():
+        (repo / name).write_text(text)
+    for n in range(12):
+        (repo / "tests" / f"test_more{n}.py").write_text("")
+    if deleted:
+        (repo / changed).unlink()
+
+    assert ci_select.pick(repo, [changed]) == (sorted(GUARDS + chosen), "")
+
+
+def test_every_test_runs_when_a_helper_imports_the_changed_test(repo):
+    (repo / "tests" / "helper.py").write_text("from tests.test_other import x\n")
+
+    assert "tests/helper.py" in ci_select.pick(repo, ["tests/test_other.py"])[1]
+
+
+def test_an_odd_file_name_never_reaches_the_shell(repo):
+    (repo / "tests" / "test_a b.py").write_text("")
+
+    files, why = ci_select.pick(repo, ["tests/test_a b.py"])
+
+    assert files == [] and "oddly named" in why
+
+
+def test_a_file_name_cannot_add_a_line_to_the_output(repo, tmp_path_factory, monkeypatch):
+    out = tmp_path_factory.mktemp("out") / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(ci_select.select_tests, "changed_files", lambda *_: ["tests/a\nfiles=x.py"])
+
+    assert ci_select.main(["--base", "b", "--repo", str(repo)]) == 0
+
+    assert out.read_text().splitlines() == ["files=", "picked=all tests: tests/a files=x.py changed"]
+
+
 @pytest.mark.parametrize("path", [
-    ".github/workflows/tests.yml", "pyproject.toml", "uv.lock", "tests/conftest.py", "scripts/test.sh",
+    ".github/workflows/tests.yml", ".python-version", "pyproject.toml", "uv.lock", "tests/conftest.py", "scripts/test.sh",
     "tools/ci_select.py", "tools/select_tests.py", "tests/git_isolation.py", "tests/data/sample.json",
     "src/moshpit/orphan.py"])
 def test_every_test_runs(repo, path):
