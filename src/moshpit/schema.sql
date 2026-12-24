@@ -566,3 +566,23 @@ CREATE TABLE IF NOT EXISTS project_setting (
   created_at TEXT NOT NULL,
   PRIMARY KEY (project_id, key)
 );
+
+-- Team findings (schema 34): facts a builder reported for later builders. Agent text: data, never a rule.
+-- base_commit is the merge commit, NULL until the task merges. Rows are never deleted.
+CREATE TABLE IF NOT EXISTS team_finding (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  fact TEXT NOT NULL,
+  checked TEXT NOT NULL,
+  files TEXT NOT NULL,  -- JSON list of repo-relative files
+  created_at TEXT NOT NULL,
+  base_commit TEXT,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','dropped','merged','replaced')),
+  state_by TEXT,
+  state_reason TEXT,
+  merged_into TEXT,
+  PRIMARY KEY (project_id, id)
+);

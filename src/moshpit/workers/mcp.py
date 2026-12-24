@@ -34,7 +34,9 @@ class RunTools(Protocol):
     async def task_restart(self, task_id: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
     async def handoff(self, note: str) -> str: ...
-    async def done(self, summary: str, commits: list[str]) -> str: ...
+    @property
+    def team_findings(self) -> bool: ...  # moshpit_done takes findings
+    async def done(self, summary: str, commits: list[str], findings: object = None) -> str: ...
     async def decide(self, approval_id: str, decision: str, reason: str) -> str: ...
     async def escalate(self, approval_id: str, recommendation: str) -> str: ...
     async def propose_role(self, role: dict) -> str: ...
@@ -126,13 +128,18 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     async def handoff(args):
         return await guarded(tools.handoff, args["note"])
 
-    @tool("moshpit_done", "Mark the task ready for review. Give a short summary and the commits.",
-          {"type": "object", "properties": {
-              "summary": {"type": "string"},
-              "commits": {"type": "array", "items": {"type": "string"}}},
-           "required": ["summary"]})
+    done_text = "Mark the task ready for review. Give a short summary and the commits."
+    done_args: dict[str, Any] = {"summary": {"type": "string"}, "commits": {"type": "array", "items": {"type": "string"}}}
+    if getattr(tools, "team_findings", False):
+        done_text += (" findings is optional: 0 to 3 short facts that would help whoever changes the same files "
+                      "later, each with how you checked it and the files (on your branch) it is about. None is normal.")
+        done_args["findings"] = {"type": "array", "items": {"type": "object", "properties": {
+            "fact": {"type": "string"}, "checked": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}}}, "required": ["fact", "checked", "files"]}}
+
+    @tool("moshpit_done", done_text, {"type": "object", "properties": done_args, "required": ["summary"]})
     async def done(args):
-        return await guarded(tools.done, args["summary"], args.get("commits") or [])
+        return await guarded(tools.done, args["summary"], args.get("commits") or [], args.get("findings"))
 
     @tool("moshpit_ask_po",
           "Ask the product owner (PO) a business question: what to build, which behaviour, what to cut, what a "
