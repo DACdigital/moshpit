@@ -1,5 +1,8 @@
 """An agent proposes a new prompt text: who decides in each gate mode, what a decision does, and who may not decide.
 
+Goes through the app, so these modules are named here for tools/select_tests.py: moshpit.flow.service,
+moshpit.gates.routes, moshpit.gates.routing.
+
 Every secret here is made up. The project is a real git repository in a temporary folder."""
 
 import contextlib
