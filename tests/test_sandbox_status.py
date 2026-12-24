@@ -11,6 +11,14 @@ from moshpit.privacy import short_reason
 from moshpit.workers import claude
 from moshpit.workers.claude import ClaudeAdapter
 from tests.test_claude_adapter import FakeSDK, spec
+from tests.test_runs import Env
+
+
+@pytest.fixture
+def env(tmp_path, repo, monkeypatch):
+    e = Env(tmp_path, repo, monkeypatch)
+    yield e
+    e.close()
 
 
 def test_status_ok_when_the_tools_are_there(monkeypatch):
@@ -79,3 +87,14 @@ def test_moshpit_says_at_start_that_the_variable_is_not_supported(tmp_path, vari
         for route in ("/v1/health", "/v1/overview"):
             status = c.get(route).json()["sandbox"]
             assert status["ok"] is False and "No agent run starts" in status["message"]
+
+
+def test_a_supervised_project_starts_no_run_either(env, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+
+    async def go():
+        assert env.conn.execute("SELECT autonomy FROM project WHERE id = 'demo'").fetchone()[0] == "supervised"
+        rid = (await env.mgr.start_run("demo", "A-05", env.task()))["id"]
+        await env.until(lambda: env.mgr.get_run("demo", rid)["state"] == "failed")
+        assert not env.sdk.clients
+    asyncio.run(go())
