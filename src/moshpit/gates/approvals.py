@@ -5,6 +5,7 @@ the bus (after commit), so the UI and waiting workers can react.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -255,11 +256,12 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
                payload: dict | None = None, expires_at: str | None = None, prompt: dict | None = None,
-               defer: list | None = None) -> GateResult:
+               defer: list | None = None, effects: Callable[[dict], None] | None = None) -> GateResult:
     """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
 
     `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
     are appended to the list as (event, approval) for the caller to publish after its own commit.
+    `effects(approval)` runs for a gate approved at once, before "decided", as in `decide`; not with `defer`.
     `prompt` is a checked prompt change (prompt_edit.proposal); a payload cannot carry one of its own."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
@@ -343,7 +345,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     conn.commit()
     _publish(bus, "created", a)
     if auto:
-        _publish(bus, "decided", get(conn, project_id, aid))
+        _announce_decided(conn, bus, get(conn, project_id, aid), effects)
     return GateResult("approved" if auto else "pending", get(conn, project_id, aid), decision)
 
 
@@ -522,6 +524,17 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
                         f"approval {a['id']} is not set to be decided by the lead agent{escalated}")
 
 
+def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None) -> None:
+    """Run what the decision does, then publish "decided" with the approval as it is now (a failed step shows)."""
+    try:
+        if effects:
+            effects(a)
+    finally:  # the decision is committed: it is announced also when an effect fails
+        with contextlib.suppress(sqlite3.Error, GateError):  # not readable now: the earlier read goes out
+            a = get(conn, a["project_id"], a["id"])
+        _publish(bus, "decided", a)
+
+
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None, effects: Callable[[dict], None] | None = None) -> dict:
@@ -585,11 +598,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     conn.commit()
     if after:
         after()
-    try:
-        if effects:
-            effects(a)
-    finally:  # the decision is committed: it is announced also when an effect fails
-        _publish(bus, "decided", a)
+    _announce_decided(conn, bus, a, effects)
     return a
 
 

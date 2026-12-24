@@ -885,11 +885,10 @@ class FlowService:
         reason = discovery.override_reason(st)
         if reason:  # committed with the gate by raise_gate
             audit.record(c, pid, "raised override sign gate", "discovery", pid, {"reason": reason}, actor_id=self.actor)
-        res = approvals.raise_gate(c, self.bus, pid, "phase", discovery.GATE_TITLE,
-                                   payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
-                                            "skipped": skipped,
-                                            **({"override": True, "override_reason": reason} if reason else {})})
-        return self._gate_out(c, res)
+        return self._raise_gate(c, pid, "phase", discovery.GATE_TITLE,
+                                payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
+                                         "skipped": skipped,
+                                         **({"override": True, "override_reason": reason} if reason else {})})
 
     def send_back_discovery(self, c, pid: str, note: str) -> dict:
         """The PO sends Discovery back to fix: ready, challenge and verdict reset, the note goes to both roles,
@@ -1073,10 +1072,9 @@ class FlowService:
         if not version or not design.read_screens(p["repo_path"], version):
             raise GateError(409, "NO_DESIGN", "there is no design version with screens to approve")
         n_open = len(design.list_comments(c, pid, version, "open"))
-        res = approvals.raise_gate(c, self.bus, pid, "phase", f"Approve design v{version}",
-                                   payload={"phase_id": "design", "version": version, "open_comments": n_open,
-                                            "feasibility": design.get_feasibility(c, pid, version)})
-        return self._gate_out(c, res)
+        return self._raise_gate(c, pid, "phase", f"Approve design v{version}",
+                                payload={"phase_id": "design", "version": version, "open_comments": n_open,
+                                         "feasibility": design.get_feasibility(c, pid, version)})
 
     # Build -----------------------------------------------------------------------------------
 
@@ -2046,14 +2044,13 @@ class FlowService:
                 payload["gates_changed"] = shown
                 payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
             payload |= config  # and so is a change of what the agents are told or may run
-            res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
-                                       + (" (changes dependencies)" if found["dependency_files"] else "")
-                                       + (" (edits gate rules)" if gates_changed else "")
-                                       + (" (edits the project setup)" if config else "")
-                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
-                                       task_id=tid,
-                                       role=t["role_id"], payload=payload)
-            return self._gate_out(c, res)
+            return self._raise_gate(c, pid, "merge", f"Merge {t['branch']}: {t['title']}"
+                                    + (" (changes dependencies)" if found["dependency_files"] else "")
+                                    + (" (edits gate rules)" if gates_changed else "")
+                                    + (" (edits the project setup)" if config else "")
+                                    + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
+                                    task_id=tid,
+                                    role=t["role_id"], payload=payload)
         finally:
             with self._merge_lock:
                 self.checking.pop((pid, tid), None)
@@ -2155,9 +2152,9 @@ class FlowService:
             with self.conn() as c:
                 p = self.project(c, pid)
                 payload = acceptance.write_scenarios(c, self.bus, p, item, scenarios, note, agent_id=agent_id)
-                res = approvals.raise_gate(c, self.bus, pid, "spec", f"Approve acceptance scenarios {item}",
-                                           agent_id=agent_id, payload=payload)
-                return {"gate": self._gate_out(c, res), "payload": payload}
+                return {"gate": self._raise_gate(c, pid, "spec", f"Approve acceptance scenarios {item}",
+                                                 agent_id=agent_id, payload=payload),
+                        "payload": payload}
         out = await asyncio.to_thread(work)
         self._po_restarts.pop((pid, item), None)
         self._po_notes.pop((pid, item), None)
@@ -2932,10 +2929,14 @@ class FlowService:
 
     # gate side effects of the flow -----------------------------------------------------------
 
-    def _gate_out(self, c, res) -> dict:
+    def _raise_gate(self, c, pid: str, gate: str, title: str, **kw) -> dict:
+        """`approvals.raise_gate`; a gate approved at once runs its effects before "decided" is published."""
+        fx: dict = {}
+        res = approvals.raise_gate(c, self.bus, pid, gate, title,
+                                   effects=lambda a: fx.update(self.after_decision(c, a)), **kw)
         out = {"outcome": res.outcome, "approval": res.approval}
         if res.outcome == "approved" and res.approval:
-            out["effects"] = self.after_decision(c, res.approval)
+            out["effects"] = fx
         return out
 
     def after_decision(self, c, a: dict) -> dict:

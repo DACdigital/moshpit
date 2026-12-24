@@ -1,5 +1,5 @@
-"""A screen reloads on the "decided" event of an approval, and a waiting run goes on with it. So the event is sent
-after what the decision does is done: the recorded decisions are there when it arrives."""
+"""A screen reloads on the "decided" event of an approval. So the event is sent after what the decision does is
+done: the recorded decisions are there when it arrives."""
 import asyncio
 
 import pytest
