@@ -3,6 +3,7 @@
 Every folder here is a fake under this test's tmp_path. The real /dev/shm and /tmp are never a root.
 """
 
+import fcntl
 import os
 import resource
 import shutil
@@ -125,6 +126,21 @@ def test_each_run_in_memory_raises_what_the_next_one_needs(machine, started):
     assert machine.where() == "disk"
     assert len(list(machine.shm.glob("mpt-*"))) == 2  # the running runs' folders stayed through two later starts
     assert machine.where(TEST_TMP_MEMINFO=_meminfo(machine, 22)) == "shm"
+
+
+def test_a_run_waits_while_another_one_looks_at_the_memory_and_creates_its_folder(machine, started):
+    procs, _ = started
+    with open(machine.shm / f".mpt-lock-{os.getuid()}", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        proc = subprocess.Popen([sys.executable, str(HELPER), "true"], env=machine.env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(proc)
+        waiter = f" {proc.pid} "
+        until(lambda: any("->" in line and waiter in line for line in Path("/proc/locks").read_text().splitlines())
+              or proc.poll() is not None, "the run waits for the lock or has ended")
+        assert proc.poll() is None and machine.folders() == []
+
+    assert proc.wait(timeout=30) == 0
 
 
 def _meminfo(machine: Machine, gigabytes: int) -> str:
