@@ -1,0 +1,218 @@
+"""An agent proposes a new prompt text: who decides in each gate mode, what a decision does, and who may not decide.
+
+Every secret here is made up. The project is a real git repository in a temporary folder."""
+
+import pytest
+
+from moshpit import db
+from moshpit.digest import approval_message, build_digest
+from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
+from tests.conftest import run_git
+from tests.test_prompt_edit import (AGENT, AGENT_FILE, KEY, ROLE, ROLE_FILE, api, audit_rows, commit_file, log,  # noqa: F401
+                                    lose_the_database_write, refused, role_in_use, save, sent_prompt, view)
+
+P = "/v1/projects/demo"
+WORKER, LEAD = "A-05", "A-01"  # a backend-dev, the lead
+TEXT = "Play the riff."
+
+
+def set_gate(api, mode, autonomy="supervised"):  # noqa: F811
+    """The operator commits the mode of the role gate."""
+    f = api.repo / ".moshpit" / "gates.yaml"
+    text = f.read_text().replace("role: { mode: human }", f"role: {{ mode: {mode} }}")
+    f.write_text(text.replace("autonomy: supervised", f"autonomy: {autonomy}"))
+    run_git(api.repo, "commit", "-q", "--allow-empty", "-m", "gates", "--", ".moshpit/gates.yaml")
+    assert api.post(f"{P}/sync").status_code == 200
+
+
+def propose(api, agent=WORKER, kind="role", oid="backend-dev", text=TEXT, reason="the tests were skipped"):  # noqa: F811
+    return api.app.state.flow.propose_prompt("demo", agent, None, kind, oid, text, reason, lead=agent == LEAD)
+
+
+def decide(api, a, outcome="approve", **kw):  # noqa: F811
+    return api.post(f"{P}/approvals/{a['id']}/decide", json={"outcome": outcome}, **kw)
+
+
+def as_agent(api, a, outcome="approve", kind="lead", by=LEAD):  # noqa: F811
+    with db.connect(api.app.state.db_path) as c:
+        return approvals.decide(c, api.app.state.bus, "demo", a["id"], outcome, decider_kind=kind, decider_id=by,
+                                note="fine", reason="fine")
+
+
+def denied(call, status, code):
+    with pytest.raises(GateError) as e:
+        call()
+    assert (e.value.status, e.value.code) == (status, code), e.value.message
+
+
+def status(api, a):  # noqa: F811
+    return api.get(f"{P}/approvals/{a['id']}").json()["status"]
+
+
+# who proposes, for which text, and who decides in the modes human, lead, auto, and human in an autonomous project
+WHO = [
+    (WORKER, "role", "backend-dev", ("human", "lead", "lead", "lead")),  # its own prompt: never auto
+    (WORKER, "agent", WORKER, ("human", "lead", "lead", "lead")),
+    (LEAD, "role", "backend-dev", ("human", "human", "applied", "human")),  # nobody approves their own proposal
+    (LEAD, "agent", WORKER, ("human", "human", "applied", "human")),
+    (LEAD, "role", "lead", ("human", "human", "human", "human")),  # the lead's own prompt
+    (LEAD, "agent", LEAD, ("human", "human", "human", "human")),
+]
+MODES = [("human", "supervised"), ("lead", "supervised"), ("auto", "supervised"), ("human", "autonomous")]
+
+
+@pytest.mark.parametrize("n", range(len(MODES)), ids=["human", "lead", "auto", "autonomous"])
+def test_who_decides_and_an_approved_change_is_applied(api, n):  # noqa: F811
+    set_gate(api, *MODES[n])
+    for i, (agent, kind, oid, by_mode) in enumerate(WHO):
+        url, text = f"{P}/prompts/{kind}/{oid}", f"{TEXT} {i}"
+        before = view(api, url)["text"]
+        a = propose(api, agent, kind, oid, text)
+        who = by_mode[n]
+        if who == "applied":
+            assert a["status"] == "approved" and a["decided_by"] == "moshpit"
+        else:
+            assert (a["status"], a["mode"]) == ("open", who), (agent, kind, oid)
+            assert view(api, url)["text"] == before  # nothing is written before the decision
+            if who == "human":
+                with pytest.raises(GateError):
+                    as_agent(api, a)
+                assert decide(api, a).status_code == 200
+            else:
+                as_agent(api, a)
+        v = view(api, url)
+        assert v["text"] == text and v["problem"] is None
+        h = v["history"][0]
+        assert h["proposed_by"] == agent and h["reason"] == "the tests were skipped"
+        assert h["who"] == {"applied": "moshpit", "lead": LEAD, "human": api.app.state.actor}[who]
+        assert audit_rows(api)[0]["detail"]["approval"] == a["id"]
+    assert f"{TEXT} 2" in sent_prompt(api)
+
+
+def test_a_deny_rule_refuses_the_proposal(api):  # noqa: F811
+    set_gate(api, "deny")
+    denied(lambda: propose(api), 403, "GATE_DENIED")
+    denied(lambda: propose(api, LEAD, "role", "lead"), 403, "GATE_DENIED")
+
+
+def test_without_a_lead_agent_the_human_decides(api):  # noqa: F811
+    set_gate(api, "auto")
+    with db.connect(api.app.state.db_path) as c:
+        c.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'lead'")
+        c.commit()
+    assert propose(api)["mode"] == "human"
+
+
+def test_a_rejected_proposal_changes_nothing(api):  # noqa: F811
+    old, commits = view(api), log(api.repo, ROLE_FILE)
+    a = propose(api)
+    assert decide(api, a, "reject").status_code == 200
+    assert view(api) == old and log(api.repo, ROLE_FILE) == commits and not audit_rows(api)
+    assert old["text"] in sent_prompt(api)
+    assert propose(api)["status"] == "open"  # the next proposal is possible
+
+
+def test_the_switch_to_autonomous_gives_the_lead_only_what_it_may_decide(api):  # noqa: F811
+    own, others = propose(api, LEAD, "role", "lead"), propose(api, LEAD, "role", "reviewer")
+    worker = propose(api)
+    with db.connect(api.app.state.db_path) as c:  # the agent moved to another role: the gate still knows whose it was
+        c.execute("UPDATE agent SET role_id = 'reviewer' WHERE id = ?", (LEAD,))
+        c.commit()
+    assert api.put(f"{P}/autonomy", json={"autonomy": "autonomous"}).status_code == 200
+    modes = {a["id"]: a["mode"] for a in api.get(f"{P}/approvals").json()["items"]}
+    assert (modes[own["id"]], modes[others["id"]], modes[worker["id"]]) == ("human", "human", "lead")
+
+
+def test_the_control_mcp_cannot_decide_a_prompt_change(api):  # noqa: F811
+    a = propose(api)
+    for outcome in ("approve", "reject"):
+        denied(lambda o=outcome: as_agent(api, a, o, "mcp", "outside"), 403, "HUMAN_ONLY")
+    assert status(api, a) == "open"
+
+
+def test_the_approval_must_come_from_the_ui(api):  # noqa: F811
+    """An agent can reach the local port. A direct save asks for the same."""
+    a, old = propose(api), view(api)["text"]
+    foreign = {"origin": "http://evil.example", "sec-fetch-site": "cross-site"}
+    refused(decide(api, a, headers=foreign), 403, "FOREIGN_ORIGIN")
+    assert status(api, a) == "open" and view(api)["text"] == old
+    set_gate(api, "auto")
+    b = propose(api, LEAD, "agent", WORKER, "Use tabs.")
+    refused(api.post(f"{P}/approvals/{b['id']}/reverse", json={}, headers=foreign), 403, "FOREIGN_ORIGIN")
+    assert view(api, AGENT)["text"] == "Use tabs."
+
+
+def test_a_gate_raised_by_hand_carries_no_prompt_change(api):  # noqa: F811
+    """Only a checked proposal does: any local process can raise a gate with a payload of its own."""
+    set_gate(api, "auto")
+    old = view(api)
+    forged = {"kind": "role", "id": "backend-dev", "text": TEXT, "base": old["base"], "reason": "x", "human": False}
+    r = api.post(f"{P}/approvals", json={"gate": "role", "title": "x", "agent_id": LEAD, "payload": {"prompt": forged}})
+    assert r.status_code == 201 and "prompt" not in r.json()["payload"]
+    assert view(api) == old
+
+
+def test_a_proposal_for_a_text_that_changed_is_not_applied(api):  # noqa: F811
+    a = propose(api)
+    save(api, "A person was faster.")
+    r = decide(api, a)
+    refused(r, 409, "PROMPT_CHANGED")
+    assert "since the proposal" in r.json()["error"]["message"]
+    assert status(api, a) == "open" and view(api)["text"] == "A person was faster."
+    assert decide(api, a, "reject").status_code == 200
+    assert decide(api, propose(api)).status_code == 200 and view(api)["text"] == TEXT
+
+
+def test_a_save_that_fails_leaves_the_approval_open(api):  # noqa: F811
+    a, old = propose(api), view(api)["text"]
+    (api.repo / ROLE_FILE).write_text("half done")
+    refused(decide(api, a), 409, "PROMPT_UNCOMMITTED")
+    run_git(api.repo, "checkout", "--", ROLE_FILE)
+    assert status(api, a) == "open" and view(api)["text"] == old
+    assert decide(api, a).status_code == 200 and role_in_use(api) == TEXT
+
+
+def test_a_proposal_is_checked_before_it_is_stored(api):  # noqa: F811
+    for kw, http, code in (
+        ({"kind": "phase"}, 422, "BAD_PROMPT_KIND"), ({"kind": "agent; --"}, 422, "BAD_PROMPT_KIND"),
+        ({"oid": "reviewer"}, 403, "NOT_YOUR_PROMPT"), ({"kind": "agent", "oid": "A-06"}, 403, "NOT_YOUR_PROMPT"),
+        ({"agent": LEAD, "oid": "nobody"}, 404, "PROMPT_NOT_FOUND"),
+        ({"text": f"use {KEY}"}, 422, "PROMPT_HAS_SECRET"), ({"text": ""}, 422, "BAD_PROMPT_TEXT"),
+        ({"reason": " "}, 422, "BAD_REASON"), ({"reason": f"key {KEY}"}, 422, "BAD_REASON"),
+        ({"text": view(api)["text"]}, 409, "PROMPT_SAME"),
+    ):
+        denied(lambda kw=kw: propose(api, **kw), http, code)
+    assert api.get(f"{P}/approvals").json()["items"] == []
+
+
+def test_one_open_proposal_per_text(api):  # noqa: F811
+    a = propose(api)
+    with pytest.raises(GateError) as e:
+        propose(api, LEAD, text="Another text.")
+    assert e.value.code == "DUPLICATE_GATE" and a["id"] in e.value.message
+    assert propose(api, kind="agent", oid=WORKER)["status"] == "open"  # another text of the same agent
+
+
+def test_undo_of_an_automatic_change_brings_the_old_text_back(api):  # noqa: F811
+    set_gate(api, "auto")
+    old = view(api)["text"]
+    a = propose(api, LEAD)
+    assert role_in_use(api) == TEXT
+    r = api.post(f"{P}/approvals/{a['id']}/reverse", json={"note": "no"})
+    assert r.status_code == 200 and r.json()["status"] == "reversed"
+    assert view(api)["text"] == old == role_in_use(api) and view(api)["history"][0]["who"] == api.app.state.actor
+    b = propose(api, LEAD)
+    save(api, "A person changed it again.")
+    refused(api.post(f"{P}/approvals/{b['id']}/reverse", json={}), 409, "PROMPT_CHANGED")
+    assert status(api, b) == "approved" and view(api)["text"] == "A person changed it again."
+
+
+def test_the_lead_sees_the_whole_difference(api):  # noqa: F811
+    set_gate(api, "lead")
+    text = "\n".join(f"Rule {n} of the new text." for n in range(80))
+    a = propose(api, text=text)
+    with db.connect(api.app.state.db_path) as c:
+        for shown in (approval_message(c, "demo", a["id"]), build_digest(c, "demo")):
+            assert "+Rule 0 of" in shown and "+Rule 79 of" in shown and "-You are the backend developer" in shown
+            assert "the tests were skipped" in shown
