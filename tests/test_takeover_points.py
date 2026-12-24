@@ -249,3 +249,20 @@ def test_a_review_that_is_refused_for_the_task_state_takes_nothing_over(t):
         t.f.c.portal.call(t.flow.start_review, "demo", t.id)
 
     assert e.value.code == "NOT_IN_REVIEW" and t.in_project() == was
+
+
+def test_work_started_by_the_automatic_merge_request_reaches_the_loop(manual, monkeypatch):  # noqa: F811
+    f = manual
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    tid = f.plan_and_approve_specs()[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    flow, later = f.c.app.state.flow, []
+
+    async def note():
+        later.append(True)
+
+    # as a merge that a gate rule approves at once does, inside the request
+    monkeypatch.setattr(flow, "request_merge", lambda *a, **kw: flow._later(note))
+    f.c.portal.call(flow._auto_merge_request, "demo", tid)
+
+    f.until(lambda: later, "the work started from the thread ran")
