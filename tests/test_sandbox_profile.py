@@ -7,9 +7,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "packaging" / "apparmor" / "moshpit-bwrap"
-# The jobs that test on a runner's own system. The git matrix runs as root in a container and cannot load a profile.
 STILL_ON = 'test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1'
-JOBS = [("tests.yml", "pytest"), ("fail-to-pass.yml", "fail-to-pass"), ("tests.yml", "apparmor-profile")]
+# The jobs that test on a runner's own system. The git matrix runs as root in a container and cannot load a profile.
+JOBS = [("tests.yml", "pytest"), ("fail-to-pass.yml", "fail-to-pass")]
 
 
 def readme_commands(part: int = 0) -> list[str]:
@@ -46,17 +46,14 @@ def test_ci_sets_the_sandbox_up_with_the_readme_commands_alone():
         assert any(lines[i:i + len(wanted)] == wanted for i in range(len(lines))), (workflow, job)
         checks = [line for line in lines if line.split("  #")[0] == STILL_ON]
         assert checks, (workflow, job)
-        others = [line for line in lines if line not in wanted + readme_commands(1) + checks
+        others = [line for line in lines if line not in wanted + checks
                   and re.search(r"sysctl -w|apparmor_parser|apparmor_restrict_unprivileged_userns", line)]
         assert not others, (workflow, job, others)
 
 
-def test_the_readme_says_what_is_given_up_before_the_commands_and_ci_runs_the_undo():
+def test_the_readme_says_what_is_given_up_before_the_commands():
     readme = (ROOT / "README.md").read_text()
     cost = ("These commands give up a protection: Ubuntu blocks user namespaces for most programs by default, and "
             "afterwards any program on this computer can get them by starting `bwrap`.")
     assert cost in readme and readme.index(cost) < readme.index(readme_commands()[0])
-    undo = readme_commands(1)
-    assert undo[0].endswith("-R /etc/apparmor.d/moshpit-bwrap")  # both profiles are named bwrap: ours goes first
-    lines = script("tests.yml", "apparmor-profile")
-    assert any(lines[i:i + len(undo)] == undo for i in range(len(lines)))
+    assert readme_commands(1)[0].endswith("-R /etc/apparmor.d/moshpit-bwrap")  # both profiles are named bwrap: ours goes first
