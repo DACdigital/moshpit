@@ -205,6 +205,12 @@ def use_lfs(work, tmp_path, monkeypatch, where):
         (work / "sub/.gitattributes").write_text("*.bin filter=lfs\n")
         run_git(work, "add", "-A")
         run_git(work, "commit", "-qm", "attributes")
+    elif where == "the sent commit":  # the branch no longer names lfs
+        use_lfs(work, tmp_path, monkeypatch, "the task branch")
+        sent = run_git(work, "rev-parse", "HEAD")
+        run_git(work, "rm", "-q", "sub/.gitattributes")
+        run_git(work, "commit", "-qm", "attributes gone")
+        return sent
     else:
         run_git(work, "config", "filter.lfs.process", "git-lfs filter-process")
         if where == "inherited GIT_CONFIG":  # it would make git read that file and no other
@@ -213,13 +219,13 @@ def use_lfs(work, tmp_path, monkeypatch, where):
 
 
 @pytest.mark.parametrize("where", ["config", "include.path", "worktree config", "inherited GIT_CONFIG",
-                                   "info/attributes", "the task branch"])
+                                   "info/attributes", "the task branch", "the sent commit"])
 def test_a_project_that_uses_git_lfs_is_not_pushed(w, tmp_path, monkeypatch, where):
     w.start()
     w.project["repo_path"] = str(w.work)
-    if where == "the task branch":
-        use_lfs(w.work, tmp_path, monkeypatch, where)
-        sha = w.imported(run_git(w.work, "rev-parse", "HEAD"))
+    if where in ("the task branch", "the sent commit"):
+        sent = use_lfs(w.work, tmp_path, monkeypatch, where) or run_git(w.work, "rev-parse", "HEAD")
+        sha = w.imported(sent)
     else:
         sha = w.imported(w.commit({"t.txt": "task\n"}))
         use_lfs(w.work, tmp_path, monkeypatch, where)
@@ -229,10 +235,12 @@ def test_a_project_that_uses_git_lfs_is_not_pushed(w, tmp_path, monkeypatch, whe
     assert [t["id"] for t in task_push.not_pushed(w.conn, "p")] == ["T-1"]  # the project page lists it
 
 
-def test_a_project_config_that_cannot_be_read_is_not_pushed(w):
+@pytest.mark.parametrize("config", ["[broken\n", "[attr]\n\ttree = HEAD\n"], ids=["broken", "attr.tree"])
+def test_a_project_whose_git_lfs_use_cannot_be_told_is_not_pushed(w, config):
     w.task()
     w.project["repo_path"] = str(w.work)
-    (w.work / ".git" / "config").write_text("[broken\n")
+    with (w.work / ".git" / "config").open("a") as f:
+        f.write(config)
     assert not w.push()["ok"] and w.calls() == []
 
 

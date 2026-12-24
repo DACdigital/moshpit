@@ -292,10 +292,10 @@ def lfs_set_up(repo: Path | str, env: Mapping[str, str] | None = None) -> bool:
     return r.returncode == 0
 
 
-def uses_lfs(repo: Path | str, main_branch: str, branch: str | None = None, commit: str | None = None,
+def uses_lfs(repo: Path | str, main_branch: str, commit: str | None = None,
              env: Mapping[str, str] | None = None) -> bool:
     """True when the project uses git-lfs, which moshpit does not push: it is set up (`lfs_set_up`), or an attributes
-    file that the check at a run start reads names `lfs` (on `main_branch`, on `branch` and in `commit`). Raises when
+    file that the check at a run start reads names `lfs` (on `main_branch` and in `commit`, the one to be sent). Raises when
     it cannot tell. `env` is that of the git reads, for a caller with its own."""
     repo = Path(repo)
     if not os.path.lexists(repo / ".git"):
@@ -306,7 +306,7 @@ def uses_lfs(repo: Path | str, main_branch: str, branch: str | None = None, comm
     tree = _read(repo, env, "config", "--show-scope", "--get-all", "attr.tree")
     if tree.returncode not in (0, 1) or any(line.startswith((b"local", b"worktree")) for line in tree.stdout.split(b"\n")):
         raise ValueError("the project's git attributes cannot be told")
-    sources = _attribute_sources(repo, repo, env, main_branch, branch, commit)
+    sources = _attribute_sources(repo, repo, env, main_branch, commit=commit)
     return any("lfs" in _filters(text) for _, text, _, _ in sources)
 
 
@@ -424,6 +424,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
     repo = Path(repo)
     try:
         folder, env = repo, host_env(repo)
+        no_programs(repo, env)  # first: it refuses a config entry that moshpit does not run with
         if worktree and os.path.isdir(worktree):
             folder, env = Path(worktree), pinned(repo, worktree)[1]
         r = _read(folder, env, "config", "-z", "--show-scope", "--get-all", "attr.tree")

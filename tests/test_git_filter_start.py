@@ -344,9 +344,17 @@ def test_the_project_page_says_that_moshpit_does_not_push_git_lfs(env):
     set_up_lfs(env.repo)
 
     assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
-    run_git(env.repo, "config", "--unset", "filter.lfs.required")
+    run_git(env.repo, "config", "--remove-section", "filter.lfs")
     (env.repo / ".git/info/attributes").write_text("*.bin filter=lfs\n")  # named is enough: the push is refused too
     assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
+    (env.repo / ".git/config").write_text("[broken\n")  # it cannot be told: the page loads, without the note
+    assert project_detail(env.conn, "demo", None)["lfs_note"] is None
+
+
+def test_a_config_entry_moshpit_does_not_run_with_stops_the_check_itself(env):
+    run_git(env.repo, "config", "includeIf.onbranch:x.path", "other")
+    with pytest.raises(GateError, match="conditional include"):
+        gitsafe.check_filters(env.repo, "main")
 
 
 def test_the_system_attributes_file_is_the_one_git_names(env, tmp_path, monkeypatch):
