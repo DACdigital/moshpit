@@ -276,13 +276,17 @@ def lfs_set_up(repo: Path | str) -> bool:
     return _read(Path(repo), host_env(repo), "config", "--local", "--get-regexp", r"^filter\.lfs\.").returncode == 0
 
 
-def _tree_files(repo: Path, ref: str, shown: str) -> Iterator[tuple[str, str]]:
+def _tree_files(repo: Path, ref: str, shown: str, *, links: bool = False,
+                limits: tuple[float, int] | None = None) -> Iterator[tuple[str, str]]:
     """(how to name it, text) of every `.gitattributes` committed on `ref`, named `shown`; none when there is no such
-    ref."""
+    ref. `links`: of a linked one too, its target the text, as git reads it once only the index holds it. `limits`:
+    (seconds, bytes) for each git call."""
     env = host_env(repo)
     git = ["git", "-C", str(repo), *no_programs(repo, env)]
 
     def out(*args: str) -> bytes:
+        if limits:
+            return run_bounded(repo, *args, timeout=limits[0], max_output=limits[1])
         return subprocess.run([*git, *args], capture_output=True, env=env, check=True).stdout
 
     found = subprocess.run([*git, "show-ref", "--verify", "-q", ref], capture_output=True, env=env)
@@ -293,7 +297,7 @@ def _tree_files(repo: Path, ref: str, shown: str) -> Iterator[tuple[str, str]]:
     for entry in out("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
         meta, _, path = entry.partition(b"\t")
         # git reads no `.gitattributes` that is a link in the tree (mode 120000)
-        if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith(b"100"):
+        if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith((b"100", b"120") if links else b"100"):
             yield (f"`{os.fsdecode(path)}` on `{shown}`",
                    os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
 
@@ -301,8 +305,9 @@ def _tree_files(repo: Path, ref: str, shown: str) -> Iterator[tuple[str, str]]:
 def _own_folder_files(top: Path) -> Iterator[tuple[str, str]]:
     """(how to name it, text) of every `.gitattributes` of the task folder `top` that has its own git dir, and of its
     `.git/info/attributes`. An agent can write that git dir, so no git runs in the folder: these are plain file reads
-    that follow no link. What only the folder's index holds is not seen here: the take-over checks the commit made from
-    it. A repository inside the folder is read too."""
+    that follow no link; a linked `.gitattributes` gives its target as the text, which git takes once it is staged. What
+    only the folder's index holds is not seen here: the take-over checks the commit made from it. A repository inside
+    the folder is read too."""
     if top.is_symlink():
         raise ReadError("the task folder is a link")
 
@@ -315,9 +320,12 @@ def _own_folder_files(top: Path) -> Iterator[tuple[str, str]]:
     for folder, dirs, files in os.walk(top, onerror=fail):
         dirs[:] = [d for d in dirs if d != ".git"]
         parts = Path(folder).relative_to(top).parts
-        if ".gitattributes" in files and not os.path.islink(os.path.join(folder, ".gitattributes")):  # as git
-            name = "/".join((*parts, ".gitattributes"))
-            yield f"`{name}` in the task folder", read(parts, ".gitattributes")
+        path = os.path.join(folder, ".gitattributes")
+        shown = f"`{'/'.join((*parts, '.gitattributes'))}` in the task folder"
+        if os.path.islink(path):  # one to a folder is listed in `dirs`
+            yield shown, os.readlink(path)
+        elif ".gitattributes" in files:
+            yield shown, read(parts, ".gitattributes")
     with contextlib.suppress(FileMissing):
         yield "`.git/info/attributes` of the task folder", read((".git", "info"), "attributes")
 
@@ -378,13 +386,13 @@ def _outside_file(path: Path) -> str:
 
 def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
                   worktree: Path | str | None = None, *, own: bool = False,
-                  incoming: tuple[str, str] | None = None) -> None:
+                  incoming: tuple[str, str] | None = None, limits: tuple[float, int] | None = None) -> None:
     """Raise GateError 409 when an attributes file names a filter that an agent's git would skip without an error.
     The sandbox of agent Bash hides the user's config, and moshpit refuses a filter of the repo's own config other than
     git-lfs (`_check_entry`): so only git-lfs set up in the repo's own config is left. Read are `main_branch`, the
     task's `branch` and the files of its `worktree`, and what the config of the folder the agent works in adds.
     `own`: the worktree has its own git dir, which is not read with git (`_own_folder_files`); config is the project's.
-    `incoming` is (ref, name) of commits not yet on a branch of the project."""
+    `incoming` is (ref, name) of commits not yet on a branch of the project. `limits` as in `_tree_files`."""
     from moshpit.gates.errors import GateError
 
     def refuse(why: str) -> None:
@@ -409,7 +417,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
             a file of an own task folder)."""
             refs = [(f"refs/heads/{one}", one) for one in (main_branch, branch) if one]
             for ref, shown in [*refs, incoming] if incoming else refs:
-                for name, text in _tree_files(repo, ref, shown):
+                for name, text in _tree_files(repo, ref, shown, links=bool(incoming) and ref == incoming[0], limits=limits):
                     committed.update(_filters(text))
                     yield name, text, True, ""
             if own and worktree and os.path.lexists(worktree):

@@ -90,10 +90,11 @@ def _check_lfs(repo: Path | str, main: str, sha: str, timeout: float, max_output
             raise TakeoverRefused("lfs_missing")
 
 
-def _check_filters(repo: Path | str, main_branch: str, incoming: str, branch: str) -> None:
+def _check_filters(repo: Path | str, main_branch: str, incoming: str, branch: str, timeout: float,
+                   max_output: int) -> None:
     """The run start's filter check, on the fetched commit: a start cannot see what only a folder's index holds."""
     try:
-        gitsafe.check_filters(repo, main_branch, incoming=(incoming, branch))
+        gitsafe.check_filters(repo, main_branch, incoming=(incoming, branch), limits=(timeout, max_output))
     except GateError as e:
         raise TakeoverRefused("git_filter", f"the commits were not taken over: {e.message}") from None
 
@@ -190,7 +191,7 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
                 if not _ancestry(repo, main, sha):
                     raise TakeoverRefused("no_common_history")
                 _check_lfs(repo, main, sha, timeout, max_output)
-                _check_filters(repo, project["main_branch"], incoming, f"task/{task_id}")
+                _check_filters(repo, project["main_branch"], incoming, f"task/{task_id}", timeout, max_output)
                 _move(conn, bus, pid, task_id, repo, sha)
             finally:
                 drop()

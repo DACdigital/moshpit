@@ -10,6 +10,7 @@ from moshpit.flow import takeover
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
+from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import manual  # noqa: F401  (fixture)
 from tests.test_takeover_points import Task
 
@@ -116,6 +117,49 @@ def test_links_are_not_followed(repo, folder, tmp_path):
     check(repo, folder)
 
 
+@pytest.mark.parametrize("a_folder", [False, True])
+def test_a_link_whose_target_names_a_filter_is_refused(repo, folder, a_folder):
+    if a_folder:  # the folder walk then lists the link among the folders
+        (folder / "* filter=fake").mkdir()
+    (folder / ".gitattributes").symlink_to("* filter=fake")
+
+    refused(repo, folder, "`fake`, named in `.gitattributes` in the task folder")
+
+
+@pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
+def test_the_take_over_limits_hold_for_the_filter_check(repo, folder, conn, tmp_path):
+    was = run_git(repo, "rev-parse", "task/T-1")
+    (folder / ".gitattributes").write_text("#" * 20_000 + "\n")  # too large for the git-lfs check to read
+    run_git(folder, "add", ".gitattributes")
+    run_git(folder, "-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-q", "-m", "attributes")
+    project = {"id": "toy", "repo_path": str(repo), "main_branch": "main"}
+
+    with pytest.raises(takeover.TakeoverRefused) as e:
+        takeover.take_over(conn, None, project, "T-1", folder, data_dir=tmp_path / "data", max_output=10_000)
+
+    assert e.value.category == "import_failed"
+    assert run_git(repo, "rev-parse", "task/T-1") == was
+
+
+@pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
+@pytest.mark.parametrize("layout", ["own folder", "worktree"])
+def test_a_task_sent_back_in_a_project_with_a_refused_config_waits_in_the_queue(manual, layout):  # noqa: F811
+    if layout == "own folder":
+        t = Task(manual)
+        flow, tid = t.flow, t.id
+    else:
+        manual.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+        flow, tid = manual.c.app.state.flow, manual.plan_and_approve_specs()[0]
+        manual.until(lambda: manual.task(tid)["status"] == "ready", "ready")
+        manual.ok(manual.post(f"/tasks/{tid}/assign"), 201)
+        manual.wait_task(tid, "review")
+    run_git(manual.repo, "config", "filter.fake.clean", "cat")
+
+    assert manual.c.portal.call(flow._send_back, "demo", tid, "fix it") == "builder_queued"
+
+    assert [r["kind"] for r in manual.sql("SELECT kind FROM start_queue")] == ["builder_restart"]
+
+
 @pytest.mark.parametrize("odd", ["too large", "a pipe", "a folder that cannot be listed", "a linked git dir info",
                                  "a link in place of the folder"])
 def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, odd):
@@ -139,10 +183,13 @@ def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, odd):
 
 
 @pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
-@pytest.mark.parametrize("text", [FAKE, LFS])
-def test_a_commit_of_what_only_the_index_held_is_not_taken_over(repo, folder, conn, tmp_path, text):
+@pytest.mark.parametrize("text, linked", [(FAKE, False), (LFS, False), (FAKE, True)])
+def test_a_commit_of_what_only_the_index_held_is_not_taken_over(repo, folder, conn, tmp_path, text, linked):
     was = run_git(repo, "rev-parse", "task/T-1")
-    (folder / ".gitattributes").write_text(text)
+    if linked:  # git takes the target of a staged link as the text
+        (folder / ".gitattributes").symlink_to(text.strip())
+    else:
+        (folder / ".gitattributes").write_text(text)
     run_git(folder, "add", ".gitattributes")
     (folder / ".gitattributes").unlink()
     check(repo, folder)  # the start cannot see it
