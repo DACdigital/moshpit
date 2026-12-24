@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:  # the merge queue: the whole suite as on a push to main, under the required check names
 
 concurrency:
   group: tests-${{ github.ref }}
@@ -54,7 +55,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '0' || '1' }}  # the choice of tests reads the diff with the base
+          # off main the choice of tests reads the diff with the base; in the merge queue the schema check reads HEAD^1
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '0' || github.event_name == 'merge_group' && '2' || '1' }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
@@ -66,6 +68,10 @@ jobs:
       - name: Undeclared and unused dependencies
         if: matrix.part == 1  # the same in every part: once is enough
         run: uv run deptry src tools
+      - name: Schema versions follow merge order (merge queue)
+        # Two queued pull requests can take the same number and merge clean. HEAD^1 is what this entry is merged onto.
+        if: matrix.part == 1 && github.event_name == 'merge_group'
+        run: python3 tools/check_schema_versions.py --base 'HEAD^1'
       - name: No tracker ids in code
         if: matrix.part == 1  # the same in every part: once is enough
         run: scripts/check-tracker-ids.sh
