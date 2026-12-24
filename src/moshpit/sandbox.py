@@ -151,6 +151,25 @@ def stop_event() -> threading.Event | None:
     return _stop.get()
 
 
+@contextmanager
+def _interrupt_held() -> Iterator[list[bool]]:
+    """Hold Ctrl-C back and raise it on the way out; the yielded list is non-empty once it came. Raised where it lands,
+    it can fall inside `Thread.start`, where CPython turns it into a RuntimeError. Only the main thread gets it, and a
+    handler other than Python's own (the server's, or an ignored signal) raises nothing and stays."""
+    held: list[bool] = []  # a list, not an Event: a signal handler must take no lock
+    if (threading.current_thread() is not threading.main_thread()
+            or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
+        yield held
+        return
+    signal.signal(signal.SIGINT, lambda signum, frame: held.append(True))
+    try:
+        yield held
+    finally:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        if held:
+            raise KeyboardInterrupt
+
+
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
                    input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
@@ -166,52 +185,63 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
                input_data: bytes | None = None) -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
     `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own. `input_data` is written to
-    stdin, which is then closed (else stdin is /dev/null)."""
-    stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL if input_devnull else None
-    proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=stdin,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-                            pass_fds=tuple(pass_fds))
-    if input_data is not None:
-        threading.Thread(target=_feed, args=(proc, input_data), daemon=True).start()
-    over = threading.Event()
-    readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
-    for r in readers:
-        r.start()
-    limit = None
-    stop = _stop.get()
-    waiter = threading.Thread(target=proc.wait, daemon=True)
-    waiter.start()
-    end = timeout
-    step = 0.05
-    waited = 0.0
-    while waiter.is_alive():
-        waiter.join(step)
-        waited += step
-        if over.is_set():
-            limit = "output"
-            break
-        if waited >= end:
-            limit = "timeout"
-            break
-        if stop is not None and stop.is_set():
-            limit = "stopped"
-            break
-    if term_grace:  # SIGTERM first, so a process that can exit cleanly does
-        # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
-        _term_descendants(proc.pid)
-        try:
-            proc.wait(timeout=term_grace)
-        except subprocess.TimeoutExpired:
-            pass
-    _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
-    proc.wait()
-    for r in readers:
-        r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
-    if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
-        limit = "output"
-    reason = {"timeout": f"timed out after {int(timeout)}s",
-              "output": f"output over {max_output} bytes", "stopped": "moshpit is stopping", None: ""}[limit]
-    return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
+    stdin, which is then closed (else stdin is /dev/null). The group is in its own session, so a terminal's Ctrl-C
+    does not reach it: the group is killed here and then KeyboardInterrupt is raised."""
+    with _interrupt_held() as interrupted:
+        # A function of its own: its threads are freed when it returns, while the interrupt is still held. CPython only
+        # prints an exception raised while it frees a thread.
+        def held_run() -> RunResult:
+            stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL if input_devnull else None
+            proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=stdin,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                    pass_fds=tuple(pass_fds))
+            try:
+                if input_data is not None:
+                    threading.Thread(target=_feed, args=(proc, input_data), daemon=True).start()
+                over = threading.Event()
+                readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
+                for r in readers:
+                    r.start()
+                limit = None
+                stop = _stop.get()
+                waiter = threading.Thread(target=proc.wait, daemon=True)
+                waiter.start()
+                end = timeout
+                step = 0.05
+                waited = 0.0
+                while waiter.is_alive():
+                    waiter.join(step)
+                    waited += step
+                    if interrupted:
+                        break
+                    if over.is_set():
+                        limit = "output"
+                        break
+                    if waited >= end:
+                        limit = "timeout"
+                        break
+                    if stop is not None and stop.is_set():
+                        limit = "stopped"
+                        break
+                if term_grace:  # SIGTERM first, so a process that can exit cleanly does
+                    # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
+                    _term_descendants(proc.pid)
+                    try:
+                        proc.wait(timeout=term_grace)
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
+                proc.wait()
+            for r in readers:
+                r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
+            if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
+                limit = "output"
+            reason = {"timeout": f"timed out after {int(timeout)}s",
+                      "output": f"output over {max_output} bytes", "stopped": "moshpit is stopping", None: ""}[limit]
+            return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
+
+        return held_run()
 
 
 # bubblewrap -----------------------------------------------------------------------------------------------------
