@@ -74,7 +74,7 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     program.parent.mkdir()
     program.write_text(STAND_IN.format(log=log))
     program.chmod(0o755)
-    ssh = tmp_path / "ssh"  # the user's: what an address that the repo's config puts over ours would start
+    ssh = tmp_path / "ssh"  # the user's own ssh: no host git call starts it
     ssh.write_text(f'#!/bin/sh\necho "ssh $@" >> "{log}"\n')
     ssh.chmod(0o755)
     monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
