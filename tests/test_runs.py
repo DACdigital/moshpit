@@ -843,6 +843,54 @@ def handoff_behavior():
     return behavior
 
 
+def test_a_handoff_note_is_not_written_through_a_linked_folder(env, tmp_path):
+    outside, seen = tmp_path / "outside", {}
+    outside.mkdir()
+
+    async def behavior(client, text):
+        yield init_msg()
+        try:
+            seen["reply"] = await tools_of(client).handoff("goal: x.")
+        except ValueError as e:
+            seen["error"] = str(e)
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+    folder = env.mgr.data_dir / "handoff"
+    folder.mkdir(parents=True)
+    (folder / tid).symlink_to(outside)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert "cannot be read" in seen["error"] and str(env.mgr.data_dir) not in seen["error"]
+    assert list(outside.iterdir()) == []
+
+
+def test_a_handoff_note_is_saved_in_a_data_folder_that_does_not_exist_yet(env, tmp_path):
+    seen = {}
+
+    async def behavior(client, text):
+        yield init_msg()
+        env.mgr.data_dir = tmp_path / "new" / "data"  # the start of the run made the first one
+        seen["reply"] = await tools_of(client).handoff("goal: x.")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert seen["reply"] == "saved"
+    assert (tmp_path / "new" / "data" / "handoff" / tid / "A-05.1.md").read_text() == "goal: x."
+
+
 def test_context_meter_and_handoff_to_fresh_session(env):
     env.sdk.behavior = handoff_behavior()
     env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
