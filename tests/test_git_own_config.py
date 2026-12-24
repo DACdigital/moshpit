@@ -100,14 +100,19 @@ CALLS = {
 
 
 def touch(repo):
-    """A file of the submodule whose time is new: git reads it again, through the filter."""
-    (repo / "sm" / "README.md").write_text(f"changed {os.urandom(4).hex()}\n")
+    """A file of the submodule with a new time and the same size: git reads it again, through the filter."""
+    when = int.from_bytes(os.urandom(3))
+    os.utime(repo / "sm" / "README.md", (when, when))
 
 
 @pytest.mark.parametrize("call", CALLS)
 def test_a_submodule_with_a_filter_is_refused_on_each_call(submodule, call):
     repo, marker, prog = submodule
     run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    touch(repo)
+    plain(repo, "status")
+    assert marker.exists()
+    marker.unlink()
     touch(repo)
     with pytest.raises(GateError) as error:
         gitio.git(repo, *CALLS[call], check=False)
@@ -142,3 +147,14 @@ def test_status_and_diff_do_not_walk_into_a_submodule(submodule, tmp_path, monke
     assert not marker.exists()
     if call == ("diff", "HEAD"):
         assert plan.spec_diff(repo, "sm") is not None and not marker.exists()
+
+
+def test_a_submodule_of_a_task_worktree_is_checked_too(submodule, tmp_path):
+    repo, marker, prog = submodule
+    work = repo / ".worktrees" / "T-1"
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(work), "main")
+    run_git(work, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    run_git(work / "sm", "config", "filter.x.clean", str(prog))
+    with pytest.raises(GateError) as error:
+        gitsafe.run(repo, "status", "--porcelain", cwd=work)
+    assert error.value.code == "GIT_CONFIG_REFUSED" and not marker.exists()

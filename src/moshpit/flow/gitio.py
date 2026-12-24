@@ -19,6 +19,8 @@ REPO_LOCK = threading.RLock()
 
 def _plain(args: tuple[str, ...]) -> tuple[str, ...]:
     """A diff-like subcommand with PLAIN_DIFF, also for `--quiet`: `diff.trustExitCode` starts the program there too."""
+    if args[0] in ("status", "diff"):  # no second git in a submodule; `add`, `commit` and `merge` have no such option
+        args = (args[0], "--ignore-submodules=dirty", *args[1:])
     return (args[0], *PLAIN_DIFF, *args[1:]) if args[0] in DIFF_LIKE else args
 
 
@@ -31,7 +33,7 @@ def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.Complete
 
 def git_bytes(repo: Path | str, *args: str) -> subprocess.CompletedProcess[bytes]:
     """`git` with the output as bytes, for `-z` lists: a file name need not be UTF-8. The caller checks returncode."""
-    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, env=host_env(repo))
+    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, env=host_env(repo))
 
 
 def head(repo: Path | str, ref: str = "HEAD") -> str | None:

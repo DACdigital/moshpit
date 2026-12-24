@@ -3,7 +3,7 @@ is true (moshpit.flow.service, moshpit.gates.approvals)."""
 
 import pytest
 
-from moshpit.flow import service
+from moshpit.flow import merge, service
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
@@ -143,7 +143,8 @@ def set_status(f, tid, status):
 
 @pytest.mark.parametrize("code, retry", [
     ("MERGE_BLOCKED", True), ("REPO_DIRTY", True), ("WRONG_BRANCH", True), ("MERGE_CHECK_ERROR", True),
-    ("GIT_FAILED", True), ("GIT_CONDITIONAL_INCLUDE", True), ("GIT_COMMONDIR", True), ("MERGE_SCAN_FAILED", True), ("CHECKS_REQUIRED", True), ("MERGE_CREDENTIAL", False),
+    ("GIT_FAILED", True), ("GIT_CONDITIONAL_INCLUDE", True), ("GIT_COMMONDIR", True),
+    ("GIT_CONFIG_REFUSED", True), ("MERGE_SCAN_FAILED", True), ("CHECKS_REQUIRED", True), ("MERGE_CREDENTIAL", False),
     ("MERGE_CONFLICT", False), ("MERGE_FAILED", False), ("MERGE_HYGIENE", False), ("HUMAN_ONLY", False), ("SOMETHING_NEW", False)])
 def test_a_retry_is_offered_only_for_a_reason_the_person_can_clear_on_the_same_commit(gate, monkeypatch, code, retry):
     f, tid, aid = gate
@@ -199,27 +200,31 @@ def test_the_waiting_filter_gives_the_open_gates_and_the_merges_to_retry(gate):
     assert aid in [a["id"] for a in f.ok(f.get("/approvals"))["items"]]
 
 
-@pytest.mark.parametrize("brought", [True, False], ids=["the merge brings the entry", "the entry is there before"])
-def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merges(build_flow, brought):  # noqa: F811
+@pytest.mark.parametrize("during", [True, False], ids=["the entry appears during the merge", "the entry is there before"])
+def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merges(build_flow, monkeypatch, during):  # noqa: F811
     f = build_flow
     tid = build_one(f)[0]
     # the automatic result first: it must not be stored after the one for the new commit
     f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
-    if brought:
-        run_git(f.repo, "config", "include.path", "../team.cfg")  # a file of the tree, here not yet there
-        tree = f.repo / ".worktrees" / tid
-        (tree / "team.cfg").write_text('[includeIf "onbranch:task/**"]\n\tpath = other.cfg\n')
-        run_git(tree, "add", "team.cfg")
-        run_git(tree, "commit", "-q", "-m", "team config")
-        f.ok(f.post(f"/tasks/{tid}/checks/run"))  # for the new commit
+    entry = "includeif.onbranch:task/**.path"
+    if during:
+        real, added = merge.git, []
+
+        def git(repo, *args, **kwargs):
+            r = real(repo, *args, **kwargs)
+            if "--no-ff" in args and not added:
+                added.append(run_git(f.repo, "config", entry, "other.cfg"))
+            return r
+
+        monkeypatch.setattr(merge, "git", git)
     aid = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
-    if not brought:
-        run_git(f.repo, "config", "includeif.onbranch:task/**.path", "other.cfg")
+    if not during:
+        run_git(f.repo, "config", entry, "other.cfg")
     before = run_git(f.repo, "rev-parse", "main")
     reply = f.ok(f.decide(aid))["effects"]["merge"]
     assert reply["outcome"] == "failed" and reply["code"] == "GIT_CONDITIONAL_INCLUDE"
-    assert ("main already has the merge commit" in reply["message"]) == brought
-    if brought:
+    assert ("main already has the merge commit" in reply["message"]) == during
+    if during:
         assert run_git(f.repo, "log", "--format=%P", "-1", "main").split()[0] == before  # main has the merge commit
     else:
         assert run_git(f.repo, "rev-parse", "main") == before
@@ -230,7 +235,7 @@ def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merge
         assert reply["message"] in (warning or "") and retry
 
     card()  # while git is not run here
-    run_git(f.repo, "config", "--unset-all", "include.path" if brought else "includeif.onbranch:task/**.path")
+    run_git(f.repo, "config", "--unset-all", entry)
     card()
     f.ok(f.post(f"/tasks/{tid}/merge"))
     assert f.task(tid)["status"] == "done"

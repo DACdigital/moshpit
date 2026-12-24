@@ -33,7 +33,7 @@ Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
 
-moshpit does not run git in a repository whose own git config has a conditional include (`includeIf`). The error names the entry and the command that removes it. Includes in your user or system git config are not affected.
+moshpit does not run git in a repository whose own git config has a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands or a merge driver. The config of a checked-out submodule counts too. The error names the entry and the command that removes it. Includes in your user or system git config are not affected.
 
 ### Linux sandbox
 

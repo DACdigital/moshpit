@@ -78,16 +78,24 @@ def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[
     """NO_PROGRAMS, and the switch-off of every hook that the config of `repo` or of a submodule of it defines. Git 2.54
     and later runs such a hook without a hook file. It goes off by its name: the switch of a whole event does not hold
     when the config also uses the event's name as a hook's name. `env` is that of the call (`host_env(repo)` by default).
-    Raises GateError 409 when the repo's own config has a conditional include: git reads it again in a new worktree and
-    may then find other settings than the ones listed here."""
-    names = _hook_names(Path(repo), host_env(repo) if env is None else env)
+    Raises GateError 409 for an entry of the own config of the repo or of a checked-out submodule that moshpit does not
+    accept: see `_hook_names`."""
+    common = _common_dir(repo)
+    root = common.parent if common and common.name == ".git" else Path(repo).resolve()
+    names = _hook_names(Path(repo), host_env(repo) if env is None else env, root)
     # --config-env, not -c: a name may hold `=`, where -c would cut the key.
     return [*NO_PROGRAMS, *(f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" for name in sorted(names))]
 
 
-def _refuse_include(at: str, scope: str, origin: str, key: str) -> None:
-    """Raise for the conditional include `key`. `at` is the submodule's path, "" for the project itself. The message
-    names no path but those of the entry and of the submodule."""
+# The values of a filter that git-lfs itself writes. Any other filter, and any merge driver, is a program moshpit would
+# start on the host.
+GIT_LFS = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"),
+           "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
+
+
+def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str) -> None:
+    """Raise for the entry `key` of a repo's own config. `at` is the submodule's path, "" for the project itself. The
+    message names no path but those of the entry and of the submodule."""
     from moshpit.gates.errors import GateError
     file = Path(origin.removeprefix("file:"))
     git = f"git -C {shlex.quote(at)} config" if at else "git config"
@@ -97,29 +105,57 @@ def _refuse_include(at: str, scope: str, origin: str, key: str) -> None:
     else:
         where = f"--file <path of {shlex.quote(file.name)}>"
         note = f" The entry is in `{file.name}`, which an include.path pulls in."
-    raise GateError(409, "GIT_CONDITIONAL_INCLUDE", (
-        f"moshpit does not run git here: the repository's own git config has a conditional include, `{key}`. It can "
-        f"give a task worktree other settings than the ones moshpit reads first.{note} To remove it: "
+    raise GateError(409, code, (
+        f"moshpit does not run git here: the repository's own git config has {why}, `{key}`.{note} To remove it: "
         f"{git} {where} --unset-all {shlex.quote(key)}"))
 
 
-def _hook_names(repo: Path, env: Mapping[str, str], at: str = "") -> set[str]:
+def _in_project_files(path: Path, root: Path) -> bool:
+    """True when `path` is a file of the project at `root` that work in it can write: anything in the checkout, and in
+    its git folder what belongs to a worktree or a submodule."""
+    if not path.is_relative_to(root):
+        return False
+    parts = path.relative_to(root).parts
+    return parts[:1] != (".git",) or parts[1:2] in (("worktrees",), ("modules",))
+
+
+def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: str, value: str) -> None:
+    refuse = lambda why: _refuse("GIT_CONFIG_REFUSED", why, at, scope, origin, key)  # noqa: E731
+    if key.startswith("includeif."):
+        _refuse("GIT_CONDITIONAL_INCLUDE", "a conditional include, which can give a task worktree other settings than "
+                "the ones moshpit reads first", at, scope, origin, key)
+    if key == "include.path":
+        # Both as written and with its links followed: a link among the project's files can be pointed elsewhere.
+        target = (repo / origin.removeprefix("file:")).parent / os.path.expanduser(value)
+        if any(_in_project_files(Path(p), root) for p in (os.path.normpath(target), os.path.realpath(target))):
+            refuse("an include of a file among the project's files")
+    kind, _, variable = key.rpartition(".")
+    if kind.startswith("filter.") and variable in GIT_LFS and value not in GIT_LFS[variable]:
+        refuse("a filter that is not git-lfs")
+    if kind.startswith("merge.") and variable == "driver":
+        refuse("a merge driver")
+
+
+def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str = "") -> set[str]:
+    """The names of the hooks in the config of `repo` and of its checked-out submodules. On the way each entry of an own
+    config is checked (`_check_entry`); the user's own config is left alone."""
     def read(*args: str) -> list[str]:
         r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
         return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, or no repo yet
 
     # Every key is listed and filtered here: a pattern of git can miss a name, by the locale.
-    listed = read("config", "-z", "--list", "--name-only", "--show-scope", "--show-origin")
+    listed = read("config", "-z", "--list", "--show-scope", "--show-origin")
     names = set()
-    for scope, origin, key in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
-        if key.startswith("includeif.") and scope in ("local", "worktree"):  # the user's own config is left alone
-            _refuse_include(at, scope, origin, key)
+    for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
+        key, _, value = entry.partition("\n")
+        if scope in ("local", "worktree"):
+            _check_entry(repo, root, at, scope, origin, key, value)
         if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
     for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
         path = entry.partition("\t")[2]
         if entry.startswith("160000 ") and (repo / path / ".git").exists():
-            names |= _hook_names(repo / path, host_env(repo / path), f"{at}/{path}" if at else path)
+            names |= _hook_names(repo / path, host_env(repo / path), root, f"{at}/{path}" if at else path)
     return names
 
 
