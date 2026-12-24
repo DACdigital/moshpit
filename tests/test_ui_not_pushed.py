@@ -56,6 +56,9 @@ def test_an_autonomous_project_shows_what_the_push_still_needs(browser, app_url,
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_role("heading").first.wait_for()
         assert page.locator(BLOCK).count() == 0
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/gates")
+        page.get_by_role("button", name="Let it rip").get_by_text("Task branches are pushed to your git server").wait_for()
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
         conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = ?", (DEMO_ID,))
         conn.commit()
         page.reload()

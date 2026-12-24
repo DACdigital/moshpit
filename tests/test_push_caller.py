@@ -18,6 +18,7 @@ from moshpit.integrations import push, task_push
 from tests.conftest import fake_push_files, run_git
 from tests.flow_env import builder, commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
+from tests.test_mirror_trust_host import BLOB
 from tests.test_push import env  # noqa: F401  (fixture)
 from tests.test_push_task import BRANCH, FAKE_SSH, KEY, LS_REMOTE, PUSH, SERVER_MAIN, URL, w  # noqa: F401  (w is a fixture)
 from tests.waiting import until
@@ -83,6 +84,7 @@ def test_with_the_flag_off_nothing_changes_at_all(w, monkeypatch, flag):  # noqa
 
 def autonomous(w, **push):
     w.sql("UPDATE project SET autonomy = 'autonomous'")
+    (w.data / "known_hosts" / "p").write_text(f"forge.invalid ssh-ed25519 {BLOB}\n")
     w.configure(**{"task_branches": None, "branches": None, **push})
 
 
@@ -94,7 +96,10 @@ def test_in_autonomous_mode_a_task_branch_is_pushed_without_a_switch(w):  # noqa
 
 
 @pytest.mark.parametrize(("push", "outcome"), [
-    ({"task_branches": False}, "off"), ({"branches": []}, "skipped"), ({"branches": ["main"]}, "skipped")], ids=str)
+    ({"task_branches": False}, "off"), ({"branches": []}, "skipped"), ({"branches": ["main"]}, "skipped"),
+    *(({key: False}, "failed") for key in ("task_branch", "task-branches", "taskBranches", "Task_branches")),
+    ({"branch": ["main"]}, "failed"), ({"task_branch": False, "task_branches": True}, "failed"),
+    ({"task_branch": True, "task_branches": False}, "off")], ids=str)
 def test_what_the_person_wrote_wins_over_the_default(w, push, outcome):  # noqa: F811
     w.task()
     autonomous(w, **push)
@@ -134,8 +139,12 @@ MISSING = {
     "no key file": (lambda w: autonomous(w, key="/no/such/key"), ("push.key",)),
     "a key of an unknown user": (lambda w: autonomous(w, key="~no-such-user-fake/k"), ("push.key",)),
     "no confirmed host key": (no_host_key, ("mirror trust-host p",)),
+    "a host key of another host": (lambda w: autonomous(w, remote="git@other.invalid:o/r.git"), ("mirror trust-host p",)),
+    "a host key of another port": (lambda w: autonomous(w, remote="ssh://git@forge.invalid:2222/o/r.git"),
+                                   ("mirror trust-host p",)),
+    "a key nobody knows": (lambda w: autonomous(w, task_branch=False), ("p.push has unknown keys: task_branch (",)),
     "no mirror": (no_mirror, ("mirror setup p",)),
-    "no main in the mirror": (no_main, ("mirror confirm-main",)),
+    "no main in the mirror": (no_main, ("a main branch in the push mirror, confirmed by you: run `moshpit mirror setup p`",)),
     "a mirror that cannot be used": (altered_mirror, ("the mirror config or its check file does not match",)),
     "a file that cannot be read": (lambda w: (w.data / "integrations.yaml").write_text("a: ["), ("integrations.yaml",)),
 }
@@ -160,9 +169,10 @@ def test_the_page_says_nothing_when_the_push_is_switched_off(w):  # noqa: F811
     assert task_push.not_pushed(w.conn, "p") == []
 
 
-def test_a_run_of_an_autonomous_project_without_a_server_leaves_no_audit_row(w):  # noqa: F811
+@pytest.mark.parametrize("unset", ["remote", "key"])
+def test_a_run_of_an_autonomous_project_without_a_server_leaves_no_audit_row(w, unset):  # noqa: F811
     w.task()
-    autonomous(w, remote=None, key=None)
+    autonomous(w, **{unset: None})
     assert noted(w) is None and w.push()["outcome"] == "off" and w.rows() == []
 
 

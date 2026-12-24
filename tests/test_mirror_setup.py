@@ -220,7 +220,8 @@ def test_setup_on_a_ready_mirror_with_no_forge_fetches_nothing(project, monkeypa
     project.configure(None, key=None)
     project.reachable(False)
     assert project.setup() == 0
-    assert "already set up" in capsys.readouterr().out and project.ref(MAIN) == main
+    out = capsys.readouterr().out
+    assert "already set up" in out and "pushes task branches" not in out and project.ref(MAIN) == main
 
 
 # ---------------------------------------------------------------- pending, and confirm
