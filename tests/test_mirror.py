@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import gitsafe, mirror
+from moshpit import gitsafe, mirror, mirror_remote
 from moshpit.flow.gitio import REPO_LOCK
+from tests.test_mirror_remote import KEY_LINE
 from tests.waiting import until
 
 PID = "toy"
@@ -414,7 +415,9 @@ def test_every_category_has_a_message_and_a_row_in_the_tables():
         "host_key", "bad_remote", "bad_ref", "missing_ref", "moved", "main_pending", "no_server_main", "remote_failed", "bad_path", "bad_key", "bad_timeout",
         "git_failed", "git_too_old"} | {  # the network side and the runner: tests/test_mirror_remote.py
         "no_sandbox", "agent_repo", "no_branch", "main_set", "import_failed",
-        "bad_task_id", "no_main", "no_task_branch", "not_fast_forward", "no_common_history"}  # tests/test_mirror_import.py
+        "bad_task_id", "no_main", "no_task_branch", "not_fast_forward", "no_common_history"} | {  # tests/test_mirror_import.py
+        "not_waiting", "sha_mismatch", "too_large",
+        "not_recorded", "main_not_recorded"}  # tests/test_mirror_setup.py
     assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
 
 
@@ -446,7 +449,7 @@ def test_a_refused_host_key_has_a_category_too():
     assert gitsafe.HostKeyNotTrusted("x").category == "host_key"
 
 
-# ---------------------------------------------------------------- the locks (spec 4.8: REPO_LOCK, then the flock)
+# ---------------------------------------------------------------- the locks (spec 4.8: the file lock, never REPO_LOCK)
 
 
 def _in_thread(fn):
@@ -486,12 +489,11 @@ def test_the_lock_file_is_beside_the_mirror_not_in_it_and_private(made, data):
         assert lock == mirror.lock_path(data, PID)
 
 
-def test_inside_the_locks_both_are_held(made, data):
+def test_inside_the_locks_the_file_lock_is_held_and_the_repo_lock_is_free(made, data):
     lock = mirror.lock_path(data, PID)
     with mirror.locks(data, PID):
-        assert not _repo_lock_free()
+        assert _repo_lock_free()
         assert not _flock_free(lock)
-    assert _repo_lock_free()
     assert _flock_free(lock)
 
 
@@ -502,33 +504,39 @@ def test_the_flock_and_repo_lock_are_released_when_the_body_raises(made, data):
     assert _flock_free(mirror.lock_path(data, PID))
 
 
-def test_repo_lock_is_taken_before_the_flock(made, data):
-    """Hold the flock from outside. A second thread entering `locks` blocks on it, and by then it must already
-    own REPO_LOCK: that is the order of spec 4.8 (a different order could deadlock against the flow's own lock)."""
+def test_who_waits_for_a_mirror_leaves_the_repo_lock_free(made, data):
+    """Another process (`mirror setup`) can hold the file lock for minutes. A thread that waits for it must not hold
+    REPO_LOCK, which every project shares."""
     lock = mirror.lock_path(data, PID)
-    with mirror.locks(data, PID):
-        pass  # makes the lock file
     outside = os.open(lock, os.O_RDWR)
     fcntl.flock(outside, fcntl.LOCK_EX)
-    entered, leave = threading.Event(), threading.Event()
+    started, entered = threading.Event(), threading.Event()
 
     def worker():
+        started.set()
         with mirror.locks(data, PID):
             entered.set()
-            leave.wait(30)
 
     t = threading.Thread(target=worker)
     t.start()
     try:
-        until(lambda: not _repo_lock_free(), "the worker owns REPO_LOCK while it waits for the flock")
-        assert not entered.is_set()
+        assert started.wait(30) and not entered.wait(0.3)
+        assert _repo_lock_free()
     finally:
         fcntl.flock(outside, fcntl.LOCK_UN)
         os.close(outside)
-        until(entered.is_set, "the worker got the flock after the outside holder left")
-        leave.set()
+        assert entered.wait(30), "the worker got the lock after the outside holder left"
         t.join(30)
-    assert _repo_lock_free() and _flock_free(lock)
+    assert _flock_free(lock)
+
+
+def test_the_mirrors_of_two_projects_do_not_wait_for_each_other(made, data):
+    def other():
+        with mirror.locks(data, "other"):
+            return True
+
+    with mirror.locks(data, PID):
+        assert _in_thread(other)
 
 
 def _push_lock_file(data: Path) -> Path:
@@ -541,7 +549,7 @@ def test_the_push_lock_leaves_the_repo_locks_free_and_ends_with_its_block(made, 
         assert stat.S_IMODE(os.lstat(_push_lock_file(data)).st_mode) == 0o600
         assert not _flock_free(_push_lock_file(data))
         assert _repo_lock_free()
-        with mirror.locks(data, PID):  # the order: push lock, then the repo locks
+        with mirror.locks(data, PID):  # the order: push lock, then the mirror's lock
             assert not _flock_free(_push_lock_file(data))
         assert _repo_lock_free() and not _flock_free(_push_lock_file(data))
     with pytest.raises(RuntimeError, match="boom"), mirror.push_lock(data, PID):
@@ -605,8 +613,8 @@ def test_opened_checks_under_the_locks_and_releases_them(made, data):
     lock = mirror.lock_path(data, PID)
     with mirror.opened(data, PID, MAIN) as m:
         assert m == made
-        assert not _repo_lock_free() and not _flock_free(lock)
-    assert _repo_lock_free() and _flock_free(lock)
+        assert _repo_lock_free() and not _flock_free(lock)
+    assert _flock_free(lock)
 
 
 def test_opened_refuses_a_tampered_mirror_and_leaves_no_lock_behind(made, data):
@@ -614,6 +622,38 @@ def test_opened_refuses_a_tampered_mirror_and_leaves_no_lock_behind(made, data):
     with pytest.raises(mirror.MirrorUnavailable), mirror.opened(data, PID, MAIN):
         pytest.fail("the body must not run")
     assert _repo_lock_free() and _flock_free(mirror.lock_path(data, PID))
+
+
+SHARED_DIRS = [("mirrors", lambda data: mirror.create(data, PID, MAIN, repo_path=None), "symlink"),
+               ("known_hosts", lambda data: mirror_remote.trust_host(
+                   data, PID, KEY_LINE, confirmed_fingerprint=mirror_remote.host_key_fingerprint(KEY_LINE)), "host_key")]
+
+
+@pytest.mark.parametrize("name,make,refused", SHARED_DIRS, ids=[d[0] for d in SHARED_DIRS])
+@pytest.mark.parametrize("kind", ["good", "symlink"])
+def test_a_shared_dir_that_another_project_makes_at_the_same_moment_is_used_and_still_checked(
+        data, tmp_path, monkeypatch, name, make, refused, kind):
+    """All projects share these dirs. The other project's `mkdir` comes between this one's look and its own."""
+    shared, real, looked = data / name, os.path.lexists, []
+
+    def lexists(path):
+        if Path(path) != shared or looked:
+            return real(path)
+        looked.append(path)
+        if kind == "good":
+            shared.mkdir(mode=0o700)
+        else:
+            (tmp_path / "elsewhere").mkdir(mode=0o700)
+            shared.symlink_to(tmp_path / "elsewhere")
+        return False
+    monkeypatch.setattr(os.path, "lexists", lexists)
+    if kind == "good":
+        make(data)
+        assert list(shared.iterdir())
+    else:
+        assert _refusal(lambda: make(data)).category == refused
+        assert not list((tmp_path / "elsewhere").iterdir())
+    assert looked
 
 
 def test_create_runs_under_the_locks(data):
@@ -631,8 +671,8 @@ def test_create_runs_under_the_locks(data):
     t = threading.Thread(target=worker)
     t.start()
     try:
-        until(lambda: not _repo_lock_free(), "create owns REPO_LOCK while it waits for the flock")
-        assert not done.is_set() and not (mirrors_of(data) / f"{PID}.git").exists()
+        assert not done.wait(0.3) and not (mirrors_of(data) / f"{PID}.git").exists()
+        assert _repo_lock_free()
     finally:
         fcntl.flock(outside, fcntl.LOCK_UN)
         os.close(outside)

@@ -60,6 +60,22 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _client_on_loopback():
+    """moshpit answers only on localhost or an IP address, so a TestClient that names no base_url uses loopback in
+    place of its own "testserver". A websocket test gives a full ws:// URL: the client ignores base_url there."""
+    from fastapi.testclient import TestClient
+
+    real = TestClient.__init__
+
+    def init(self, app, base_url="http://127.0.0.1", *args, **kwargs):
+        real(self, app, base_url, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "__init__", init)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_folders_beside_tmp_path(request, tmp_path):
     """pytest deletes the tmp_path of a passed test, but not the folders tests make beside it (`<tmp_path>-repo`)."""
@@ -159,10 +175,18 @@ def _forge_scope(tmp_path):
 @pytest.fixture(autouse=True)
 def _no_real_cli(monkeypatch):
     """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
-    sets its own)."""
+    sets its own). That path is no program, so its version is answered here; every other one is really asked."""
     from moshpit.workers import claude
 
     monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
+    real = claude.cli_version_line
+
+    async def version_line(cli_path, env, timeout):
+        if env["MOSHPIT_CHILD_CLI"] == "/FAKE/claude":
+            return ".".join(map(str, claude.MIN_CLI)).encode()
+        return await real(cli_path, env, timeout)
+
+    monkeypatch.setattr(claude, "cli_version_line", version_line)
 
 
 @pytest.fixture(autouse=True)

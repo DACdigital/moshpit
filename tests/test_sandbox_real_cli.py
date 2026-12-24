@@ -4,6 +4,7 @@ fail, and do not skip, on a machine without the sandbox tools."""
 import asyncio
 import os
 import tempfile
+from pathlib import Path
 
 import pytest
 from claude_agent_sdk import ClaudeSDKClient
@@ -21,13 +22,21 @@ def _real_cli(monkeypatch):
     monkeypatch.setattr(claude, "resolve_cli", resolve_cli)  # the suite points it at a fake path
 
 
-def drive(tmp_path, commands, path_front=None):
-    """One run of the real CLI in `tmp_path/work`: the events it gave, what the commands wrote, and the whole tool
+@pytest.fixture
+def disk():
+    """The folder of one run, outside /dev. The temp folder of a test run is usually in /dev/shm, and the CLI's sandbox
+    gives no write access below /dev/ and mounts its own /dev there."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        yield Path(folder)
+
+
+def drive(folder, commands, path_front=None):
+    """One run of the real CLI in `folder/work`: the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
-    work, config = tmp_path / "work", tmp_path / "config"
+    work, config = folder / "work", folder / "config"
     work.mkdir()
     config.mkdir()
-    stage_wrapper(tmp_path / "data")
+    stage_wrapper(folder / "data")
 
     async def go(url, short):
         env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "fake-key", "TMPDIR": short,
@@ -56,18 +65,18 @@ def drive(tmp_path, commands, path_front=None):
     return events, ran.read_text().split() if ran.exists() else [], results
 
 
-def test_bash_runs_inside_the_sandbox(tmp_path):
-    events, ran, full = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX])
+def test_bash_runs_inside_the_sandbox(disk):
+    events, ran, full = drive(disk, [IN_SANDBOX, IN_SANDBOX])
     assert ran == ["1", "1"], full
 
 
-def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_path):
-    broken = tmp_path / "bin"
+def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(disk):
+    broken = disk / "bin"
     broken.mkdir()
     (broken / "socat").write_text("#!/bin/sh\nexit 1\n")
     (broken / "socat").chmod(0o755)
 
-    events, ran, full = drive(tmp_path, [IN_SANDBOX, IN_SANDBOX], path_front=broken)
+    events, ran, full = drive(disk, [IN_SANDBOX, IN_SANDBOX], path_front=broken)
 
     assert ran == [], full
     results = [e.data for e in events if e.kind == "tool_result"]
@@ -80,8 +89,8 @@ def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_p
 
 
 @pytest.mark.parametrize("text", ["Exit code 1\nSandbox is required but failed to initialize: x", "no such file"])
-def test_the_output_of_a_failed_command_stops_no_run(tmp_path, text):
+def test_the_output_of_a_failed_command_stops_no_run(disk, text):
     command = "printf '%s\\n' " + " ".join(f"'{line}'" for line in text.split("\n")[1:] or [text]) + "; exit 1"
     succeeds = command.removesuffix("; exit 1")  # the same words from a command that did not fail
-    events, ran, full = drive(tmp_path, [command, succeeds, IN_SANDBOX])
+    events, ran, full = drive(disk, [command, succeeds, IN_SANDBOX])
     assert ran == ["1"] and not [e for e in events if e.kind == "error"], full

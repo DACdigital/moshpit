@@ -17,7 +17,7 @@ You need:
 - Python 3.12 and [uv](https://docs.astral.sh/uv/).
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
-- [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below).
+- [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below). Runs use the CLI that `uv sync` installs, or the `claude` on your `PATH` if there is none. It must be 2.1.248 or newer: no run starts on an older one.
 - On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
@@ -29,7 +29,7 @@ uv run moshpit serve                 # http://127.0.0.1:8765, local only
 uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's current branch (main when it exists), register the project
 ```
 
-Open http://127.0.0.1:8765 in a browser.
+Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused.
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
 
@@ -37,7 +37,25 @@ Open http://127.0.0.1:8765 in a browser.
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
 
-Allow it for `bwrap` only. Do not turn the restriction off for the whole system. Restart moshpit afterwards. The commands for Ubuntu will be added here when they are tested.
+Allow it for `bwrap` only. Do not turn the restriction off for the whole system. On Ubuntu 24.04 and later, run this once from the moshpit folder, then restart moshpit.
+
+These commands give up a protection: Ubuntu blocks user namespaces for most programs by default, and afterwards any program on this computer can get them by starting `bwrap`.
+
+```sh
+sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+```
+
+The commands load the profile in [packaging/apparmor/moshpit-bwrap](packaging/apparmor/moshpit-bwrap). CI runs these commands. moshpit never asks for admin rights and changes no system setting.
+
+If your system has Ubuntu's own profile for `bwrap` (`bwrap-userns-restrict`), the commands turn it off, also after a restart. That profile stops programs started through `bwrap` from using user namespaces to gain extra rights. The file itself is not changed. To undo everything (agent runs then stop working):
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
+sudo rm /etc/apparmor.d/moshpit-bwrap
+if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+```
 
 ### Sign-in
 
@@ -173,13 +191,30 @@ my-project:
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
-  - Push also needs the forge host key confirmed; nothing in the app does that yet.
+  - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
+  - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.
   - A milestone becomes a module, a roadmap item a work item, and a task a sub work item. Task states map to Plane states.
   - Only an allow list of Plane tools is called. Each call must carry the configured project id.
   - The Plane token is passed to the MCP server process only. It is never logged.
+
+### Push mirror
+
+The mirror is moshpit's own bare copy of a project, in the data dir, where agents cannot write. Set it up from a terminal. No API route or agent tool runs these commands.
+
+```
+uv run moshpit mirror trust-host <project id>          # pin the forge's ssh host key: paste the fingerprint the forge publishes
+uv run moshpit mirror setup <project id>               # make the mirror and give it its main branch
+uv run moshpit mirror confirm-main <project id> <sha>  # take the commit that `setup` showed as main
+```
+
+Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
+
+- `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
+- `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again: while the mirror has no main, it replaces the waiting commit with your clone's main of now, so to refuse a commit, change your clone and run `setup` again. On a set-up mirror it only fetches the forge's main; the mirror's main does not move.
+- One import of your clone may send at most 2 GiB (compressed).
 
 ## Lead and reviews
 
