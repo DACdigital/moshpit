@@ -507,18 +507,80 @@ def alive(pid):
     return True
 
 
-def test_a_mutant_that_runs_past_the_cap_is_not_caught_and_leaves_no_process(repo, tmp_path, capsys, monkeypatch):
+def test_a_mutant_that_runs_past_the_cap_is_not_caught_and_leaves_no_process(repo, tmp_path, capsys):
     pid = tmp_path / "pid"
     commit(repo, {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": TEST_COUNT_DOWN.format(pid=str(pid))})
 
-    # The clock jumps once the first test run has started: the run before any change gets 600 s, the mutant 3 s.
-    code = guard_mutation.check(repo, "main", "", 10, 600, now=lambda: 597.0 if pid.exists() else 0.0)
+    # A clock that stands still: every run gets 20 s, which the mutant, looping for ever, uses up.
+    code = guard_mutation.check(repo, "main", "", 10, 20, now=lambda: 0.0)
     out = capsys.readouterr().out
 
     assert code == 3, out
     assert "not checked (time cap) src/loop.py:2 " in out and "the test run was cut off" in out, out
     assert not lines_of(out, "caught")
     until(lambda: not alive(int(pid.read_text())), "the cut-off test run is gone")
+
+
+def test_a_mutant_that_hangs_a_test_is_not_checked_and_not_caught(repo, tmp_path, capsys):
+    tests = TEST_COUNT_DOWN.format(pid=str(tmp_path / "pid")).replace(
+        "def test_negative", "@pytest.mark.timeout(3)\ndef test_negative")
+    commit(repo, {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": tests})
+
+    code, out = check(repo, capsys)
+
+    assert code == 3, out
+    assert "guard-mutation: not checked (hang) src/loop.py:2 " in out, out
+    assert not lines_of(out, "caught") and "PASS" not in out
+
+
+# --- which tests run first ----------------------------------------------------------------------------------------
+
+def logging_test(log, label, body):
+    return (f"def test_{label}():\n    with open({str(log)!r}, 'a') as f:\n        f.write('{label}\\n')\n"
+            f"    {body}\n")
+
+
+CATCHES = "with pytest.raises(ValueError):\n        div(1, 0)"
+MISSES = "assert div(4, 2) == 2"
+
+
+def ordered_repo(repo, tmp_path, changed, module, rest):
+    """One added guard and three tests that can see it: one the branch adds, one in test_calc.py, one elsewhere."""
+    log = tmp_path / "order.log"
+    head = "import pytest\nfrom calc import div\n\n\n"
+    run_git(repo, "checkout", "-q", "main")
+    commit(repo, {"tests/test_calc.py": head + logging_test(log, "module", module),
+                  "tests/test_a_rest.py": head + logging_test(log, "rest", rest)})
+    run_git(repo, "checkout", "-q", "-B", "pr")
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_z_new.py": head + logging_test(log, "changed", changed)})
+    return log
+
+
+@pytest.mark.parametrize(("changed", "module", "rest", "ran", "code"), [
+    # the last run of a caught guard is the failed test again, on the unchanged copy
+    pytest.param(CATCHES, CATCHES, CATCHES, ["changed", "changed"], 0, id="a changed test catches it: nothing else runs"),
+    pytest.param(MISSES, CATCHES, CATCHES, ["changed", "module", "module"], 0, id="then the module's own tests"),
+    pytest.param(MISSES, MISSES, CATCHES, ["changed", "module", "rest", "rest"], 0, id="then the rest"),
+    pytest.param(MISSES, MISSES, MISSES, ["changed", "module", "rest"], 1, id="every related test before it survives"),
+])
+def test_the_tests_run_nearest_first_and_stop_at_the_first_failure(repo, tmp_path, capsys, changed, module, rest, ran, code):
+    log = ordered_repo(repo, tmp_path, changed, module, rest)
+
+    got, out = check(repo, capsys)
+
+    assert got == code, out
+    assert log.read_text().split() == ran, out
+
+
+def test_a_changed_test_counts_for_a_guard_in_a_file_it_does_not_name(repo, capsys):
+    reaches = ("import importlib\nimport pytest\n\n\ndef test_reaches():\n"
+               "    with pytest.raises(ValueError):\n        importlib.import_module('o' + 'ther').f(None)\n")
+    commit(repo, {"src/other.py": "def f(x):\n    if x is None:\n        raise ValueError('x')\n    return x\n",
+                  "tests/test_reach.py": reaches})
+
+    code, out = check(repo, capsys)
+
+    assert code == 0 and "caught src/other.py:2 " in out, out
 
 
 @pytest.mark.parametrize("files", [
