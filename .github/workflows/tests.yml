@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:  # the merge queue: the whole suite as on a push to main, under the required check names
 
 concurrency:
   group: tests-${{ github.ref }}
