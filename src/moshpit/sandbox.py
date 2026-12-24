@@ -120,8 +120,8 @@ class _Capture(threading.Thread):
         except (OSError, ValueError):
             pass
 
-    def text(self) -> str:
-        return b"".join(self.buf).decode(errors="replace")
+    def text(self, encoding: str = "utf-8") -> str:
+        return b"".join(self.buf).decode(encoding, errors="replace")
 
 
 def _feed(proc: subprocess.Popen, data: bytes) -> None:
@@ -171,18 +171,18 @@ def _interrupt_held() -> Iterator[list[bool]]:
 
 
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
-                   input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
+                   input_data: bytes | None = None, pass_fds: Sequence[int] = (), encoding: str = "utf-8") -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
     `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe) and the agent CLI's `--version`
     (workers/claude.py); `env` is used as given.
     `pass_fds`: the bind fds of a build_bwrap command that a child of `argv` starts."""
     return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data,
-                      pass_fds=pass_fds)
+                      pass_fds=pass_fds, encoding=encoding)
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
                term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = (),
-               input_data: bytes | None = None) -> RunResult:
+               input_data: bytes | None = None, encoding: str = "utf-8") -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
     `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own. `input_data` is written to
     stdin, which is then closed (else stdin is /dev/null). The group is in its own session, so a terminal's Ctrl-C
@@ -239,7 +239,7 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
                 limit = "output"
             reason = {"timeout": f"timed out after {int(timeout)}s",
                       "output": f"output over {max_output} bytes", "stopped": "moshpit is stopping", None: ""}[limit]
-            return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
+            return RunResult(None if limit else proc.returncode, readers[0].text(encoding), readers[1].text(), limit, reason)
 
         return held_run()
 

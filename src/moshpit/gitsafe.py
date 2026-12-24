@@ -882,13 +882,13 @@ def _limits(timeout: float, max_output: int) -> None:
 
 
 def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes | None, timeout: float,
-           max_output: int, pass_fds: Sequence[int] = ()) -> subprocess.CompletedProcess:
+           max_output: int, pass_fds: Sequence[int] = (), encoding: str = "utf-8") -> subprocess.CompletedProcess:
     """Start `argv` in its own process group; at the timeout or the cap the whole group is killed. Raises
     RunnerTimeout, OutputTooLarge or RunnerError: constant text, never the argv or the output."""
     data = input.encode() if isinstance(input, str) else input
     try:
         r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=data,
-                                   pass_fds=pass_fds)
+                                   pass_fds=pass_fds, encoding=encoding)
     except OSError:
         raise RunnerError("git could not be started") from None
     if r.limit == "timeout":
@@ -932,6 +932,17 @@ def run_objects(repo: Path | str, *args: str, refs: Sequence[str] = (), timeout:
         write_new_under(own, (), "HEAD", b"ref: refs/heads/main\n")
         env = {**fixed_env("mirror", own, sc), "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
         return _spawn(argv, env, sc, None, timeout, max_output)
+
+
+def run_bounded(repo: Path | str, *args: str, input: bytes | None = None, timeout: float,
+                max_output: int) -> bytes:
+    """`git <args>` on the project repo `repo`, pinned as `run`, with a time limit and an output cap: the bytes it wrote.
+    Raises RunnerTimeout, OutputTooLarge, and RunnerError when git ends with an error."""
+    pre, env = pinned(repo)
+    r = _spawn(["git", "-C", str(repo), *pre, *args], env, Path(repo), input, timeout, max_output, encoding="latin-1")
+    if r.returncode != 0:
+        raise RunnerError("git failed")
+    return r.stdout.encode("latin-1")  # latin-1 gives every byte back as it was
 
 
 def check_known_hosts(known_hosts: Path | str) -> None:
@@ -982,11 +993,13 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
                       max_output)
 
 
-def agent_mounts(operation: str, repo: Path) -> dict:
+def agent_mounts(operation: str, repo: Path, borrowed_from: Path | str | None = None) -> dict:
     """What the sandbox shows for an agent-mode `operation` (spec 4.1 table): `cwd_rw`, and the `ro` and `rw` trees.
-    The caller names the operation and nothing else: a read gets nothing writable."""
+    The caller names the operation and nothing else: a read gets nothing writable. `borrowed_from` is the project repo
+    whose objects a task folder reads through its alternates: they are shown to a read, read-only."""
     if operation in ("read_head", "upload"):
-        return {"cwd_rw": False, "ro": [repo], "rw": []}
+        lent = [] if borrowed_from is None else [Path(borrowed_from).resolve() / ".git" / "objects"]
+        return {"cwd_rw": False, "ro": [repo, *lent], "rw": []}
     if operation == "worktree":
         return {"cwd_rw": True, "ro": [repo], "rw": [repo / ".git"]}
     raise ArgRefused("unknown mode or operation")
@@ -994,7 +1007,7 @@ def agent_mounts(operation: str, repo: Path) -> dict:
 
 def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
               cwd: Path | str | None = None, data_dir: Path | str | None = None,
-              timeout: float = 120) -> subprocess.CompletedProcess:
+              timeout: float = 120, borrowed_from: Path | str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` on the agent repo `repo` (or one of its worktrees, `cwd`), inside the project-command sandbox:
     no network, no secrets. `operation` (one of OPERATIONS) picks the subcommands that are allowed and the mounts
     (`agent_mounts`); a caller never names a mount. The git dir comes from the main repo's registry. Git runs under
@@ -1011,7 +1024,7 @@ def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] 
     here = Path(repo if cwd is None else cwd).resolve()
     env = fixed_env("agent", gitdir, "/tmp", common_dir=common)
     cmd = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
-    mounts = agent_mounts(operation, Path(repo).resolve())
+    mounts = agent_mounts(operation, Path(repo).resolve(), borrowed_from)
     try:
         r = sandbox.run_project_command(cmd, kind="git", cwd=here, timeout=timeout, data_dir=data_dir,
                                         network="none", repo=Path(repo).resolve(),  # the `.git` a worktree names
@@ -1057,19 +1070,28 @@ IMPORT_MAX_BYTES = 2 * 1024**3  # what one import may send (compressed): the mir
 
 
 def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, data_dir: Path | str,
-                 timeout: float = 300) -> subprocess.CompletedProcess:
+                 timeout: float = 300, into_project: bool = False) -> subprocess.CompletedProcess:
     """Fetch exactly the commit `sha` of the agent repo `repo` into the mirror's `dest` (`refs/moshpit/incoming/<id>`).
     The only fetch from an agent repo; no caller chooses its URL or upload command. The upload side runs
     `upload-pack` inside the project-command sandbox (operation `upload`: the repo read-only, no network, the data dir
     hidden), so whatever the repo's links, alternates or config name, only what an agent could read itself comes out.
     Every received object is checked. A failed fetch is a non-zero return code, not an exception.
+    With `into_project`, `mirror` is the project's main checkout, which receives the commit, and `repo` is a task folder
+    that borrows its objects: the upload side also gets those, read-only.
     Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout,
     OutputTooLarge and PackTooLarge (the upload is over IMPORT_MAX_BYTES)."""
     _limits(timeout, MAX_OUTPUT)
     if not _SHA_RE.fullmatch(sha) or not _INCOMING.fullmatch(dest):
         raise ArgRefused("an import takes a full commit sha and an incoming ref")
     require_git()
-    m = check_mirror(mirror)
+    if into_project:
+        try:
+            m = registered_gitdir(mirror)
+        except ValueError:
+            raise AgentRepoRefused from None
+        options = no_programs(mirror)  # the project's own config is read: none of its hooks may run
+    else:
+        m, options = check_mirror(mirror), []
     ok, why = sandbox.available()
     if not ok:
         raise SandboxUnavailable(why)
@@ -1087,7 +1109,7 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
     try:
         try:
             boxed = sandbox.build_bwrap(inner, cwd=root, kind="git", data_dir=Path(data_dir), fds=fds, repo=root,
-                                        **agent_mounts("upload", root))
+                                        **agent_mounts("upload", root, mirror if into_project else None))
         except (sandbox.BindRefused, ValueError):
             raise AgentRepoRefused from None
         with _scratch_dir(None) as sc, _scratch_dir(None) as plan:  # HOME stays empty; the command sits beside it
@@ -1095,7 +1117,7 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
             spec = {"command": boxed, "max_bytes": IMPORT_MAX_BYTES, "over": str(over)}
             write_new_under(plan, (), "upload.json", json.dumps(spec).encode())
             wrapper = shlex.join([sys.executable, "-I", str(_UPLOAD_WRAPPER), str(plan / "upload.json")])
-            argv = ["git", *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
+            argv = ["git", *options, *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
                     "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
                     "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
                     IMPORT_URL, f"{sha}:{dest}"]

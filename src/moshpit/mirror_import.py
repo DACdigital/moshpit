@@ -39,8 +39,9 @@ def _value(m: Path, ref: str) -> str:
     return gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[ref]).stdout.strip()
 
 
-def _claimed_head(repo: Path | str, branch: str, data_dir: Path | str, missing: str) -> str:
-    r = gitsafe.run_agent(repo, "rev-parse", "--verify", "--quiet", operation="read_head",
+def _claimed_head(repo: Path | str, branch: str, data_dir: Path | str, missing: str,
+                  borrowed_from: Path | str | None = None) -> str:
+    r = gitsafe.run_agent(repo, "rev-parse", "--verify", "--quiet", operation="read_head", borrowed_from=borrowed_from,
                           refs=[f"refs/heads/{branch}^{{commit}}"], data_dir=data_dir)
     sha = r.stdout.strip()
     if r.returncode != 0 or not _SHA.match(sha):
