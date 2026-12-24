@@ -215,7 +215,7 @@ def run_gate_step(root, gate, event, leg, name):
                           timeout=60)
 
 
-BROKEN = {"The parts ran the whole suite": ["a test no part ran", "a part report is missing"],
+BROKEN = {"The parts ran every collected test": ["a test no part ran", "a part report is missing"],
           "No skipped test outside the allow list": ["a skip outside the allow list in the last part",
                                                      "a skip report is missing"]}
 
@@ -223,7 +223,7 @@ BROKEN = {"The parts ran the whole suite": ["a test no part ran", "a part report
 def gate_steps():
     for case, (gate, event, leg, job) in zip(CASE_IDS, CHECKS, strict=True):
         for name, breaks in BROKEN.items():
-            if gate == "pytest" and name != "The parts ran the whole suite":
+            if gate == "pytest" and name != "The parts ran every collected test":
                 continue
             for broken in [None, *breaks]:
                 yield pytest.param(gate, event, leg, job, name, broken,
@@ -322,6 +322,12 @@ def test_a_part_may_run_longer_than_the_local_limit_and_ends_before_its_job_does
     tests = next(s for s in JOBS[part]["steps"] if "scripts/test.sh" in s.get("run", ""))
     limit = int(tests["env"]["TEST_SH_TIMEOUT"])
     assert 1800 < limit < JOBS[part]["timeout-minutes"] * 60
+
+
+def test_the_one_job_of_a_pull_request_has_room_for_the_whole_suite():
+    # the whole suite in one job has taken 2318 s; a slow runner and a growing suite need a margin of 40 %
+    tests = next(s for s in JOBS["pytest-part"]["steps"] if "scripts/test.sh" in s.get("run", ""))
+    assert int(tests["env"]["TEST_SH_TIMEOUT"]) >= 2318 * 1.4
 
 
 @pytest.mark.parametrize("part", ["pytest-part", "git-matrix-part"])
