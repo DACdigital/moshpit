@@ -15,7 +15,7 @@ from tests.test_read_confinement import Place, run
 CLOSED = ("config", "config.worktree", "hooks/pre-commit", "objects/info/alternates",
           "worktrees/T-1/config.worktree", "worktrees/T-1/commondir", "worktrees/T-1/gitdir",
           "worktrees/T-2/HEAD", "worktrees/T-2/index", "worktrees/T-2/config.worktree", "worktrees/T-2/commondir",
-          "worktrees/T-2/modules/sm/config")
+          "worktrees/T-2/modules/sm/config", "worktrees/new/gitdir")
 # Open to agents. Each names the test of moshpit's own git calls that goes with it.
 OPEN = {
     "commondir": "test_git_common_dir.py::test_a_commondir_file_starts_nothing",
