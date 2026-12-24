@@ -14,6 +14,7 @@ from moshpit import db, gitsafe, stops
 from moshpit.flow import checks, merge, merge_guard
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
 from tests.test_exception_decisions_extra import set_policy
@@ -416,8 +417,35 @@ def test_later_starts_the_step_once_from_every_thread(later_env, run_from, in_a_
             while flow.background or not ran:
                 await asyncio.sleep(0.01)
 
-    asyncio.run(main())
+    asyncio.run(main(), debug=True)  # debug: a loop that is called from a wrong thread says so
     assert ran == [("p", 7)]  # and it keeps the decision it was made in
+
+
+@pytest.mark.parametrize("run_from", FROM.values(), ids=FROM)
+@pytest.mark.parametrize(("error", "kept", "logged"), [
+    (RunError(409, stops.STOPPED, "stopped"), [("p", "step", '["p"]')], []),
+    (ValueError("x"), [], ["background step step failed"]),
+], ids=["refused by a stop", "failed"])
+def test_a_step_that_did_not_work_is_kept_or_logged_from_every_thread(later_env, caplog, run_from, error, kept, logged):
+    flow, c, _ = later_env
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
+    c.commit()
+    ran = []
+
+    async def step(pid):
+        ran.append(pid)
+        raise error
+
+    async def main():
+        flow._later(asyncio.sleep, 0)
+        await run_from(lambda: flow._later(step, "p"))
+        async with asyncio.timeout(5):
+            while flow.background or not ran:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(main())
+    assert [tuple(r) for r in c.execute("SELECT project_id, step, args FROM held_step")] == kept
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("moshpit")] == logged
 
 
 def test_a_step_without_a_server_is_dropped_quietly(later_env, caplog, recwarn):
@@ -430,17 +458,20 @@ def test_a_step_without_a_server_is_dropped_quietly(later_env, caplog, recwarn):
     assert not flow.background and caplog.records == [] and [str(w.message) for w in recwarn] == []
 
 
-def test_a_step_after_the_end_of_the_server_is_in_the_log(later_env, caplog):
+@pytest.mark.parametrize("args", [("p",), ()], ids=["with a project", "without arguments"])
+def test_a_step_after_the_end_of_the_server_is_in_the_log(later_env, caplog, recwarn, args):
     flow, _, _ = later_env
 
-    async def step(pid):
+    async def step(pid=None):
         raise AssertionError("never")
 
     async def main():
         flow._later(asyncio.sleep, 0)
         await asyncio.sleep(0.01)
     asyncio.run(main())
-    flow._later(step, "p")
+    flow._later(step, *args)
+    gc.collect()
+    assert [str(w.message) for w in recwarn] == []
     assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
         "the background step step was not started: the server has stopped"]
 
