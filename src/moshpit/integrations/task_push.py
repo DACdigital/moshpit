@@ -294,16 +294,14 @@ def _refusal(check: Callable[[], object]) -> str:
 
 def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     """What an autonomous project still needs before a task branch can be pushed. Empty in another mode, and when the
-    person switched the push off. No network call and no wait for a lock: the project page asks this at each load."""
+    person switched the push off. Raises ConfigError. No network call and no wait for a lock: the project
+    page asks this at each load."""
     if not _autonomous(conn, pid):
         return []
-    try:
-        cfg = config.section(data_dir, pid, "push") or {}
-        if cfg.get("task_branches") is False:
-            return []
-        _check_keys(cfg, pid)
-    except config.ConfigError as e:
-        return [_end(e).text]
+    cfg = config.section(data_dir, pid, "push") or {}
+    if cfg.get("task_branches") is False:
+        return []
+    _check_keys(cfg, pid)
     out, remote = [], str(cfg.get("remote") or "")
     no_remote = _refusal(lambda: mirror_remote.remote_host(remote))
     if no_remote:
@@ -370,8 +368,13 @@ def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
     autonomous mode, while the push is not set up: one entry with no task, which says what is missing."""
     try:
         data_dir = config.data_dir_of(conn)
-        if data_dir and (missing := _missing(conn, data_dir, pid)):
-            text = f"Missing: {'; '.join(missing)}. To work without it, set push.task_branches to false in {config.FILE}."
+        try:
+            missing = _missing(conn, data_dir, pid) if data_dir else []
+            why = f"Missing: {'; '.join(missing)}" if missing else ""
+        except config.ConfigError as e:
+            why = _end(e).text
+        if why:
+            text = f"{why}. To work without it, set push.task_branches to false in {config.FILE}."
             return [{"id": "", "title": "Task branches are not pushed yet", "text": text}]
         if data_dir is None or _settings(conn, data_dir, pid, "task/any") is None:
             return []
