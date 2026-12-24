@@ -111,20 +111,24 @@ def _files(top):
 
 
 @pytest.mark.parametrize("main_checkout", [True, False])
-def test_a_main_checkout_run_cannot_write_the_git_folder_and_still_reads_the_log(disk, main_checkout):
+def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log(disk, main_checkout):
     """The run of a task is the control: the same commands change the folder there."""
     work = init_repo(disk / "work")
-    before = _files(work / ".git")
-    commands = ["git log -1 --format=%s > log", "git status --porcelain > status", "echo x > new && git add new",
+    (work / ".moshpit").mkdir()
+    (work / ".moshpit" / "project.yaml").write_text("name: x\n")
+    before, own = _files(work / ".git"), _files(work / ".moshpit")
+    commands = ["git log -1 --format=%s > log", "cat .moshpit/project.yaml > read", "git status --porcelain > status", "echo x > new && git add new",
                 "git -c user.name=t -c user.email=t@example.invalid commit -q -m x", "git update-ref refs/heads/other HEAD", "echo x >> .git/info/exclude",
-                "touch .git/made", "mv .git moved", IN_SANDBOX]
+                "touch .git/made", "mv .git moved", "echo x >> .moshpit/project.yaml",
+                "touch .moshpit/made", "mv .moshpit moved-too", IN_SANDBOX]
 
     _, ran, full = drive(disk, commands, client=_every_command_allowed, main_checkout=main_checkout)
 
     assert ran == ["1"], full
-    assert (work / "log").read_text() == "init\n", full
+    assert (work / "log").read_text() == "init\n" and (work / "read").read_text().startswith("name: x"), full
     now = _files(work / ".git")
     # The CLI itself leaves empty stand-ins on paths it protects, so a new empty entry says nothing.
     written = [k for k, v in before.items() if now.get(k) != v] + [k for k, v in now.items() if k not in before and v]
     written += ["made"] if "made" in now else []
     assert (written == []) is main_checkout, (written, full)
+    assert ((work / ".moshpit").is_dir() and _files(work / ".moshpit") == own) is main_checkout, full
