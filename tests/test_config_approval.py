@@ -49,7 +49,7 @@ TOOL_FILES = [
     "lefthook.yml", "sub/.lefthook.yaml", ".config/lefthook.toml", "lefthook-local.json", ".lefthook-local.jsonc",
     ".lefthook/pre-commit/a.sh", ".lefthook-local/pre-push/b.sh",
     "mise.toml", "sub/.Mise.toml", "mise.local.toml", ".mise.dev.toml", ".mise/tasks/a.sh", "mise/config.toml",
-    "sub/mise/config.local.toml", ".config/mise.toml", ".config/mise/conf.d/a.toml", "web/.config/mise/tasks/a",
+    "sub/mise/config.local.toml", "mise/conf.d/a.toml", ".config/mise.toml", ".config/mise/conf.d/a.toml", "web/.config/mise/tasks/a",
     "app.code-workspace", "sub/App.Code-Workspace",
     ".claude/settings.json", "sub/.claude/agents/a.md", ".cursor/hooks.json", ".codex/config.toml",
     ".gemini/settings.json", "sub/.opencode/plugins/a.js",
