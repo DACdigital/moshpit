@@ -117,6 +117,12 @@ export default function ProjectHome() {
       )}
       <div style={{ height: 14 }} />
 
+      {detail.remote_token && (
+        <section className="card" aria-label="Token in a remote address" style={{ marginBottom: 14 }}>
+          <div className="eyebrow"><Icon name="alert" />A git remote address holds a token</div>
+          <p className="detail">Agents of this project can read the git config, so they can read the token. Replace the address with one without a token (<code>git remote set-url</code>), use an SSH key or a credential helper, and revoke the token.</p>
+        </section>
+      )}
       {nextQ.loading && !next && <Loading />}
       {nextQ.error && !next && !isMissing(nextQ.error) && <ErrorBox error={nextQ.error} what="Could not load your move." />}
       {act && (

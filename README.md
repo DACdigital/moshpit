@@ -84,7 +84,7 @@ With the Bash sandbox on, agent Bash reads only:
 
   Give absolute paths of real folders, not of links. Agents of every project can then read all of it, so name the smallest folder that works. The tool must also be on the `PATH` of moshpit. A change counts from the next run start. No run starts when an entry is missing, is or holds the home folder or the project, or is in a folder agents may not read, or when the config file is inside a project.
 
-The home folder and the rest of the disk are hidden, and so are the git-ignored `.env` and `.env.*` files of the main checkout that exist when the run starts. `/tmp` is empty for each command. Your global git config does not apply: when a run starts, moshpit gives the repo a neutral git name and email if it has none, and your own commits in that repo then use them too. Agents can still read all of `.git`, with every branch and `.git/config`, so do not keep a token in a remote URL.
+The home folder and the rest of the disk are hidden, and so are the git-ignored `.env` and `.env.*` files of the main checkout that exist when the run starts. `/tmp` is empty for each command. Your global git config does not apply: when a run starts, moshpit gives the repo a neutral git name and email if it has none, and your own commits in that repo then use them too. Agents can still read all of `.git`, with every branch and `.git/config`, so do not keep a token in a remote URL: the project page warns when it finds one.
 
 Main settings, all optional:
 

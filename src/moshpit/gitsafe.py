@@ -118,6 +118,21 @@ def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool 
                           check=check)
 
 
+_USERINFO = re.compile(r"\b([a-z][a-z0-9+-]*)://([^/\s]+)@", re.I)
+
+
+def remote_token(repo: Path | str) -> bool:
+    """Does an address in the repo's git config hold a password or token? A user name alone is none, except a long one
+    over HTTP: that is how a token without a user is written. False when the config cannot be read."""
+    try:
+        r = run(repo, "config", "--local", "-z", "--get-regexp",
+                r"^(remote\..*\.(url|pushurl)|url\..*\.(insteadof|pushinsteadof))$", text=False)
+    except (OSError, ValueError):
+        return False
+    return any(user.partition(":")[2] or (scheme.lower() in ("http", "https") and len(user) >= 20)
+               for scheme, user in _USERINFO.findall(os.fsdecode(r.stdout)))
+
+
 # ---------------------------------------------------------------- the hardened runner
 
 SSH = "/usr/bin/ssh"             # a test seam: only tests set it (a fake ssh)
