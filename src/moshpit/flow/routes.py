@@ -1,13 +1,16 @@
 """API routes of the project flow under /v1/projects/{pid}. Errors use GateError and its envelope."""
 
+import os
+import re
 import sqlite3
-from typing import Iterator, Literal
+from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
-from moshpit import audit, db
+from moshpit import audit, db, stops
 from moshpit.flow import acceptance, design, discovery, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -17,6 +20,8 @@ from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 
 router = APIRouter(prefix="/v1/projects/{pid}")
+PERSON = [Depends(stops.person_request)]  # the routes where a person starts, sends or assigns work
+STREAM_CHUNK = 256 * 1024
 
 
 class ChatMessage(BaseModel):
@@ -125,7 +130,7 @@ def advisor_state(pid: str, request: Request, c: sqlite3.Connection = Conn):
     return _flow(request).advisor_view(c, pid)
 
 
-@router.post("/advisor", status_code=201)
+@router.post("/advisor", status_code=201, dependencies=PERSON)
 async def ask_advisor(pid: str, body: AskAdvisor, request: Request):
     """Ask the advisor to look now."""
     return await _flow(request).run_advisor(pid, body.note.strip() or None)
@@ -166,7 +171,7 @@ def get_source(pid: str, sid: str, request: Request, c: sqlite3.Connection = Con
     return {**meta, "content": body}
 
 
-@router.post("/discovery/sources", status_code=201)
+@router.post("/discovery/sources", status_code=201, dependencies=PERSON)
 async def add_source(pid: str, body: NewSource, request: Request):
     """Add one link of a given kind, or free text. Links are fetched by the source fetcher
     right away unless `fetch` is false."""
@@ -178,7 +183,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     return out
 
 
-@router.post("/discovery/sources/links", status_code=201)
+@router.post("/discovery/sources/links", status_code=201, dependencies=PERSON)
 async def add_links(pid: str, body: PastedLinks, request: Request):
     """Paste any number of links (one per line, a list, or prose). Each becomes a pending source with its kind
     guessed from the host; unknown hosts are `link` and the fetcher works out how to read them. Links already
@@ -189,13 +194,13 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     return out
 
 
-@router.post("/discovery/sources/fetch", status_code=202)
+@router.post("/discovery/sources/fetch", status_code=202, dependencies=PERSON)
 async def fetch_sources(pid: str, request: Request):
     """Start the source fetcher on every pending source."""
     return await _flow(request).fetch_sources(pid)
 
 
-@router.post("/discovery/sources/{sid}/retry", status_code=202)
+@router.post("/discovery/sources/{sid}/retry", status_code=202, dependencies=PERSON)
 async def retry_source(pid: str, sid: str, request: Request):
     flow = _flow(request)
     with flow.conn() as c:
@@ -214,7 +219,7 @@ def edit_section(pid: str, key: str, body: SectionEdit, request: Request, c: sql
                                     actor_type="human", actor_id=request.app.state.actor)
 
 
-@router.post("/discovery/material", status_code=201)
+@router.post("/discovery/material", status_code=201, dependencies=PERSON)
 async def upload_material(pid: str, filename: str, request: Request):
     """Raw request body is the file. `filename` is cleaned to a safe base name; the size is limited."""
     flow = _flow(request)
@@ -260,7 +265,7 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
     return _flow(request).chat(c, pid)
 
 
-@router.post("/discovery/messages", status_code=202)
+@router.post("/discovery/messages", status_code=202, dependencies=PERSON)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
     return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces)
 
@@ -295,7 +300,7 @@ def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
 
 # Design -------------------------------------------------------------------------------------
 
-@router.post("/design/start", status_code=201)
+@router.post("/design/start", status_code=201, dependencies=PERSON)
 async def start_design(pid: str, request: Request):
     return await _flow(request).start_design(pid)
 
@@ -340,7 +345,7 @@ def patch_comment(pid: str, uid: str, body: CommentStatus, request: Request, c: 
     return design.set_comment_status(c, request.app.state.bus, pid, uid, body.status, request.app.state.actor)
 
 
-@router.post("/design/request-changes", status_code=201)
+@router.post("/design/request-changes", status_code=201, dependencies=PERSON)
 async def request_changes(pid: str, request: Request, body: ChangeRequest | None = None):
     """Send the open comments to the designer and start the next version."""
     return await _flow(request).request_changes(pid, body.note if body else None)
@@ -358,7 +363,7 @@ class PlanNote(BaseModel):
     note: str | None = Field(default=None, max_length=8000)
 
 
-@router.post("/planning/start", status_code=201)
+@router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     return await _flow(request).start_planning(pid, note=body.note if body else None)
@@ -396,13 +401,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     return dict(row)
 
 
-@router.post("/build/dispatch")
+@router.post("/build/dispatch", dependencies=PERSON)
 async def dispatch(pid: str, request: Request):
     """Assign every ready task to a free agent of its role."""
     return await _flow(request).dispatch(pid)
 
 
-@router.post("/tasks/{tid}/retry-review")
+@router.post("/tasks/{tid}/retry-review", dependencies=PERSON)
 async def retry_review(pid: str, tid: str, request: Request):
     """Send a task whose review step failed through the step again. The task id is the only input: any body is
     ignored, and the command that runs is the project's test_command."""
@@ -422,7 +427,7 @@ async def dispatcher_status(pid: str, request: Request):
     return d.status(pid)
 
 
-@router.post("/build/dispatcher/pass")
+@router.post("/build/dispatcher/pass", dependencies=PERSON)
 async def dispatcher_pass(pid: str, request: Request):
     return await _flow(request).dispatcher.run_pass(pid)
 
@@ -451,7 +456,7 @@ async def dispatch_release(pid: str, tid: str, request: Request, body: Reason):
     return f.dispatcher.release(pid, tid, f.actor, body.reason)
 
 
-@router.post("/tasks/{tid}/assign", status_code=201)
+@router.post("/tasks/{tid}/assign", status_code=201, dependencies=PERSON)
 async def assign(pid: str, tid: str, request: Request, body: Assign | None = None):
     return await _flow(request).assign(pid, tid, body.agent_id if body else None)
 
@@ -472,7 +477,7 @@ async def run_checks(pid: str, tid: str, request: Request):
     return await _flow(request).run_checks(pid, tid)
 
 
-@router.post("/tasks/{tid}/review/start", status_code=201)
+@router.post("/tasks/{tid}/review/start", status_code=201, dependencies=PERSON)
 async def start_review(pid: str, tid: str, request: Request):
     return await _flow(request).start_review(pid, tid)
 
@@ -539,12 +544,56 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 
 
+class _FileStream(StreamingResponse):
+    """`length` bytes of an open file from `start`, a chunk at a time. The file is closed when the answer ends, also
+    when the client goes away in the middle."""
+
+    def __init__(self, f: BinaryIO, start: int, length: int, **kw):
+        os.lseek(f.fileno(), start, os.SEEK_SET)  # nothing is buffered yet, so the first read starts here
+        super().__init__(self._chunks(f, length), **kw)
+        self._file = f
+
+    @staticmethod
+    def _chunks(f: BinaryIO, left: int) -> Iterator[bytes]:
+        while left and (chunk := f.read(min(left, STREAM_CHUNK))):
+            left -= len(chunk)
+            yield chunk
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._file.close()
+
+
+def _one_range(request: Request, size: int) -> tuple[int, int] | None:
+    """The first and last byte that a single `Range: bytes=` header asks for (first > last: nothing of the file is in
+    it). None for no header or any other form: then the whole file is the answer."""
+    m = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", request.headers.get("range", ""))
+    if not m or m[0] == "bytes=-" or "if-range" in request.headers:  # no validator is sent, so If-Range cannot match
+        return None
+    if not m[1]:  # the last n bytes
+        return max(size - int(m[2]), 0), size - 1
+    first, last = int(m[1]), int(m[2] or size)
+    return None if m[2] and last < first else (first, min(last, size - 1))
+
+
 @router.get("/evidence/{item}/{scenario}/{run}/{name}")
 def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, request: Request,
                   c: sqlite3.Connection = Conn):
     """One evidence file (screenshot, video or trace) of a scenario run."""
     _proj(request, c, pid)
-    return FileResponse(acceptance.evidence_file(request.app.state.runs.data_dir, pid, item, scenario, run, name))
+    f, size, media = acceptance.evidence_file(request.app.state.runs.data_dir, pid, item, scenario, run, name)
+    headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"}
+    asked = _one_range(request, size)
+    first, last = asked or (0, size - 1)
+    if asked and first > last:
+        f.close()
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    if asked:
+        headers["Content-Range"] = f"bytes {first}-{last}/{size}"
+    headers["Content-Length"] = str(last - first + 1)
+    return _FileStream(f, first, last - first + 1, status_code=206 if asked else 200, media_type=media, headers=headers)
 
 
 def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:

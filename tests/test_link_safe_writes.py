@@ -1,4 +1,5 @@
-"""A link planted where moshpit writes leads nowhere: the acceptance, worktree and spec restore writers."""
+"""A link planted where moshpit writes or removes leads nowhere: the acceptance, worktree, spec restore, check log,
+handoff note and template writers, and the removal of old runs and scratch checkouts."""
 
 import asyncio
 import os
@@ -8,11 +9,18 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance
+from moshpit import db, sandbox
+from moshpit.flow import acceptance, checks
+from moshpit.gates.errors import GateError
+from moshpit.integrations import forge
 from moshpit.safe_read import ReadError, write_bytes_under
+from moshpit.template import write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from tests.command_store import set_command
+from tests.conftest import run_git
 from tests.flow_env import PLAN
 from tests.test_acceptance import acc, to_scenario_gate  # noqa: F401  (fixture)
+from tests.test_api import client  # noqa: F401  (fixture)
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 
 
@@ -107,6 +115,35 @@ def test_an_exclude_file_that_is_no_regular_file_stops_the_create_cleanly(repo, 
     assert (outside / "exclude").read_text() == "keep\n" and not (repo / ".worktrees").exists()
 
 
+@pytest.mark.parametrize(("plant", "why"), [
+    (lambda path: path.mkdir(), "Is a directory"),
+    (lambda path: path.write_bytes(b"caf\xe9\n"), "UnicodeDecodeError"),
+], ids=["folder", "not-utf-8"])
+def test_an_exclude_file_that_cannot_be_read_is_a_409_that_names_it(client, repo, plant, why):  # noqa: F811
+    assert client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
+    task = client.post("/v1/projects/demo/tasks", json={"title": "t"}).json()["id"]
+    path = repo / ".git" / "info" / "exclude"
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    plant(path)
+    r = client.post(f"/v1/projects/demo/tasks/{task}/worktree")
+    assert r.status_code == 409, r.text
+    error = r.json()["error"]
+    assert error["code"] == "WORKTREE_FAILED" and ".git/info/exclude" in error["message"] and why in error["message"]
+    assert str(repo) not in error["message"] and not (repo / ".worktrees").exists()
+
+
+@pytest.mark.parametrize("place", ["wts", "wts/sub"])
+def test_a_worktree_folder_that_became_a_link_gets_no_worktree(repo, outside, place):
+    manager = WorktreeManager(repo, worktree_dir="wts/sub")  # its check runs here, before the link is there
+    (repo / place).parent.mkdir(exist_ok=True)
+    (repo / place).symlink_to(outside)
+    with pytest.raises(WorktreeError, match="could not make the worktree folder") as e:
+        manager.create("T-1")
+    assert str(repo) not in str(e.value)
+    assert list(outside.iterdir()) == [] and "task/T-1" not in run_git(repo, "branch")
+
+
 def evidence_run(tmp_path, command):
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir()
@@ -195,3 +232,149 @@ def test_a_linked_spec_file_is_replaced_on_withdraw(build_flow, outside):  # noq
     f.ok(f.decide(gate["id"], "withdraw", note="a mistake"))
     assert victim.read_text() == "keep"
     assert not path.is_symlink() and path.read_text() == approved
+
+
+SKIPPED = "printf '<testsuite><testcase name=\"test_s1\"><skipped/></testcase></testsuite>' > {results}"
+
+
+def test_old_runs_behind_a_linked_evidence_folder_are_not_removed(tmp_path, outside):
+    for name in ("a", "b"):
+        (outside / name).mkdir()
+        (outside / name / "result.json").write_text('{"outcome": "pass"}')
+    wt, data = tmp_path / "wt", tmp_path / "data"
+    wt.mkdir()
+    item = data / "evidence" / "demo" / "R-1"
+    item.mkdir(parents=True)
+    (item / "S1").symlink_to(outside)
+    spec = {"item": "R-1", "command": SKIPPED, "pid": "demo", "scenarios": [{"id": "S1"}]}
+    out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
+    assert out["scenarios"][0]["outcome"] == "not-run"  # nothing is written for it, only the old runs are looked at
+    assert sorted(p.name for p in outside.iterdir()) == ["a", "b"]
+
+
+class Bus:
+    def publish(self, *a, **k):
+        pass
+
+
+@pytest.fixture
+def checked(repo, conn):
+    """(project, task) with a worktree in repo/wts, as the checks take them."""
+    wt = repo / "wts" / "T-1"
+    wt.parent.mkdir()
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(wt), "main")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p',?,'p',?,?)",
+                 (db.new_uid(), str(repo), db.now()))
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, worktree_path, created_by,"
+                 " created_at) VALUES ('p','T-1',?,'ph','t','building','task/T-1',?,'t',?)",
+                 (db.new_uid(), str(wt), db.now()))
+    set_command(conn, "test", "echo ran", pid="p")
+    return ({"id": "p", "repo_path": str(repo), "main_branch": "main"},
+            dict(conn.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone()))
+
+
+def test_a_check_log_is_not_written_through_a_linked_folder(tmp_path, repo, conn, checked, outside):
+    data = tmp_path / "data"
+    (data / "tests").mkdir(parents=True)
+    (data / "tests" / "T-1").symlink_to(outside)
+    with pytest.raises(GateError) as e:
+        checks.run_checks(conn, Bus(), *checked, data)
+    assert (e.value.status, e.value.code) == (409, "LOG_NOT_SAVED") and str(tmp_path) not in e.value.message
+    assert list(outside.iterdir()) == []
+    assert conn.execute("SELECT COUNT(*) FROM test_result").fetchone()[0] == 0
+    assert [p.name for p in (repo / "wts").iterdir()] == ["T-1"]  # the scratch checkout is gone
+
+
+def test_a_check_log_is_saved_in_a_data_folder_that_does_not_exist_yet(tmp_path, conn, checked):
+    checks.run_checks(conn, Bus(), *checked, tmp_path / "new" / "data")
+    ref = conn.execute("SELECT log_ref FROM test_result").fetchone()[0]
+    assert Path(ref).parent == tmp_path / "new" / "data" / "tests" / "T-1" and "ran" in Path(ref).read_text()
+
+
+def test_the_scratch_checkout_is_not_removed_through_a_link(tmp_path, repo, conn, checked, outside, monkeypatch, caplog):
+    def swap(cmd, **kw):  # during the run the folder of the worktrees is replaced by a link
+        kept = outside / Path(kw["cwd"]).name
+        kept.mkdir()
+        (kept / "keep").write_text("keep")
+        os.rename(repo / "wts", repo / "wts.old")
+        (repo / "wts").symlink_to(outside)
+        return sandbox.RunResult(0, "ok", "")
+    monkeypatch.setattr(sandbox, "run_project_command", swap)
+    checks.run_checks(conn, Bus(), *checked, tmp_path / "data")
+    assert len(list(outside.glob("_test-T-1-*/keep"))) == 1
+    assert "scratch checkout cleanup skipped: wts cannot be read" in caplog.text and str(repo) not in caplog.text
+
+
+def test_a_stale_scratch_checkout_is_not_removed_through_a_link(repo, checked, outside, caplog):
+    old = outside / "_merge-T-1-dead"
+    old.mkdir()
+    (old / "keep").write_text("keep")
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    os.rename(repo / "wts", repo / "wts.old")
+    (repo / "wts").symlink_to(outside)
+    checks.merged_with_main(*checked, test=["echo", "ran"], timeout=30)
+    assert (old / "keep").read_text() == "keep"
+    assert "scratch checkout cleanup skipped: wts cannot be read" in caplog.text
+
+
+def test_a_scratch_checkout_outside_the_repo_stays_and_the_log_says_so(tmp_path, repo, checked, caplog):
+    project, task = checked
+    old = tmp_path / "elsewhere" / "_merge-T-1-dead"
+    old.mkdir(parents=True)
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    task = {**task, "worktree_path": str(old.parent / "T-1")}
+    assert checks.merged_with_main(project, task, test=["echo", "ran"], timeout=30)["ok"]
+    assert old.exists() and "scratch checkout cleanup skipped" in caplog.text
+
+
+def test_a_stale_scratch_checkout_goes_when_a_folder_above_the_repo_cannot_be_listed(repo, checked):
+    project, task = checked
+    old = repo / "wts" / "_merge-T-1-dead"  # git does not know it: only moshpit's own removal takes it
+    old.mkdir()
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    mode = repo.parent.stat().st_mode
+    repo.parent.chmod(0o311)
+    try:
+        checks.merged_with_main(project, task, test=None, timeout=30)
+        assert not old.exists()
+    finally:
+        repo.parent.chmod(mode)
+
+
+def test_the_template_writes_no_gitignore_through_a_link(repo, outside):
+    (repo / ".gitignore").symlink_to(outside / "new")
+    write_template(repo, "Demo")
+    assert list(outside.iterdir()) == [] and (repo / ".gitignore").is_symlink()
+
+
+def test_the_template_keeps_a_gitignore_that_is_there(repo):
+    (repo / ".gitignore").write_text("mine\n")
+    write_template(repo, "Demo")
+    assert (repo / ".gitignore").read_text() == "mine\n"
+
+
+def test_the_template_refuses_a_dangling_moshpit_link(client, repo, outside):  # noqa: F811
+    (repo / ".moshpit").symlink_to(outside / "new")
+    r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "PROJECT_CONFLICT", r.text
+    assert list(outside.iterdir()) == [] and not (repo / ".gitignore").exists()
+
+
+@pytest.mark.parametrize("place", ["reviews", "reviews/p", "reviews/p/T-1"])
+def test_a_review_file_is_not_written_through_a_linked_folder(tmp_path, outside, place):
+    data = tmp_path / "data"
+    (data / place).parent.mkdir(parents=True)
+    (data / place).symlink_to(outside)
+    with pytest.raises(ReadError) as e:
+        forge.save_review(data, "p", "T-1", "u1", {"verdict": "approve"})
+    assert str(tmp_path) not in str(e.value) and list(outside.iterdir()) == []
+
+
+def test_a_linked_review_file_is_replaced_not_written_through(tmp_path, outside):
+    (outside / "victim").write_text("keep")
+    path = tmp_path / "reviews" / "p" / "T-1" / "u1.json"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(outside / "victim")
+    assert forge.save_review(tmp_path, "p", "T-1", "u1", {"summary": "zażółć"}) == path
+    assert (outside / "victim").read_text() == "keep" and not path.is_symlink()
+    assert forge.load_review(path) == {"summary": "zażółć"}

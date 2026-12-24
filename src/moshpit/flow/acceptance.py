@@ -32,6 +32,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote
 
 import yaml
@@ -43,8 +44,10 @@ from moshpit.safe_read import (
     FileMissing,
     ReadError,
     open_safe,
+    open_under,
     read_bytes_safe,
     read_text_safe,
+    rmtree_under,
     write_bytes_under,
 )
 
@@ -58,9 +61,10 @@ WRITERS = ("po-agent", "test-agent")
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
+MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webm": "video/webm",
+               ".mp4": "video/mp4", ".zip": "application/zip"}  # the only files that are served: KINDS and traces
 LOG_TAIL = 4000
 SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")  # item, scenario and run in an evidence url
-NAME_RE = re.compile(r"^[^/\\\x00]{1,200}$")
 MAX_SCENARIOS, MAX_TITLE, MAX_TEXT, MAX_NOTE = 40, 200, 2000, 4000
 KEEP_FAILED = 5          # failing runs kept per scenario, besides the newest run
 YOUNG_S = 600            # a run folder without result.json younger than this is a run in progress
@@ -212,7 +216,7 @@ def clean_scenarios(raw, allowed: list[int]) -> list[dict]:
         if not isinstance(s, dict):
             raise GateError(422, "BAD_SCENARIOS", "each scenario is an object {id, title, covers, given, when, then}")
         sid = str(s.get("id", ""))
-        if not ID_RE.match(sid) or norm(sid) in seen:
+        if not ID_RE.fullmatch(sid) or norm(sid) in seen:
             raise GateError(422, "BAD_SCENARIOS", f"scenario id '{sid}': a unique id like S1 (letters, digits, -)")
         seen.add(norm(sid))
         for k in ("title", "given", "when", "then"):
@@ -416,7 +420,6 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     """Run the acceptance command in `worktree`, store per-scenario results and evidence, prune old runs.
     Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking."""
     item, pid = spec["item"], spec["pid"]
-    root = evidence_root(data_dir, pid, item)
     stamp = _stamp()
     # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
     tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
@@ -463,7 +466,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     finally:  # a copy that fails leaves no evidence behind in the temp folder
         shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
-        prune(root / f["id"])
+        prune(data_dir, ("evidence", pid, item, f["id"]))  # as evidence_root
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
@@ -495,6 +498,16 @@ def _evidence_files(out_dir: Path) -> list[Path]:
     return found
 
 
+def _utf8(name: str) -> str:
+    """`name` with a `?` for each byte that is not UTF-8 (never longer), so that a link can hold it."""
+    return name.encode("utf-8", "replace").decode()
+
+
+def _fit(stem: str, end: str) -> str:
+    """`stem` + `end`, with the stem cut so that the file name has at most 255 bytes."""
+    return stem.encode()[:255 - len(end.encode())].decode("utf-8", "ignore") + end
+
+
 def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name: str) -> None:
     """Copy a regular file: opened with O_NOFOLLOW and checked after the open (a link or FIFO planted between the
     walk and here is refused), at most MAX_EVIDENCE_BYTES. It is read and written a chunk at a time to a temp name,
@@ -516,18 +529,21 @@ def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[di
                 continue
             vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
+            name = _fit(_utf8(name).removesuffix(p.suffix), p.suffix)
             while (dest / name).exists():
                 n += 1
-                name = f"{Path(name).stem}-{n}{p.suffix}"
+                name = _fit(Path(name).stem, f"-{n}{p.suffix}")
             _copy_regular(p, data_dir, parts, name)
         write_bytes_under(data_dir, parts, "result.json", json.dumps({
             "outcome": f["outcome"], "message": f["message"], "task_id": task_id, "commit": commit,
             "ran_at": db.now(), "run": stamp}).encode())
 
 
-def prune(scenario_dir: Path, now: float | None = None) -> None:
-    """Keep the newest run and the KEEP_FAILED newest failing runs; delete the rest. A run folder without a result
-    younger than YOUNG_S is a run in progress and stays."""
+def prune(root: Path | str, parts: tuple[str, ...], now: float | None = None) -> None:
+    """In the scenario folder `root/parts...`: keep the newest run and the KEEP_FAILED newest failing runs; delete the
+    rest. A run folder without a result younger than YOUNG_S is a run in progress and stays. Nothing is removed behind
+    a link below `root`."""
+    scenario_dir = Path(root).joinpath(*parts)
     now = time.time() if now is None else now
     done = []
     for p in sorted((x for x in scenario_dir.iterdir() if x.is_dir()), key=lambda x: x.name) if scenario_dir.is_dir() else []:
@@ -543,7 +559,10 @@ def prune(scenario_dir: Path, now: float | None = None) -> None:
     keep |= set(failing[-KEEP_FAILED:])
     for p, _ in done:
         if p not in keep:
-            shutil.rmtree(p, ignore_errors=True)
+            try:
+                rmtree_under(root, parts, p.name)
+            except ReadError as e:  # old runs that stay are no reason to fail the check
+                log.warning("old acceptance runs were not removed: %s", e)
 
 
 # views ------------------------------------------------------------------------------------------
@@ -557,7 +576,8 @@ def _runs(root: Path, scenario: str) -> list[dict]:
         except (OSError, ValueError):
             continue
         r["run"] = p.name
-        r["files"] = sorted(f.name for f in p.iterdir() if f.is_file() and f.name != "result.json")
+        r["files"] = sorted(f.name for f in p.iterdir() if f.is_file() and f.name != "result.json"
+                            and f.name == _utf8(f.name))  # an older run may hold a name that no link can carry
         out.append(r)
     return out
 
@@ -622,15 +642,14 @@ def done_summary(conn, pid: str, tid: str) -> str | None:
     return None
 
 
-def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: str) -> Path:
-    """The path of one evidence file. Every segment is checked; the resolved path must lie inside the evidence root
-    (a symlink that leads outside is refused)."""
-    bad = GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")
-    if not all(SEG_RE.match(x or "") for x in (item, scenario, run)) or not NAME_RE.match(name or "") \
-            or name in (".", "..", "result.json"):
-        raise bad
-    base = evidence_root(data_dir, pid, item).resolve()
-    path = (base / scenario / run / name).resolve()
-    if base not in path.parents or not path.is_file():
-        raise bad
-    return path
+def evidence_file(data_dir, pid: str, item: str, scenario: str, run: str, name: str) -> tuple[BinaryIO, int, str]:
+    """One evidence file, open, with its size and media type. The caller closes it. A project command made the file, so
+    no link below the data folder is followed. The size limit is the one of the storage: what is stored can be opened."""
+    media = next((m for ext, m in MEDIA_TYPES.items() if name.lower().endswith(ext)), None)
+    try:
+        if media and all(SEG_RE.fullmatch(x) for x in (item, scenario, run)):
+            f, size = open_under(data_dir, ("evidence", pid, item, scenario, run), name, max_bytes=MAX_EVIDENCE_BYTES)
+            return f, size, media
+    except ReadError:  # missing, a link, a FIFO, a folder, too large: one answer for all
+        pass
+    raise GateError(404, "EVIDENCE_NOT_FOUND", "no such evidence file")

@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import db
+from moshpit import db, stops
 from moshpit.api import create_app
+from moshpit.flow import retry
 from moshpit.flow import start_queue
 from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
@@ -133,7 +134,7 @@ def test_a_stop_survives_a_server_restart(env):  # noqa: F811
         return None
 
     err = asyncio.run(go())
-    assert err is not None and err.code == "START_STOPPED" and "The lead stays stopped until you start it" in err.message
+    assert err is not None and err.code == "START_STOPPED" and "Nothing starts until you start the lead" in err.message
     assert lead_runs_in_db(env) == []
 
 
@@ -292,7 +293,7 @@ def test_an_approval_saved_during_a_stop_says_so(tmp_path, repo):
 
             assert "stopped" not in approve(raised("one"))
             http.post("/v1/stop-all")
-            assert "The lead stays stopped until you start it" in approve(raised("two"))["stopped"]
+            assert "Nothing starts until you start the lead" in approve(raised("two"))["stopped"]
     finally:
         conn.close()
 
@@ -588,6 +589,13 @@ def test_a_start_decided_before_a_kill_never_happens(env, path):  # noqa: F811
 
     asyncio.run(go())
     assert env.q("SELECT id FROM run") == [] and env.q("SELECT * FROM start_queue") == []
+    statuses = sorted(r["status"] for r in env.q("SELECT status FROM task"))
+    if path == "parked":  # work under way is set aside; a task nobody had started on stays as it was
+        assert statuses == ["stuck", "stuck"]
+    elif path == "dispatched":
+        assert statuses == ["ready", "stuck"]
+    elif path == "sent back":
+        assert env.q("SELECT status FROM task WHERE id = ?", ids[0])[0]["status"] == "stuck"
 
 
 def test_a_queued_start_cut_off_by_a_kill_is_not_a_failure(env):  # noqa: F811
@@ -616,7 +624,9 @@ def test_a_queued_start_cut_off_by_a_kill_is_not_a_failure(env):  # noqa: F811
 
     asyncio.run(go())
     assert env.q("SELECT * FROM run") == [] and env.agent("A-05")["status"] == "paused"
-    assert env.q("SELECT status FROM task WHERE id = ?", tid)[0]["status"] != "stuck"
+    row = env.q("SELECT * FROM task WHERE id = ?", tid)[0]  # set aside by the Kill, not a failed start
+    with env.mgr._db() as c:
+        assert row["status"] == "stuck" and retry.stuck_via(c, "demo", tid) == stops.VIA
 
 
 # work that reaches a stopped lead goes to the person -------------------------------------
@@ -697,21 +707,20 @@ def test_an_approval_is_saved_even_when_the_stop_cannot_be_read(tmp_path, repo):
         conn.close()
 
 
-@pytest.mark.parametrize("stopped", ["worker", "lead"])
-def test_stopping_one_worker_records_nothing(env, stopped):  # noqa: F811
+def test_a_stopped_worker_is_the_persons_to_start_again_and_their_start_lifts_it(env):  # noqa: F811
     async def go():
         await lead_and_worker(env)
-        if stopped == "lead":
-            await env.mgr.stop("demo", LEAD_RUN)
         await env.mgr.stop("demo", WORKER_RUN)
         await env.until(lambda: env.run(WORKER_RUN)["status"] == "interrupted")
-        assert len(stop_rows(env)) == (stopped == "lead")  # the worker's stop adds nothing
-        await env.mgr.resume_run("demo", WORKER_RUN)  # as before this stop existed, a stopped lead or not
+        with pytest.raises(RunError) as e:
+            await env.mgr.resume_run("demo", WORKER_RUN)
+        assert e.value.code == "START_STOPPED" and MCP_REFUSAL in e.value.message
+        await env.mgr.resume_run("demo", WORKER_RUN, manual=True)
         await env.settle()
+        assert stop_rows(env) == [] and env.q("SELECT * FROM stop_work") == []
         await env.mgr.stop_all()
 
     asyncio.run(go())
-    assert len(env.q("SELECT 1 FROM run WHERE agent_id = 'A-05'")) == 2
 
 
 def test_a_persons_start_with_the_lead_already_up_lifts_a_leftover_stop(env):  # noqa: F811
@@ -883,36 +892,17 @@ def test_a_verdict_ask_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
     assert asyncio.run(go()) == "NO_LEAD_AGENT"
 
 
-def test_a_kill_during_a_drain_drops_the_next_queued_start_uncounted(env):  # noqa: F811
-    hang(env)
-    first, second = env.task("one", "building"), env.task("two", "building")
+def test_a_queued_start_of_stopped_work_is_dropped_not_counted(env):  # noqa: F811
+    tid = env.task("stopped", "building")
+    env.conn.execute("INSERT INTO stop_work (project_id, work, stopped_at) VALUES ('demo', ?,"
+                     " '2026-01-01T00:00:00+00:00')", (tid,))
+    start_queue.enqueue(env.conn, "demo", tid, "builder_restart", "backend", {"agent_id": "A-05"})
+    env.conn.commit()
 
-    async def go():
-        flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
-        for tid, agent in ((first, "A-05"), (second, "A-06")):
-            start_queue.enqueue(env.conn, "demo", tid, "builder_restart", "backend", {"agent_id": agent})
-        env.conn.commit()
-        launching, release, start = asyncio.Event(), asyncio.Event(), env.mgr.adapter.start
-
-        async def held(*args, **kwargs):
-            launching.set()
-            await release.wait()
-            return await start(*args, **kwargs)
-
-        env.mgr.adapter.start = held
-        drain = asyncio.create_task(flow.drain_start_queue())
-        await asyncio.wait_for(launching.wait(), 10)
-        kill = asyncio.create_task(env.mgr.kill_all())
-        await env.until(lambda: env.mgr.kills == 1, 5, "the Kill is pressed")
-        release.set()
-        await asyncio.wait_for(asyncio.gather(drain, kill), 30)
-
-    asyncio.run(go())
-    assert env.q("SELECT * FROM start_queue WHERE task_id = ?", second) == []
-    assert env.q("SELECT id FROM run WHERE agent_id = 'A-06'") == []
-    # Kill empties the queue itself; the drain, which had read the row, drops it too instead of counting a failure
-    logged = env.q("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'dropped queued start'", second)
-    assert any('"why": "stopped by you"' in r["detail"] for r in logged)
+    asyncio.run(FlowService(env.db_path, env.bus, lambda: env.mgr, "human").drain_start_queue())
+    assert env.q("SELECT * FROM start_queue") == [] and env.q("SELECT id FROM run") == []
+    logged = env.q("SELECT detail FROM audit_event WHERE object_id = ? AND action = 'dropped queued start'", tid)
+    assert ['"why": "stopped by you"' in r["detail"] for r in logged] == [True]
 
 
 def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env):  # noqa: F811
