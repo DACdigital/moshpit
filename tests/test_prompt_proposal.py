@@ -6,11 +6,12 @@ import pytest
 
 from moshpit import db
 from moshpit.digest import approval_message, build_digest
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
-from tests.test_prompt_edit import (AGENT, KEY, ROLE_FILE, api, audit_rows, log,  # noqa: F401
-                                    refused, role_in_use, save, sent_prompt, view)
+from tests.test_prompt_edit import (AGENT, KEY, ROLE_FILE, api, audit_rows, in_thread, log,  # noqa: F401
+                                    refused, role_in_use, save, sent_prompt, view, write_lock_held)
 from tests.waiting import until
 
 P = "/v1/projects/demo"
@@ -202,6 +203,33 @@ def test_undo_of_an_automatic_change_brings_the_old_text_back(api):  # noqa: F81
     save(api, "A person changed it again.")
     refused(api.post(f"{P}/approvals/{b['id']}/reverse", json={}), 409, "PROMPT_CHANGED")
     assert status(api, b) == "approved" and view(api)["text"] == "A person changed it again."
+
+
+@pytest.mark.parametrize("second", ["reject", "approve"])
+def test_two_decisions_at_once_give_one(api, second):  # noqa: F811
+    """The second one waits while the first saves the text. It must not turn an applied change into a rejected one."""
+    a, polls = propose(api), []
+    with REPO_LOCK:  # stops the approval in the middle of its save
+        t, first = in_thread(api, lambda: decide(api, a))
+        write_lock_held(api, first)
+        u, late = in_thread(api, lambda: decide(api, a, second))
+        until(lambda: polls.append(1) or late or len(polls) >= 100, "the second decision waits")
+        assert not first and not late
+    t.join(timeout=30)
+    u.join(timeout=30)
+    assert first[0].status_code == 200
+    refused(late[0], 409, "APPROVAL_NOT_OPEN")
+    assert status(api, a) == "approved" and view(api)["text"] == TEXT and len(audit_rows(api)) == 1
+
+
+def test_a_proposal_holds_the_write_lock_from_its_first_check(api):  # noqa: F811
+    """So two proposals at once cannot both find that none is open."""
+    with REPO_LOCK:
+        t, made = in_thread(api, lambda: propose(api))
+        write_lock_held(api, made, wait_s=10)
+        assert not made
+    t.join(timeout=30)
+    assert made[0]["status"] == "open"
 
 
 def test_the_lead_sees_the_whole_difference(api):  # noqa: F811
