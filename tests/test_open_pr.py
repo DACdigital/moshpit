@@ -70,6 +70,7 @@ def test_a_branch_with_nothing_of_its_own_waits_for_its_first_commit(w, work):  
     p = pushed(w, work(w))
     assert p.open() is None and p.open() is None and p.gh.calls == []
     assert p.notes() == [] and p.row()["forge_error"] is None
+    assert p.conn.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'forge pr'").fetchone()[0] == 1  # told once
     p.sha = w.imported(w.commit({"new.txt": "x\n"}))
     assert w.push()["code"] == "OK" and [n["id"] for n in p.notes()] == ["T-1"]
     assert p.open()["ok"] and len(p.gh.prs) == 1
