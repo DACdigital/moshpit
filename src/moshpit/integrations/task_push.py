@@ -371,7 +371,7 @@ def not_taken_over(conn: sqlite3.Connection, project: dict, task_id: str, *, run
     pid = project["id"]
     try:
         data_dir = config.data_dir_of(conn)
-        if data_dir is None or _settings(data_dir, pid, f"task/{task_id}") is None or not is_last():
+        if data_dir is None or _settings(conn, data_dir, pid, f"task/{task_id}") is None or not is_last():
             return
         end = _Stop("refused", code, text)
     except Exception as e:
