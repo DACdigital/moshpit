@@ -484,7 +484,7 @@ def test_a_branch_pushed_to_another_server_does_not_count_as_deleted_here(w):
     sha = w.task()
     assert w.push()["code"] == "OK"
     run_git(w.server, "update-ref", "-d", BRANCH)  # the new server has no such branch
-    w.configure(remote=URL.replace("/r.git", "/moved.git"))
+    w.configure(remote="git@forge.invalid:org/moved.git")
     assert w.push()["code"] == "OK" and w.refs()[BRANCH] == sha
 
 
