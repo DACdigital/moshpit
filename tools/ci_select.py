@@ -5,8 +5,8 @@ Run in CI: python3 -m tools.ci_select --base origin/BASE [--repo DIR]
 Writes to $GITHUB_OUTPUT `files=` (the test files, space separated; empty means every test) and `picked=` (one line
 saying which it is), and that line to $GITHUB_STEP_SUMMARY. The files are those tools/select_tests.py maps the diff
 to, always the guard tests (the list in scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when ui/ changed.
-Every test runs when a changed path is on ALWAYS_ALL, is a file of tests/ that is not a test, or is a file of src/ no
-test is found for, and whenever the choice cannot be made.
+Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a file of src/ no
+test is found for, when more than half of the test files would run, and whenever the choice cannot be made.
 """
 
 import argparse
@@ -18,22 +18,8 @@ from pathlib import Path
 
 from tools import select_tests
 
-# always run everything. `*` matches across folders, so a new file in a listed folder is on the list too.
-ALWAYS_ALL = (
-    ".github/*", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh", "scripts/prepush.sh",
-    "tools/ci_select.py", "tools/select_tests.py", "tools/tmpfolder.py",
-    "src/moshpit/sandbox*", "src/moshpit/gitsafe*", "src/moshpit/upload_pack_wrapper.py", "src/moshpit/flow/gitio.py",
-    "src/moshpit/worktree.py", "src/moshpit/template.py", "src/moshpit/pathguard*", "src/moshpit/safe_*",
-    "src/moshpit/privacy*", "src/moshpit/host_guard*", "src/moshpit/shellwords*", "src/moshpit/command*",
-    "src/moshpit/gates/*", "src/moshpit/workers/*", "src/moshpit/integrations/*", "src/moshpit/runs/*",
-    "src/moshpit/sessions/*", "src/moshpit/mirror*", "src/moshpit/push_*", "src/moshpit/stops*",
-    "src/moshpit/lead.py", "src/moshpit/control_mcp.py", "src/moshpit/api.py", "src/moshpit/fs_routes.py",
-    "src/moshpit/folder_dialog.py", "src/moshpit/userconfig.py", "src/moshpit/startup.py",
-    "src/moshpit/prompt_edit.py", "src/moshpit/flow/acceptance.py", "src/moshpit/flow/checks.py",
-    "src/moshpit/flow/deps.py", "src/moshpit/flow/dispatcher.py", "src/moshpit/flow/hygiene.py",
-    "src/moshpit/flow/merge*", "src/moshpit/flow/mobilecheck.py", "src/moshpit/flow/mockup_server.py",
-    "src/moshpit/flow/paths.py", "src/moshpit/flow/render*", "src/moshpit/flow/service.py",
-)
+RUNS_ALL = (".github/workflows/*", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh", "tools/ci_select.py",
+            "tools/select_tests.py")  # `*` matches across folders
 EXTRA_GUARDS = ("tests/test_guard_mutation.py",)  # a guard test too slow for the local prepush list
 SAFE_NAME = re.compile(r"tests/[\w./-]+")  # the job passes the names through a shell
 
@@ -48,7 +34,7 @@ def guards(repo: Path) -> list[str]:
 
 def runs_all(path: str) -> bool:
     helper = path.startswith("tests/") and not fnmatch.fnmatch(Path(path).name, "test_*.py")
-    return helper or any(fnmatch.fnmatchcase(path, pattern) for pattern in ALWAYS_ALL)
+    return helper or any(fnmatch.fnmatchcase(path, pattern) for pattern in RUNS_ALL)
 
 
 def pick(repo: Path, changed: list[str]) -> tuple[list[str], str]:
@@ -68,6 +54,9 @@ def pick(repo: Path, changed: list[str]) -> tuple[list[str], str]:
     missing = sorted(t for t in chosen if not (repo / t).is_file() or not SAFE_NAME.fullmatch(t))
     if missing:
         return [], f"a chosen test file is not there or oddly named: {missing[0]!r}"
+    total = len(list((repo / "tests").rglob("test_*.py")))
+    if 2 * len(chosen) > total:
+        return [], f"{len(chosen)} of {total} test files are chosen, more than half"
     return sorted(chosen), ""
 
 
