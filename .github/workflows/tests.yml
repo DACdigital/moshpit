@@ -110,6 +110,7 @@ jobs:
       - name: Run tests
         env:
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
+          TEST_SH_TIMEOUT: "2400"  # above test.sh's own 30 minutes, below the job's 45
           PART: ${{ matrix.part }}
           # So that -p tests.ci_part below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
           PYTHONPATH: ${{ github.workspace }}
@@ -125,7 +126,7 @@ jobs:
           name: pytest-part-${{ matrix.part }}
           path: ${{ runner.temp }}/report
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
           overwrite: true  # a re-run of this part replaces it
 
   pytest:
@@ -281,6 +282,7 @@ jobs:
       - name: Run this part of the suite
         env:
           TEST_SH_WORKERS: "4"
+          TEST_SH_TIMEOUT: "2400"  # above test.sh's own 30 minutes, below the job's 45
           LEG: ${{ matrix.git }}
           PART: ${{ matrix.part }}
           # So that -p tests.skip_report below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
@@ -298,7 +300,7 @@ jobs:
           name: git-${{ matrix.git }}-part-${{ matrix.part }}
           path: ${{ runner.temp }}/report
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
           overwrite: true  # a re-run of this part replaces it
 
   git-matrix:
