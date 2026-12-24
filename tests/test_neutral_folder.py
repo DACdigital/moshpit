@@ -50,6 +50,10 @@ def test_the_folder_is_private_empty_and_in_the_data_dir(project, tmp_path):
     assert stat.S_IMODE(d.stat().st_mode) == 0o700 and not list(d.iterdir())
     d.rmdir()
     assert neutral.folder() == str(d) and d.is_dir()
+    (tmp_path / "taken").write_text("")
+    neutral.use(tmp_path / "taken")  # a file where the data dir should be
+    with pytest.raises(neutral.Refused, match="cannot be made"):
+        neutral.folder()
 
 
 @pytest.mark.parametrize("wrong", ["link", "file", "mode", "owner"])
