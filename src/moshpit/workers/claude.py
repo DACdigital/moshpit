@@ -758,6 +758,10 @@ class ClaudeAdapter:
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
             env=cli_env,
+            # Text in a prompt stays text: much of it is written by agents or comes from other people, and the CLI
+            # must not read it as an instruction to itself. For every role and every sender, because messages are
+            # joined into one text. Commands typed in a message are plain text too.
+            verbatim_prompts=True,
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
