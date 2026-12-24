@@ -502,8 +502,13 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
     status = OUTCOMES[outcome]
-    _update(conn, project_id, approval_id, status=status, decided_by=decider_id, decider_kind=decider_kind,
-            decision_note=note, answer=db.dumps(answer) if outcome == "answer" else None, decided_at=db.now())
+    # only an open one: another decision may have landed since the check above, and this write waited for it
+    cur = conn.execute("UPDATE approval SET status = ?, decided_by = ?, decider_kind = ?, decision_note = ?, answer = ?,"
+                       " decided_at = ? WHERE project_id = ? AND id = ? AND status = 'open'",
+                       (status, decider_id, decider_kind, note, db.dumps(answer) if outcome == "answer" else None, db.now(),
+                        project_id, approval_id))
+    if cur.rowcount != 1:
+        raise GateError(409, "APPROVAL_NOT_OPEN", f"approval {approval_id} was decided meanwhile")
     actor = _actor(decider_kind, decider_id)
     audit.record(conn, project_id, f"{status} approval", "approval", approval_id,
                  {"decider_kind": decider_kind, "note": note,

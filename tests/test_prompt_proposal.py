@@ -2,6 +2,8 @@
 
 Every secret here is made up. The project is a real git repository in a temporary folder."""
 
+import contextlib
+
 import pytest
 
 from moshpit import db
@@ -9,6 +11,7 @@ from moshpit.digest import approval_message, build_digest
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
+from moshpit.prompt_edit import save_prompt
 from tests.conftest import run_git
 from tests.test_prompt_edit import (AGENT, KEY, ROLE_FILE, api, audit_rows, in_thread, log,  # noqa: F401
                                     refused, role_in_use, save, sent_prompt, view, write_lock_held)
@@ -164,7 +167,9 @@ def test_a_save_that_fails_leaves_the_approval_open(api):  # noqa: F811
     a, old = propose(api), view(api)["text"]
     f = api.repo / ROLE_FILE
     f.write_text(f.read_text() + "half done")
-    refused(decide(api, a), 409, "PROMPT_UNCOMMITTED")
+    r = decide(api, a)
+    refused(r, 409, "PROMPT_UNCOMMITTED")
+    assert "not committed" in r.json()["error"]["message"]  # the real reason, not "the text changed"
     run_git(api.repo, "checkout", "--", ROLE_FILE)
     assert status(api, a) == "open" and view(api)["text"] == old
     assert decide(api, a).status_code == 200 and role_in_use(api) == TEXT
@@ -203,6 +208,21 @@ def test_undo_of_an_automatic_change_brings_the_old_text_back(api):  # noqa: F81
     save(api, "A person changed it again.")
     refused(api.post(f"{P}/approvals/{b['id']}/reverse", json={}), 409, "PROMPT_CHANGED")
     assert status(api, b) == "approved" and view(api)["text"] == "A person changed it again."
+
+
+def test_a_save_keeps_the_transaction_of_its_caller(api):  # noqa: F811
+    """The decision and the text are one step: the caller commits both or none."""
+    base, old = view(api)["base"], role_in_use(api)
+    with contextlib.closing(db.connect(api.app.state.db_path)) as c:
+        project = c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()
+        db.begin_write(c)
+        c.execute("UPDATE agent SET step = 'busy' WHERE id = 'A-05'")
+        denied(lambda: save_prompt(c, project, "role", "backend-dev", TEXT, "old", "why", actor_id="me"), 409, "PROMPT_CHANGED")
+        assert c.execute("SELECT step FROM agent WHERE id = 'A-05'").fetchone()[0] == "busy"
+        save_prompt(c, project, "role", "backend-dev", TEXT, base, "why", actor_id="me")
+        assert c.in_transaction
+        c.rollback()
+    assert role_in_use(api) == old
 
 
 @pytest.mark.parametrize("second", ["reject", "approve"])
