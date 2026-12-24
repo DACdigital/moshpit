@@ -310,7 +310,6 @@ def test_a_merge_git_cannot_work_out_is_refused(conn, repo):
 FINE = {
     "add, change, delete, rename": ({}, {"new/a": (FILE, "a"), "base.txt": (FILE, "b\n"), "d/tracked": None,
                                          "d2/tracked": (FILE, "t\n")}, {}),
-    "a record in the definition folder": ({}, {".moshpit/discovery/verdict.md": (FILE, "ok")}, {}),
     "tracked folder becomes a file": ({}, {"d/tracked": None, "d": (FILE, "b")}, {}),
     "tracked file becomes a folder": ({}, {"base.txt": None, "base.txt/x": (FILE, "b")}, {}),
     "tracked link becomes a folder": ({"l": (LINK, "d")}, {"l": None, "l/tracked": (FILE, "b")}, {}),

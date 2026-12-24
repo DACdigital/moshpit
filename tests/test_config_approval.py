@@ -1,5 +1,5 @@
-"""A merge that can change what the agents are told or may run needs a person: everything under .moshpit/ but a few named
-records, and mcp.json in any folder. Real repositories; the commits are the ones a merge would take.
+"""A merge that can change what the agents are told or may run needs a person: everything under .moshpit/, and
+mcp.json in any folder. Real repositories; the commits are the ones a merge would take.
 The rule is in moshpit.flow.merge_guard, the check at the merge in moshpit.flow.merge."""
 
 from pathlib import Path
@@ -32,14 +32,12 @@ def changed(repo, branch, *, main=None, main_later=None):
     return merge_guard.config_changes(repo, now, merge_guard.preview(repo, now, head).changes)
 
 
-# moshpit reads these from main into a prompt, or tells an agent to work from them
-IN_PROMPTS = [f".moshpit/{p}" for p in (
-    "decisions.md", "design/v1/home.html", "design/v1/screens.yaml", "discovery/architecture.md", "discovery/brief.md",
-    "discovery/challenge.md", "discovery/estimate.yaml", "discovery/material/a.txt", "discovery/sources/S-001.md",
-    "roadmap.yaml", "scenarios/R-1.md", "specs/R-1.md")]
-
-# written here and not taken from the source: a new exception needs a decision
-RECORDS = [f".moshpit/{p}" for p in ("design/accepted", "discovery/roadmap-draft.yaml", "discovery/verdict.md")]
+# moshpit writes these on main itself; prompts quote them, or tell an agent to open the folder
+WRITTEN = [f".moshpit/{p}" for p in (
+    "decisions.md", "design/accepted", "design/v1/home.html", "design/v1/screens.yaml", "discovery/architecture.md",
+    "discovery/brief.md", "discovery/challenge.md", "discovery/estimate.yaml", "discovery/material/a.txt",
+    "discovery/roadmap-draft.yaml", "discovery/sources/S-001.md", "discovery/verdict.md", "roadmap.yaml",
+    "scenarios/R-1.md", "specs/R-1.md")]
 
 NEEDS_A_PERSON = {
     "the project file": ({PROJECT: (FILE, "id: other\n")}, [PROJECT]),
@@ -62,16 +60,13 @@ NEEDS_A_PERSON = {
     "a folder in place of mcp.json": ({"tools/mcp.json": None, "tools/mcp.json/x": (FILE, "x\n")},
                                       ["tools/mcp.json", "tools/mcp.json/x"]),
     "a file nobody knows": ({".moshpit/new.yaml": (FILE, "x\n")}, [".moshpit/new.yaml"]),
-    "a file nobody knows beside a record": ({".moshpit/discovery/new.md": (FILE, "x\n")}, [".moshpit/discovery/new.md"]),
+    "a file nobody knows in a folder": ({".moshpit/discovery/new.md": (FILE, "x\n")}, [".moshpit/discovery/new.md"]),
     "the gate rules": ({".moshpit/gates.yaml": (FILE, "x\n")}, [".moshpit/gates.yaml"]),
     "the connector rules": ({".moshpit/discovery/sources.yaml": (FILE, "x\n")}, [".moshpit/discovery/sources.yaml"]),
     "the question bank": ({".moshpit/discovery/question-bank.yaml": (FILE, "x\n")},
                           [".moshpit/discovery/question-bank.yaml"]),
-    "records that go into prompts": ({p: (FILE, "x\n") for p in IN_PROMPTS}, IN_PROMPTS),
-    "a record in other letters": ({".moshpit/design/Accepted": (FILE, "2\n")}, [".moshpit/design/Accepted"]),
-    "a link in place of a record": ({".moshpit/design/accepted": (LINK, "../../a.py")}, [".moshpit/design/accepted"]),
-    "a folder in place of a record": ({".moshpit/design/accepted": None, ".moshpit/design/accepted/x": (FILE, "x\n")},
-                                      [".moshpit/design/accepted/x"]),
+    **{p: ({p: (FILE, "x\n")}, [p]) for p in WRITTEN},
+    "a deleted record": ({".moshpit/design/accepted": None}, [".moshpit/design/accepted"]),
     "a submodule in place of the rules": ({RULE: None, ".moshpit/rules": (SUBMODULE, "")}, [".moshpit/rules", RULE]),
     "a link in place of the roles, with its target": (
         {ROLE: None, ".moshpit/roles": (LINK, "../own"), "own/lead.md": (FILE, "x\n")},
@@ -88,8 +83,6 @@ def test_a_change_of_the_project_setup_needs_a_person(repo, branch, files):
 
 NEEDS_NOBODY = {
     "code": {"a.py": (FILE, "x = 2\n")},
-    "the records nobody works from": {p: (FILE, "x\n") for p in RECORDS},
-    "a deleted record": {".moshpit/design/accepted": None},
     "names that only look like it": {"roles/x.md": (FILE, "x\n"), "docs/project.yaml": (FILE, "x\n"),
                                      "my-mcp.json": (FILE, "{}\n"), "sub/.moshpit/roles/x.md": (FILE, "x\n")},
     "a link elsewhere": {"docs": (LINK, "a.py")},
@@ -106,7 +99,7 @@ def test_any_other_change_needs_nobody_more(repo, branch):
 def test_every_file_of_the_template_needs_a_person(repo):
     top = Path(moshpit.__file__).parent / "template" / "default"
     files = [f".moshpit/{p.relative_to(top).as_posix()}" for p in top.rglob("*") if p.is_file()]
-    assert len(files) > 30 and not set(RECORDS) & set(files)
+    assert len(files) > 30
     assert sorted(changed(repo, {p: (FILE, "other\n") for p in files}).files) == sorted(files)
 
 
