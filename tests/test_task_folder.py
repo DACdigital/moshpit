@@ -203,7 +203,7 @@ def test_dropping_the_kept_refs_never_deletes_main(repo, monkeypatch):
 def test_a_task_branch_that_is_a_symbolic_ref_is_refused(repo, target):
     run_git(repo, "symbolic-ref", "refs/heads/task/T-1", target)
     before = refs(repo, "refs/heads/main")
-    with pytest.raises(WorktreeError, match="task/T-1"):
+    with pytest.raises(WorktreeError, match="task/T-1 in the project is a symbolic ref"):
         WorktreeManager(repo).create_own("T-1")
     assert refs(repo, "refs/heads/main") == before and "refs/heads/evil" not in refs(repo)
     assert run_git(repo, "symbolic-ref", "refs/heads/task/T-1") == target
