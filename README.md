@@ -33,11 +33,13 @@ Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
 
-moshpit does not run git in a repository whose own git config has one of these: a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands, a merge driver, or a git-lfs setting that names a program (`lfs.extension.*`, `lfs.customtransfer.*`, `lfs.standalonetransferagent`). The error names the entry, the folder and the command that removes it. Your user and system git config are not affected.
+moshpit does not run git in a repository whose own git config has one of these: a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands, a merge driver, or a git-lfs setting that names a program (`lfs.extension.*`, `lfs.customtransfer.*`, `lfs.standalonetransferagent`). The error names the entry and the folder, and, except for a filter, the command that removes it. Your user and system git config are not affected.
 
 moshpit asks git not to look inside submodules: one with only local edits does not show as a change, and a changed submodule commit does. moshpit does not add a path that holds a submodule.
 
-A project with its own filter or merge driver (other than git-lfs) is refused: to keep it, first set it in your user git config (`git config --global`), then remove the entry with `git config --local --unset-all filter.<name>.clean` (also `.smudge` and `.process`, or `merge.<name>.driver`). Removed without that it is off: files may then be committed as they are (for a filter that encrypts, in plain text), or `git add` fails where the filter is required.
+moshpit does not support a project with its own filter (other than git-lfs) and refuses it. Only if the filter does not protect secrets, take it out of the attributes file.
+
+A project with its own merge driver is refused too: to keep it, first set it in your user git config (`git config --global`), then remove the entry with `git config --local --unset-all merge.<name>.driver`.
 
 ### Linux sandbox
 

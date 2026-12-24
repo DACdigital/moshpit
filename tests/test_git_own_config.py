@@ -154,7 +154,7 @@ def gitmodules(repo, *sections):
                                                 for pair in sections))
 
 
-NAMES = {"equals and dots": b"a=b.c=d", "spaces and quotes": b"a b \\\"q\\\" 'r'", "not UTF-8": b"\xff\xfe",
+NAMES = {"equals and dots": b"a=b.c=d", "spaces and quotes": b"a b \\\"q\\\" 'r'", "not UTF-8": b"\xfe\xfd",
          "tab and backslash": b"a\tb\\\\c"}
 
 
@@ -207,14 +207,15 @@ def test_a_name_git_cannot_read_starts_nothing(submodule):
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("where", ["index", "HEAD"])
-def test_a_gitmodules_git_cannot_list_is_refused(submodule, where):
+@pytest.mark.parametrize("where,line", [("index", b"[broken\n"), ("HEAD", b"[broken\n"), ("index", b"[submodule \"\xff\"]\n")],
+                         ids=["index", "HEAD", "byte 0xFF, in a name"])
+def test_a_gitmodules_git_cannot_list_is_refused(submodule, where, line):
     repo, marker, prog = submodule
     run_git(repo / "sm", "config", "filter.x.clean", str(prog))
     run_git(repo, "config", "--remove-section", "submodule.sm")
     gitmodules(repo, (b"sm", NONE))
     with (repo / ".gitmodules").open("ab") as file:  # git keeps the names above the broken line
-        file.write(b"[broken\n")
+        file.write(line)
     blob = run_git(repo, "hash-object", "-w", ".gitmodules")
     run_git(repo, "update-index", "--cacheinfo", f"100644,{blob},.gitmodules")
     if where == "HEAD":
