@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, Navigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useInterval, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
@@ -158,6 +158,7 @@ export function RunView() {
   const [msg, setMsg] = useState('')
   const [stopAsk, setStopAsk] = useState(false)
   const act = useAction()
+  const navigate = useNavigate()
   const log = useRef<HTMLDivElement>(null)
   // a poll must not start while a run request is in flight: a new request discards the previous one, so against a
   // slow answer every poll would discard it and the page would never load
@@ -209,6 +210,8 @@ export function RunView() {
   const done = run != null && (run.status === 'finished' || run.status === 'failed' || run.status === 'interrupted')
   useInterval(() => { if (!done && !busy.current) q.reload() }, 3000)
   if (!pid || !rid) return <Navigate to="/" replace />
+  // resuming is a new run on the same session: the page moves to it
+  const resume = async () => { const r = await act.run(() => api.runResume(pid, rid)); if (r) navigate(`/p/${pid}/runs/${r.id}`) }
   const send = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runMessage(pid, rid, t)) !== undefined) setMsg('') }
   const redirect = async () => { const t = msg.trim(); if (!t) return; if (await act.run(() => api.runRedirect(pid, rid, t)) !== undefined) setMsg('') }
   // what the agent does now: the last real step it sent; records are not work and do not restart its timer.
@@ -264,6 +267,7 @@ export function RunView() {
                   <button className="btn btn-line" disabled={!live || act.busy || !msg.trim()} onClick={redirect} title="Cut the current turn, keep the run, and send this as the next turn"><Icon name="send" />Redirect</button>
                   <button className="btn btn-line" disabled={!live || act.busy} onClick={() => act.run(() => api.runInterrupt(pid, rid)).then(q.reload)} title="Interrupt the current turn, keep the run"><Icon name="pause" />Interrupt</button>
                   <button className="btn btn-kill" disabled={!live || act.busy} onClick={() => setStopAsk(true)} title="Stop the run"><Icon name="power" />Stop</button>
+                  {!live && run.exit_reason === 'stopped' && <button className="btn btn-go" disabled={act.busy} onClick={resume} title="Start this agent again where it was stopped">Resume run</button>}
                 </div>
                 {queued > 0 && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>{queued} message{queued > 1 ? 's' : ''} queued. Delivered when the current turn ends.</p>}
                 {act.error && <div style={{ marginTop: 8 }}><ErrorBox error={act.error} /></div>}
