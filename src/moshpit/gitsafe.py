@@ -320,8 +320,11 @@ def _url_ok(url: str, protocols: Sequence[str]) -> bool:
 
 
 def _refs_ls_remote(refs: Sequence[str], protocols: Sequence[str]) -> None:
-    if not refs or not _url_ok(refs[0], protocols) or not all(_TASK_PATTERN.fullmatch(p) for p in refs[1:]):
-        raise ArgRefused("ls-remote takes an allowed remote URL and task branch patterns")
+    head, _, name = refs[1].partition("refs/heads/") if len(refs) == 2 else ("", "", "")
+    one_main = len(refs) == 2 and not head and branchname.refusal(name) is None
+    if not refs or not _url_ok(refs[0], protocols) or not (
+            one_main or all(_TASK_PATTERN.fullmatch(p) for p in refs[1:])):
+        raise ArgRefused("ls-remote takes an allowed remote URL and task branch patterns, or one main branch")
 
 
 def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:

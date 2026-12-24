@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 
 import pytest
@@ -610,3 +611,74 @@ def test_withdraw_refused_for_a_scenarios_gate(conn, bus, pid):
         approvals.decide(conn, bus, pid, gate, "withdraw", decider_kind="human", decider_id="m")
     assert e.value.status == 409 and e.value.code == "WITHDRAW_NOT_SAFE" and "waive" in e.value.message
     assert approvals.get(conn, pid, gate)["status"] == "open"
+
+
+# a write that comes too late -------------------------------------------------------------
+
+def just_before_the_write(conn, other):
+    """Run `other(second connection)` once, after the next call on `conn` has read and before it writes."""
+    ran = []
+
+    def on_statement(sql):
+        if sql.startswith("BEGIN") and not ran:
+            ran.append(sql)
+            with contextlib.closing(db.connect(conn.execute("PRAGMA database_list").fetchone()["file"])) as c:
+                other(c)
+                c.commit()
+    conn.set_trace_callback(on_statement)
+    return ran
+
+
+def by_human(outcome):
+    return lambda c, a: approvals.decide(c, EventBus(), "demo", a, outcome, decider_kind="human", decider_id="po", note="mine")
+
+
+def by_lead(outcome):
+    return lambda c, a: approvals.decide(c, EventBus(), "demo", a, outcome, decider_kind="lead", decider_id=LEAD, note="late")
+
+
+def take(c, a):
+    return approvals.take_over(c, EventBus(), "demo", a, decider_id="po")
+
+
+def undo(c, a):
+    return approvals.reverse(c, EventBus(), "demo", a, decider_id="po")
+
+
+def approve_in_time(c, a):
+    c.execute("UPDATE approval SET expires_at = NULL WHERE id = ?", (a,))
+    by_human("approve")(c, a)
+
+
+@pytest.mark.parametrize("first, late", [
+    (take, by_lead("approve")), (take, by_lead("reject")),
+    (by_human("approve"), by_lead("reject")),
+    (by_human("approve"), lambda c, a: approvals.escalate(c, EventBus(), "demo", a, decider_id=LEAD, note="late")),
+    (take, lambda c, a: approvals.escalate(c, EventBus(), "demo", a, decider_id=LEAD, note="late")),
+    (by_lead("approve"), take),
+    (undo, undo),
+    (approve_in_time, lambda c, a: approvals.expire_due(c, EventBus(), "demo")),
+], ids=["take over, lead approves", "take over, lead rejects", "decided, lead rejects", "decided, lead escalates",
+        "take over, lead escalates", "lead decided, take over", "reversed twice", "decided, expires"])
+def test_a_write_that_comes_too_late_changes_nothing(conn, bus, pid, first, late):
+    set_rules(conn, pid, ("spec", "lead", None, None))
+    aid = raise_(conn, bus, pid, agent_id=DEV).approval["id"]
+    if first is undo:
+        by_lead("approve")(conn, aid)
+    if first is approve_in_time:
+        conn.execute("UPDATE approval SET expires_at = '2020-01-01T00:00:00Z' WHERE id = ?", (aid,))
+        conn.commit()
+    after_first = []
+
+    def other(c):
+        first(c, aid)
+        after_first.extend([approvals.get(c, pid, aid), audit_actions(c)])
+    ran = just_before_the_write(conn, other)
+    if first is approve_in_time:
+        assert late(conn, aid) == []
+    else:
+        with pytest.raises(GateError) as e:
+            late(conn, aid)
+        assert e.value.status == 409
+    assert ran and after_first
+    assert [approvals.get(conn, pid, aid), audit_actions(conn)] == after_first

@@ -356,6 +356,11 @@ def in_git_metadata(workdir: str, path: str) -> bool:
                for part in (p.relative_to(root).parts if p.is_relative_to(root) else p.parts))
 
 
+# The CLI's own words for a command it could not put in its sandbox. A command's output starts with "Exit code".
+_SANDBOX_DOWN = re.compile(r"Sandbox is (?:required|enabled) "
+                           r"(?:but failed to initialize|\(sandbox\.failIfUnavailable\) and stopped being available)")
+
+
 class SandboxUnavailable(RuntimeError):
     pass
 
@@ -380,6 +385,12 @@ FORGE_REFUSED = ("Forge mode is refused: the Bash sandbox is off (MOSHPIT_BASH_S
 def forge_mode_refusal() -> str | None:
     """Why forge mode must not run, or None. The forge code asks this before it turns a project's mode on."""
     return None if sandbox_enabled() else FORGE_REFUSED
+
+
+def _nested_refusal(why: str) -> str:
+    """The action first: a run's error is cut at 200 characters."""
+    return ("Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. No run "
+            f"starts: agent commands need it and this system refuses it ({why})")
 
 
 def sandbox_status() -> dict:
@@ -407,6 +418,10 @@ def sandbox_status() -> dict:
         return {"ok": False, "enabled": True, "missing": [], "notes": notes,
                 "message": f"The sandbox cannot run: {why}. No agent run starts and no project command runs "
                            "until it can."}
+    usable, why = project_sandbox.nested_available()
+    if not usable:
+        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+                "message": f"{_nested_refusal(why)}. Project commands still run."}
     return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
 
 
@@ -580,9 +595,13 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     usable, why = project_sandbox.available()
     if not usable:
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")
+    usable, why = project_sandbox.nested_available()
+    if not usable:
+        raise SandboxUnavailable(_nested_refusal(why))
     domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
     # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
-    return ({"enabled": True, "autoAllowBashIfSandboxed": False, "allowUnsandboxedCommands": False,
+    return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
+             "allowUnsandboxedCommands": False,
              "network": {"allowedDomains": domains, "allowUnixSockets": [], "allowLocalBinding": False}}, settings)
 
 
@@ -954,6 +973,9 @@ class ClaudeAdapter:
                 if isinstance(b, ToolResultBlock):
                     self._emit(sess, "tool_result", id=b.tool_use_id, ok=not b.is_error,
                                summary=_summary(b.content))
+                    if b.is_error and _SANDBOX_DOWN.match(_summary(b.content)):  # ends the run, see _run_turn
+                        raise SandboxUnavailable("the Bash sandbox did not start, so the run was stopped: check that "
+                                                 "bubblewrap and socat work on this machine")
         elif isinstance(msg, RateLimitEvent):
             self._emit(sess, "rate_limit", **rate_limit_data(msg.rate_limit_info))
         elif isinstance(msg, ResultMessage):
