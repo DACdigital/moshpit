@@ -44,11 +44,12 @@ ENTRIES = {
     "create": lambda d, repo: mirror.create(d, "new", MAIN, repo_path=repo),
     "locks": lambda d, repo: _enter(mirror.locks(d, PID)),
     "opened": lambda d, repo: _enter(mirror.opened(d, PID, MAIN)),
+    "push_lock": lambda d, repo: _enter(mirror.push_lock(d, PID)),
     "mirror_path": lambda d, repo: mirror.mirror_path(d, PID),
     "lock_path": lambda d, repo: mirror.lock_path(d, PID),
 }
 ROWS = [
-    *((entry, "data-nul", "unreadable") for entry in ("create", "locks", "opened")),
+    *((entry, "data-nul", "unreadable") for entry in ("create", "locks", "opened", "push_lock")),
     *((entry, "data-none", "unreadable") for entry in ENTRIES),
     ("create", "repo-loop", "unreadable"),
     ("create", "repo-under-a-loop", "unreadable"),

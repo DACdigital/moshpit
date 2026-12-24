@@ -209,6 +209,7 @@ table.t td { padding: 8px 10px; border-bottom: 1px solid rgba(128,128,150,.2); v
 table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.t tr.epic td { background: var(--panel-hi); font-weight: 700; }
 table.t tfoot td { font-weight: 700; border-top: 2px solid var(--seam-soft); }
+table.cmp td .rl { white-space: nowrap; }
 table.cmp td.best { color: var(--acid); font-weight: 700; }
 table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .prio { display: inline-block; padding: 2px 6px; border-radius: 3px; font: 700 11px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; border: 1.5px solid currentColor; }
@@ -301,6 +302,19 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .runlog .t { text-align: right; font-size: 11px; line-height: 1.35; color: var(--text-2); white-space: nowrap; }
 .runlog .t .clock, .runlog .t .d { display: block; }
 .runlog .t .d.over { color: var(--amber); }
+/* a step still running over five minutes gets a visible warning, not only an amber number */
+.runlog .t .wl { display: block; color: var(--amber); font-weight: 700; }
+/* one collapsed row per tool call: the call and its result together, opened by click or Enter */
+.runlog .ev.toolrow { cursor: pointer; }
+.runlog .ev.toolrow:hover { background: rgba(128,128,150,.08); }
+.runlog .ev.toolrow:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.runlog .tool-body { min-width: 0; }
+.runlog .tool-body > * + * { margin-top: 3px; }
+.runlog .tool-sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runlog .tool-sum .nm { color: var(--gold); font-weight: 700; }
+.runlog .tool-sum .bad, .runlog .tool-res.bad { color: var(--danger); }
+.runlog .tool-in { color: var(--text-2); }
+.runlog .tool-in, .runlog .tool-res { cursor: text; }
 /* the pinned "doing now" strip: what the agent works on and for how long, above the scrolling log */
 .nowline { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; padding: 8px 12px; border: 1.5px solid var(--seam-soft); border-radius: 6px; background: var(--well); }
 .nowline .lbl { flex: none; }
@@ -414,6 +428,8 @@ pre.diff .del { color: var(--danger); }
   .nav a, .proj-i { min-height: 44px; }
   .check { min-height: 44px; }
   .check input { width: 24px; height: 24px; }
+  /* a tool row is a tap target: the same minimum height as the other controls on a phone */
+  .runlog .ev.toolrow { min-height: 44px; align-items: center; }
   .tabs button { padding: 10px 12px; }
   .lnk { min-height: 32px; }
   textarea { font-size: 16px; }

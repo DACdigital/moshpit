@@ -36,8 +36,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap socat passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The runner's bwrap profile blocks a sandbox inside a sandbox, which the sandbox tests need.
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || { echo "::error::could not unload the bwrap-userns-restrict profile"; exit 1; }
           pasta --version
           bwrap --version
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"

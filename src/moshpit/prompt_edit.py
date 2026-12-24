@@ -16,7 +16,7 @@ import unicodedata
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -84,6 +84,20 @@ def _plain(text: str) -> bool:
     return all(c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cs") for c in text)
 
 
+# drawn as nothing, though their category is a letter or a mark; U+FE0F (a coloured emoji) is harmless and stays
+_BLANK = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, 0xFFA0,
+                             *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def _hidden(text: str) -> str:
+    """Where the first character is that a person cannot see, or that changes the order of the others. "" for none."""
+    for n, line in enumerate(text.split("\n"), 1):
+        for c in line:
+            if c in _BLANK or (c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")):
+                return f"line {n} has U+{ord(c):04X}"
+    return ""
+
+
 def _row(conn: sqlite3.Connection, pid: str, kind: Kind, oid: str) -> sqlite3.Row:
     row = conn.execute(f"SELECT * FROM {kind} WHERE project_id = ? AND id = ?", (pid, oid)).fetchone()
     if not row:
@@ -127,6 +141,13 @@ def _checked(kind: Kind, text: str) -> str:
     return text
 
 
+def _checked_reason(reason: str) -> str:
+    reason = " ".join(reason.split())
+    if not reason or len(reason) > REASON_MAX or not _plain(reason) or _unshowable(reason):
+        raise GateError(422, "BAD_REASON", f"Say why in 1 to {REASON_MAX} plain characters, with no key, login or path in {HOMES}.")
+    return reason
+
+
 def _commit(repo: Path, kind: Kind, oid: str, now: _File, text: str) -> str:
     """Write the file with the new text and commit it. On any failure the file is put back."""
     rel, new = _rel(kind, oid), f"{now.front}\n{text}\n" if text else f"{now.front}\n"
@@ -158,18 +179,20 @@ def _only_text_changed(repo: Path, old: str, new: str, rel: str, front: str) -> 
 
 
 def save_prompt(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: str, text: str, base: str,
-                reason: str, *, actor_id: str, actor_type: str = "human") -> str:
+                reason: str, *, actor_id: str, actor_type: str = "human", proposal: dict[str, Any] | None = None) -> str:
     """Write, commit and audit the new text; returns the commit id. `base` is the hash of the file the editor saw: when
     the file is another one now, nothing is written (409 PROMPT_CHANGED). When the file already holds the text and the
     database does not, the database takes it: no new commit, and the audit row says "loaded prompt".
 
     The caller decides who may do this. Takes the database write lock, then REPO_LOCK (the lock order), and commits.
+    A caller with an open write transaction keeps it: it commits, or rolls back when this raises.
+    `proposal` (approval id, proposing agent) goes to the audit row.
     When the database fails after the git commit, the file is right: a sync, or a save of the same text, loads it."""
-    text, reason = _checked(kind, text), " ".join(reason.split())
-    if not reason or len(reason) > REASON_MAX or not _plain(reason) or _unshowable(reason):
-        raise GateError(422, "BAD_REASON", f"Say why in 1 to {REASON_MAX} plain characters, with no key, login or path in {HOMES}.")
+    text, reason = _checked(kind, text), _checked_reason(reason)
     pid, repo, rel = project["id"], Path(project["repo_path"]), _rel(kind, oid)
-    db.begin_write(conn)
+    own = not conn.in_transaction
+    if own:
+        db.begin_write(conn)
     try:
         used = _row(conn, pid, kind, oid)[COLUMN[kind]]
         with REPO_LOCK:  # check, write, commit and refresh the row as one step: a view never sees half of it
@@ -186,13 +209,58 @@ def save_prompt(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid:
                 synced = commit
             conn.execute(f"UPDATE {kind} SET {COLUMN[kind]} = ? WHERE project_id = ? AND id = ?", (text, pid, oid))
             conn.execute("UPDATE project SET synced_commit = ? WHERE id = ?", (synced, pid))
-            audit.record(conn, pid, action, kind, oid, {"file": rel, "commit": commit, "reason": reason},
+            audit.record(conn, pid, action, kind, oid, {"file": rel, "commit": commit, "reason": reason, **(proposal or {})},
                          actor_type=actor_type, actor_id=actor_id)
-            conn.commit()
+            if own:
+                conn.commit()
     except BaseException:
-        conn.rollback()
+        if own:
+            conn.rollback()
         raise
     return commit
+
+
+def proposal(conn: sqlite3.Connection, pid: str, asked_kind: str, oid: str, text: str, reason: str) -> dict[str, Any]:
+    """A checked prompt change for the payload of a `role` gate. Writes nothing. `base` is the file it was made for."""
+    if asked_kind not in FOLDER:
+        raise GateError(422, "BAD_PROMPT_KIND", "kind is role (the text of a role) or agent (the extra instructions of one agent)")
+    kind, project = cast(Kind, asked_kind), _project(conn, pid)
+    _row(conn, pid, kind, oid)
+    text = _checked(kind, text)
+    if where := _hidden(text):  # an agent wrote it, and the one who decides must see all of it
+        raise GateError(422, "BAD_PROMPT_TEXT", f"The text has a character nobody can see: {where}. Take it out.")
+    if where := _hidden(_lines(reason)):
+        raise GateError(422, "BAD_REASON", f"The reason has a character nobody can see: {where}. Take it out.")
+    reason = _checked_reason(reason)
+    with REPO_LOCK:
+        now = _read(project, kind, oid)
+    if now.body == text:
+        raise GateError(409, "PROMPT_SAME", "The new text is the same as the current one.")
+    return {"kind": kind, "id": oid, "text": text, "reason": reason, "base": now.base, "before": now.body,
+            "diff": difference(now.body, text)}
+
+
+def apply_proposal(conn: sqlite3.Connection, a: dict[str, Any], *, actor_type: str, actor_id: str) -> None:
+    """Save the text of an approved proposal, in the transaction of the decision."""
+    p = a["payload"]["prompt"]
+    try:
+        save_prompt(conn, _project(conn, a["project_id"]), p["kind"], p["id"], p["text"], p["base"], p["reason"],
+                    actor_id=actor_id, actor_type=actor_type, proposal={"approval": a["id"], "proposed_by": a["agent_id"]})
+    except GateError as e:
+        if e.code != "PROMPT_CHANGED":
+            raise
+        raise GateError(409, e.code, "The text changed since the proposal, so it was not applied. Reject it: the agent "
+                                     "can propose again.") from None
+
+
+def undo_proposal(conn: sqlite3.Connection, a: dict[str, Any], *, actor_id: str) -> None:
+    """A human reverses an applied proposal: the text before it comes back, unless somebody changed the text again."""
+    p, project = a["payload"]["prompt"], _project(conn, a["project_id"])
+    with REPO_LOCK:
+        now = _read(project, p["kind"], p["id"])
+    if now.body != p["text"]:
+        raise GateError(409, "PROMPT_CHANGED", "The text changed after this approval. Go back to an older version in Crew.")
+    save_prompt(conn, project, p["kind"], p["id"], p["before"], now.base, f"Undo of {a['id']}", actor_id=actor_id)
 
 
 def _template(kind: Kind, oid: str) -> str | None:
@@ -221,8 +289,9 @@ def _history(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: st
         if found and found[-1]["text"] == text:
             found.pop()
         r = edits.get(commit)
+        detail = json.loads(r["detail"]) if r else {}
         found.append({"commit": commit, "at": r["ts"] if r else at, "who": r["actor_id"] if r else None,
-                      "reason": json.loads(r["detail"])["reason"] if r else None, "text": text})
+                      "reason": detail.get("reason"), "proposed_by": detail.get("proposed_by"), "text": text})
     return [{**v, "text": None if v["text"] is None or _unshowable(v["text"]) else v["text"]} for v in found]
 
 
