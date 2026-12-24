@@ -117,10 +117,30 @@ def test_other_slashes_are_kept(text):
 
 
 @pytest.mark.parametrize("text", ["closing #1", "Fixing: #2", "Resolving group/sub/project#3", "Implements #4",
-                                  "Closes issue #5", "Fixes issues #6"])
+                                  "Closes issue #5", "Fixes issues #6", "Fixes project#7", "Closes my-project#12",
+                                  f"Fixes {'a' * 255}#1", f"Fixes {'a/' * 20}a#1"])
 def test_the_gitlab_closing_forms_are_broken(text):
     out = forge.neutralise(text)
     assert ZWJ in out and out.replace(ZWJ, "") == text
+
+
+@pytest.mark.parametrize("text", [f"Fixes {'a' * 256}#1", f"Fixes {'a/' * 21}a#1"],
+                         ids=["a longer name", "a deeper path"])
+def test_the_search_for_a_reference_is_bounded(text):
+    assert forge.neutralise(text) == text  # no host takes such a path, and the match must not scan without end
+
+
+@pytest.mark.parametrize("text", ["a &#64;octocat", "a &#x40;octocat", "a &#X40;octocat", "a &#64octocat",
+                                  "a &commat;octocat", "Fixes &num;1", "Fixes &#35;1", "Fixes&nbsp;#1"])
+def test_a_character_reference_is_broken(text):
+    out = forge.neutralise(text)
+    assert not re.search(r"&(?:#[0-9]|#[xX][0-9A-Fa-f]|[A-Za-z][A-Za-z0-9]*;)", out), out
+    assert out.replace(ZWJ, "") == text and forge.neutralise(out) == out
+
+
+@pytest.mark.parametrize("text", ["?a=1&b=2", "R&D; x", "a && b;", "&# 1", "Tom & Jerry;"])
+def test_an_ampersand_that_is_no_reference_is_kept(text):
+    assert forge.neutralise(text) == text
 
 
 def test_neutralising_twice_changes_nothing():
@@ -151,7 +171,11 @@ def test_every_text_field_of_a_payload_is_neutralised_and_names_are_kept(tmp_pat
 @pytest.mark.parametrize("argv", [["pr", "comment", "1", "--body", "x"], ["pr", "comment", "1", "-b", "x"],
                                   ["pr", "edit", "1", "--title=x"], ["pr", "comment", "1", "--body-file", "-"],
                                   ["api", "x", "-f", "body=x"], ["api", "x", "-F", "description=@f"],
-                                  ["api", "notes?body=x"]])
+                                  ["api", "notes?body=x"], ["api", "x", "-fbody=x"], ["api", "x", "--field=body=x"],
+                                  ["api", "x", "--raw-field=body=x"], ["pr", "comment", "1", "-bx"],
+                                  ["pr", "close", "1", "-c", "x"], ["pr", "close", "1", "--comment=x"],
+                                  ["release", "create", "v", "--notes", "x"], ["api", "x", "--input", "payload.json"],
+                                  ["pr", "comment", "1", "-F", "note.md"]])
 def test_text_in_the_arguments_is_refused(tmp_path, argv):
     with pytest.raises(forge.ForgeError, match="JSON"):
         run(tmp_path, argv)
