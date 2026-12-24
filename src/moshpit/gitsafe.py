@@ -37,7 +37,7 @@ from pathlib import Path
 from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
-from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
+from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
 
 
 # ---------------------------------------------------------------- the options of a call on a repo
@@ -239,15 +239,20 @@ def check_filters(repo: Path | str, main_branch: str) -> None:
     """Raise GateError 409 when an attributes file names a filter other than git-lfs. No such filter can run for an
     agent: moshpit refuses one in the repo's own config (`_check_entry`), and the sandbox of agent Bash hides the
     user's config, so the agent's git would store the files unfiltered and say nothing."""
-    for file, text in _attribute_files(Path(repo), main_branch):
-        for name in _filters(text):
-            if name != "lfs":
-                from moshpit.gates.errors import GateError
-                raise GateError(409, "GIT_FILTER_REFUSED", (
-                    f"moshpit does not start in a project with a git filter it cannot run: `{name[:80]}`, named in "
-                    f"{file}. Agents cannot run it, and git would skip it without an error. To start, remove "
-                    f"`filter={name[:80]}` from that file and keep the files it covered out of the repository. "
-                    "Only git-lfs works."))
+    from moshpit.gates.errors import GateError
+
+    def refuse(why: str) -> None:
+        raise GateError(409, "GIT_FILTER_REFUSED", f"moshpit does not start in a project {why}")
+
+    try:
+        for file, text in _attribute_files(Path(repo), main_branch):
+            for name in _filters(text):
+                if name != "lfs":
+                    refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, "
+                           f"and git would skip it without an error. To start, remove `filter={name}` from that "
+                           "file and keep the files it covered out of the repository. Only git-lfs works.")
+    except (OSError, ReadError, subprocess.CalledProcessError):
+        refuse("whose git attributes it cannot read. Check `.git/info/attributes` and `git fsck`.")
 
 
 def check_add(repo: Path | str, env: Mapping[str, str], paths: Sequence[str]) -> None:
