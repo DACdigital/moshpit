@@ -140,7 +140,7 @@ def test_an_owner_nobody_knows_is_named_on_the_card_and_cannot_be_accepted(synce
     assert in_force(synced) == {} and waiting_names(synced) == {"seat_owner": uid}
 
 
-def test_a_setting_cannot_be_stored_as_a_command(synced):
+def test_a_setting_is_no_command(synced):
     with pytest.raises(CommandError):
         commands.set(synced, "demo", "seat_owner", ["ada"], by="po")
 
@@ -367,7 +367,7 @@ def test_an_owner_accepted_during_the_launch_gives_the_run_its_seat_key(env):
     assert asyncio.run(go()) == ["ada"] and "bob" not in env.mgr.known_seats
 
 
-def test_a_queued_run_on_a_local_model_does_not_wait_for_the_seat_of_the_owner(env):
+def test_a_queued_local_run_keeps_its_own_key(env):
     two_people(env.conn)
     env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-02'", (json.dumps({"model": "local:box/coder"}),))
     env.conn.commit()
@@ -387,7 +387,7 @@ def test_a_queued_run_on_a_local_model_does_not_wait_for_the_seat_of_the_owner(e
     assert asyncio.run(go()) == ["local:box"]
 
 
-def test_a_queued_run_whose_agent_is_gone_does_not_stop_the_others(env):
+def test_a_queued_run_of_a_deleted_agent_fails_alone(env):
     gone = env.mgr._entry("demo", "A-02", "A-99.1", "analyse", None, False, env.agent("A-02"))
     gone.agent_id = "A-99"  # deleted by a sync while it waited
     env.mgr.queue += [gone, env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))]
@@ -552,7 +552,7 @@ def test_the_upgrade_never_lets_an_agent_reach_more_than_before(tmp_path, repo, 
     c.close()
 
 
-def test_a_project_without_the_settings_is_left_alone(tmp_path, repo):
+def test_a_project_without_settings_is_left_alone(tmp_path, repo):
     c = upgraded(old_database(tmp_path, repo))
     assert in_force(c) == {} and waiting_names(c) == {}
     c.close()
@@ -624,7 +624,7 @@ def field_uses(source: str) -> set[str]:
 @pytest.mark.parametrize("line,seen", [
     ('data.get("seat_owner")', True), ('row["sandbox_hosts"]', True), ("d.project.seat_owner", True),
     ('c.execute("SELECT sandbox_hosts FROM project")', True), ('"change seat_owner."', False)])
-def test_the_source_guard_sees_keys_attributes_and_sql(line, seen):
+def test_the_source_guard_sees_every_form(line, seen):
     assert field_uses(f"def fn():\n    return {line}\n") == ({"fn"} if seen else set())
 
 

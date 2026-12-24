@@ -493,7 +493,7 @@ def settings(path, **fn):
 
 
 @pytest.mark.parametrize("width", [390, 1280])
-def test_an_offered_list_of_hosts_is_shown_in_words_next_to_what_is_in_force(server, open_home, width):
+def test_offered_hosts_show_what_is_in_force(server, open_home, width):
     settings(server[1], accepted={"sandbox_hosts": []}, offered={"sandbox_hosts": ["pypi.org", "evil.example"]})
     page, card = open_home(width)
     offer = card.get_by_role("group", name="Proposed setting allowed hosts")
@@ -525,7 +525,7 @@ def add_people(path):
     conn.close()
 
 
-def test_an_owner_nobody_knows_says_so_and_cannot_be_adopted(server, open_home):
+def test_an_unknown_owner_cannot_be_adopted(server, open_home):
     settings(server[1], offered={"seat_owner": "nobody"})
     _, card = open_home()
     offer = card.get_by_role("group", name="Proposed setting seat owner")
@@ -533,7 +533,7 @@ def test_an_owner_nobody_knows_says_so_and_cannot_be_adopted(server, open_home):
     assert offer.get_by_role("button", name="Adopt seat owner").is_disabled()
 
 
-def test_a_waiting_seat_owner_shows_in_your_move_with_a_button_to_the_card(server, open_home):
+def test_a_waiting_owner_shows_in_your_move(server, open_home):
     add_people(server[1])
     settings(server[1], offered={"seat_owner": "ada"})
     page, card = open_home()
@@ -549,7 +549,7 @@ def test_a_waiting_seat_owner_shows_in_your_move_with_a_button_to_the_card(serve
     assert page.get_by_text("Agents are waiting for you to accept the seat owner").count() == 0
 
 
-def test_hosts_kept_by_the_upgrade_say_that_nobody_accepted_them(server, open_home):
+def test_kept_hosts_say_nobody_accepted_them(server, open_home):
     settings(server[1])
     conn = db.connect(server[1])
     commands.keep_hosts(conn, DEMO_ID, [])

@@ -92,7 +92,7 @@ def test_a_card_opens_the_configuration_and_prompt(base, browser, viewport):
         page.close()
 
 
-def test_an_agent_without_extra_instructions_says_what_it_has(base, browser):
+def test_no_extra_instructions_says_so(base, browser):
     from playwright.sync_api import expect
 
     page = browser.new_page(viewport=PHONE)
