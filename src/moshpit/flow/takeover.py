@@ -6,13 +6,14 @@ A commit that does not contain the project's `task/<id>` is a rewrite: the task'
 the old tip stays under `refs/moshpit/replaced/<id>/` until `drop_replaced`, which is for the task's merge or cancel.
 """
 
+import io
 import re
 import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from moshpit import audit, db, gitsafe, mirror, mirror_import
 from moshpit.flow.gitio import REPO_LOCK, git
@@ -36,6 +37,7 @@ LFS_MAX_OUTPUT = 64_000_000  # bytes of one git call of the LFS check: over it, 
 _POINTER = re.compile(rb"version (?:https://(?:git-lfs|hawser)\.github\.com/spec/v1|http://git-media\.io/v/2)\n"
                       rb"(?:ext-[^\n]*\n)*oid sha256:([0-9a-f]{64})\nsize [0-9]+")
 
+
 class TakeoverRefused(Exception):
     """A take-over that did not happen. `category` is a key of MESSAGES; the text holds no path and no git output."""
 
@@ -55,6 +57,16 @@ def _ancestry(repo: Path | str, *args: str) -> bool:
     return code == 0
 
 
+def lfs_pointers(batch: IO[bytes], count: int) -> Iterator[str]:
+    """The LFS files that the next `count` entries of a `cat-file --batch` stream point at. Each byte is read once."""
+    for _ in range(count):  # "<id> <type> <size>", the bytes, a line break
+        data = batch.read(int(batch.readline().split()[2]))
+        batch.read(1)
+        found = _POINTER.fullmatch(b"\n".join(line for line in data.strip().splitlines() if line))
+        if found:
+            yield found[1].decode()
+
+
 def _check_lfs(repo: Path | str, main: str, sha: str, timeout: float, max_output: int) -> None:
     """Refuse when a file that `sha` adds to `main` is an LFS pointer whose file the project does not have. Three git
     calls, however many files there are."""
@@ -64,16 +76,10 @@ def _check_lfs(repo: Path | str, main: str, sha: str, timeout: float, max_output
     ids = read("rev-list", "--objects", "--no-object-names", sha, "--not", main)
     sizes = (line.split() for line in read("cat-file", "--batch-check", input=ids).splitlines())
     small = [oid for oid, _, size in sizes if int(size) < 1024]  # git-lfs reads no larger file as a pointer
-    rest = read("cat-file", "--batch", input=b"".join(oid + b"\n" for oid in small))
-    for _ in small:  # "<id> <type> <size>", the bytes, a line break
-        header, rest = rest.split(b"\n", 1)
-        size = int(header.split()[2])
-        data, rest = rest[:size], rest[size + 1:]
-        found = _POINTER.fullmatch(b"\n".join(line for line in data.strip().splitlines() if line))
-        if found:
-            oid = found[1].decode()
-            if not (Path(repo) / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4] / oid).is_file():
-                raise TakeoverRefused("lfs_missing")
+    entries = io.BytesIO(read("cat-file", "--batch", input=b"".join(oid + b"\n" for oid in small)))
+    for oid in lfs_pointers(entries, len(small)):
+        if not (Path(repo) / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4] / oid).is_file():
+            raise TakeoverRefused("lfs_missing")
 
 
 def _fetch(project: Path | str, folder: Path, task_id: str, sha: str, incoming: str, data_dir: Path | str,
