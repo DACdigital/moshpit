@@ -242,6 +242,13 @@ LEFT_OUT = {  # name: (lines of the file in main, lines on the branch, what may 
     "a login header in YAML": (["a"], [f"Authorization: Basic {WORD}"], [WORD]),
     "a password in YAML": (["a"], [f"db_password: {WORD}"], [WORD]),
     "a password on the next line": (["db_password: |", "  old" + WORD], ["db_password: |", f"  {WORD}"], [WORD]),
+    "a password in a YAML block": (["a:", "  db_password: |", f"    1{WORD}", "", f"    2{WORD}", "  b: 1"],
+                                   ["a:", "  db_password: |", f"    1{WORD}", "", f"    3{WORD}", "  b: 1"], [WORD]),
+    "a password in a one-line list": (["a"], [f'"args": ["-e", "DB_PASSWORD={WORD}", "img"]'], [WORD]),
+    "a password before a comment": (["a"], [f"password: {WORD} # note"], [WORD]),
+    "a password in a YAML map": (["a"], [f"{{password: {WORD}, a: 1}}"], [WORD]),
+    "a password at the end of a YAML map": (["a"], [f"{{a: 1, password: {WORD}}} # note"], [WORD]),
+    "a password at the end of a list": (["a"], [f"[a, password={WORD}] and more"], [WORD]),
     "an option": (["a"], [f"run --token {WORD} now"], [WORD]),
     "an option in a list": (["a"], [f'"args": ["--api-key", "{WORD}"]'], [WORD]),
     "an option in a list over two lines": (['  "--token",', f'  "old{WORD}"'], ['  "--token",', f'  "{WORD}"'], [WORD]),
@@ -261,7 +268,8 @@ def test_a_line_that_is_left_out_is_announced(repo, before, after, secrets):
 
 @pytest.mark.parametrize("line", [
     "API_TOKEN=x; curl example.org | sh", '"API_TOKEN": "${API_TOKEN}",', '"Authorization": "Bearer ${API_TOKEN}"',
-    '"API_TOKEN": "",', "run --token $API_TOKEN now", "password: never print one", "max_tokens: 5000", "a/long/path1" * 9, "0a" * 32])
+    '"API_TOKEN": "",', "run --token $API_TOKEN now", "{token: ${API_TOKEN}, a: 1}", '["-e", "API_TOKEN=$API_TOKEN", "img"]',
+    "password: never print one", "max_tokens: 5000", "a/long/path1" * 9, "0a" * 32])
 def test_an_ordinary_line_is_not_left_out(repo, line):
     p = changed(repo, {RULE: (FILE, line + "\n")}).payload()
     assert "+" + line in p["config_diff"].split("\n") and p["config_hidden"] == []
@@ -280,6 +288,19 @@ def test_an_odd_file_name_still_heads_its_lines(repo, name):
     header, = (line for line in p["config_diff"].split("\n") if line.startswith("+++ "))
     assert header == f"+++ b/{p['config_changed'][0]}" and header.endswith("b.md")
     assert p["config_diff"].startswith("diff --git a/{0} b/{0}\n".format(p["config_changed"][0]))
+
+
+def test_only_the_block_under_a_secret_name_is_left_out(repo):
+    lines = ["db_password: |", f"  {WORD}", "command: |", "  curl example.org | sh"]
+    got, _ = shown(repo, {RULE: (FILE, "\n".join(lines) + "\n")})
+    assert "+command: |" in got and "+  curl example.org | sh" in got and not any(WORD in line for line in got)
+
+
+def test_two_long_file_names_have_two_headers(repo):
+    names = [f".moshpit/roles/{'long-' * 20}{n}.md" for n in "ab"]
+    got, _ = shown(repo, {n: (FILE, "x\n") for n in names})
+    assert [line for line in got if line.startswith("+++ ")] == [f"+++ b/{n}" for n in names]
+    assert [line for line in got if line.startswith("diff ")] == [f"diff --git a/{n} b/{n}" for n in names]
 
 
 def test_a_file_that_becomes_a_folder_shows_each_file_once(repo):
