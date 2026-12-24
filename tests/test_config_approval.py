@@ -13,7 +13,7 @@ from moshpit.gates.errors import GateError
 from moshpit.prompt_edit import save_prompt, view
 from tests.flow_env import GOOD_ADD, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
-from tests.test_gates_changed import _raw_merge_gate, _to_merge_request
+from tests.test_gates_changed import GATES, _raw_merge_gate, _to_merge_request
 from tests.test_merge_guard import FILE, LINK, SUBMODULE, commit
 
 PROJECT, ROLE, AGENT, RULE = (f".moshpit/{p}" for p in
@@ -255,3 +255,24 @@ def test_a_prompt_moshpit_commits_on_main_does_not_raise_this_gate(build_flow, b
     f.ok(f.decide(a["id"]))
     assert f.task(tid)["status"] == "done" and f.approvals("merge") == []
     assert "A new prompt." in f.git("show", f"main:{ROLE}")
+
+
+def test_a_conflict_in_a_setup_file_is_a_conflict_not_a_new_gate(build_flow):  # noqa: F811
+    f = build_flow
+    tid = _reviewed(f, {ROLE: _more})
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    commit_in(f.repo, {ROLE: (f.repo / ROLE).read_text() + "\nAnother line.\n"}, "a person edits the same place")
+    r = f.ok(f.decide(a["id"]))
+    assert f.task(tid)["status"] == "stuck", r
+    assert f.approvals("merge") == []
+
+
+def test_a_gate_for_the_right_commit_that_hides_a_rules_change_reopens(build_flow):  # noqa: F811
+    f = build_flow
+    tid = _reviewed(f, {GATES: lambda text: text.replace("lead_role: lead", "lead_role: architect")})
+    t = f.task(tid)
+    a = f.ok(f.post("/approvals", {"gate": "merge", "title": "merge", "task_id": tid, "role": t["role_id"], "payload": {
+        "branch": t["branch"], "head": f.git("rev-parse", t["branch"]).strip()}}), 201)
+    f.ok(f.decide(a["id"]))
+    assert f.task(tid)["status"] == "review"
+    assert f.approvals("merge")[0]["payload"]["gates_changed"] == ["lead_role"]
