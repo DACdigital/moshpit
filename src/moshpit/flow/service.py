@@ -1762,7 +1762,6 @@ class FlowService:
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
-            builder = t["agent_id"]
         main_map = codemap.code_map(p["repo_path"], main_sha)
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
@@ -1790,8 +1789,7 @@ class FlowService:
             run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
-        with self.conn() as c:  # the task keeps its builder as agent; the reviewer is on the run
-            c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (builder, pid, tid))
+        with self.conn() as c:
             audit.record(c, pid, "started review", "task", tid, {"reviewer": reviewer, "run": run["id"]},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()

@@ -594,7 +594,7 @@ class RunManager:
             self._start_task(c, project_id, task, agent_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (task_id, project_id, agent_id))
-            if role["id"] != "reviewer":  # a review leaves the task with its builder, who gets it back
+            if task["status"] != "review" or role["id"] != "reviewer":  # a review leaves the task with its builder, who gets it back
                 c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (agent_id, project_id, task_id))
             c.commit()
         decisions = decisions_block(project["repo_path"])
