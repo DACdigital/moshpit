@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import mirror, privacy, push_scan
+from moshpit import gitsafe, mirror, privacy, push_scan
 from tests.conftest import run_git
 
 FAKE_TOKEN = "sk-ant-" + "oat01-" + "FAKE"
-TOKEN, VARIABLE, FILE = "seat token value", "seat token variable", "credentials file reference"
+TOKEN = "seat token value"
 CRED_FILE = ".credentials" + ".json"
-PLANTS = [(FAKE_TOKEN, TOKEN), ("sk-ant-" + "sid01-" + "FAKE", TOKEN), ("CLAUDE_CODE_" + "OAUTH_TOKEN", VARIABLE),
-          ("~/.claude/" + CRED_FILE, FILE)]
+SEAT_NAMES = {"variable": "CLAUDE_CODE_" + "OAUTH_TOKEN", "file": "see ~/.claude/" + CRED_FILE}  # names, not values
 
 
 class Repo:
@@ -82,10 +81,10 @@ def test_a_branch_with_nothing_new_has_no_hit(repo):
     assert repo.scan() is None
 
 
-@pytest.mark.parametrize("text,pattern", PLANTS, ids=["oauth", "session", "variable", "file"])
-def test_each_seat_pattern_in_an_added_line_is_found_and_not_echoed(repo, text, pattern):
+@pytest.mark.parametrize("text", [FAKE_TOKEN, "sk-ant-" + "sid01-" + "FAKE"], ids=["oauth", "session"])
+def test_each_seat_token_in_an_added_line_is_found_and_not_echoed(repo, text):
     sha = repo.commit({"b.txt": f"x = '{text}'\n"})
-    assert repo.scan() == (pattern, sha)
+    assert repo.scan() == (TOKEN, sha)
 
 
 # Every key is FAKE and joined here, so this file has none. (kind, prefix, the shortest rest that is a key)
@@ -223,10 +222,9 @@ def test_the_commit_object_cannot_hide_a_credential(repo, headers, message):
     assert repo.scan() == (TOKEN, sha)
 
 
-@pytest.mark.parametrize("name,pattern", [(f"x/{CRED_FILE}", FILE), (CRED_FILE, FILE), (f"{FAKE_TOKEN}.txt", TOKEN)])
-def test_a_file_name_is_scanned_also_for_an_empty_file(repo, name, pattern):
-    sha = repo.commit({name: ""})
-    assert repo.scan() == (pattern, sha)
+def test_a_file_name_is_scanned_also_for_an_empty_file(repo):
+    sha = repo.commit({f"{FAKE_TOKEN}.txt": ""})
+    assert repo.scan() == (TOKEN, sha)
 
 
 def test_removing_what_main_already_has_is_no_hit(repo):
@@ -457,3 +455,146 @@ def test_the_clone_scan_has_the_same_limits_and_refusals(repo, tmp_path):
             push_scan.find_in_clone(repo.dir, base, sha)
     with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
         push_scan.find_in_clone(tmp_path / "none", repo.main, head)
+
+
+def _forged_graph(repo: Repo, head: str) -> None:
+    """A commit-graph that says the parent of `head` is the first commit. git does not check the file's hash."""
+    repo.git("commit-graph", "write", "--reachable")
+    path = repo.dir / ".git" / "objects" / "info" / "commit-graph"
+    raw = bytearray(path.read_bytes())
+    at = {bytes(raw[i:i + 4]): int.from_bytes(raw[i + 4:i + 12], "big") for i in range(8, 8 + 12 * raw[6], 12)}
+    ids = [bytes(raw[i:i + 20]).hex() for i in range(at[b"OIDL"], at[b"CDAT"], 20)]
+    row = at[b"CDAT"] + 36 * ids.index(head)
+    raw[row + 20:row + 24] = ids.index(repo.first).to_bytes(4, "big")
+    path.chmod(0o644)
+    path.write_bytes(raw)
+
+
+def _git_file(name: str, line: str):
+    def write(repo: Repo, head: str) -> None:
+        path = repo.dir / ".git" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(line.format(head=head, first=repo.first) + "\n")
+    return write
+
+
+def _setting(key: str, value: str):
+    return lambda repo, head: repo.git("config", key, value)
+
+
+HIDING_STATE = {
+    "log in UTF-16": _setting("i18n.logOutputEncoding", "UTF-16"),
+    "log in EBCDIC": _setting("i18n.logOutputEncoding", "EBCDIC-US"),
+    "a grafts file": _git_file("info/grafts", "{head} {first}"), "a shallow file": _git_file("shallow", "{head}"),
+    "a forged commit graph": _forged_graph,
+}
+
+
+@pytest.mark.parametrize("hide", HIDING_STATE.values(), ids=HIDING_STATE)
+def test_the_state_of_the_clones_git_folder_cannot_hide_a_commit(repo, hide):
+    kind, prefix, rest = KEYS["gitlab glpat-"]
+    sha = repo.commit({"b.txt": f"{prefix}{rest}\n"})
+    hidden_by = repo.commit({"b.txt": None})
+    repo.commit({"c.txt": "clean\n"})  # git reads the newest commit itself, a commit graph only counts below it
+    hide(repo, hidden_by)
+    assert _in_clone(repo) == (kind, sha)
+
+
+def test_a_submodule_entry_with_a_key_as_its_name_is_found_whatever_the_config_says(repo):
+    repo.git("config", "diff.submodule", "log")
+    kind, prefix, rest = KEYS["gitlab glpat-"]
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{repo.first},{prefix}{rest}")
+    repo.git("commit", "-q", "-m", "entry")
+    assert _in_clone(repo) == (kind, repo.git("rev-parse", "HEAD"))
+
+
+def test_a_partial_clone_with_a_missing_object_is_refused_and_starts_no_program(repo, tmp_path):
+    program = tmp_path / "program"
+    program.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\nexit 1\n")
+    program.chmod(0o755)
+    repo.commit({"b.txt": "gone\n"})
+    blob = repo.git("rev-parse", "HEAD:b.txt")
+    for key, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"),
+                       ("remote.origin.url", "ssh://nobody@fake.invalid/r.git"), ("remote.origin.promisor", "true"),
+                       ("remote.origin.partialCloneFilter", "blob:none"), ("core.sshCommand", str(program))):
+        repo.git("config", key, value)
+    (repo.dir / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+        _in_clone(repo)
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("name", ["with:colon", 'with"quote', "with\\backslash"])
+def test_a_project_folder_with_an_odd_name_is_read(repo, tmp_path, name):
+    sha = repo.commit({"b.txt": f"{FAKE_TOKEN}\n"})
+    repo.dir = repo.dir.rename(tmp_path / name)
+    assert _in_clone(repo) == (TOKEN, sha)
+
+
+def test_a_shallow_project_can_still_be_checked(repo, tmp_path):
+    base = repo.commit({"b.txt": "clean\n"})
+    shallow = tmp_path / "shallow"
+    repo.git("clone", "-q", "--depth", "1", f"file://{repo.dir}", str(shallow))
+    repo.dir = shallow
+    head = repo.commit({"c.txt": "clean\n"})
+    assert push_scan.find_in_clone(shallow, base, head) is None
+
+
+def _fake_git(tmp_path, monkeypatch, body: str) -> None:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "git").write_text(f"#!/bin/sh\n{body}\n")
+    (folder / "git").chmod(0o755)
+    gitsafe.require_git()
+    monkeypatch.setattr(gitsafe, "FIXED_PATH", f"{folder}:{gitsafe.FIXED_PATH}")
+
+
+SCANS = {"clone": lambda repo, **k: push_scan.find_in_clone(repo.dir, repo.main, repo.git("rev-parse", "task"), **k),
+         "mirror": lambda repo, **k: repo.scan(**k)}
+
+
+@pytest.mark.parametrize("scan", SCANS.values(), ids=SCANS)
+def test_all_git_calls_of_a_scan_share_one_time_limit(repo, monkeypatch, scan):
+    repo.commit({"b.txt": "clean\n"})
+    given, now = [], [1000.0]
+    real = gitsafe._spawn
+
+    def spawn(argv, env, cwd, input, timeout, max_output, *a):
+        given.append((timeout, max_output))
+        now[0] += 40
+        return real(argv, env, cwd, input, 60, max_output, *a)
+    monkeypatch.setattr(gitsafe, "_spawn", spawn)
+    monkeypatch.setattr(push_scan, "monotonic", lambda: now[0])
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TOO_LONG):
+        scan(repo)
+    assert [t for t, _ in given] == [120, 80, 40] and all(0 < n <= push_scan.MAX_OUTPUT for _, n in given)
+
+
+def test_git_is_stopped_at_the_limits_and_not_read_to_the_end(repo, tmp_path, monkeypatch):
+    repo.commit({"b.txt": "clean\n"})
+    monkeypatch.setattr(push_scan, "TIME_LIMIT_S", 0.5)
+    _fake_git(tmp_path, monkeypatch, "sleep 60")
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TOO_LONG):
+        _in_clone(repo)
+
+
+def test_a_log_that_has_no_commit_in_a_known_form_is_refused(repo, monkeypatch):
+    repo.commit({"b.txt": "clean\n"})
+    real = gitsafe.run_objects
+
+    def odd(repo, *args, **kwargs):
+        r = real(repo, *args, **kwargs)
+        return r if args[0] != "log" else subprocess.CompletedProcess(r.args, 0, "\0".join(r.stdout), "")
+    monkeypatch.setattr(gitsafe, "run_objects", odd)
+    with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TEXT):
+        _in_clone(repo)
+
+
+@pytest.mark.parametrize("scan", SCANS.values(), ids=SCANS)
+@pytest.mark.parametrize("name", SEAT_NAMES.values(), ids=SEAT_NAMES)
+def test_a_commit_that_only_names_a_seat_credential_passes(repo, name, scan):
+    """Removing the name again must be enough. The final diff is checked for names by the merge rules."""
+    repo.commit({"b.txt": f"{name}\n", f"d/{CRED_FILE}": ""}, name)
+    assert scan(repo) is None
+    sha = repo.commit({"c.txt": f"{name}={FAKE_TOKEN}\n"})
+    assert scan(repo) == (TOKEN, sha)

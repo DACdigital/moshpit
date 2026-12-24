@@ -463,6 +463,39 @@ CREATE TABLE IF NOT EXISTS start_stop (
   PRIMARY KEY (project_id, scope)
 );
 
+-- A worker a person stopped (schema 31, moshpit/stops.py): `work` is its task, or its agent when it has none.
+CREATE TABLE IF NOT EXISTS stop_work (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  work TEXT NOT NULL,
+  stopped_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, work)
+);
+
+-- Tasks a person started work on during a Kill the amps (schema 31, moshpit/stops.py): the Kill no longer holds them.
+CREATE TABLE IF NOT EXISTS stop_lift (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id)
+);
+
+-- Steps of the flow a stop or a pause refused (schema 31, moshpit/stops.py): run again when the hold lifts.
+CREATE TABLE IF NOT EXISTS held_step (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  step TEXT NOT NULL,
+  args TEXT NOT NULL,
+  held_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, step, args)
+);
+
+-- Why a task was sent back to its builder (schema 31): every builder start reads it, so a start that a stop or a
+-- pause dropped does not take the note with it. Gone when the task moves on to review or done.
+CREATE TABLE IF NOT EXISTS builder_note (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  note TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id)
+);
+
 -- acceptance scenarios per roadmap item (schema 13, waived and exempt: 14).
 CREATE TABLE IF NOT EXISTS scenario_set (
   project_id TEXT NOT NULL REFERENCES project(id),

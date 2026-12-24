@@ -664,6 +664,7 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
         await tools.scenarios_write("R-1", f.scenarios, None)
         if len(runs) == 1:
             await hold_open(release)  # the only po-agent stays busy while the PO rejects
+            raise RuntimeError("the writer died")  # its end drains the queue; a person's stop would hold its work
 
     f.script.on["po-agent"] = po
     gate = to_scenario_gate(f)
@@ -672,9 +673,6 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
             "the restart is queued, not lost, and not counted")
     assert len(runs) == 1 and "S2 should use a negative sum" in queued(f)[0]["payload"]
     release.set()
-    for rid in po_run_ids(f):  # a fake run may wait for more messages when its turn is over; its end drains the queue
-        r = f.post(f"/runs/{rid}/stop")
-        assert r.status_code == 202 or r.json()["error"]["code"] == "RUN_NOT_ACTIVE", r.text  # it may have ended itself
     f.until(lambda: len(runs) == 2, "the scenario writer started when the run ended")
     assert "S2 should use a negative sum" in runs[1]
     f.until(lambda: queued(f) == [], "queue empty")
