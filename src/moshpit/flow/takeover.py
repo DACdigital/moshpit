@@ -42,11 +42,12 @@ _POINTER = re.compile(rb"version (?:https://(?:git-lfs|hawser)\.github\.com/spec
 
 
 class TakeoverRefused(Exception):
-    """A take-over that did not happen. `category` is a key of MESSAGES; the text, which `why` can spell out, holds no
-    absolute path and no git output."""
+    """A take-over that did not happen. `category` is a key of MESSAGES. `message`, which `why` can spell out, is a text
+    of moshpit's own: no git output, and no path of the project or of the person."""
 
     def __init__(self, category: str, why: str | None = None):
-        super().__init__(why or MESSAGES[category])
+        self.message = why or MESSAGES[category]
+        super().__init__(self.message)
         self.category = category
 
 
@@ -222,8 +223,7 @@ def bring_up_to_date(conn: sqlite3.Connection, bus: Any, project: dict, task_id:
         _audit(conn, project["id"], task_id,
                {"outcome": "failed" if e.category == "import_failed" else "refused", "category": e.category})
         conn.commit()
-        said = e.args[0]  # a fixed text, or the filter check's, which scrubs its paths
-        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {said}") from None
+        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {e.message}") from None
 
 
 def drop_replaced(repo: Path | str, task_id: str) -> None:
