@@ -3,6 +3,7 @@ else a person confirms the clone's sha. The forge is a local bare repo behind a 
 real commands in a terminal against a real sshd. The import runs in the real sandbox. FAKE values only."""
 
 import getpass
+import hashlib
 import io
 import json
 import os
@@ -28,7 +29,8 @@ HOST = "forge.example"
 REMOTE = f"git@{HOST}:org/toy.git"
 BLOB, FPR = _key()
 HOLDING = "refs/moshpit/holding/main"
-SEEN = "refs/moshpit/seen/main"
+SEEN = "refs/moshpit/compared/main"  # setup's own: what a person compares a waiting commit against
+SERVER_SEEN = f"refs/moshpit/seen/{hashlib.sha256(REMOTE.encode()).hexdigest()[:16]}/main"  # this server's
 MAIN = "refs/heads/main"
 
 
@@ -68,7 +70,9 @@ class Project:
         (self.data / "integrations.yaml").write_text(json.dumps({PID: {"push": push}}))
 
     def reachable(self, yes: bool) -> None:
-        body = f"exec /usr/bin/git-upload-pack '{self.forge}'" if yes else "echo 'FAKE ssh failure' >&2; exit 255"
+        serve = (f'case "$*" in *receive-pack*) exec /usr/bin/git-receive-pack \'{self.forge}\';; '
+                 f"*) exec /usr/bin/git-upload-pack '{self.forge}';; esac")
+        body = serve if yes else "echo 'FAKE ssh failure' >&2; exit 255"
         self.ssh.write_text(f"#!/bin/sh\n{body}\n")
         self.ssh.chmod(self.ssh.stat().st_mode | stat.S_IXUSR)
 
@@ -169,14 +173,14 @@ def test_setup_on_a_ready_mirror_fetches_the_server_main_and_leaves_its_own(proj
     assert project.setup() == 0
     assert "already set up" in capsys.readouterr().out
     assert project.ref(MAIN) == main and project.ref(HOLDING) == "" and project.audit() == rows
-    assert project.ref(SEEN) == rewritten
+    assert project.ref(SERVER_SEEN) == rewritten
     assert gitsafe.run_mirror(project.mirror, "cat-file", "-t", refs=[rewritten]).stdout.strip() == "commit"
 
 
 @pytest.mark.parametrize("broken", ["unreachable", "host-key"])
 def test_setup_on_a_ready_mirror_says_when_the_server_cannot_be_read(project, capsys, broken):
     main, rows = ready(project, capsys)
-    seen = project.ref(SEEN)
+    seen = project.ref(SERVER_SEEN)
     if broken == "unreachable":
         project.reachable(False)
     else:
@@ -186,7 +190,7 @@ def test_setup_on_a_ready_mirror_says_when_the_server_cannot_be_read(project, ca
     assert "already set up" in err and "could not be fetched" in err and "nothing was set" not in err
     assert (f"moshpit mirror trust-host {PID}" in err) == (broken == "host-key")
     errors_name_nothing(project, err)
-    assert project.ref(MAIN) == main and project.ref(SEEN) == seen and project.audit() == rows
+    assert project.ref(MAIN) == main and project.ref(SERVER_SEEN) == seen and project.audit() == rows
 
 
 @pytest.mark.parametrize("set_up", [False, True], ids=["new", "ready"])
@@ -198,7 +202,7 @@ def test_a_server_main_that_cannot_be_noted_stops_setup(project, monkeypatch, ca
     real = gitsafe.run_mirror
 
     def stuck(m, *args, **kw):
-        if args[:2] == ("update-ref", SEEN):
+        if args[:2] == ("update-ref", SERVER_SEEN if set_up else SEEN):
             return subprocess.CompletedProcess(args, 1, "", "")
         return real(m, *args, **kw)
 
@@ -519,7 +523,7 @@ def left_lock(project: Project, name: str) -> Path:
     return lock
 
 
-@pytest.mark.parametrize("name", [HOLDING, "refs/moshpit/forge/main", SEEN, MAIN, "HEAD"])
+@pytest.mark.parametrize("name", [HOLDING, "refs/moshpit/forge/main", SEEN, SERVER_SEEN, MAIN, "HEAD"])
 def test_a_lock_a_crash_left_does_not_block_a_setup_that_takes_the_forge_main(project, name):
     lock = left_lock(project, name)
     assert project.setup() == 0
@@ -533,6 +537,55 @@ def test_a_lock_a_crash_left_does_not_block_a_confirm(project, monkeypatch, name
     lock = left_lock(project, name)
     assert confirm(project, monkeypatch, sha) == 0
     assert project.ref(MAIN) == sha and project.ref(HOLDING) == "" and not lock.exists()
+
+
+def server_main(project: Project) -> mirror_remote.ServerMain:
+    return mirror_remote.server_main(project.data, PID, "main", remote=REMOTE, key=project.key)
+
+
+def test_locks_left_on_the_server_records_do_not_stop_their_writes(project):
+    assert project.setup() == 0
+    main, task = project.ref(MAIN), "refs/heads/task/a"
+    pushed = SERVER_SEEN.replace("/seen/", "/pushed/").removesuffix("main") + "task/a"
+    seen_lock, pushed_lock = left_lock(project, SERVER_SEEN), left_lock(project, pushed)
+    assert server_main(project) == (main, main)
+    mirror_remote.set_pushed(project.data, PID, "main", remote=REMOTE, ref=task, sha=main)
+    assert project.ref(pushed) == main and not seen_lock.exists() and not pushed_lock.exists()
+
+
+# ---------------------------------------------------------------- the server's main, for the push
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["first-setup", "ready-mirror"])
+def test_the_server_main_setup_saw_is_the_scan_base_after_the_server_moved_on(project, again):
+    assert project.setup() == 0
+    if again:
+        project.forge_commit("b.txt")
+        assert project.setup() == 0
+    saw = project.head(project.forge)
+    later = project.forge_commit("later.txt")
+    assert server_main(project) == (later, saw)
+
+
+def test_setup_while_a_push_of_the_project_runs_does_not_hurt_it(project, monkeypatch):
+    """A push holds no mirror lock while it talks to the server, and a fetch only adds objects and writes its refs."""
+    assert project.setup() == 0
+    task, main = "refs/heads/task/a", project.ref(MAIN)
+    assert gitsafe.run_mirror(project.mirror, "update-ref", task, main).returncode == 0
+    project.forge_commit("theirs.txt")
+    real, during = gitsafe.run_remote, []
+
+    def run(m, *args, **kw):
+        if args == ("push",):
+            during.append(project.setup())  # the fetch, between the push's check and its network call
+        return real(m, *args, **kw)
+
+    monkeypatch.setattr(gitsafe, "run_remote", run)
+    with mirror.push_lock(project.data, PID):
+        mirror_remote.push_ref(project.data, PID, "main", remote=REMOTE, key=project.key, ref=task, sha=main)
+    assert during == [0]
+    assert run_git(project.forge, "rev-parse", task) == main
+    assert gitsafe.run_mirror(project.mirror, "fsck", "--strict").returncode == 0
 
 
 # ---------------------------------------------------------------- refusals: nothing is set

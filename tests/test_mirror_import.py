@@ -340,7 +340,7 @@ def test_the_upload_operation_runs_upload_pack_on_the_clone_and_nothing_else():
 def test_only_moshpits_own_passing_refs_can_be_deleted():
     sha = "a" * 40
     for name in ("refs/moshpit/incoming/main", "refs/moshpit/holding/main", "refs/moshpit/forge/main",
-                 "refs/moshpit/seen/main"):
+                 "refs/moshpit/compared/main"):
         gitsafe.guard_call("mirror", ["update-ref", "-d", name])
     for name in ("refs/heads/main", "refs/moshpit/holding/other", "refs/moshpit/incoming/a/b"):
         with pytest.raises(gitsafe.ArgRefused):
