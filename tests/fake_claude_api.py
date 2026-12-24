@@ -21,6 +21,7 @@ class FakeApi:
         self.calls = calls
         self.results: Results = {}
         self.tools: set[str] = set()
+        self.bodies: list[dict[str, Any]] = []  # every request for an answer, in order
         self.port = 0
 
     @property
@@ -30,6 +31,7 @@ class FakeApi:
 
     def reply(self, body: dict[str, Any]) -> dict[str, Any]:
         """The content block that answers one request."""
+        self.bodies.append(body)
         names = {t.get("name") for t in body.get("tools") or []}
         if not names:  # a side request of the CLI (a title, a summary)
             return {"type": "text", "text": "ok"}
