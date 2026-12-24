@@ -13,6 +13,7 @@ from moshpit import audit, db
 from moshpit.flow import forge_flow
 from moshpit.integrations import forge, forge_config
 from moshpit.integrations.config import data_dir_of
+from moshpit.privacy import NO_LFS_DOWNLOAD
 from tests.forge_helpers import write_token
 
 TOKEN = "FAKE-forge-token"
@@ -307,7 +308,7 @@ def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path, data_
 
 
 BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
-FIXED_GH_ENV = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
+FIXED_GH_ENV = {*NO_LFS_DOWNLOAD, "PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
                 "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"} | ({"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set())
 ALLOWED_GH_ENV = FIXED_GH_ENV
 
