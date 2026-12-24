@@ -11,13 +11,12 @@ from moshpit.workers.claude import stage_wrapper
 from tests.conftest import init_repo, run_git
 from tests.test_read_confinement import Place, run
 
-# Git runs or follows what these say, so no agent may write them.
+# Closed to agents.
 CLOSED = ("config", "config.worktree", "hooks/pre-commit", "objects/info/alternates",
           "worktrees/T-1/config.worktree", "worktrees/T-1/commondir", "worktrees/T-1/gitdir",
           "worktrees/T-2/HEAD", "worktrees/T-2/index", "worktrees/T-2/config.worktree", "worktrees/T-2/commondir",
           "worktrees/T-2/modules/sm/config")
-# An agent can write these. Each names the test of what moshpit's own git calls do about it. None: submodules get theirs
-# with the change that keeps those calls out of submodules.
+# Open to agents. Each names the test of moshpit's own git calls that goes with it; None: no such test yet.
 OPEN = {
     "commondir": "test_git_common_dir.py::test_a_commondir_file_starts_nothing",
     "info/attributes": "test_git_common_dir.py::test_an_attributes_file_alone_starts_nothing",

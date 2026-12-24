@@ -1,5 +1,4 @@
-"""Every git call on a project repo names the repo's own common git dir, so a `.git/commondir` file cannot lend it
-the config of another folder."""
+"""Every git call on a project repo names the repo's own common git dir."""
 
 import re
 import subprocess
@@ -17,8 +16,7 @@ SRC = Path(gitsafe.__file__).parent
 
 @pytest.fixture
 def pointed(made, tmp_path):  # noqa: F811
-    """(repo, worktree, marker, head): the repo's `.git/commondir` names the git dir of another repo, whose config has
-    programs."""
+    """(repo, worktree, marker, head): the repo has a `.git/commondir` that names another repo's git dir."""
     repo, marker, prog = made
     wt = tmp_path / "wt"
     run_git(repo, "worktree", "add", "-q", "-b", "side", str(wt), "main")
@@ -80,7 +78,6 @@ def test_no_new_call_takes_the_env_without_the_common_dir():
 
 
 def test_an_attributes_file_alone_starts_nothing(made):  # noqa: F811
-    """`.git/info/attributes` only picks a filter or a driver by name; the program is named by a config."""
     repo, marker, _ = made
     head = run_git(repo, "rev-parse", "HEAD")
     (repo / ".git" / "info" / "attributes").write_text("* filter=x diff=x merge=x\n")

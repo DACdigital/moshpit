@@ -65,8 +65,8 @@ def _common_dir(path: Path | str) -> Path | None:
 
 
 def host_env(repo: Path | str) -> dict[str, str]:
-    """The env of a git call on a project repo or one of its worktrees: `git_env` and the common git dir. Without it git
-    takes the config, and the attributes, from wherever a `commondir` file says."""
+    """The env of a git call on a project repo or one of its worktrees: `git_env`, and the repo's own common git dir, so
+    that no file inside the git dir picks it."""
     env = git_env()
     common = _common_dir(repo)
     if common:
