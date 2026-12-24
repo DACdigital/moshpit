@@ -203,7 +203,7 @@ jobs:
         run: python3 tools/release_tag.py
 
   git-matrix-part:
-    # The required checks are the `git matrix (...)` jobs below. A red part of either git turns both red.
+    # The required checks are the `git matrix (...)` jobs below. A red part turns the checks that stand for it red.
     # To keep the number of jobs down, on a pull request this is git 2.43 alone, as one job; the latest git is the
     # pytest job's run, or git-matrix-latest-part when that run was not on it. On a push: both gits, three parts each.
     # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of

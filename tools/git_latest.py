@@ -12,11 +12,13 @@ The match is on major.minor: a patch release apart counts as the same git.
 
 import argparse
 import gzip
+import http.client
 import os
 import re
 import subprocess
 import sys
 import urllib.request
+import zlib
 from pathlib import Path
 
 # the PPA for the container the git matrix installs the latest git in (Ubuntu 24.04)
@@ -47,7 +49,7 @@ def read_ppa() -> str | None:
     try:
         with urllib.request.urlopen(PACKAGES, timeout=30) as response:
             return ppa_version(gzip.decompress(response.read()).decode("utf-8"))
-    except (OSError, EOFError, ValueError) as e:
+    except (OSError, EOFError, ValueError, zlib.error, http.client.HTTPException) as e:
         print(f"git_latest: cannot read the PPA index: {type(e).__name__}", file=sys.stderr)
         return None
 
@@ -78,6 +80,7 @@ def same(version: str, files: list[str]) -> int:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         print(f"git_latest: no latest version to compare with: {version!r}", file=sys.stderr)
         return 1
+    ran: set[str] = set()
     for name in files:
         try:
             lines = Path(name).read_text(encoding="utf-8").splitlines()
@@ -88,7 +91,8 @@ def same(version: str, files: list[str]) -> int:
         if not found or any(v is None or minor(v) != minor(version) for v in found):
             print(f"git_latest: {name} does not show git {version}: {lines}", file=sys.stderr)
             return 1
-    said = f"same git as the pytest job: {version}"
+        ran.update(v for v in found if v)
+    said = f"relied on the pytest job: git {', '.join(sorted(ran))} (latest stable {version})"
     print(said)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as out:
