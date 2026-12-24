@@ -42,7 +42,7 @@ NOT_COVERED = [
     "git add x <>/dev/null && pytest",
     "git add x >/dev/null >y && pytest",
     "git add x 2>&1 | tail -5",
-    "git commit -m 'a >/dev/null' && pytest",  # a `>` in quotes is not read as a redirection
+    "git commit -m 'a >/dev/null b' && pytest",  # a `>` in quotes is not read as a redirection
     "git add x && git difftool",
     "git add x; cat y '",
     "git add $'\\'' ; cat y ; git add $'\\''",
