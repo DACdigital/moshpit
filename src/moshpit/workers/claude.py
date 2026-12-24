@@ -64,11 +64,14 @@ from moshpit.workers.base import (
 log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-# The CLI itself allows these in the workdir and, by a rule (`build_options`), in the run's own TMPDIR. It asks moshpit
-# only about other places, and the permission callback refuses every such call.
+# The CLI itself allows these in the workdir, by a rule (`build_options`) in the run's own TMPDIR, and in a few folders
+# of its own config dir, which the deny rules close. It asks moshpit about other places, and the permission callback
+# refuses every such call.
 READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
 READ_REFUSED = "You may read only files in your project folder and your own temporary folder."
 GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
+WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree")  # off in every run: they change which folder is the workdir
+ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux) unless MOSHPIT_BASH_SANDBOX=0. Package registries stay
 # reachable so builds can install dependencies.
@@ -696,6 +699,9 @@ class ClaudeAdapter:
 
         async def keepalive(hook_input, _tool_use_id, _ctx):  # the Python SDK needs a PreToolUse hook
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
+            if (hook_input or {}).get("tool_name") == "Agent" and ((hook_input or {}).get("tool_input") or {}).get("isolation"):
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": ISOLATION_REFUSED}}
             if (hook_input or {}).get("tool_name") == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
                 if len(command) > MAX_COMMAND:
@@ -754,7 +760,7 @@ class ClaudeAdapter:
             allowed_tools=[*(t for t in spec.allowed_tools if t.split("(")[0] not in GATED_TOOLS
                              and not ((spec.main_checkout or spec.mode == "plan") and t.split("(")[0] == "Bash")),
                            *moshpit_tools],
-            disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
+            disallowed_tools=[*spec.disallowed_tools, *WORKTREE_TOOLS, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
             env=cli_env,
