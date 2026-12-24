@@ -411,7 +411,7 @@ def test_every_category_has_a_message_and_a_row_in_the_tables():
     covered = {r[1] for r in STATUS_ROWS} | {r[1] for r in CREATE_ROWS} | {"missing", "bad_project_id",
                                                                            "bad_main_branch", "task_main_branch",
                                                                            "long_main_branch", "nested"} | {
-        "host_key", "bad_remote", "bad_ref", "missing_ref", "remote_failed", "bad_path", "bad_key", "bad_timeout",
+        "host_key", "bad_remote", "bad_ref", "missing_ref", "moved", "no_server_main", "remote_failed", "bad_path", "bad_key", "bad_timeout",
         "git_failed", "git_too_old"} | {  # the network side and the runner: tests/test_mirror_remote.py
         "no_sandbox", "agent_repo", "no_branch", "main_set", "import_failed",
         "bad_task_id", "no_main", "no_task_branch", "not_fast_forward", "no_common_history"} | {  # tests/test_mirror_import.py
@@ -531,6 +531,66 @@ def test_repo_lock_is_taken_before_the_flock(made, data):
         leave.set()
         t.join(30)
     assert _repo_lock_free() and _flock_free(lock)
+
+
+def _push_lock_file(data: Path) -> Path:
+    return mirrors_of(data) / f"{PID}.push.lock"
+
+
+def test_the_push_lock_leaves_the_repo_locks_free_and_ends_with_its_block(made, data):
+    """It is held across the network, so nothing that commits may wait for it."""
+    with mirror.push_lock(data, PID):
+        assert stat.S_IMODE(os.lstat(_push_lock_file(data)).st_mode) == 0o600
+        assert not _flock_free(_push_lock_file(data))
+        assert _repo_lock_free()
+        with mirror.locks(data, PID):  # the order: push lock, then the repo locks
+            assert not _flock_free(_push_lock_file(data))
+        assert _repo_lock_free() and not _flock_free(_push_lock_file(data))
+    with pytest.raises(RuntimeError, match="boom"), mirror.push_lock(data, PID):
+        raise RuntimeError("boom")
+    assert _flock_free(_push_lock_file(data))
+
+
+def test_a_second_push_waits_for_the_first(made, data):
+    entered, started = threading.Event(), threading.Event()
+
+    def second():
+        started.set()
+        with mirror.push_lock(data, PID):
+            entered.set()
+
+    t = threading.Thread(target=second)
+    with mirror.push_lock(data, PID):
+        t.start()
+        assert started.wait(30)
+        assert not entered.wait(0.3)
+    assert entered.wait(30)
+    t.join(30)
+
+
+def test_pushes_of_two_projects_do_not_wait_for_each_other(made, data):
+    def other():
+        with mirror.push_lock(data, "other"):
+            return True
+
+    with mirror.push_lock(data, PID):
+        assert _in_thread(other)
+
+
+@pytest.mark.parametrize("outer", ["locks", "push_lock"])
+@pytest.mark.parametrize("pid", [PID, "other"])
+def test_the_push_lock_is_refused_inside_a_lock_of_the_same_thread(made, data, outer, pid):
+    """Waiting for a push while holding the repo locks would stop every writer, or both threads for ever."""
+    with getattr(mirror, outer)(data, PID):
+        assert _refusal(lambda: mirror.push_lock(data, pid).__enter__()).category == "nested"
+    with mirror.push_lock(data, pid):  # nothing is left marked as held
+        pass
+
+
+def test_a_push_lock_file_that_is_a_symlink_is_refused(made, data, tmp_path):
+    _push_lock_file(data).symlink_to(tmp_path / "elsewhere")
+    assert _refusal(lambda: mirror.push_lock(data, PID).__enter__()).category == "symlink"
+    assert not (tmp_path / "elsewhere").exists()
 
 
 def test_a_lock_file_that_is_a_symlink_is_refused(made, data, tmp_path):

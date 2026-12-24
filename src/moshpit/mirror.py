@@ -8,10 +8,12 @@ Files (all under `<data dir>/mirrors/`, a 0700 dir):
 - `<id>.git`    the bare repo, 0700, with a fixed config and no hooks dir;
 - `<id>.check`  JSON `{config_sha256, main_branch}`: what the mirror must still look like;
 - `<id>.lock`   the file lock. It lives outside the mirror dir on purpose (the dir is bound read-only into a sandbox
-                during a sync, and `flock` works on a read-only fd).
+                during a sync, and `flock` works on a read-only fd);
+- `<id>.push.lock`  the push lock: one push (later also a remote branch delete) of the project at a time.
 
-Lock order, always: `REPO_LOCK` first, then the flock. Both are taken by `locks`, and released in the reverse order,
-also when the body raises. Never take them one by one.
+Lock order, always: the push lock, then `REPO_LOCK`, then the flock. The last two are taken by `locks`, and released in
+the reverse order, also when the body raises. Never take them one by one. The push lock is held across the network, so
+nobody may wait for it while holding a repo lock or a DB transaction.
 
 A refusal is a `MirrorUnavailable` with a fixed `category` and a fixed text. The text never holds a path; callers use
 the category and never parse text. Every public function runs under `refusals`, so no other error leaves it (an
@@ -67,6 +69,8 @@ MESSAGES = {
     "bad_remote": "the remote URL is not allowed",
     "bad_ref": "only a task branch may be pushed",
     "missing_ref": "the mirror has no such task branch",
+    "moved": "the task branch in the mirror is not at the commit to push",
+    "no_server_main": "the main branch could not be found on the server",
     "remote_failed": "the remote call failed",
     "bad_path": gitsafe.SshPathRefused.TEXT,
     "bad_key": gitsafe.KeyFileRefused.TEXT,
@@ -264,23 +268,40 @@ def _flock(path: Path) -> tuple[int, tuple[int, int]]:
 
 
 @contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    with refusals():
+        fd, which = _flock(path)
+    _held().add(which)
+    try:
+        yield
+    finally:
+        _held().discard(which)
+        with refusals():
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
+@contextmanager
 def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
     """REPO_LOCK, then the file lock of the project's mirror; released in the reverse order, also on an exception.
     The mirrors dir must exist (`create` makes it). One thread cannot open the same mirror twice."""
     path = lock_path(data_dir, pid)
-    with REPO_LOCK:
-        with refusals():
-            fd, which = _flock(path)
-        _held().add(which)
-        try:
-            yield
-        finally:
-            _held().discard(which)
-            with refusals():
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                finally:
-                    os.close(fd)
+    with REPO_LOCK, _file_lock(path):
+        yield
+
+
+@contextmanager
+def push_lock(data_dir: Path | str, pid: str) -> Iterator[None]:
+    """The project's push lock; released also on an exception. It is the outermost lock: `locks` is taken inside it,
+    and a thread that already holds a mirror or push lock is refused (`nested`). The caller holds no `REPO_LOCK` and
+    no DB transaction."""
+    path = lock_path(data_dir, pid).with_suffix(".push.lock")
+    if _held():
+        raise MirrorUnavailable("nested")
+    with _file_lock(path):
+        yield
 
 
 @contextmanager

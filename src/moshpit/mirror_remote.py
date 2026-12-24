@@ -5,8 +5,10 @@ All git runs through `gitsafe.run_remote` (fixed env, the one pinned ssh, the de
   no user ssh folder, no ssh config. A human confirms a host key by its fingerprint; the confirmation is bound to the
   key line, so a different key cannot ride on an earlier "yes".
 - `ls_remote` and `push_ref`: allow lists for the remote URL and the ref. `push_ref` pushes exactly one branch,
-  `refs/heads/task/<id>`, as the commit sha it read from the mirror, never forced, never a delete. Which project may
-  push, to which remote, and the flag that switches it on are the caller's rules (a later slice).
+  `refs/heads/task/<id>`, as the commit sha the caller names and the mirror holds, never forced, never a delete. Which
+  project may push, to which remote, and the flag that switches it on are the caller's rules (a later slice).
+- `server_main`: the server's main, and the newest commit of it that the mirror has.
+- `pushed_sha` and `set_pushed`: what moshpit last saw on the remote, kept in the mirror. No network.
 
 moshpit never reads the key file: its path goes to ssh and nowhere else. A failure is a fixed text plus the exit code
 and a short hash of git's output; the output itself, the URL, the key path and the data dir are never in an error or a
@@ -21,6 +23,7 @@ import re
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from moshpit import gitsafe, mirror, mirror_import
 from moshpit.mirror import _data, _project_id, _read_small, _real_dir
@@ -38,6 +41,10 @@ _SSH_HOST = re.compile(r"ssh://(?:[^@/]+@)?(?P<host>[^:/@]+)(?::(?P<port>[0-9]+)
 _SCP_HOST = re.compile(r"[^@/:]+@(?P<host>[^:/]+):(?P<port>)")
 _TASK_REF = re.compile(r"refs/heads/task/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
+# What moshpit saw on a server, as refs of the mirror. Each name has a hash of the server's address: what one server has
+# says nothing about another. The same server under another address counts as a new one.
+SEEN = "refs/moshpit/seen/"  # + `<hash>/main`: the last main seen there that the mirror has
+PUSHED = "refs/moshpit/pushed/"  # + `<hash>/task/<id>`: the commit last seen there
 
 
 class RemoteUnavailable(mirror.MirrorUnavailable):
@@ -270,20 +277,86 @@ def fetch_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str,
         return sha
 
 
+def _value(m: Path, ref: str) -> str | None:
+    r = gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"{ref}^{{commit}}"])
+    sha = r.stdout.strip()
+    return sha if r.returncode == 0 and _SHA.match(sha) else None
+
+
 @mirror.refusals(RemoteUnavailable)
-def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str,
-             timeout: float = TIMEOUT_S) -> str:
-    """Push the mirror's `ref` (only `refs/heads/task/<id>`) to `remote` and return the sha pushed. The sha is read
-    once, under the mirror locks, and that sha is what is pushed: the ref cannot move between the check and the use.
-    The push itself runs after the locks are released. No `+`, no force, no delete: git refuses a non-fast-forward."""
+def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str, sha: str,
+             timeout: float = TIMEOUT_S) -> None:
+    """Push the commit `sha` to `remote` as `ref` (only `refs/heads/task/<id>`). The mirror's `ref` must be at `sha`,
+    read under the mirror locks: a branch that moved on is refused (`moved`), and its next push sends the newer commit.
+    The push itself runs after the locks are released. No `+`, no force, no delete: git refuses a non-fast-forward.
+    The caller holds the project's push lock, and records a push that worked with `set_pushed`."""
     _timeout_ok(timeout)
     _remote_ok(remote)
     _ref_ok(ref)
     kh = known_hosts_file(data_dir, pid)
     with mirror.opened(data_dir, pid, main_branch) as m:
-        r = gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"{ref}^{{commit}}"])
-        sha = r.stdout.strip()
-        if r.returncode != 0 or not _SHA.match(sha):
-            raise RemoteUnavailable("missing_ref")
+        held = _value(m, ref)
+    if held is None:
+        raise RemoteUnavailable("missing_ref")
+    if held != sha:
+        raise RemoteUnavailable("moved")
     _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh, timeout)
-    return sha
+
+
+class ServerMain(NamedTuple):
+    sha: str  # the server's main now
+    base: str | None  # the same, when the mirror has that commit; else the last one seen on this server; else None
+
+
+@mirror.refusals(RemoteUnavailable)
+def server_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str,
+                timeout: float = TIMEOUT_S) -> ServerMain:
+    """Ask the server for its main. `base` is a commit that was on the server's main, never the mirror's own main,
+    which can be ahead of it. Nothing is fetched. A server that gives no main is refused (`no_server_main`)."""
+    _timeout_ok(timeout)
+    _remote_ok(remote)
+    kh = known_hosts_file(data_dir, pid)
+    m = _verified_mirror(data_dir, pid, main_branch)
+    ref = f"refs/heads/{main_branch}"
+    out = _run(m, ("ls-remote", "--refs"), [remote, ref], key, kh, timeout)
+    sha = next((s for s, _, name in (line.partition("\t") for line in out.split("\n")) if name == ref), "")
+    if not _SHA.match(sha):
+        raise RemoteUnavailable("no_server_main")
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        if _value(m, sha) is None:
+            return ServerMain(sha, _value(m, _seen_ref(remote)))
+        if gitsafe.run_mirror(m, "update-ref", _seen_ref(remote), sha).returncode != 0:
+            raise RemoteUnavailable("git_failed")
+    return ServerMain(sha, sha)
+
+
+def _server_id(remote: str) -> str:
+    return hashlib.sha256(_remote_ok(remote).encode()).hexdigest()[:16]
+
+
+def _seen_ref(remote: str) -> str:
+    return f"{SEEN}{_server_id(remote)}/main"
+
+
+def _pushed_ref(remote: str, ref: str) -> str:
+    return f"{PUSHED}{_server_id(remote)}/{_ref_ok(ref).removeprefix('refs/heads/')}"
+
+
+@mirror.refusals(RemoteUnavailable)
+def pushed_sha(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, ref: str) -> str | None:
+    """The commit moshpit last saw on `remote` as `ref`, or None. When it is set and `remote` has no such branch,
+    someone deleted the branch there."""
+    name = _pushed_ref(remote, ref)
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        return _value(m, name)
+
+
+@mirror.refusals(RemoteUnavailable)
+def set_pushed(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, ref: str, sha: str) -> None:
+    """Record that `remote` has `sha` as `ref`. `sha` must be a commit the mirror has."""
+    name = _pushed_ref(remote, ref)
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        if _value(m, sha) != sha:  # git takes 40 zeros as "delete the record"
+            raise RemoteUnavailable("git_failed")
+        if gitsafe.run_mirror(m, "update-ref", name, sha).returncode != 0:
+            raise RemoteUnavailable("git_failed")
