@@ -1944,7 +1944,7 @@ class FlowService:
                     return None
                 return self.request_merge(c, pid, tid)
         try:
-            await asyncio.to_thread(work)
+            await anyio.to_thread.run_sync(work)  # a merge it approves starts more work
         except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except GateError as e:
