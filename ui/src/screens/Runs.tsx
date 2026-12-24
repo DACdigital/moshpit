@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useInterval, useProjectEvents } from '../hooks'
@@ -110,20 +110,105 @@ function durLabel(total: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-/** How long step i took: until the next real step began; records after it do not end it; the last real step of a
- * live run counts up; the last real step of a finished run ends with the run. null for a record, or when the
- * timestamps do not say. */
-function stepSeconds(events: RunEvent[], i: number, live: boolean, nowMs: number, endedAt?: string | null): number | null {
-  if (BOOKKEEPING.has(events[i].kind)) return null
-  const start = Date.parse(events[i].ts)
-  if (Number.isNaN(start)) return null
-  let end: number | null = null
-  let j = i + 1
-  while (j < events.length && BOOKKEEPING.has(events[j].kind)) j++
-  if (j < events.length) end = Date.parse(events[j].ts)
-  else if (live) end = nowMs
-  else if (endedAt) end = Date.parse(endedAt)
-  return end == null || Number.isNaN(end) ? null : (end - start) / 1000
+/** One row of the log: an event, for a tool call its result when one has arrived, and the index of the event that
+ * ends the row's time (none while it has not ended). */
+type LogRow = { e: RunEvent; result?: RunEvent; end?: number }
+
+/** The tool a call names. */
+const toolName = (e: RunEvent): string => String(e.payload?.name ?? e.payload?.tool ?? 'tool')
+
+/** The call's input as text: a string as it is, anything else as JSON. */
+function toolInput(e: RunEvent): string {
+  const p = e.payload?.input
+  return typeof p === 'string' ? p : p ? JSON.stringify(p) : ''
+}
+
+/** What a result says: its text, or the payload when it carries none. */
+const resultText = (e: RunEvent): string => {
+  const p = e.payload || {}
+  return String(p.text ?? p.content ?? p.summary ?? JSON.stringify(p))
+}
+
+/** A result the adapter reports as failed: visible without opening the row. */
+const resultFailed = (e: RunEvent): boolean => e.payload?.ok === false
+
+/** The first line of text that is not blank, capped: the one-line preview a collapsed tool row shows. */
+function short(t: string, cap = 160): string {
+  const s = (t.split('\n').find((l) => l.trim()) ?? '').trim()
+  return s.length > cap ? `${s.slice(0, cap)}…` : s
+}
+
+/** Pair tool calls with their results, in order: one row per call. A call and its result are paired by id when both
+ * carry one — parallel calls and results may interleave — and otherwise by the next step when neither carries one. */
+function pairRows(events: RunEvent[]): LogRow[] {
+  const pair = new Map<number, number>()
+  const taken = new Set<number>()
+  events.forEach((e, i) => {
+    if (e.kind !== 'tool_call' || e.payload?.id == null) return
+    for (let j = i + 1; j < events.length; j++) {
+      const r = events[j]
+      if (r.kind === 'tool_result' && !taken.has(j) && r.payload?.id === e.payload.id) {
+        pair.set(i, j)
+        taken.add(i)
+        taken.add(j)
+        break
+      }
+    }
+  })
+  events.forEach((e, i) => {
+    if (e.kind !== 'tool_call' || taken.has(i)) return
+    let j = i + 1
+    while (j < events.length && BOOKKEEPING.has(events[j].kind)) j++
+    const r = j < events.length ? events[j] : undefined
+    if (r && r.kind === 'tool_result' && !taken.has(j) && (e.payload?.id == null || r.payload?.id == null)) {
+      pair.set(i, j)
+      taken.add(i)
+      taken.add(j)
+    }
+  })
+  // the index of the next real step after each event: records do not end a step
+  const next: (number | undefined)[] = []
+  for (let n = events.length - 1, step: number | undefined; n >= 0; n--) {
+    next[n] = step
+    if (!BOOKKEEPING.has(events[n].kind)) step = n
+  }
+  // the calls still out: their results, or the end of their turn, close them
+  const callOf = new Map([...pair].map(([i, j]) => [j, i]))
+  const out = new Set<number>()
+  const last = new Set<number>() // results that leave no call out
+  const cut = new Map<number, number>() // call without a result -> the turn end that closed it
+  events.forEach((e, n) => {
+    const call = callOf.get(n)
+    if (e.kind === 'tool_call') out.add(n)
+    else if (call != null) {
+      out.delete(call)
+      if (out.size === 0) last.add(n)
+    } else if (e.kind === 'turn_end') {
+      out.forEach((i) => cut.set(i, n))
+      out.clear()
+    }
+  })
+  const rows: LogRow[] = []
+  events.forEach((e, i) => {
+    if (callOf.has(i)) return // consumed as someone's result
+    const j = pair.get(i)
+    // an answered call runs to the next step; with other calls still out, the wait from here is theirs
+    if (j != null) rows.push({ e, result: events[j], end: last.has(j) ? next[j] : j })
+    // a call waits for its own result, whatever lands after it
+    else rows.push({ e, end: e.kind === 'tool_call' ? cut.get(i) : next[i] })
+  })
+  return rows
+}
+
+/** How long a row took, and whether it still counts up: a row that has not ended counts up on a live run and ends
+ * with a finished one. No seconds for a record, or when the timestamps do not say. */
+function rowSpan(events: RunEvent[], row: LogRow, live: boolean, nowMs: number, endedAt?: string | null): { secs: number | null; ticking: boolean } {
+  if (BOOKKEEPING.has(row.e.kind)) return { secs: null, ticking: false }
+  const ticking = row.end == null && live
+  const start = Date.parse(row.e.ts)
+  const end = row.end != null ? Date.parse(events[row.end].ts) : live ? nowMs : Date.parse(endedAt ?? '')
+  const secs = (end - start) / 1000
+  return { secs: Number.isNaN(secs) ? null : secs, ticking }
 }
 
 function line(e: RunEvent): string {
@@ -150,6 +235,12 @@ function line(e: RunEvent): string {
   }
 }
 
+/** A click that works with text rather than the row: inside the opened text, or ending a selection. */
+function selecting(click: MouseEvent<HTMLElement>): boolean {
+  if ((click.target as HTMLElement).closest('.tool-in, .tool-res')) return true
+  return window.getSelection()?.isCollapsed === false
+}
+
 export function RunView() {
   const { pid, detail } = useProject()
   const { rid } = useParams()
@@ -165,6 +256,17 @@ export function RunView() {
   const busy = useRef(false)
   const q = useAsync(() => { busy.current = true; return api.run(pid!, rid!).finally(() => { busy.current = false }) }, [pid, rid])
   useEffect(() => { setEvents(q.data?.events ?? []) }, [q.data])
+  // rows the person opened, keyed by run and the call's seq: they stay open while new events arrive and replace
+  // the list, and another run shown by this page starts closed
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set())
+  const toggleRow = (seq: number) => setOpenRows((cur) => {
+    const next = new Set(cur)
+    const key = `${rid}/${seq}`
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+  const rows = useMemo(() => pairRows(events), [events])
   useProjectEvents(pid, (e) => {
     // run events carry seq and their real kind (assistant, tool_call, ...); project events do not
     if (e.run_id !== rid || typeof e.seq !== 'number') return
@@ -239,18 +341,43 @@ export function RunView() {
               )}
               <div className="runlog" ref={log} tabIndex={0} aria-label="Run log" aria-live="polite" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollTop + t.clientHeight >= t.scrollHeight - 30) }}>
                 {events.length === 0 && <div className="muted">No output yet. The log fills as the agent works.</div>}
-                {events.map((e, i) => {
-                  const secs = stepSeconds(events, i, live, now, run?.ended_at)
+                {rows.map((row) => {
+                  const e = row.e
+                  const { secs, ticking } = rowSpan(events, row, live, now, run?.ended_at)
+                  const over = !held && secs != null && secs > OVER_S
+                  // a tool call and its result are one row, collapsed to a single line until it is opened
+                  const isTool = e.kind === 'tool_call'
+                  const open = isTool && openRows.has(`${rid}/${e.seq}`)
+                  const failed = row.result != null && resultFailed(row.result)
+                  const input = toolInput(e)
+                  const full = row.result != null ? resultText(row.result) : ''
+                  const preview = short(row.result != null ? full : input)
                   return (
-                    <div key={e.seq} className={`ev ${e.kind}`}>
+                    <div key={e.seq}
+                      className={`ev ${e.kind}${isTool ? ' toolrow' : ''}${open ? ' open' : ''}`}
+                      role={isTool ? 'button' : undefined} tabIndex={isTool ? 0 : undefined}
+                      aria-expanded={isTool ? open : undefined}
+                      onClick={isTool ? (me) => { if (!selecting(me)) toggleRow(e.seq) } : undefined}
+                      onKeyDown={isTool ? (ke) => { if (ke.key === 'Enter' || ke.key === ' ') { ke.preventDefault(); toggleRow(e.seq) } } : undefined}>
                       {/* the label breaks at its underscores, never mid-word: one column width at every width */}
                       <span className="k">{e.kind.split(/(?<=_)/).map((p, i, a) => <Fragment key={i}>{p}{i < a.length - 1 && <wbr />}</Fragment>)}</span>
-                      <pre>{line(e)}</pre>
+                      {isTool ? (
+                        <div className="tool-body">
+                          <pre className="tool-sum"><span className="nm">{toolName(e)}</span>{preview || failed ? <span className={failed ? ' bad' : ''}> · {preview || 'failed'}</span> : null}</pre>
+                          {open && <>
+                            {input && <pre className="tool-in">{input.length > 600 ? `${input.slice(0, 600)}…` : input}</pre>}
+                            {row.result != null && <pre className={`tool-res${failed ? ' bad' : ''}`}>{full.length > 4000 ? `${full.slice(0, 4000)}…` : full}</pre>}
+                          </>}
+                        </div>
+                      ) : (
+                        <pre>{line(e)}</pre>
+                      )}
                       <span className="t">
                         <span className="clock">{clockOf(e.ts)}</span>
                         {/* the duration of the current step ticks every second: keep it out of the announced log, and
                             off a held run's last row, whose timer must not count up */}
-                        {secs != null && !(held && live && e.seq === last?.seq) && <span className={`d${!held && secs > OVER_S ? ' over' : ''}`} aria-hidden={live && e.seq === last?.seq ? 'true' : undefined}>{durLabel(secs)}</span>}
+                        {secs != null && !(held && ticking) && <span className={`d${over ? ' over' : ''}`} aria-hidden={ticking ? 'true' : undefined}>{durLabel(secs)}</span>}
+                        {over && ticking && <span className="wl">running long</span>}
                       </span>
                     </div>
                   )

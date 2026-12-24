@@ -271,6 +271,7 @@ def _sandbox_tools(monkeypatch):
         from moshpit import sandbox
         from moshpit.workers import claude
         monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
+        monkeypatch.setattr(sandbox, "nested_available", lambda: (True, ""))  # test_sandbox_start checks the real one
         if not shutil.which("bwrap"):
             monkeypatch.setattr(claude, "project_sandbox", _AgentSandboxView(sandbox))
 
