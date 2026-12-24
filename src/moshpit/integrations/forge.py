@@ -286,7 +286,7 @@ _QUERY_TEXT = re.compile(r"[?&](?:body|title|description|message|commit_message)
 
 
 def _no_text_in(argv: list[str]) -> bool:
-    for before, a in zip(["", *argv], argv):
+    for before, a in zip(["", *argv], argv, strict=False):
         if (a.startswith("-") and a not in _FLAGS) or _QUERY_TEXT.search(a):
             return False
         if before in ("-f", "-F") and a.split("=", 1)[0] not in _FIELDS:
