@@ -279,6 +279,17 @@ def test_an_empty_filter_name_is_refused_when_a_filter_has_it(env):
         gitsafe.check_filters(env.repo, "main")
 
 
+def test_an_empty_filter_name_that_only_your_config_has_is_refused(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".gitconfig").write_text(f'[filter ""]\n\tclean = {tmp_path / "fake-filter"}\n\trequired = true\n')
+    put(env.repo, ".gitattributes", "*.cfg filter=\n")
+
+    with pytest.raises(GateError, match="``, named in `.gitattributes`"):
+        gitsafe.check_filters(env.repo, "main")
+
+    assert not env.marker.exists()
+
+
 def test_a_main_branch_git_cannot_read_stops_the_start(env):
     (env.repo / ".git" / "refs" / "heads" / "main").write_text("broken\n")
 

@@ -81,6 +81,23 @@ def test_ordinary_files_are_edited_and_the_rest_is_refused(place):
     assert all("A person has to make this change" in answers[p][0] for p in refused[6:]), answers
 
 
+def test_a_task_folders_own_git_dir_is_not_edited(place):
+    git_dir = place.work / ".git"
+    (git_dir / "objects" / "info").mkdir(parents=True)
+    (git_dir / "hooks").mkdir()
+    (git_dir / "config").write_text(INSIDE)
+    (git_dir / "objects" / "info" / "alternates").write_text(INSIDE)
+    calls = [("Read", {"file_path": str(git_dir / "config")}), change(git_dir / "config"),
+             write(git_dir / "config"), write(git_dir / "hooks" / "pre-commit"),
+             write(git_dir / "objects" / "info" / "alternates"), write(git_dir / "HEAD")]
+
+    api = run(place, calls, **EDITOR)
+
+    assert all(api.results[i][1] for i in range(1, len(calls))), api.results
+    assert (git_dir / "config").read_text() == INSIDE == (git_dir / "objects" / "info" / "alternates").read_text()
+    assert not (git_dir / "hooks" / "pre-commit").exists() and not (git_dir / "HEAD").exists()
+
+
 # The files and folders the README names as not editable. A new CLI version that drops one fails here.
 PROTECTED = [
     ".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile",

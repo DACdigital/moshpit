@@ -687,7 +687,7 @@ def test_two_imports_of_one_project_wait_for_each_other(data, based, clone, monk
 
 def merged(clone: Path) -> None:
     run_git(clone, "checkout", "-q", "main")
-    git(clone, "merge", "-q", "--no-ff", "-m", "merge", f"task/{TASK}")
+    git(clone, "-c", "user.name=t", "-c", "user.email=t@localhost", "merge", "-q", "--no-ff", "-m", "merge", f"task/{TASK}")
 
 
 def merged_and_deleted(clone: Path) -> None:

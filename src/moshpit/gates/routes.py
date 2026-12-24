@@ -122,15 +122,21 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
     covers = check_covers(body.outcome, body.covers)
     if body.outcome == "approve" and (refused := _refuse_prompt_change(conn, pid, aid, request)):
         return refused
-    a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
-                         decider_id=request.app.state.actor, note=body.note, answer=body.answer)
     flow = getattr(request.app.state, "flow", None)
-    fx = flow.after_decision(conn, a) if flow else {}  # project flow: accept design, write vision, merge
-    if covers and flow:
-        try:
-            fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
-        except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
-            fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
+    fx: dict = {}
+
+    def effects(a: dict) -> None:
+        if not flow:
+            return
+        fx.update(flow.after_decision(conn, a) or {})  # project flow: accept design, write vision, merge
+        if covers:
+            try:
+                fx["decision"] = flow.record_cover(conn, a, covers, by="human")
+            except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
+                fx["decision_error"] = e.message  # already cleaned up, short, no path
+
+    a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
+                         decider_id=request.app.state.actor, note=body.note, answer=body.answer, effects=effects)
     mgr = getattr(request.app.state, "runs", None)
     stopped = None
     with contextlib.suppress(sqlite3.Error):  # the decision is made: a read that fails here must not say otherwise

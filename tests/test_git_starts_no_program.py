@@ -324,7 +324,7 @@ def test_a_conditional_include_of_the_users_config_is_left_alone(made, tmp_path,
     (home / ".gitconfig").write_text('[includeIf "gitdir:~/work/"]\n\tpath = ~/work.cfg\n')
     monkeypatch.setenv("HOME", str(home))
     listed = gitio.git(repo, "config", "--list", "--show-scope").stdout
-    assert "global\tincludeif.gitdir:~/work/.path" in listed
+    assert "includeif." not in listed  # the user's config is neither refused nor read
     assert gitio.git(repo, "status", "--porcelain", check=False).returncode == 0
 
 
