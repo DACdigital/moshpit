@@ -328,12 +328,12 @@ def note_repo(conn: sqlite3.Connection, project_id: str, name: str, text: str, s
 
 def skipped(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
     """Repository texts that cannot be a command: name, text, and why. A name that has a waiting proposal or an accepted
-    command is left out."""
+    command is left out; hosts the upgrade kept (`keep_hosts`) are no acceptance."""
     return [dict(r) for r in conn.execute(
         "SELECT name, text, code, reason FROM repo_command WHERE project_id = :p AND code IS NOT NULL AND name NOT IN"
         " (SELECT name FROM command_proposal WHERE project_id = :p AND state = 'pending'"
         " UNION SELECT name FROM project_command WHERE project_id = :p"
-        " UNION SELECT key FROM project_setting WHERE project_id = :p) ORDER BY rowid", {"p": project_id})]
+        " UNION SELECT key FROM project_setting WHERE project_id = :p AND set_by != 'migration') ORDER BY rowid", {"p": project_id})]
 
 
 def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:

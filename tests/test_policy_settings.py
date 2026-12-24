@@ -362,6 +362,7 @@ def test_the_upgrade_never_lets_an_agent_reach_more_than_before(tmp_path, repo, 
     assert (kept_row["actor_type"], kept_row["detail"]["value"]) == ("moshpit", kept)
     proposal = [p for p in commands.pending(c, "demo") if p["name"] == "sandbox_hosts"]
     assert [(p["value"], p["current"]) for p in proposal] == ([(old, kept)] if offered else [])
+    assert [s["name"] for s in commands.skipped(c, "demo")] == (["sandbox_hosts"] if offered is False else [])
     sync_project(c, repo)  # the first sync after it changes nothing of this
     assert in_force(c) == {"sandbox_hosts": kept}
     assert [p["value"] for p in commands.pending(c, "demo") if p["name"] == "sandbox_hosts"] == ([old] if offered else [])
