@@ -168,7 +168,8 @@ def ensure_identity(repo: Path, project_id: str) -> bool:
 
 def give_identity(repo: Path, project_id: str) -> None:
     """ensure_identity at a run start: an agent cannot read the global git config, so its commits need an identity in
-    the repo. Never raises: another run may hold the config at this moment, and it sets the same."""
+    the repo. A failed write is only logged: another run may hold the config at this moment, and it sets the same.
+    Raises GateError for a repo whose config has a conditional include: moshpit runs no git there, so no run starts."""
     try:
         ensure_identity(repo, project_id)
     except (OSError, subprocess.CalledProcessError) as ex:
