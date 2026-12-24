@@ -209,8 +209,9 @@ def test_tests_that_fail_in_the_copy_without_any_change_do_not_count_as_catching
     commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": "from pathlib import Path\n" + needs_git})
     code, out = check(repo, capsys)
     assert code == 3, out
-    assert "cannot mutate src/calc.py:2 " in out and "tests fail in the copy before any change" in out
-    assert not lines_of(out, "caught")
+    # line 8 is "caught" only by test_git, which fails with or without it; line 2 has a real test
+    assert "cannot mutate src/calc.py:8 " in out and "tests fail in the copy before any change: tests/test_calc.py::test_git" in out
+    assert [ln.split()[2] for ln in lines_of(out, "caught")] == ["src/calc.py:2"], out
 
 
 def test_a_module_that_does_not_resolve_into_the_copy_stops_with_environment(repo, capsys):
@@ -507,18 +508,81 @@ def alive(pid):
     return True
 
 
-def test_a_mutant_that_runs_past_the_cap_is_not_caught_and_leaves_no_process(repo, tmp_path, capsys, monkeypatch):
+def test_a_mutant_that_runs_past_the_cap_is_not_caught_and_leaves_no_process(repo, tmp_path, capsys):
     pid = tmp_path / "pid"
     commit(repo, {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": TEST_COUNT_DOWN.format(pid=str(pid))})
 
-    # The clock jumps once the first test run has started: the run before any change gets 600 s, the mutant 3 s.
-    code = guard_mutation.check(repo, "main", "", 10, 600, now=lambda: 597.0 if pid.exists() else 0.0)
+    # A clock that stands still: every run gets 20 s, which the mutant, looping for ever, uses up.
+    code = guard_mutation.check(repo, "main", "", 10, 20, now=lambda: 0.0)
     out = capsys.readouterr().out
 
     assert code == 3, out
     assert "not checked (time cap) src/loop.py:2 " in out and "the test run was cut off" in out, out
     assert not lines_of(out, "caught")
     until(lambda: not alive(int(pid.read_text())), "the cut-off test run is gone")
+
+
+def test_a_mutant_that_hangs_a_test_is_not_checked_and_not_caught(repo, tmp_path, capsys):
+    tests = TEST_COUNT_DOWN.format(pid=str(tmp_path / "pid")).replace(
+        "def test_negative", "@pytest.mark.timeout(3)\ndef test_negative")
+    commit(repo, {"src/loop.py": COUNT_DOWN, "tests/test_loop.py": tests})
+
+    code, out = check(repo, capsys)
+
+    assert code == 3, out
+    assert "guard-mutation: not checked (hang) src/loop.py:2 " in out, out
+    assert not lines_of(out, "caught") and "PASS" not in out
+
+
+# --- which tests run first ----------------------------------------------------------------------------------------
+
+def logging_test(log, label, body):
+    return (f"def test_{label}():\n    with open({str(log)!r}, 'a') as f:\n        f.write('{label}\\n')\n"
+            f"    {body}\n")
+
+
+CATCHES = "with pytest.raises(ValueError):\n        div(1, 0)"
+MISSES = "assert div(4, 2) == 2"
+
+
+def ordered_repo(repo, tmp_path, changed, module, rest):
+    """One added guard and three tests that can see it: one the branch adds, one in test_calc.py, one elsewhere."""
+    log = tmp_path / "order.log"
+    head = "import pytest\nfrom calc import div\n\n\n"
+    run_git(repo, "checkout", "-q", "main")
+    commit(repo, {"tests/test_calc.py": head + logging_test(log, "module", module),
+                  "tests/test_a_rest.py": head + logging_test(log, "rest", rest)})
+    run_git(repo, "checkout", "-q", "-B", "pr")
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_z_new.py": head + logging_test(log, "changed", changed)})
+    return log
+
+
+@pytest.mark.parametrize(("changed", "module", "rest", "ran", "code"), [
+    # the last run of a caught guard is the failed test again, on the unchanged copy; the last stage holds every other
+    # related file, the changed test's own among them
+    pytest.param(CATCHES, CATCHES, CATCHES, ["changed", "changed"], 0, id="a changed test catches it: nothing else runs"),
+    pytest.param(MISSES, CATCHES, CATCHES, ["changed", "module", "module"], 0, id="then the module's own tests"),
+    pytest.param(MISSES, MISSES, CATCHES, ["changed", "module", "rest", "rest"], 0, id="then the rest"),
+    pytest.param(MISSES, MISSES, MISSES, ["changed", "module", "rest", "changed"], 1, id="every related test before it survives"),
+])
+def test_the_tests_run_nearest_first_and_stop_at_the_first_failure(repo, tmp_path, capsys, changed, module, rest, ran, code):
+    log = ordered_repo(repo, tmp_path, changed, module, rest)
+
+    got, out = check(repo, capsys)
+
+    assert got == code, out
+    assert log.read_text().split() == ran, out
+
+
+def test_a_changed_test_counts_for_a_guard_in_a_file_it_does_not_name(repo, capsys):
+    reaches = ("import importlib\nimport pytest\n\n\ndef test_reaches():\n"
+               "    with pytest.raises(ValueError):\n        importlib.import_module('o' + 'ther').f(None)\n")
+    commit(repo, {"src/other.py": "def f(x):\n    if x is None:\n        raise ValueError('x')\n    return x\n",
+                  "tests/test_reach.py": reaches})
+
+    code, out = check(repo, capsys)
+
+    assert code == 0 and "caught src/other.py:2 " in out, out
 
 
 @pytest.mark.parametrize("files", [
@@ -536,17 +600,35 @@ def test_running_out_of_time_before_the_first_mutant_is_reported_as_the_time_cap
     assert "tests fail" not in out and "environment" not in out, out
 
 
-def test_a_test_run_that_ends_with_another_exit_code_has_not_caught_the_guard(repo, capsys):
+@pytest.mark.parametrize("returncode", [2, 1], ids=["interrupted", "1 with no failed test to name"])
+def test_a_test_run_that_ends_without_a_failed_test_has_not_caught_the_guard(repo, capsys, returncode):
     tests = (
         "import pytest\nfrom calc import div\n\n\ndef test_zero():\n    try:\n        div(1, 0)\n"
-        "    except ValueError:\n        return\n    except ZeroDivisionError:\n        pytest.exit('x', returncode=2)\n"
+        f"    except ValueError:\n        return\n    except ZeroDivisionError:\n        pytest.exit('x', returncode={returncode})\n"
     )
     commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": tests})
 
     code, out = check(repo, capsys)
 
     assert code == 3, out
-    assert "cannot mutate src/calc.py:2 " in out and "exit code 2" in out and not lines_of(out, "caught"), out
+    assert "cannot mutate src/calc.py:2 " in out and f"exit code {returncode}" in out and not lines_of(out, "caught"), out
+
+
+def test_a_failed_test_that_does_not_finish_on_the_unchanged_copy_has_not_caught_the_guard(repo, capsys):
+    # fails at once with the guard removed, and never returns with it
+    tests = (
+        "import threading\nfrom calc import div\n\n\ndef test_zero():\n    try:\n        div(1, 0)\n"
+        "    except ValueError:\n        threading.Event().wait()\n"
+    )
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": tests})
+
+    # A clock that stands still: every run gets 20 s, which the run on the unchanged copy uses up.
+    code = guard_mutation.check(repo, "main", "", 10, 20, now=lambda: 0.0)
+    out = capsys.readouterr().out
+
+    assert code == 3, out
+    assert "not checked (time cap) src/calc.py:2 " in out and "did not finish on the unchanged copy" in out, out
+    assert not lines_of(out, "caught")
 
 
 # --- the scratch copy holds what the tests read -----------------------------------------------------------------
