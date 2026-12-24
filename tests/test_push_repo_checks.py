@@ -213,7 +213,6 @@ def test_moshpits_own_repo_setup_writes_only_allowed_keys(tmp_path):
     run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(tmp_path / "wt"), "main")
     env = push._env({"key": "~/.ssh/FAKE"})
     assert push._config_problem(repo, env) is None
-    # The repo config is read with the worktree added; a worktree path itself is refused (test_push_pinned_git_dir).
 
 
 def plant_remote_url(sx):
