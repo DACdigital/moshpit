@@ -39,16 +39,22 @@ jobs:
         run: python3 tools/check_schema_versions.py --base "origin/$BASE_REF"
   pytest-part:
     # One part of the suite (tests/ci_part.py). The required check is the `pytest` job below.
+    # A pull request whose base is not main gets one job with the tests tools/ci_select.py picks, and no git matrix.
     name: pytest part ${{ matrix.part }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    env:
+      PARTS: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '1' || '3' }}
+    outputs:
+      picked: ${{ steps.pick.outputs.picked }}
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '[1]' || '[1, 2, 3]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '0' || '1' }}  # the choice of tests reads the diff with the base
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
@@ -122,8 +128,18 @@ jobs:
           git config --global user.name "moshpit ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
+      - name: Pick the tests (a pull request that is not into main)
+        id: pick
+        if: github.event_name == 'pull_request' && github.base_ref != 'main'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # a failure leaves `files` empty, and then every test runs
+        run: |
+          python3 -m tools.ci_select --base "origin/$BASE_REF" \
+            || echo "all tests: the choice did not run" >> "$GITHUB_STEP_SUMMARY"
       - name: Run tests
         env:
+          FILES: ${{ steps.pick.outputs.files }}  # empty: every test
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
           TEST_SH_TIMEOUT: "2400"  # above test.sh's own 30 minutes, below the job's 45
           PART: ${{ matrix.part }}
@@ -132,8 +148,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/report"
           { git --version; /usr/bin/git --version; } > "$RUNNER_TEMP/report/git.txt"  # for git matrix (latest)
-          scripts/test.sh -rs -p no:cacheprovider -p tests.skip_report --skip-report="$RUNNER_TEMP/report/skips.json" \
-            -p tests.ci_part --ci-part="$PART/$PARTS" --ci-part-report="$RUNNER_TEMP/report/part.json"
+          read -ra files <<< "$FILES"
+          scripts/test.sh "${files[@]}" -rs -p no:cacheprovider -p tests.skip_report \
+            --skip-report="$RUNNER_TEMP/report/skips.json" -p tests.ci_part --ci-part="$PART/$PARTS" \
+            --ci-part-report="$RUNNER_TEMP/report/part.json"
       - name: Only the sandbox runner imports what starts a process (import-linter)
         if: matrix.part == 1  # the same in every part: once is enough
         run: uv run lint-imports
@@ -147,6 +165,10 @@ jobs:
           overwrite: true  # a re-run of this part replaces it
 
   pytest:
+    # Off main it has another name, so a pull request moved to main waits for a run of its own.
+    name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'pytest (not into main)' || 'pytest' }}
+    env:
+      PARTS: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '1' || '3' }}
     # The required check: every part succeeded, and together they ran each test of the suite once.
     needs: [pytest-part]
     if: always()
@@ -171,6 +193,10 @@ jobs:
           files=()
           for k in $(seq "$PARTS"); do files+=("reports/pytest-part-$k/part.json"); done
           python3 -m tools.check_parts --parts "$PARTS" "${files[@]}"
+      - name: Say which tests this was
+        env:
+          PICKED: ${{ needs.pytest-part.outputs.picked }}
+        run: echo "${PICKED:-all tests}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   release-tag:
     # After a green push to main, tag the tested commit with the next patch version (README, "Versions"). It needs every
@@ -212,6 +238,7 @@ jobs:
     # runner's own git; this job pins the range. A skipped test would hide a git difference, so the `git matrix` job
     # fails on any skipped test that ALLOWED_SKIPS does not list exactly (one "node id: reason" entry per skip).
     name: git matrix part (${{ matrix.git }}, ${{ matrix.part }})
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
     container: &matrix-container
@@ -336,7 +363,8 @@ jobs:
     needs: [schema-versions]
     # an empty output (the step did not run) runs the suite
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.schema-versions.outputs.latest_suite != 'false'
+      !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'main'
+      && needs.schema-versions.outputs.latest_suite != 'false'
     runs-on: ubuntu-24.04
     container: *matrix-container
     defaults: *matrix-defaults
@@ -354,9 +382,11 @@ jobs:
     # The required checks: every part of both gits succeeded, the parts ran the whole suite once, and nothing was
     # skipped outside the allow list. On a pull request whose pytest job ran on the latest git, `git matrix (latest)`
     # judges the pytest parts instead.
-    name: git matrix (${{ matrix.git }})
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.base_ref != 'main'
+      && format('git matrix not run off main ({0})', matrix.git) || format('git matrix ({0})', matrix.git) }}
     needs: [git-matrix-part, git-matrix-latest-part, pytest-part, schema-versions]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.base_ref == 'main')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     env:
