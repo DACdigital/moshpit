@@ -95,6 +95,18 @@ def test_git_lfs_that_main_names_goes_by_the_project(repo, folder):
     check(repo, folder)
 
 
+def test_the_git_dir_of_the_folder_is_not_walked(repo, folder):
+    (folder / ".git" / ".gitattributes").write_text(FAKE)  # git reads no such file
+
+    check(repo, folder)
+
+
+def test_a_folder_that_is_gone_is_not_a_reason_to_refuse(repo, folder, tmp_path):
+    folder.rename(tmp_path / "gone")
+
+    check(repo, folder)
+
+
 def test_links_are_not_followed(repo, folder, tmp_path):
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / ".gitattributes").write_text(FAKE)
