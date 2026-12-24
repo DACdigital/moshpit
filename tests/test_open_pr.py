@@ -174,3 +174,18 @@ def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge)
     f.until(lambda: gh.prs, "the pull request")
     f.until(lambda: f.sql("SELECT pr_number FROM task WHERE id = ?", tid)[0]["pr_number"], "it is noted")
     assert [pr["head"] for pr in gh.prs] == [f"task/{tid}"] and f.get("/next").json()["not_pushed"] == []
+
+
+@needs_sandbox
+def test_a_refused_push_opens_no_pull_request(forge):  # noqa: F811
+    f, gh = forge.f, FakeGh()
+    f.c.app.state.flow.pr_runner = gh
+    configure(forge.data, "demo", forge.key)
+    f.ok(f.c.put("/v1/projects/demo/autonomy", json={"autonomy": "autonomous"}))
+    (forge.data / "known_hosts" / "demo").unlink()
+    build_one(f)
+    f.until(lambda: forge.rows(), "the audit row")
+    forge.runs_ended()
+    names = lambda: [getattr(t.get_coro(), "__name__", "") for t in list(f.c.app.state.flow.background)]  # noqa: E731
+    f.until(lambda: "_push_task" not in names(), "the step is over")
+    assert forge.rows()[0]["code"] == "HOST_NOT_CONFIRMED" and gh.calls == []
