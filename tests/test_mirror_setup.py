@@ -153,15 +153,48 @@ def test_a_clone_that_is_equal_or_behind_takes_the_forge_main(project, capsys, f
     assert gitsafe.run_mirror(project.mirror, "fsck", "--strict").returncode == 0
 
 
-def test_setup_again_on_a_ready_mirror_changes_nothing(project, capsys):
+def ready(project: Project, capsys) -> tuple[str, list]:
+    """A set-up mirror: its main and the audit rows."""
     assert project.setup() == 0
-    rows = project.audit()
-    project.reachable(False)
-    project.commit(project.clone, "later.txt")
     capsys.readouterr()
+    return project.ref(MAIN), project.audit()
+
+
+def test_setup_on_a_ready_mirror_fetches_the_server_main_and_leaves_its_own(project, capsys):
+    main, rows = ready(project, capsys)
+    tree = run_git(project.forge, "rev-parse", "main^{tree}")
+    rewritten = run_git(project.forge, "commit-tree", tree, "-m", "rewritten")  # no parent: not a fast-forward
+    run_git(project.forge, "update-ref", "refs/heads/main", rewritten)
+    project.commit(project.clone, "later.txt")
     assert project.setup() == 0
     assert "already set up" in capsys.readouterr().out
-    assert project.audit() == rows
+    assert project.ref(MAIN) == main and project.ref(HOLDING) == "" and project.audit() == rows
+    assert project.ref(SEEN) == rewritten
+    assert gitsafe.run_mirror(project.mirror, "cat-file", "-t", refs=[rewritten]).stdout.strip() == "commit"
+
+
+@pytest.mark.parametrize("broken", ["unreachable", "host-key"])
+def test_setup_on_a_ready_mirror_says_when_the_server_cannot_be_read(project, capsys, broken):
+    main, rows = ready(project, capsys)
+    seen = project.ref(SEEN)
+    if broken == "unreachable":
+        project.reachable(False)
+    else:
+        mirror_remote.known_hosts_file(project.data, PID).unlink()
+    assert project.setup() == 1
+    err = capsys.readouterr().err
+    assert "already set up" in err and "could not be fetched" in err and "nothing was set" not in err
+    assert (f"moshpit mirror trust-host {PID}" in err) == (broken == "host-key")
+    errors_name_nothing(project, err)
+    assert project.ref(MAIN) == main and project.ref(SEEN) == seen and project.audit() == rows
+
+
+def test_setup_on_a_ready_mirror_with_no_forge_fetches_nothing(project, monkeypatch, capsys):
+    main, _ = ready(project, capsys)
+    project.configure(None, key=None)
+    project.reachable(False)
+    assert project.setup() == 0
+    assert "already set up" in capsys.readouterr().out and project.ref(MAIN) == main
 
 
 # ---------------------------------------------------------------- pending, and confirm
