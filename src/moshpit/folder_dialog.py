@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from moshpit import userconfig
+from moshpit import neutral, userconfig
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +73,7 @@ def _which(name: str) -> str | None:
 
 def _popen_kwargs() -> dict:
     return dict(shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(),
+                cwd=neutral.folder(),
                 start_new_session=True, text=True, encoding="utf-8", errors="surrogateescape")
 
 

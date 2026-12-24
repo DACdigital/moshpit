@@ -38,7 +38,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit import gitsafe
+from moshpit import gitsafe, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
@@ -161,7 +161,7 @@ async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float
     try:
         # The runner ends the whole process group at a limit and does not wait for a child that left the group.
         ran = await asyncio.to_thread(
-            project_sandbox.run_host_group, [cli_path, "--version"], cwd=os.path.dirname(cli_path), env=env,
+            project_sandbox.run_host_group, [cli_path, "--version"], cwd=neutral.folder(), env=env,
             timeout=timeout, max_output=CLI_VERSION_OUTPUT)
     except OSError:
         return b""
@@ -718,8 +718,8 @@ class ClaudeAdapter:
             return AuthStatus(False, None, "claude CLI not found")
         env = clean_env(os.environ, seat)
         proc = await asyncio.create_subprocess_exec(
-            exe, "auth", "status", env=env, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE)
+            os.path.abspath(exe), "auth", "status", env=env, cwd=neutral.folder(),  # a relative PATH entry too
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await proc.communicate()
         try:
             data = json.loads(out)
@@ -731,7 +731,7 @@ class ClaudeAdapter:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
         cli_path, cli_env = cli_launch(clean_env(os.environ, seat))
-        opts = ClaudeAgentOptions(cwd=tempfile.gettempdir(), model="haiku", strict_mcp_config=True,
+        opts = ClaudeAgentOptions(cwd=neutral.folder(), model="haiku", strict_mcp_config=True,
                                   setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
         client = self._factory(opts)
         try:

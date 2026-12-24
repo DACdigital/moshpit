@@ -18,7 +18,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from moshpit import audit, db
+from moshpit import audit, db, neutral
 from moshpit.flow import plan
 from moshpit.integrations import config
 from moshpit.safe_read import read_text_safe
@@ -183,7 +183,7 @@ async def stdio_session(cfg: dict):
     srv = load_server(cfg.get("mcp_config") or DEFAULT_MCP_CONFIG, cfg.get("server") or "plane")
     env = {str(k): str(v) for k, v in (srv.get("env") or {}).items()}
     params = StdioServerParameters(command=srv["command"], args=[str(a) for a in srv.get("args") or []],
-                                   env=env or None)
+                                   env=env or None, cwd=neutral.folder())
     secrets = [v for v in env.values() if len(v) >= 4]
     with open(os.devnull, "w") as errlog:
         async with contextlib.AsyncExitStack() as stack:

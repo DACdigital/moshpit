@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import gitsafe
+from moshpit import gitsafe, neutral
 from moshpit.privacy import short_reason
 from moshpit.safe_read import read_text_safe
 
@@ -385,7 +385,7 @@ def available() -> tuple[bool, str]:
         return False, "bubblewrap (bwrap) is not installed: no project command runs without it"
     if exe not in _probe:
         r = subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--die-with-parent", "true"],
-                           capture_output=True, text=True,
+                           capture_output=True, text=True, cwd=neutral.folder(),
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
             "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
@@ -395,7 +395,7 @@ def available() -> tuple[bool, str]:
             try:
                 r = subprocess.run([exe, "--ro-bind", "/", "/", "--ro-bind-fd", str(fd), "/usr", "--unshare-pid",
                                     "--unshare-net", "--die-with-parent", "true"], capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,))
+                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,), cwd=neutral.folder())
             finally:
                 os.close(fd)
             _probe[exe] = None if r.returncode == 0 else NO_BIND_FD
@@ -415,7 +415,7 @@ def nested_available() -> tuple[bool, str]:
         r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
                             "--unshare-pid", "--cap-drop", "ALL", *kept, "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
                             "/proc", "--", unshare, "--user", "--map-root-user", "--mount", "--pid", "--fork", "true"],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20, cwd=neutral.folder())
         _probe[key] = None if r.returncode == 0 else short_reason(r.stderr)
     why = _probe[key]
     return (True, "") if why is None else (False, why)
