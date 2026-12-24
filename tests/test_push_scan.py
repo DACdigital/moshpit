@@ -553,26 +553,31 @@ SCANS = {"clone": lambda repo, **k: push_scan.find_in_clone(repo.dir, repo.main,
          "mirror": lambda repo, **k: repo.scan(**k)}
 
 
-@pytest.mark.parametrize("scan", SCANS.values(), ids=SCANS)
-def test_all_git_calls_of_a_scan_share_one_time_limit(repo, monkeypatch, scan):
+@pytest.mark.parametrize("scan,limit", [(SCANS["clone"], 15), (SCANS["mirror"], 120)], ids=SCANS)
+def test_all_git_calls_of_a_scan_share_one_time_limit(repo, monkeypatch, scan, limit):
     repo.commit({"b.txt": "clean\n"})
     given, now = [], [1000.0]
     real = gitsafe._spawn
 
     def spawn(argv, env, cwd, input, timeout, max_output, *a):
         given.append((timeout, max_output))
-        now[0] += 40
+        now[0] += limit / 3
         return real(argv, env, cwd, input, 60, max_output, *a)
     monkeypatch.setattr(gitsafe, "_spawn", spawn)
     monkeypatch.setattr(push_scan, "monotonic", lambda: now[0])
     with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TOO_LONG):
         scan(repo)
-    assert [t for t, _ in given] == [120, 80, 40] and all(0 < n <= push_scan.MAX_OUTPUT for _, n in given)
+    assert [t for t, _ in given] == [limit, limit * 2 / 3, limit / 3] and all(0 < n <= push_scan.MAX_OUTPUT for _, n in given)
+
+
+def test_the_scan_before_a_merge_ends_long_before_other_writers_give_up(conn):
+    """That scan holds the database lock."""
+    assert push_scan.CLONE_TIME_LIMIT_S * 2 <= conn.execute("PRAGMA busy_timeout").fetchone()[0] / 1000
 
 
 def test_git_is_stopped_at_the_limits_and_not_read_to_the_end(repo, tmp_path, monkeypatch):
     repo.commit({"b.txt": "clean\n"})
-    monkeypatch.setattr(push_scan, "TIME_LIMIT_S", 0.5)
+    monkeypatch.setattr(push_scan, "CLONE_TIME_LIMIT_S", 0.5)
     _fake_git(tmp_path, monkeypatch, "sleep 60")
     with pytest.raises(push_scan.ScanFailed, match=push_scan.ScanFailed.TOO_LONG):
         _in_clone(repo)
