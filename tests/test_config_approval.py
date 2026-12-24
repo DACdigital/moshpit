@@ -189,6 +189,7 @@ LINES = {
 def test_the_card_has_the_changed_lines(repo, branch, lines):
     got, cut = shown(repo, branch)
     assert [line for line in lines if line not in got] == [] and cut == []
+    assert not any(line.startswith("index ") for line in got)  # short ids can grow, and the approval binds these lines
 
 
 def test_the_card_has_only_the_lines_of_the_project_setup(repo):
@@ -201,15 +202,20 @@ def test_the_card_has_the_lines_behind_a_link(repo):
     assert "+x" in got
 
 
-def test_an_attribute_of_the_project_does_not_hide_the_lines(repo):
-    (repo / ".gitattributes").write_text("* -diff\n")
+@pytest.mark.parametrize("attribute", ["-diff", "diff=own"])
+def test_the_git_setup_of_the_project_does_not_change_the_lines(repo, attribute):
+    (repo / ".gitattributes").write_text(f"* {attribute}\n")
+    for key in ("diff.external", "diff.own.command", "diff.own.textconv"):
+        run_git(repo, "config", key, "echo")
+    run_git(repo, "config", "color.ui", "always")
     got, _ = shown(repo, {ROLE: (FILE, "new\n")})
     assert "+new" in got
 
 
 def test_bytes_that_are_no_text_are_shown_as_codes(repo):
     fork = commit(repo, "refs/heads/main", "HEAD", MAIN)
-    run_git(repo, "checkout", "-q", "-B", "task/T-1", "main")
+    run_git(repo, "reset", "-q", "--hard", "main")
+    run_git(repo, "checkout", "-q", "-B", "task/T-1")
     (repo / RULE).write_bytes(b"a\xffb\n")
     run_git(repo, "commit", "-q", "-am", "bytes")
     found = merge_guard.config_changes(repo, fork, merge_guard.preview(repo, fork, run_git(repo, "rev-parse", "HEAD")))
