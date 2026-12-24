@@ -258,7 +258,7 @@ class Dispatcher:
         manager would only queue the run; waiting here shows the reason on the panel."""
         a = c.execute("SELECT seat_user_id FROM agent WHERE project_id = ? AND id = ?", (pid, agent)).fetchone()
         p = c.execute("SELECT queue_at FROM project WHERE id = ?", (pid,)).fetchone()
-        wrong = seat.mismatch(c, pid, agent)
+        wrong = seat.waits(c, pid, agent) or seat.mismatch(c, pid, agent)
         if wrong:
             return wrong
         key = seat.key(c, pid, a["seat_user_id"] if a else None)

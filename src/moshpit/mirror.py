@@ -35,7 +35,9 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import branchname, gitsafe
+from moshpit import branchname, gitsafe, sandbox
+
+LOCK_POLL_S = 0.1  # how often a wait that a stop can end looks at the lock
 
 # The one config a mirror has. `check` compares the file with its hash, so a changed config (a filter, a hook path, an
 # include, a remote) refuses the mirror.
@@ -81,6 +83,7 @@ MESSAGES = {
     "no_branch": "no commit could be read on the main branch of the project repo",
     "main_set": "the mirror already has a main branch",
     "import_failed": "the commit could not be imported from the project repo",
+    "stopped": "moshpit is stopping",
     "too_large": gitsafe.PackTooLarge.TEXT,
     "not_waiting": "no commit waits for confirmation",
     "not_recorded": "the audit log could not be written: run the same command again",
@@ -243,6 +246,19 @@ def _held() -> set[tuple[int, int]]:
     return _open.files
 
 
+def _wait_for(fd: int) -> None:
+    """Take the lock. Under `sandbox.stoppable` the wait ends with the stop."""
+    stop = sandbox.stop_event()
+    if stop is None:
+        return fcntl.flock(fd, fcntl.LOCK_EX)
+    while True:
+        try:
+            return fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if stop.wait(LOCK_POLL_S):
+                raise MirrorUnavailable("stopped") from None
+
+
 def _flock(path: Path) -> tuple[int, tuple[int, int]]:
     """The open and locked lock file, and which file it is. A second lock of one file in one thread would wait for
     itself for ever: it is refused."""
@@ -260,7 +276,7 @@ def _flock(path: Path) -> tuple[int, tuple[int, int]]:
         if which in _held():
             raise MirrorUnavailable("nested")
         os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        _wait_for(fd)
     except BaseException:
         os.close(fd)
         raise

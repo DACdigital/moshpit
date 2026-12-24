@@ -17,7 +17,9 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,7 +51,7 @@ class RunResult:
     returncode: int | None
     stdout: str = ""
     stderr: str = ""
-    limit: str | None = None  # "timeout" or "output" when moshpit killed the command, else None
+    limit: str | None = None  # "timeout", "output" or "stopped" when moshpit killed the command, else None
     reason: str = ""          # the user-visible why of a limit or a refusal
 
     @property
@@ -131,6 +133,24 @@ def _feed(proc: subprocess.Popen, data: bytes) -> None:
         pass
 
 
+_stop: ContextVar[threading.Event | None] = ContextVar("moshpit_stop_commands", default=None)
+
+
+@contextmanager
+def stoppable(stop: threading.Event) -> Iterator[None]:
+    """Commands this thread runs inside are killed with their group, like at a timeout, once `stop` is set."""
+    token = _stop.set(stop)
+    try:
+        yield
+    finally:
+        _stop.reset(token)
+
+
+def stop_event() -> threading.Event | None:
+    """The stop this thread runs under, for a wait that is not a command (a file lock)."""
+    return _stop.get()
+
+
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
                    input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
@@ -158,6 +178,7 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
     for r in readers:
         r.start()
     limit = None
+    stop = _stop.get()
     waiter = threading.Thread(target=proc.wait, daemon=True)
     waiter.start()
     end = timeout
@@ -171,6 +192,9 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
             break
         if waited >= end:
             limit = "timeout"
+            break
+        if stop is not None and stop.is_set():
+            limit = "stopped"
             break
     if term_grace:  # SIGTERM first, so a process that can exit cleanly does
         # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
@@ -186,7 +210,7 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
     if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
         limit = "output"
     reason = {"timeout": f"timed out after {int(timeout)}s",
-              "output": f"output over {max_output} bytes", None: ""}[limit]
+              "output": f"output over {max_output} bytes", "stopped": "moshpit is stopping", None: ""}[limit]
     return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
 
 
