@@ -8,10 +8,9 @@ import shutil
 
 import pytest
 
-from moshpit.gates import approvals
-from moshpit.flow import acceptance
 from moshpit import sandbox
-from moshpit.flow import takeover
+from moshpit.flow import acceptance, takeover
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunManager
 from moshpit.worktree import WorktreeManager
