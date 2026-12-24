@@ -1,0 +1,306 @@
+"""Who calls the push of a task branch: the end of a run of the task, the start of the lead after Kill the amps, and the
+start of the server after a push it ended. The app, the sandboxed import, the mirror and the server repo are real; the
+agents and the ssh in front of the server are fake. Keys are FAKE."""
+
+import json
+import threading
+
+import pytest
+import yaml
+
+from moshpit import db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
+from moshpit.integrations import push, task_push
+from tests.conftest import fake_push_files, run_git
+from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
+from tests.test_push import env  # noqa: F401  (fixture)
+from tests.test_push_task import BRANCH, FAKE_SSH, KEY, LS_REMOTE, PUSH, SERVER_MAIN, URL, w  # noqa: F401  (w is a fixture)
+from tests.waiting import until
+
+needs_sandbox = pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
+KILLED = "Not pushed: the project is stopped. Start the lead to push again."
+
+
+def held(conn) -> list:
+    return [json.loads(r["args"]) for r in conn.execute("SELECT args FROM held_step WHERE step = 'push_held'")]
+
+
+def kill(w):  # noqa: F811
+    stops.stop(w.conn, "p", stops.PROJECT)
+    w.conn.commit()
+
+
+# ---------------------------------------------------------------- the import before the push
+
+
+@needs_sandbox
+def test_without_a_commit_the_task_branch_is_imported_and_its_head_is_pushed(w):  # noqa: F811
+    w.project["repo_path"] = str(w.work)
+    w.start()
+    sha = w.commit({"t.txt": "task\n"})
+    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")
+    assert out["outcome"] == "ok" and w.refs()[BRANCH] == sha and w.rows()[0]["commit"] == sha
+
+
+def test_an_import_that_fails_is_shown_as_not_pushed(w):  # noqa: F811
+    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")  # the project's repo does not exist
+    assert out["outcome"] == "refused" and w.calls() == []
+    assert task_push.not_pushed(w.conn, "p") == [{"id": "T-1", "title": "t", "text": out["text"]}]
+    assert w.project["repo_path"] not in json.dumps(w.rows())
+
+
+@pytest.mark.parametrize("flag", [None, False])
+def test_with_the_flag_off_nothing_changes_at_all(w, monkeypatch, flag):  # noqa: F811
+    w.task()
+    w.configure(task_branches=flag)
+    kill(w)
+    monkeypatch.setattr(mirror_import, "import_task", lambda *a, **k: pytest.fail("imported"))
+    before = list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")
+    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")
+    assert out["outcome"] == "off" and task_push.not_pushed(w.conn, "p") == [] and w.calls() == []
+    assert (list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")) == before
+
+
+def test_a_run_whose_end_is_not_recorded_is_not_pushed(w):  # noqa: F811
+    w.task()
+    w.sql("UPDATE run SET status = 'running'")
+    assert w.push()["code"] == "RUN_NOT_ENDED" and w.calls() == []
+
+
+# ---------------------------------------------------------------- a push whose answer was lost, and the delete
+
+
+def test_a_failed_push_whose_commit_is_on_the_server_counts_as_done(w):  # noqa: F811
+    sha = w.task()
+    ssh = w.dir / "ssh"
+    ssh.write_text(ssh.read_text().replace("exec git receive-pack", "git receive-pack") + "\nexit 1\n")
+    out = w.push()
+    assert out["outcome"] == "ok" and w.refs()[BRANCH] == sha
+    assert mirror_remote.pushed_sha(w.data, "p", "main", remote=URL, ref=BRANCH) == sha
+
+
+def test_the_remote_branch_delete_waits_for_a_push_under_way(env):  # noqa: F811
+    env.configure()
+    run_git(env.repo, "branch", "task/T-1")
+    run_git(env.repo, "push", "-q", "origin", "task/T-1")
+    path, out = env.conn.execute("PRAGMA database_list").fetchone()[2], []
+
+    def delete():
+        c = db.connect(path)
+        out.append(push.delete_remote_branch(c, env.project, "task/T-1", actor_type="human", actor_id="m"))
+        c.close()
+    t = threading.Thread(target=delete, daemon=True)
+    with mirror.push_lock(env.dir, "p"):
+        t.start()
+        t.join(0.7)
+        assert t.is_alive() and run_git(env.bare, "branch", "--list", "task/T-1")
+    t.join(60)
+    assert out[0]["outcome"] == "deleted"
+
+
+# ---------------------------------------------------------------- what waits
+
+
+def test_the_newest_commit_a_kill_holds_is_kept_and_each_task_has_one(w):  # noqa: F811
+    w.task()
+    kill(w)
+    w.push()
+    sha = w.imported(w.commit({"t.txt": "more\n"}))
+    w.push()
+    stops.keep(w.conn, "p", "push_held", ["p", "T-2", "R-2", "x"])
+    w.push()
+    assert sorted(held(w.conn)) == [["p", "T-1", "R-1", sha], ["p", "T-2", "R-2", "x"]]
+
+
+@pytest.mark.parametrize("change,code,shown", [
+    (None, "OK", False),
+    ("UPDATE run SET exit_reason = 'stopped'", "STOPPED", True),
+    ("UPDATE task SET status = 'done'", "TASK_STATUS", False),
+], ids=["pushed", "the run was stopped", "the task is done"])
+def test_what_the_person_sees_after_the_kill_is_lifted(w, change, code, shown):  # noqa: F811
+    w.task()
+    kill(w)
+    w.push()
+    assert [x["text"] for x in task_push.not_pushed(w.conn, "p")] == [KILLED]
+    stops.lift(w.conn, "p")
+    w.conn.commit()
+    if change:
+        w.sql(change)
+    assert w.push()["code"] == code
+    texts = [x["text"] for x in task_push.not_pushed(w.conn, "p")]
+    assert texts == (["Not pushed: the last run was stopped. The commits go with the next push of this task."] if shown else [])
+
+
+def test_a_held_commit_that_the_task_left_behind_is_not_pushed_over_the_newer_one(w):  # noqa: F811
+    old = w.task()
+    kill(w)
+    w.push()
+    stops.lift(w.conn, "p")
+    w.conn.commit()
+    new = w.imported(w.commit({"t.txt": "more\n"}))
+    assert w.push(old)["code"] == "MOVED" and BRANCH not in w.refs()
+    assert w.push(new)["outcome"] == "ok" and w.refs()[BRANCH] == new
+    assert w.push(old)["code"] == "MOVED" and task_push.not_pushed(w.conn, "p") == []
+
+
+def test_a_commit_the_server_already_has_is_not_shown_as_waiting(w):  # noqa: F811
+    w.task()
+    w.push()
+    kill(w)
+    w.push()
+    stops.lift(w.conn, "p")
+    w.conn.commit()
+    assert w.push()["code"] == "NO_NEW_COMMITS" and task_push.not_pushed(w.conn, "p") == []
+
+
+# ---------------------------------------------------------------- the server stops
+
+
+def test_a_command_is_killed_when_its_stop_is_set(tmp_path):
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    with sandbox.stoppable(stop):
+        r = sandbox.run_host_group(["sleep", "60"], cwd=tmp_path, env={"PATH": "/usr/bin:/bin"}, timeout=50, max_output=10)
+    assert r.limit == "stopped" and r.returncode is None
+    assert sandbox.run_host_group(["true"], cwd=tmp_path, env={"PATH": "/usr/bin:/bin"}, timeout=50, max_output=10).ok
+
+
+@pytest.mark.parametrize("call", [SERVER_MAIN, LS_REMOTE, PUSH], ids=["server-main", "ls-remote", "push"])
+def test_a_push_the_server_stop_ends_is_kept_for_the_next_start(w, call):  # noqa: F811
+    sha, stopping, out = w.task(), threading.Event(), {}
+    (w.dir / f"hold{call}").touch()
+
+    def work():
+        c = db.connect(w.conn.execute("PRAGMA database_list").fetchone()[2])
+        out.update(task_push.push_task_branch(c, w.project, "T-1", run_id="R-1", sha=sha, stopping=stopping))
+        c.close()
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    until((w.dir / "held").exists, "the push reached the network")
+    stopping.set()
+    t.join(30)
+    assert out["code"] == "SERVER_STOPPED" and held(w.conn) == [["p", "T-1", "R-1", sha]] and BRANCH not in w.refs()
+    assert [x["text"] for x in task_push.not_pushed(w.conn, "p")] == [task_push.SERVER_STOPPED]
+    w.release()
+    assert w.push()["outcome"] == "ok" and task_push.not_pushed(w.conn, "p") == []
+
+
+def test_a_stop_just_before_the_push_sends_nothing(w, monkeypatch):  # noqa: F811
+    sha, stopping, real = w.task(), threading.Event(), mirror_remote.push_ref
+
+    def push_ref(*a, last_check, **k):
+        def check():
+            stopping.set()
+            last_check()
+        return real(*a, last_check=check, **k)
+    monkeypatch.setattr(mirror_remote, "push_ref", push_ref)
+    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1", sha=sha, stopping=stopping)
+    assert out["code"] == "SERVER_STOPPED" and len(w.calls()) == 2 and held(w.conn)
+
+
+# ---------------------------------------------------------------- in the app
+
+
+class Forge:
+    def __init__(self, f, data, folder, monkeypatch):
+        self.f, self.data, self.dir = f, data, folder
+        folder.mkdir()
+        self.server = folder / "server.git"
+        run_git(folder, "init", "-q", "--bare", "-b", "main", str(self.server))
+        run_git(f.repo, "push", "-q", str(self.server), "main")
+        ssh = folder / "ssh"
+        ssh.write_text(FAKE_SSH.replace("@DIR@", str(folder)).replace("@BARE@", str(self.server)))
+        ssh.chmod(0o755)
+        monkeypatch.setattr(gitsafe, "SSH", str(ssh))
+        self.key = fake_push_files(folder, data, "demo")
+        m = mirror.create(data, "demo", "main", repo_path=None)
+        run_git(m, "-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags", str(f.repo), "main")
+        run_git(m, "update-ref", "refs/heads/main", run_git(f.repo, "rev-parse", "main"))
+        self.turn(True)
+
+    def turn(self, on: bool):
+        (self.data / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"push": {
+            "remote": URL, "key": self.key, "branches": ["task/*"], "task_branches": on}}}))
+
+    def branch(self, tid):
+        return run_git(self.server, "for-each-ref", "--format=%(objectname)", f"refs/heads/task/{tid}")
+
+    def head(self, tid):
+        return run_git(self.f.repo, "rev-parse", f"refs/heads/task/{tid}")
+
+    def rows(self):
+        return [json.loads(r["detail"]) for r in self.f.sql("SELECT detail FROM audit_event WHERE action = 'forge push' ORDER BY id")]
+
+    def held(self):
+        return self.f.sql("SELECT args FROM held_step WHERE step = 'push_held'")
+
+    def run_of(self, tid):
+        return self.f.sql("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                          " WHERE a.role_id = 'backend-dev' ORDER BY r.rowid DESC LIMIT 1")[0]["id"]
+
+    def runs_ended(self):
+        """The builder's run and the reviewer's."""
+        self.f.until(lambda: len(self.f.sql(
+            "SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+            " WHERE a.role_id IN ('backend-dev', 'reviewer') AND r.status != 'running'")) >= 2, "both runs ended")
+
+    def ended_again(self, tid):
+        """The run manager's call at the end of a run."""
+        flow = self.f.c.app.state.flow
+        self.f.c.portal.call(flow.on_task_run_ended, "demo", tid, self.run_of(tid))
+
+
+@pytest.fixture
+def forge(build_flow, data_dir, tmp_path, monkeypatch):  # noqa: F811
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+    build_flow.script.on["reviewer"] = reviewer
+    return Forge(build_flow, data_dir, tmp_path / "forge", monkeypatch)
+
+
+@needs_sandbox
+def test_a_run_that_ends_pushes_its_task_branch(forge):
+    f = forge.f
+    tid = build_one(f)[0]
+    f.until(lambda: forge.branch(tid), "the branch is on the server")
+    assert forge.branch(tid) == forge.head(tid)
+    f.until(lambda: forge.rows(), "the audit row")
+    forge.runs_ended()
+    assert [r["run"] for r in forge.rows()] == [forge.run_of(tid)]  # the reviewer's run pushes nothing
+    assert f.get("/next").json()["not_pushed"] == []
+
+
+@needs_sandbox
+def test_a_push_held_by_kill_goes_out_when_the_lead_starts_and_does_not_hold_up_the_start(forge):
+    f = forge.f
+    forge.turn(False)
+    tid = build_one(f)[0]
+    forge.runs_ended()
+    assert forge.rows() == [] and not forge.branch(tid)
+    forge.turn(True)
+    assert f.c.post("/v1/stop-all").status_code == 200
+    forge.ended_again(tid)
+    f.until(lambda: forge.held(), "the push is kept")
+    assert [x["text"] for x in f.get("/next").json()["not_pushed"]] == [KILLED]
+    stops.keep(c := db.connect(f.c.app.state.db_path), "demo", "dispatch_resumed", [])  # a later step of the same replay
+    c.commit()
+    c.close()
+
+    (forge.dir / "hold1").touch()  # the push hangs on the network
+    assert f.post("/lead").status_code in (200, 201)
+    f.until((forge.dir / "held").exists, "the push goes out")
+    f.until(lambda: not f.sql("SELECT 1 FROM held_step"), "the other held steps did not wait for it")
+    assert not forge.branch(tid) and f.sql("SELECT 1 FROM run WHERE status = 'running' AND agent_id = 'A-01'")
+    (forge.dir / "release").touch()
+    f.until(lambda: forge.branch(tid) == forge.head(tid), "the held commit is on the server")
+    f.until(lambda: [r["code"] for r in forge.rows()] == ["STOPPED", "OK"], "both rows")
+    f.until(lambda: f.get("/next").json()["not_pushed"] == [], "nothing is shown any more")
+
+
+@needs_sandbox
+def test_a_stop_of_the_server_ends_a_hanging_push_and_keeps_it(forge):
+    f = forge.f
+    (forge.dir / "hold1").touch()
+    tid = build_one(f)[0]
+    f.until((forge.dir / "held").exists, "the push hangs")
+    f.c.portal.call(f.c.app.state.flow.stop_pushes)
+    assert forge.rows()[-1]["code"] == "SERVER_STOPPED" and len(forge.held()) == 1 and not forge.branch(tid)

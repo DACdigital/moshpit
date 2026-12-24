@@ -11,6 +11,7 @@ from datetime import datetime
 from moshpit import commands
 from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
 from moshpit.gates import routing
+from moshpit.integrations import task_push
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
