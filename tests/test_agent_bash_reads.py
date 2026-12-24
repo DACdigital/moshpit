@@ -300,6 +300,7 @@ def test_a_run_in_the_main_checkout_leaves_out_only_the_task_folders_the_databas
     that is not directly in the worktree dir, a link there, or a repo there that no task names is still looked into."""
     (env.repo / ".gitignore").write_text(".env\nvendor/\n")
     own, nested, linked = env.task(), env.task(), env.task()
+    env.task()  # no folder yet
     folder = WorktreeManager(env.repo).create_own(own).path
     (folder / ".env").write_text(PLANTED)
     nested_repo(env.repo / ".worktrees" / "stray")

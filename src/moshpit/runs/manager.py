@@ -254,7 +254,7 @@ def extra_read_paths(c: sqlite3.Connection, data_dir: Path) -> tuple[str, ...]:
 def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) -> tuple[str, ...]:
     """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there. In a
     submodule or another repo inside it, which git does not look into, every such file. Worktrees are left out, and so
-    are the `task_folders` that are real folders directly in `worktree_dir`, whatever `.git` they hold."""
+    are the `task_folders` that are directly in `worktree_dir` and are no links, whatever `.git` they hold."""
     def listed(*args: str) -> list[str]:
         try:
             r = gitsafe.run(repo, *args, "-z", text=False)
@@ -271,7 +271,7 @@ def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) ->
     repos += [n.partition("\t")[2] for n in listed("ls-files", "--stage") if n.startswith("160000 ")]
     worktrees = {n.removeprefix("worktree ") for n in listed("worktree", "list", "--porcelain")}
     skipped = worktrees | {str(p) for p in map(Path, task_folders)
-                           if p.parent == top / worktree_dir and p.is_dir() and not p.is_symlink()}
+                           if p.parent == top / worktree_dir and not os.path.islink(p)}
     files = [top / n for n in ignored]
     for inner in (top / n for n in repos):
         if str(inner) not in skipped:
