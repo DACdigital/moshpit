@@ -46,5 +46,11 @@ def test_the_health_probe_answers_a_lan_host(lan):
 
 
 def test_a_websocket_from_a_lan_host_is_accepted(lan):
-    with lan.websocket_connect("/v1/lan-test-ws") as ws:
+    # the full URL: the test client's websocket ignores base_url
+    with lan.websocket_connect("ws://192.168.1.20:8797/v1/lan-test-ws", headers={"Origin": LAN}) as ws:
         assert ws.receive_text() == "hello"
+
+
+def test_a_lan_host_is_served_and_refuses_another_pages_origin(lan):
+    r = lan.post("/v1/projects", json={"name": ""}, headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN", r.text
