@@ -110,7 +110,7 @@ export type PromptKind = 'role' | 'agent'
 export interface PromptView {
   kind: PromptKind; id: string; name: string; text: string | null; base: string | null; problem: string | null
   agents: { id: string; stage_name: string }[]; template: string | null
-  history: { commit: string; at: string; who: string | null; reason: string | null; text: string | null }[]
+  history: { commit: string; at: string; who: string | null; proposed_by: string | null; reason: string | null; text: string | null }[]
 }
 export interface CreateAgentBody { role: string; stage_name: string; model?: string; seed?: number; prompt_additions?: string }
 export interface GateRule { level: string; gate: string; [k: string]: unknown }

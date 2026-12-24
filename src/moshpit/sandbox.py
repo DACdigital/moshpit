@@ -206,12 +206,12 @@ GH_FILES = ("hosts.yml", "config.yml")  # in $GH_CONFIG_DIR
 # settings and env values) and its copies in backups, and the prompt
 # history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
 # read-only gate. daemon, ide and ssh hold control keys and connection tokens; jobs and the entries after it hold
-# conversation content, uploads or pushed settings. The notes, settings and skills of a config
+# conversation content, uploads, pushed settings, or the messages and notes of agents. The notes, settings and skills of a config
 # dir are not on it.
 HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
                         "file-history", "debug", ".claude.json", "backups", "daemon", "ide", "ssh", "jobs",
                         "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks",
-                        "remote-settings.json")
+                        "remote-settings.json", "teams", "agent-memory")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"

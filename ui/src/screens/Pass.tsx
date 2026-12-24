@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
-import { ErrorBox, NoteDialog, Time, useAction } from '../ui'
+import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
 /** Gate kinds in band words, with the plain term always shown. */
 export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string; icon: string }> = {
@@ -51,7 +51,9 @@ export function answerText(v: unknown): string {
 }
 
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
-  const info = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
+  const prompt = a.gate === 'role' ? a.payload?.prompt : undefined  // a proposed prompt text, not a new role
+  const gate = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
+  const info = prompt ? { ...gate, fun: 'New lyrics', plain: 'Prompt change' } : gate
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.role))
   const act = useAction()
@@ -84,6 +86,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {summary(a) && <p className="detail">{summary(a)}</p>}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
+        {prompt && <PromptChange a={a} d={d} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">
@@ -100,7 +103,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             {!readOnly && a.merge_retry && a.task_id && (
               <button className="btn btn-go" disabled={act.busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
             )}
-            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && (
+            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && (
               <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
           </div>
@@ -138,7 +141,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
       </div>
       {dlg === 'reject' && <NoteDialog title="Reject with a note" text="The agent gets your note and can try again." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
       {dlg === 'withdraw' && <NoteDialog title="Withdraw this gate" text="Use this when the gate should never have been raised. Nothing is sent to any agent and there is no replan." ok="Withdraw" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'withdraw', n)) }} />}
-      {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text="The decision is undone and the approval opens again if it is still possible." ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
+      {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text={prompt ? 'The text from before comes back, unless somebody changed it again. The next run gets it.' : 'The decision is undone and the approval opens again if it is still possible.'} ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>
   )
 }
@@ -156,6 +159,21 @@ export function suggestCovers(a: Approval): string {
   }
   const id = a.task_id || a.payload?.item_id
   return id ? `${a.gate} ${id}` : ''
+}
+
+/** A proposed prompt text: who proposed it, who will get it, why, and all of the difference. */
+function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
+  const p = a.payload.prompt
+  const name = (x: { id: string; stage_name: string }) => `${x.stage_name} (${x.id})`
+  const by = d?.agents.find((x) => x.id === a.agent_id)
+  const to = (d?.agents ?? []).filter((x) => (p.kind === 'role' ? x.role_id : x.id) === p.id)
+  return (
+    <div className="promptchange">
+      <p className="detail">Proposed by {by ? name(by) : a.agent_id}. Why: {p.reason}</p>
+      <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}.` : `No agent has the role ${p.id} now.`} An approval counts from the next run. A run that is live now keeps the old text.</p>
+      <Diff text={p.diff} />
+    </div>
+  )
 }
 
 /** The scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */

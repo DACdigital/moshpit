@@ -1,6 +1,7 @@
 """Retry review: a task whose review step failed can be sent through the step again, by the human (card button, route)
 or by the lead (one tool, a task id only). Anything else is refused, and the lead is capped."""
 
+import json
 import re
 import threading
 
@@ -10,6 +11,7 @@ from moshpit import db
 from moshpit.db import new_uid
 from moshpit.gates import approvals, tasks
 from moshpit.workers.mcp import LEAD_TOOLS, build_tools, tool_names
+from tests.command_store import clear, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder
 from tests.waiting import hold_open
 
@@ -65,10 +67,8 @@ def stepless(f, monkeypatch):
 # the real step ------------------------------------------------------------------------------------------------
 
 def test_a_retry_after_setting_the_test_command_runs_the_review_step_again(f):
-    good = f.sql("SELECT test_command FROM project WHERE id = 'demo'")[0]["test_command"]
     with _svc(f).conn() as c:
-        c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'")
-        c.commit()
+        clear(c, "test")
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
     tid = _first_task(f)
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
@@ -76,8 +76,7 @@ def test_a_retry_after_setting_the_test_command_runs_the_review_step_again(f):
     f.wait_task(tid, "stuck")
     runs_before = _count(f, "ran tests", tid)
     with _svc(f).conn() as c:
-        c.execute("UPDATE project SET test_command = ? WHERE id = 'demo'", (good,))
-        c.commit()
+        set_command(c, "test", "python3 check.py")
     out = f.ok(_retry(f, tid))
     assert out["task"] == tid
     f.until(lambda: _count(f, "ran tests", tid) > runs_before, "the tests ran again")
@@ -88,8 +87,7 @@ def test_a_retry_after_setting_the_test_command_runs_the_review_step_again(f):
 
 def test_a_retry_with_the_test_command_still_missing_keeps_the_task_stuck_with_the_same_card(f):
     with _svc(f).conn() as c:
-        c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'")
-        c.commit()
+        clear(c, "test")
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
     tid = _first_task(f)
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
@@ -249,7 +247,8 @@ def test_the_body_never_reaches_a_shell(f, stepless, tmp_path):
     marker = tmp_path / "ran"
     f.ok(_retry(f, tid, test_command=f"touch {marker}", command=f"touch {marker}"))
     assert not marker.exists()
-    assert f.sql("SELECT test_command FROM project WHERE id = 'demo'")[0]["test_command"] != f"touch {marker}"
+    assert [json.loads(r["argv"]) for r in f.sql("SELECT argv FROM project_command WHERE name = 'test'")] == [
+        ["python3", "check.py"]]
 
 
 # the task and its gate move together ------------------------------------------------------------------------------

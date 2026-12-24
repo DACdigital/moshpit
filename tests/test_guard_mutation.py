@@ -159,7 +159,7 @@ def test_the_worktree_is_untouched_and_the_scratch_copy_is_removed(repo, tmp_pat
     check(repo, capsys)
     assert (repo / "src" / "calc.py").read_text() == before
     assert run_git(repo, "status", "--porcelain") == ""
-    assert not list(tmp_path.glob("guard-mutation-*"))
+    assert not list(tmp_path.glob("mpt-*"))
 
 
 def test_an_uncommitted_guard_is_checked_too(repo, capsys):
@@ -585,12 +585,12 @@ def test_a_stopped_run_leaves_no_copy_and_no_test_process(repo, tmp_path, signum
     )
     try:
         until(lambda: pid.exists() and pid.read_text(), "the test run in the copy has started")
-        assert list(tmp_path.glob("guard-mutation-*"))
+        assert list(tmp_path.glob("mpt-*"))
 
         tool.send_signal(signum)
 
         assert tool.wait(timeout=30) == 128 + signum
-        assert not list(tmp_path.glob("guard-mutation-*"))
+        assert not list(tmp_path.glob("mpt-*"))
         until(lambda: not alive(int(pid.read_text())), "the test run is gone")
     finally:
         if tool.poll() is None:

@@ -15,7 +15,6 @@ from tests.ui_routes import close_page, pump
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
-PENDING_LINE = "Adopting saves it; setup and tests still use the old value for now"
 CHANGED = "This proposal changed since you opened it"
 BLOCKED = "Agents run without the sandbox, so commands cannot be accepted. Start moshpit with the sandbox on."
 
@@ -49,8 +48,7 @@ def change(path, *statements, propose=()):
     conn = db.connect(path)
     conn.execute("DELETE FROM command_proposal")
     conn.execute("DELETE FROM project_command")
-    conn.execute("UPDATE project SET setup_command = NULL, test_command = NULL")
-    conn.execute("UPDATE role SET eval_command = NULL")
+    conn.execute("DELETE FROM repo_command")
     for sql, args in statements:
         conn.execute(sql, args)
     for name, text in propose:
@@ -97,7 +95,7 @@ def test_a_proposal_shows_its_line_and_what_would_be_stored(server, open_home):
     test = card.get_by_role("group", name="Proposed command test")
     assert test.locator(".cmd-argv li").all_inner_texts() == ["sh", "-c", "make a && make b"]
     assert "shell" in test.inner_text()
-    assert PENDING_LINE in card.inner_text()
+    assert "old value" not in card.inner_text()  # what is accepted is what runs
 
 
 def test_hidden_and_direction_characters_are_shown_and_nothing_is_reordered(server, open_home):
@@ -233,14 +231,20 @@ def test_adopt_is_off_while_a_save_is_on_its_way(server, open_home):
     card.get_by_text("Saved setup.").wait_for()
 
 
-def test_old_values_that_cannot_be_a_command_are_named_as_skipped(server, open_home):
-    change(server[1], ("UPDATE project SET test_command = ?", ("pytest {nope}\u200b",)))
+def test_repository_texts_that_cannot_be_a_command_are_named_as_skipped(server, open_home):
+    text = "pytest {nope}\u200b"
+    change(server[1])
+    conn = db.connect(server[1])
+    with pytest.raises(commands.CommandError) as e:
+        commands.offer(text)
+    commands.note_repo(conn, DEMO_ID, "test", text, ".moshpit/project.yaml", None, e.value)
+    conn.commit()
+    conn.close()
     _, card = open_home()
     skipped = card.get_by_role("group", name="Skipped command test")
     assert "pytest {nope}[U+200B]" in skipped.inner_text()
     assert "unknown placeholder {nope}" in skipped.inner_text()
     assert card.get_by_role("button").count() == 0
-    assert PENDING_LINE not in card.inner_text()  # nothing to adopt
 
 
 def test_with_the_sandbox_off_the_card_says_why_and_cannot_adopt(server, open_home, monkeypatch):
