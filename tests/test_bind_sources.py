@@ -454,7 +454,7 @@ def test_a_source_swapped_for_a_symlink_after_the_check_still_binds_the_original
     kw = {"rw": [tree]} if which == "rw" else {"ro": [tree]} if which == "ro" else {}
     kind = "render" if which == "ro" else "test"
     cmd = f"cat orig.txt '{tree}/orig.txt'; cat id '{tree}/id' '{home}/.ssh/id'; true"
-    r = sandbox.run_project_command(cmd, kind=kind, cwd=wt, timeout=60, **kw)
+    r = sandbox.run_project_command(["sh", "-c", cmd], kind=kind, cwd=wt, timeout=60, **kw)
     assert r.limit is None, (r.limit, r.reason, r.output)
     assert f"ORIGINAL-{victim.name}" in r.stdout and SECRET not in r.output, r.output
 

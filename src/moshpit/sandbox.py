@@ -744,18 +744,26 @@ def python_runtime() -> list[Path]:
     return [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve(), Path(moshpit.__file__).resolve().parent.parent]
 
 
-def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str, timeout: float,
+def _argv(cmd: Sequence[str]) -> list[str]:
+    """A command line as text never reaches a shell by mistake: only a list runs."""
+    if isinstance(cmd, (str, bytes)):
+        raise TypeError("a command is a list of arguments, not a line of text")
+    return list(cmd)
+
+
+def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeout: float,
                         max_output: int = DEFAULT_MAX_OUTPUT, env: Mapping[str, str] | None = None,
                         term_grace: float = 0, data_dir: Path | str | None = None, hide: Sequence[Path | str] = (),
                         ro: Sequence[Path | str] = (), rw: Sequence[Path | str] = (), cwd_rw: bool = True,
                         network: str = "none", repo: Path | str | None = None) -> RunResult:
-    """Run one project command in the sandbox. `cmd` is a shell string or an argv list; `kind` is one of KINDS.
+    """Run one project command in the sandbox. `cmd` is an argv list, never a shell line; `kind` is one of KINDS.
     `env` holds the site's own variables on top of the default-deny env. `ro` and `rw` name extra trees to bind
     (a toolchain, a cache dir, an output dir); `cwd_rw=False` binds the working dir read-only. `network` is "none"
     (a private network namespace) or "user" (refused for now: see NO_NETWORK). `repo` is the project's main checkout,
     which a worktree `cwd` must be registered in (see build_bwrap). Blocking: call it from a
     thread. The result carries the exit code (None when moshpit killed it or refused to start it), both streams, and
     which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
+    inner = _argv(cmd)
     if kind not in KINDS:
         raise ValueError(f"unknown project command kind: {kind}")
     if network not in ("none", "user"):
@@ -767,7 +775,6 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
     ok, why = available()
     if not ok:
         return RunResult(None, limit="unavailable", reason=why)
-    inner = ["/bin/sh", "-c", cmd] if isinstance(cmd, str) else list(cmd)
     host_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
     fds: list[int] = []  # the bind fds: bwrap gets them, and moshpit closes its own once the run is over
     try:
@@ -785,9 +792,9 @@ def run_project_command(cmd: str | Sequence[str], *, kind: str, cwd: Path | str,
             os.close(fd)
 
 
-def spawn_group(cmd: str | Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+def spawn_group(cmd: Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:
     """Start a long-running command in its own process group, for code that is already inside the sandbox: the
-    mobile check driver starts the app (a shell string), the render driver starts Chrome (an argv list, no shell)."""
-    return subprocess.Popen(cmd if isinstance(cmd, str) else list(cmd), shell=isinstance(cmd, str), cwd=cwd,
+    mobile check driver starts the app, the render driver starts Chrome. An argv list, no shell."""
+    return subprocess.Popen(_argv(cmd), cwd=cwd,
                             env=None if env is None else dict(env),
                             stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True)
