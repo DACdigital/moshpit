@@ -12,9 +12,9 @@ import subprocess
 from pathlib import Path
 
 from moshpit import audit, db
-from moshpit.gitsafe import no_programs
+from moshpit.gitsafe import host_env, no_programs
 from moshpit.integrations import config, forge, forge_config
-from moshpit.privacy import agent_text, git_env
+from moshpit.privacy import agent_text
 
 log = logging.getLogger(__name__)
 
@@ -262,7 +262,7 @@ def _rows(conn, pid, tid, column, action: str):
 def sha_on_remote(repo: str | Path, sha: str) -> bool:
     """True when a remote-tracking branch contains the commit, so a link to it works on the host."""
     r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), "branch", "-r", "--contains", sha], capture_output=True, text=True,
-                       env=git_env())
+                       env=host_env(repo))
     return r.returncode == 0 and bool(r.stdout.strip())
 
 

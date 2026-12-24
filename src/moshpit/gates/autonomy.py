@@ -11,9 +11,8 @@ from moshpit import audit, db
 from moshpit.gates import approvals
 from moshpit.flow.gitio import REPO_LOCK, identity_args
 from moshpit.gates.errors import GateError
-from moshpit.gitsafe import no_programs
+from moshpit.gitsafe import host_env, no_programs
 from moshpit.loader import LoadError
-from moshpit.privacy import git_env
 from moshpit.sync import committed_gates
 
 MODES = ("supervised", "autonomous")
@@ -21,7 +20,7 @@ MODES = ("supervised", "autonomous")
 
 def _run(repo: Path, *args: str, env: dict | None = None, stdin: str | None = None) -> str:
     return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], check=True, capture_output=True, text=True,
-                          input=stdin, env=env or git_env()).stdout.strip()
+                          input=stdin, env=env or host_env(repo)).stdout.strip()
 
 
 MAX_GATES_BYTES = 1 << 20
@@ -37,7 +36,7 @@ def _follow_in_working_tree(repo: Path, rel: str, old_blob: str, new: str) -> No
     dir_fd = None
     try:
         r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), "cat-file", "blob", old_blob], capture_output=True,
-                           env=git_env())
+                           env=host_env(repo))
         if r.returncode != 0:
             return
         dir_fd = os.open(repo / path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -95,7 +94,7 @@ def _commit_gates_file(repo: Path, main_branch: str, autonomy: str) -> str | Non
                 new = f"autonomy: {autonomy}\n{text}"
             blob = _run(repo, "hash-object", "-w", "--stdin", stdin=new)
             with tempfile.TemporaryDirectory() as tmp:
-                env = git_env() | {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+                env = host_env(repo) | {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
                 _run(repo, "read-tree", parent, env=env)
                 _run(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}", env=env)
                 tree = _run(repo, "write-tree", env=env)
@@ -108,7 +107,7 @@ def _commit_gates_file(repo: Path, main_branch: str, autonomy: str) -> str | Non
                 on_main = False
             if on_main:
                 old = subprocess.run(["git", "-C", str(repo), *no_programs(repo), "rev-parse", "-q", "--verify", f"{parent}:{rel}"],
-                                     capture_output=True, text=True, env=git_env()).stdout.strip()
+                                     capture_output=True, text=True, env=host_env(repo)).stdout.strip()
                 staged = _run(repo, "ls-files", "-s", "--", rel).split()
                 if (staged[1] if staged else "") == old:  # not staged by anyone else
                     _run(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}")

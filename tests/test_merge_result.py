@@ -1,9 +1,11 @@
 """An approved merge that does not happen: its approval says why and whether asking again can work, for as long as that
 is true (moshpit.flow.service, moshpit.gates.approvals)."""
 
+import shutil
+
 import pytest
 
-from moshpit.flow import service
+from moshpit.flow import merge, service
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
@@ -143,7 +145,8 @@ def set_status(f, tid, status):
 
 @pytest.mark.parametrize("code, retry", [
     ("MERGE_BLOCKED", True), ("REPO_DIRTY", True), ("WRONG_BRANCH", True), ("MERGE_CHECK_ERROR", True),
-    ("GIT_FAILED", True), ("GIT_CONDITIONAL_INCLUDE", True), ("MERGE_SCAN_FAILED", True), ("CHECKS_REQUIRED", True), ("MERGE_CREDENTIAL", False),
+    ("GIT_FAILED", True), ("GIT_CONDITIONAL_INCLUDE", True), ("GIT_COMMONDIR", True),
+    ("GIT_CONFIG_REFUSED", True), ("MERGE_SCAN_FAILED", True), ("CHECKS_REQUIRED", True), ("MERGE_CREDENTIAL", False),
     ("MERGE_CONFLICT", False), ("MERGE_FAILED", False), ("MERGE_HYGIENE", False), ("HUMAN_ONLY", False), ("SOMETHING_NEW", False)])
 def test_a_retry_is_offered_only_for_a_reason_the_person_can_clear_on_the_same_commit(gate, monkeypatch, code, retry):
     f, tid, aid = gate
@@ -199,27 +202,31 @@ def test_the_waiting_filter_gives_the_open_gates_and_the_merges_to_retry(gate):
     assert aid in [a["id"] for a in f.ok(f.get("/approvals"))["items"]]
 
 
-@pytest.mark.parametrize("brought", [True, False], ids=["the merge brings the entry", "the entry is there before"])
-def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merges(build_flow, brought):  # noqa: F811
+@pytest.mark.parametrize("during", [True, False], ids=["the entry appears during the merge", "the entry is there before"])
+def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merges(build_flow, monkeypatch, during):  # noqa: F811
     f = build_flow
     tid = build_one(f)[0]
     # the automatic result first: it must not be stored after the one for the new commit
     f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
-    if brought:
-        run_git(f.repo, "config", "include.path", "../team.cfg")  # a file of the tree, here not yet there
-        tree = f.repo / ".worktrees" / tid
-        (tree / "team.cfg").write_text('[includeIf "onbranch:task/**"]\n\tpath = other.cfg\n')
-        run_git(tree, "add", "team.cfg")
-        run_git(tree, "commit", "-q", "-m", "team config")
-        f.ok(f.post(f"/tasks/{tid}/checks/run"))  # for the new commit
+    entry = "includeif.onbranch:task/**.path"
+    if during:
+        real, added = merge.git, []
+
+        def git(repo, *args, **kwargs):
+            r = real(repo, *args, **kwargs)
+            if "--no-ff" in args and not added:
+                added.append(run_git(f.repo, "config", entry, "other.cfg"))
+            return r
+
+        monkeypatch.setattr(merge, "git", git)
     aid = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
-    if not brought:
-        run_git(f.repo, "config", "includeif.onbranch:task/**.path", "other.cfg")
+    if not during:
+        run_git(f.repo, "config", entry, "other.cfg")
     before = run_git(f.repo, "rev-parse", "main")
     reply = f.ok(f.decide(aid))["effects"]["merge"]
     assert reply["outcome"] == "failed" and reply["code"] == "GIT_CONDITIONAL_INCLUDE"
-    assert ("main already has the merge commit" in reply["message"]) == brought
-    if brought:
+    assert ("main already has the merge commit" in reply["message"]) == during
+    if during:
         assert run_git(f.repo, "log", "--format=%P", "-1", "main").split()[0] == before  # main has the merge commit
     else:
         assert run_git(f.repo, "rev-parse", "main") == before
@@ -230,8 +237,69 @@ def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merge
         assert reply["message"] in (warning or "") and retry
 
     card()  # while git is not run here
-    run_git(f.repo, "config", "--unset-all", "include.path" if brought else "includeif.onbranch:task/**.path")
+    run_git(f.repo, "config", "--unset-all", entry)
     card()
     f.ok(f.post(f"/tasks/{tid}/merge"))
     assert f.task(tid)["status"] == "done"
     assert "not merged" not in (shown(f, aid)[0] or "")
+
+
+def copy_of_the_git_folder(f, tmp_path):
+    shutil.copytree(f.repo / ".git", tmp_path / "copy.git", symlinks=True)
+    return tmp_path / "copy.git"
+
+
+@pytest.mark.parametrize("names", ["nothing", "a copy whose branch differs"])
+def test_a_merge_of_a_repo_with_a_commondir_file_says_so_and_can_be_retried(gate, tmp_path, names):
+    f, tid, aid = gate
+    before = run_git(f.repo, "rev-parse", "main")
+    target = tmp_path / "nowhere"
+    if names != "nothing":
+        target = copy_of_the_git_folder(f, tmp_path)
+        run_git(f.repo, f"--git-dir={target}", "update-ref", f"refs/heads/task/{tid}", before)
+    (f.repo / ".git" / "commondir").write_text(f"{target}\n")
+    reply = f.ok(f.decide(aid))["effects"]["merge"]
+    assert reply["code"] == "GIT_COMMONDIR" and ".git/commondir" in reply["message"]
+    warning, retry = shown(f, aid)
+    assert reply["message"] in warning and retry
+    (f.repo / ".git" / "commondir").unlink()
+    assert run_git(f.repo, "rev-parse", "main") == before
+    warning, retry = shown(f, aid)
+    assert reply["message"] in warning and retry
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    assert f.task(tid)["status"] == "done"
+
+
+@pytest.mark.parametrize("when", ["after the merge preview", "as git merges, and it stays", "as git merges, then it goes",
+                                  "as git merges, and it names nothing"])
+def test_a_commondir_file_that_appears_during_a_merge_leaves_the_task_open(gate, tmp_path, monkeypatch, when):
+    f, tid, aid = gate
+    before = run_git(f.repo, "rev-parse", "main")
+    file = f.repo / ".git" / "commondir"
+    plant = lambda: file.write_text(f"{tmp_path / 'nowhere' if when.endswith('nothing') else copy_of_the_git_folder(f, tmp_path)}\n")  # noqa: E731
+    check, git = merge.merge_guard.check, merge.git
+
+    def preview(*args, **kwargs):
+        seen = check(*args, **kwargs)
+        plant()
+        return seen
+
+    def merging(repo, *args, **kwargs):
+        if "--no-ff" not in args:
+            return git(repo, *args, **kwargs)
+        plant()
+        r = git(repo, *args, **kwargs)
+        if when.endswith("goes"):
+            file.unlink()
+        return r
+
+    if when == "after the merge preview":
+        monkeypatch.setattr(merge.merge_guard, "check", preview)
+    else:
+        monkeypatch.setattr(merge, "git", merging)
+    reply = f.ok(f.decide(aid))["effects"]["merge"]
+    assert reply["outcome"] == "failed" and reply["code"] == "GIT_COMMONDIR"
+    file.unlink(missing_ok=True)
+    assert f.task(tid)["status"] == "review" and run_git(f.repo, "rev-parse", "main") == before
+    if when == "after the merge preview":
+        assert run_git(f.repo, "status", "--porcelain", "--untracked-files=no") == ""  # git merge never ran
