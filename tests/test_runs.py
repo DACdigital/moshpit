@@ -513,9 +513,11 @@ def test_ask_times_out_then_returns_the_answer(env):
 def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     """The agent asked, the ask timed out and it did not ask again: the answer comes as a message."""
     env.mgr.ask_wait_s = 0.05
-    results, sent = [], []
+    results, sent, kept = [], [], []
 
     async def deliver(pid, run_id, text, **kw):
+        # the run holds the delivery task, so it cannot be garbage collected before it ends
+        kept.append(asyncio.current_task() in env.mgr.live[(pid, run_id)].gate_tasks)
         sent.append((run_id, text))
         return True
 
@@ -525,7 +527,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
         yield init_msg()
         results.append(await tools_of(client).ask("which db?", [], None))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -540,6 +542,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     run(go())
     assert results[0].startswith("Still waiting")
     assert sent == [("A-05.1", 'Answer to your question "which db?": sqlite')]
+    assert kept == [True]
 
 
 def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keeps_the_reply(env):
@@ -559,7 +562,7 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
         yield init_msg()
         results.append(await tools_of(client).ask(long_q, [], None))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -841,6 +844,54 @@ def handoff_behavior():
             yield text_msg("lots of work")
             yield result_msg(cost=0.1)
     return behavior
+
+
+def test_a_handoff_note_is_not_written_through_a_linked_folder(env, tmp_path):
+    outside, seen = tmp_path / "outside", {}
+    outside.mkdir()
+
+    async def behavior(client, text):
+        yield init_msg()
+        try:
+            seen["reply"] = await tools_of(client).handoff("goal: x.")
+        except ValueError as e:
+            seen["error"] = str(e)
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+    folder = env.mgr.data_dir / "handoff"
+    folder.mkdir(parents=True)
+    (folder / tid).symlink_to(outside)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert "cannot be read" in seen["error"] and str(env.mgr.data_dir) not in seen["error"]
+    assert list(outside.iterdir()) == []
+
+
+def test_a_handoff_note_is_saved_in_a_data_folder_that_does_not_exist_yet(env, tmp_path):
+    seen = {}
+
+    async def behavior(client, text):
+        yield init_msg()
+        env.mgr.data_dir = tmp_path / "new" / "data"  # the start of the run made the first one
+        seen["reply"] = await tools_of(client).handoff("goal: x.")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert seen["reply"] == "saved"
+    assert (tmp_path / "new" / "data" / "handoff" / tid / "A-05.1.md").read_text() == "goal: x."
 
 
 def test_context_meter_and_handoff_to_fresh_session(env):

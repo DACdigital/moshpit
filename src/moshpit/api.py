@@ -32,6 +32,7 @@ from moshpit.flow.gitio import clean_error, commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
+from moshpit.prompt_edit import router as prompt_router
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
@@ -305,6 +306,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     app.include_router(command_router)
+    app.include_router(prompt_router)
     install_compare_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
