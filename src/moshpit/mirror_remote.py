@@ -25,6 +25,7 @@ import os
 import re
 import stat
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -143,8 +144,9 @@ def _known_hosts_dir(data: Path, *, make: bool) -> Path:
     d = data / "known_hosts"
     try:
         if make and not os.path.lexists(d):
-            os.mkdir(d, 0o700)
-            os.chmod(d, 0o700)
+            with suppress(FileExistsError):  # another project made it just now: checked below like any other
+                os.mkdir(d, 0o700)
+                os.chmod(d, 0o700)
         st = os.lstat(d)
     except OSError:
         raise RemoteUnavailable("host_key") from None
