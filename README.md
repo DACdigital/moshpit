@@ -35,6 +35,8 @@ Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a
 
 moshpit does not run git in a repository whose own git config has a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands or a merge driver. The config of a checked-out submodule counts too. The error names the entry and the command that removes it. Includes in your user or system git config are not affected.
 
+A project with its own filter or merge driver (other than git-lfs) is refused: remove the entry with `git config --local --unset-all filter.<name>.clean` (or `.smudge`, `.process`, or `merge.<name>.driver`), and set it in your user git config if you still need it.
+
 ### Linux sandbox
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
