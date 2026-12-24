@@ -1,6 +1,7 @@
 """Take-over from a task folder with its own git dir; the sending side runs in the real sandbox. FAKE values only."""
 
 import contextlib
+import io
 import json
 import shutil
 import threading
@@ -209,11 +210,33 @@ _PTR = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'ef' * 32}\nsiz
     [_PTR + "\n"],
     [_PTR.replace("\n", "\r\n")],
     [_PTR.replace("git-lfs.github", "hawser.github")],
-], ids=["line_removed_later", "no_last_newline", "blank_line", "crlf", "old_version_line"])
+    [" " + _PTR + " \t"],
+], ids=["line_removed_later", "no_last_newline", "blank_line", "crlf", "old_version_line", "spaces_around"])
 def test_every_form_that_lfs_reads_as_a_pointer_needs_its_file(w, versions):
     for text in versions:
         w.commit("big.bin", text)
     w.refused("lfs_missing")
+
+
+def test_reading_the_new_files_takes_each_byte_once():
+    class Counted(io.BytesIO):
+        taken = 0
+
+        def read(self, size: int | None = -1) -> bytes:
+            data = super().read(size)
+            self.taken += len(data)
+            return data
+
+        def readline(self, size: int | None = -1) -> bytes:
+            data = super().readline(size)
+            self.taken += len(data)
+            return data
+
+    blobs = [_PTR.encode(), b"plain\n" * 100, b""] * 100
+    text = b"".join(b"%s blob %d\n%s\n" % (b"a" * 40, len(blob), blob) for blob in blobs)
+    stream = Counted(text)
+    assert list(takeover.lfs_pointers(stream, len(blobs))) == ["ef" * 32] * 100
+    assert stream.taken == len(text)
 
 
 def test_a_file_too_large_for_a_pointer_needs_no_lfs_file(w):
@@ -377,4 +400,3 @@ def test_programs_that_the_folder_or_a_project_hook_names_do_not_run(tmp_path, w
         f.write(f"[core]\n\tfsmonitor = {prog}\n\talternateRefsCommand = {prog}\n[uploadpack]\n\tpackObjectsHook = {prog}\n")
     assert w.take() == head
     assert not marker.exists()
-
