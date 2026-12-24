@@ -2,6 +2,7 @@
 project there could hold settings the program reads (npx: `.npmrc`)."""
 
 import asyncio
+import json
 import shutil
 import stat
 import sys
@@ -52,7 +53,8 @@ def test_the_folder_is_private_empty_and_kept(project):
 def test_the_plane_server(project, tmp_path):
     seen = tmp_path / "seen"
     mcp = tmp_path / "mcp.json"
-    mcp.write_text('{"mcpServers": {"plane": {"command": "/bin/sh", "args": ["-c", "pwd -P > %s"]}}}' % seen)
+    server = {"command": "/bin/sh", "args": ["-c", f"pwd -P > {seen}"]}
+    mcp.write_text(json.dumps({"mcpServers": {"plane": server}}))
 
     async def start():
         async with plane.stdio_session({"mcp_config": str(mcp)}):
