@@ -12,6 +12,7 @@ import pytest
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.workers import claude
 from moshpit.workers.claude import Seat, clean_env
+from tests.command_store import set_command
 from tests.conftest import bind_rw, run_git
 from tests.test_forge_env_sites import SandboxSpy
 
@@ -68,9 +69,9 @@ def parse(text):
 def test_the_test_command_gets_the_project_allow_list(conn, repo, tmp_path):
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
-    conn.commit()
+    set_command(conn, "test", "env", pid="p")
     run_git(repo, "branch", "task/T-1")  # the checks pin the task branch's commit
-    out = checks.run_checks(conn, None, {"id": "p", "test_command": "env", "repo_path": str(repo)},
+    out = checks.run_checks(conn, None, {"id": "p", "repo_path": str(repo)},
                             {"id": "T-1", "worktree_path": str(repo), "branch": "task/T-1"}, tmp_path)
     assert out and out[0]["outcome"] == "pass"
     log = next((tmp_path / "tests" / "T-1").glob("*-tests.log")).read_text()
@@ -86,8 +87,9 @@ def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, mon
     run_git(repo, "switch", "-q", "main")
     wt = tmp_path / "wt" / "T-1"
     wt.mkdir(parents=True)
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": f"env > {tmp_path}/merge.env"}
-    out = checks.merged_with_main(project, {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, timeout=30)
+    project = {"repo_path": str(repo), "main_branch": "main"}
+    out = checks.merged_with_main(project, {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)},
+                                  test=["sh", "-c", f"env > {tmp_path}/merge.env"], timeout=30)
     assert out["ok"], out
     assert_allowed(parse((tmp_path / "merge.env").read_text()), PROJECT)
 

@@ -41,6 +41,10 @@ class Recorder:
         self.calls.append(("escalate", approval_id, recommendation))
         return "escalated"
 
+    async def propose_prompt(self, kind, id, text, reason):
+        self.calls.append(("propose_prompt", kind, id, text, reason))
+        return "raised"
+
     async def propose_role(self, role):
         self.calls.append(("propose_role", role))
         return "proposed"
@@ -113,7 +117,7 @@ def test_build_server_is_an_sdk_server_named_moshpit():
 def test_discovery_tools_are_routed_by_role():
     analyst, architect = tool_names(False, "analyst"), tool_names(False, "architect")
     base = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done", "moshpit_html_text",
-            "moshpit_ask_batch"}
+            "moshpit_propose_prompt", "moshpit_ask_batch"}
     assert "moshpit_ask_po" not in tool_names(False, "fetcher")              # the fetcher never asks the PO
     assert "moshpit_answer" in tool_names(True, "lead") and "moshpit_answer" not in analyst
     assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write"}
@@ -131,6 +135,18 @@ def test_discovery_tools_are_routed_by_role():
     assert sorted(by_name(build_tools(Recorder(), False, "architect"))) == sorted(architect)
     assert sorted(by_name(build_tools(Recorder(), True, "lead"))) == sorted(tool_names(True, "lead"))
     assert "moshpit_intake" not in " ".join(analyst) and "moshpit_brief_update" not in architect
+
+
+def test_every_agent_but_the_source_fetcher_can_propose_a_prompt_change():
+    """The fetcher reads pages anybody can write: such a page must not get a change into a prompt."""
+    for lead, role in [(True, "lead"), *((False, r) for r in ("analyst", "designer", "reviewer", "backend-dev", "advisor", None))]:
+        rec = Recorder()
+        tool = by_name(build_tools(rec, lead, role))["moshpit_propose_prompt"]
+        assert "moshpit_propose_prompt" in tool_names(lead, role)
+        out = asyncio.run(tool.handler({"kind": "role", "id": "qa", "text": "Test it.", "reason": "bugs"}))
+        assert out["content"][0]["text"] == "raised" and rec.calls == [("propose_prompt", "role", "qa", "Test it.", "bugs")]
+    assert "moshpit_propose_prompt" not in tool_names(False, "fetcher")
+    assert "moshpit_propose_prompt" not in by_name(build_tools(Recorder(), False, "fetcher"))
 
 
 def test_ask_po_and_answer_reach_the_run_tools():

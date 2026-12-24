@@ -154,20 +154,20 @@ def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, defini
     if row and Path(row["repo_path"]) != repo:
         raise ProjectExists(f"project '{p.id}' already exists for {row['repo_path']}")
     cap = d.gates.gates["budget"].cap if "budget" in d.gates.gates else None
-    values = (p.name, str(repo), main_branch, p.worktree_dir, p.setup_command, p.test_command, d.gates.default,
+    values = (p.name, str(repo), main_branch, p.worktree_dir, d.gates.default,
               p.limits.max_parallel_agents, p.limits.queue_at, p.limits.share, d.gates.autonomy, d.gates.lead_role,
               dumps(cap) if cap else None, None if p.sandbox_hosts is None else dumps(p.sandbox_hosts), commit)
     if created:
         conn.execute(
-            "INSERT INTO project (name, repo_path, main_branch, worktree_dir, setup_command, test_command,"
+            "INSERT INTO project (name, repo_path, main_branch, worktree_dir,"
             " default_gate_mode, max_parallel_agents, queue_at, share, autonomy, lead_role, budget_cap,"
             " sandbox_hosts, synced_commit, id, uid, created_at, current_phase)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (*values, p.id, new_uid(), ts, p.current_phase or p.phases[0].id),
         )
     else:
         conn.execute(
-            "UPDATE project SET name=?, repo_path=?, main_branch=?, worktree_dir=?, setup_command=?, test_command=?,"
+            "UPDATE project SET name=?, repo_path=?, main_branch=?, worktree_dir=?,"
             " default_gate_mode=?, max_parallel_agents=?, queue_at=?, share=?, autonomy=?, lead_role=?,"
             " budget_cap=?, sandbox_hosts=?, synced_commit=? WHERE id=?",
             (*values, p.id),
@@ -237,11 +237,11 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
     for r in d.roles.values():
         conn.execute(
             "INSERT INTO role (project_id, id, uid, name, label, band_name, status, created_by,"
-            " avatar_family, worker, model, purpose, mode, tools, mcp_servers, eval_command, budget, rule_sets,"
-            " context, gates, prompt, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " avatar_family, worker, model, purpose, mode, tools, mcp_servers, budget, rule_sets,"
+            " context, gates, prompt, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, r.id, new_uid(), r.name, r.label, r.band_name, r.status, r.created_by,
              dumps(r.avatar_family.model_dump(exclude_none=True)), r.worker, r.model, r.purpose, r.mode,
-             dumps(r.tools.model_dump()), dumps(r.mcp_servers), r.eval_command, dumps(r.budget.model_dump(exclude_none=True)),
+             dumps(r.tools.model_dump()), dumps(r.mcp_servers), dumps(r.budget.model_dump(exclude_none=True)),
              dumps(r.rule_sets), dumps(r.context.model_dump()),
              dumps({k: v.model_dump(exclude_none=True) for k, v in r.gates.items()}), r.prompt, ts),
         )
@@ -257,12 +257,15 @@ def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | Non
     for p in commands.pending(conn, pid):
         if p["name"] != "mobile_start" and p["name"] not in wanted:  # sync does not read mobile_start
             commands.withdraw(conn, pid, p["name"])
+    conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():
+        at = commit if source in committed_files else None
         try:
-            commands.propose(conn, pid, name, text, source_file=source,
-                             source_commit=commit if source in committed_files else None, reason="from the repository")
+            commands.propose(conn, pid, name, text, source_file=source, source_commit=at, reason="from the repository")
+            commands.note_repo(conn, pid, name, text, source, at)
         except commands.CommandError as e:
             commands.withdraw(conn, pid, name)
+            commands.note_repo(conn, pid, name, text, source, at, error=e)
             digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()  # any refused text, not only UTF-8
             detail = {"name": name, "code": e.code, "sha256": digest, "source_file": source}
             last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'command.refused'"

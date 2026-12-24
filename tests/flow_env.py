@@ -25,6 +25,7 @@ from moshpit.gates.client import EngineGate
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from moshpit.template import write_template
+from tests import command_store
 from tests.conftest import init_repo, run_git
 from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
 from tests.run_env import OkAdapter
@@ -106,6 +107,17 @@ def make_project(repo: Path, eval_command: str | None = None, test_command: str 
     (repo / "check.py").write_text(CHECK_PY)
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "toy project")
+
+
+class AcceptingClient(TestClient):
+    """Creating a project also accepts the commands of its files, as an operator would before the work starts."""
+
+    def post(self, url, **kw):
+        r = super().post(url, **kw)
+        if url == "/v1/projects" and r.status_code == 201:
+            with self.app.state.flow.conn() as c:
+                command_store.accept(c, r.json()["id"])
+        return r
 
 
 class Flow:
@@ -254,9 +266,10 @@ def _fake_render_png(repo: Path, folder, name: str, png_name: str, size=render.D
 
 def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
              dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False,
-             real_render=False, **flow_kw):
+             real_render=False, accept=True, **flow_kw):
     """Returns (TestClient context manager, Flow). Use `with` on the first.
     `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built.
+    `accept`: the operator accepts the project's commands as soon as it is created.
     `real_render`: mockups are rendered by the installed Chrome. By default a fake writes the pictures: two browser
     starts per screen took longer than any wait on a loaded machine, in tests that are not about pictures."""
     if not real_render:
@@ -281,7 +294,7 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
         app.router.on_startup.append(app.state.flow.dispatcher.start)
         app.router.on_shutdown.append(app.state.flow.dispatcher.stop)
     script = Script(sdk)
-    client = TestClient(app)
+    client = (AcceptingClient if accept else TestClient)(app)
     return client, Flow(client, sdk, script, repo)
 
 

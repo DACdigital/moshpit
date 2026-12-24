@@ -16,6 +16,7 @@ from moshpit.integrations import forge
 from moshpit.safe_read import ReadError, write_bytes_under
 from moshpit.template import write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
+from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.flow_env import PLAN
 from tests.test_acceptance import acc, to_scenario_gate  # noqa: F401  (fixture)
@@ -267,8 +268,8 @@ def checked(repo, conn):
     conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, worktree_path, created_by,"
                  " created_at) VALUES ('p','T-1',?,'ph','t','building','task/T-1',?,'t',?)",
                  (db.new_uid(), str(wt), db.now()))
-    conn.commit()
-    return ({"id": "p", "repo_path": str(repo), "main_branch": "main", "test_command": "echo ran"},
+    set_command(conn, "test", "echo ran", pid="p")
+    return ({"id": "p", "repo_path": str(repo), "main_branch": "main"},
             dict(conn.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone()))
 
 
@@ -311,7 +312,7 @@ def test_a_stale_scratch_checkout_is_not_removed_through_a_link(repo, checked, o
     os.utime(old, (1_000_000_000, 1_000_000_000))
     os.rename(repo / "wts", repo / "wts.old")
     (repo / "wts").symlink_to(outside)
-    checks.merged_with_main(*checked, timeout=30)
+    checks.merged_with_main(*checked, test=["echo", "ran"], timeout=30)
     assert (old / "keep").read_text() == "keep"
     assert "scratch checkout cleanup skipped: wts cannot be read" in caplog.text
 
@@ -322,7 +323,7 @@ def test_a_scratch_checkout_outside_the_repo_stays_and_the_log_says_so(tmp_path,
     old.mkdir(parents=True)
     os.utime(old, (1_000_000_000, 1_000_000_000))
     task = {**task, "worktree_path": str(old.parent / "T-1")}
-    assert checks.merged_with_main(project, task, timeout=30)["ok"]
+    assert checks.merged_with_main(project, task, test=["echo", "ran"], timeout=30)["ok"]
     assert old.exists() and "scratch checkout cleanup skipped" in caplog.text
 
 
@@ -334,7 +335,7 @@ def test_a_stale_scratch_checkout_goes_when_a_folder_above_the_repo_cannot_be_li
     mode = repo.parent.stat().st_mode
     repo.parent.chmod(0o311)
     try:
-        checks.merged_with_main({**project, "test_command": None}, task, timeout=30)
+        checks.merged_with_main(project, task, test=None, timeout=30)
         assert not old.exists()
     finally:
         repo.parent.chmod(mode)

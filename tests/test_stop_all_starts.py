@@ -18,6 +18,7 @@ from moshpit.gates.errors import GateError
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError
 from moshpit.workers.base import AuthStatus
 from moshpit.workers.mcp import build_tools, tool_names
+from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
@@ -291,8 +292,7 @@ def test_a_review_stopped_by_a_kill_can_be_retried(env):  # noqa: F811
     tid = env.task("in review", "review")
     env.conn.execute("INSERT INTO start_queue (project_id, task_id, kind, role, queued_at)"
                      " VALUES ('demo', ?, 'review', 'reviewer', '2026-01-01T00:00:00+00:00')", (tid,))
-    env.conn.execute("UPDATE project SET test_command = 'true' WHERE id = 'demo'")
-    env.conn.commit()
+    set_command(env.conn, "test", "true")
 
     async def go():
         await env.mgr.kill_all()
@@ -434,8 +434,7 @@ def test_nothing_restarts_a_worker_without_a_task_that_a_person_stopped(env):  #
 def test_the_review_a_person_retries_during_a_kill_really_starts(env):  # noqa: F811
     hang(env)
     tid = env.task("in review", "ready")
-    env.conn.execute("UPDATE project SET test_command = 'true' WHERE id = 'demo'")
-    env.conn.commit()
+    set_command(env.conn, "test", "true")
 
     async def go():
         flow = flow_of(env)
@@ -466,8 +465,7 @@ def test_the_review_a_person_retries_during_a_kill_really_starts(env):  # noqa: 
 def test_the_lead_cannot_retry_the_review_of_work_a_person_stopped(env):  # noqa: F811
     hang(env)
     tid = env.task("stopped one", "ready")
-    env.conn.execute("UPDATE project SET test_command = 'true' WHERE id = 'demo'")
-    env.conn.commit()
+    set_command(env.conn, "test", "true")
 
     first_run = "A-05.1"
 

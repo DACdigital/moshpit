@@ -1,9 +1,11 @@
 """scripts/prepush.sh on a throw-away repo with fake uv, gh and check scripts: paths, scope, temp base, result line."""
 
 import os
+import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,8 @@ def fake(tmp_path: Path) -> Path:
     for name in ("prepush.sh", "test.sh"):
         shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
     (repo / "tools").mkdir()
-    shutil.copy(ROOT / "tools" / "select_tests.py", repo / "tools" / "select_tests.py")
+    for name in ("select_tests.py", "tmpfolder.py"):
+        shutil.copy(ROOT / "tools" / name, repo / "tools" / name)
     for name in ("check-tracker-ids.sh", "check-git-config.sh", "check-safe-reads.sh"):
         _exe(repo / "scripts" / name, "exit 0")
     _exe(repo / "scripts" / "fail-to-pass.sh", 'echo "fail-to-pass $*" >> "$FAKE_LOG"')
@@ -126,11 +129,25 @@ def test_the_temp_base_is_short_even_when_tmpdir_is_deep(fake, tmp_path):
     _commit(fake, "tests/test_a.py")
     deep = tmp_path / ("d" * 40) / ("e" * 40) / ("f" * 40)
     deep.mkdir(parents=True)
-    proc, log = _run(fake, tmp_path, env={"TMPDIR": str(deep)})
+    short = Path(tempfile.mkdtemp(prefix="t", dir="/tmp"))  # a short disk root: tmp_path itself is long
+    (tmp_path / "meminfo").write_text("MemAvailable: 1 kB\n", encoding="utf-8")
+    try:
+        proc, log = _run(fake, tmp_path, env={"TMPDIR": str(deep), "TEST_TMP_DISK_ROOT": str(short),
+                                              "TEST_TMP_MEMINFO": str(tmp_path / "meminfo")})
+    finally:
+        shutil.rmtree(short)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     basetemp = next(w for w in log.split() if w.startswith("--basetemp=")).split("=", 1)[1]
-    assert str(deep) not in basetemp
+    assert basetemp.startswith(str(short))
     assert len(basetemp) < 50, basetemp
+
+
+def test_each_step_line_ends_with_the_time_it_started(fake, tmp_path):
+    _commit(fake, "tests/test_a.py")
+    proc, _ = _run(fake, tmp_path)
+    steps = [line for line in proc.stdout.splitlines() if line.startswith("prepush: step ")]
+    assert len(steps) > 5
+    assert all(re.search(r" \(\d\d:\d\d:\d\d\)$", line) for line in steps), steps
 
 
 # The last stdout line says what was not checked. (id, change, env, exact last line)

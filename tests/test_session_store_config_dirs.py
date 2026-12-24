@@ -20,7 +20,8 @@ from tests.test_sandbox_isolation import SECRET, World
 
 # Spelled out, not read from the code: a list taken from the code would lose an entry with the entry.
 DIRS = ["projects", "todos", "sessions", "paste-cache", "file-history", "debug", "backups", "daemon", "ide", "ssh",
-        "jobs", "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks"]
+        "jobs", "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks",
+        "teams", "agent-memory"]
 FILES = ["history.jsonl", ".credentials.json", ".claude.json", "remote-settings.json"]
 OPEN = ["CLAUDE.md", "settings.json", "skills/s/SKILL.md"]
 SOURCES = ["default", "seat", "second-seat", "env"]
