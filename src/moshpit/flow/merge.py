@@ -137,7 +137,7 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     seen = merge_guard.preview(repo, main_sha, sha)
     # No merge follows a conflict or a change of moshpit's own paths: those say what is wrong, a new gate would not.
     refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
-    config = {} if refused else merge_guard.config_changes(repo, main_sha, seen.changes).payload()
+    config = {} if refused else merge_guard.config_changes(repo, main_sha, seen).payload()
     if (rules or deps or config) and approval["decider_kind"] != "human":
         raise HumanOnly(tid, payload.get("head"))
     if not payload.get("head"):

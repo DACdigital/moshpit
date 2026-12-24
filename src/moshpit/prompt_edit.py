@@ -27,7 +27,7 @@ from moshpit.flow.gitio import (REPO_LOCK, GitReadError, branch_sha, clean_error
                                  restore_file)
 from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates.errors import GateError
-from moshpit.privacy import TEXT_CAP, safe_text, secret_line
+from moshpit.privacy import TEXT_CAP, safe_text, secret_line, unseen
 from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, write_bytes_under
 
 Kind = Literal["role", "agent"]
@@ -84,16 +84,11 @@ def _plain(text: str) -> bool:
     return all(c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cs") for c in text)
 
 
-# drawn as nothing, though their category is a letter or a mark; U+FE0F (a coloured emoji) is harmless and stays
-_BLANK = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, 0xFFA0,
-                             *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
-
-
 def _hidden(text: str) -> str:
     """Where the first character is that a person cannot see, or that changes the order of the others. "" for none."""
     for n, line in enumerate(text.split("\n"), 1):
         for c in line:
-            if c in _BLANK or (c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")):
+            if unseen(c):
                 return f"line {n} has U+{ord(c):04X}"
     return ""
 

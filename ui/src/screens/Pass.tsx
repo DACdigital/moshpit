@@ -90,6 +90,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {prompt && <PromptChange a={a} d={d} />}
+        {a.gate === 'merge' && a.payload?.config_diff && <SetupChange p={a.payload} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">
@@ -175,6 +176,20 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
       <p className="detail">Proposed by {by ? name(by) : a.agent_id}. Why: {p.reason}</p>
       <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}.` : `No agent has the role ${p.id} now.`} An approval counts from the next run. A run that is live now keeps the old text.</p>
       <Diff text={p.diff} />
+    </div>
+  )
+}
+
+/** The changed lines of the project setup, as plain text: an agent wrote them. */
+function SetupChange({ p }: { p: any }) {
+  const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
+  const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
+  const where = `on the branch ${p.branch} (commit ${String(p.head).slice(0, 12)}) before you approve.`
+  return (
+    <div className="promptchange">
+      <Diff text={String(p.config_diff)} />
+      {cut.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
+      {hidden.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
     </div>
   )
 }
