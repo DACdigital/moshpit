@@ -379,8 +379,6 @@ def test_every_claude_on_path_is_denied_with_its_package(env, monkeypatch, tmp_p
     assert {str(one / "claude"), str(two / "claude"), str(package)} <= set(deny_read(env.conn, project, tmp_path / "data"))
 
 
-def test_the_prompt_says_what_bash_sees_only_when_the_sandbox_is_on(monkeypatch):
+def test_the_prompt_says_what_bash_sees():
     assert "Grep" not in bash_hint(["Bash"]) and "Glob" not in bash_hint(["Bash"])  # the CLI has no such tools
     assert "home folder is hidden" in bash_hint(["Bash"]) and "a person can add" in bash_hint(["Read"])
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert "hidden" not in bash_hint(["Bash"])

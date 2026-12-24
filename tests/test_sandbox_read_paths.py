@@ -211,15 +211,3 @@ def test_the_config_file_that_was_checked_is_the_one_read(env, tmp_path, monkeyp
     finally:
         sys.setprofile(None)
     assert swaps and paths == (str((tmp_path / "checked").resolve()),)
-
-
-def test_without_the_sandbox_the_setting_is_not_read(env, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    config("wrong")
-
-    async def go():
-        await env.mgr.start_run("demo", "A-05", env.task())
-        await env.until(lambda: env.sdk.clients)
-        await env.mgr.kill_all()
-        await env.until(lambda: not env.mgr.live)
-    run(go())

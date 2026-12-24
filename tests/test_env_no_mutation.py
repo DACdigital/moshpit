@@ -23,7 +23,7 @@ from moshpit import db
 from moshpit.runs.manager import deny_read
 from moshpit.workers import claude
 from moshpit.workers.base import Seat
-from moshpit.workers.claude import ClaudeAdapter, extra_path, sandbox_enabled
+from moshpit.workers.claude import ClaudeAdapter, extra_path
 from tests.test_claude_adapter import spec
 
 SECRETS = {"GITHUB_TOKEN": "FAKE-github-token", "GH_TOKEN": "FAKE-gh-token", "SSH_AUTH_SOCK": "/FAKE-sock",
@@ -79,7 +79,6 @@ def settings(monkeypatch, tmp_path):
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("MOSHPIT_DENY_READ", str(tmp_path / "fake-deny"))
     monkeypatch.setenv("MOSHPIT_EXTRA_PATH", "/fake/extra/bin")
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
     monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "db" / "fake.db"))
     return tmp_path
 
@@ -93,10 +92,10 @@ def project_row(conn, tmp_path):
 
 def settings_seen(conn, project, tmp_path):
     return {"deny": str((tmp_path / "fake-deny").resolve()) in deny_read(conn, project, tmp_path / "data"),
-            "extra": extra_path(), "sandbox": sandbox_enabled()}
+            "extra": extra_path()}
 
 
-EXPECTED = {"deny": True, "extra": "/fake/extra/bin", "sandbox": False}
+EXPECTED = {"deny": True, "extra": "/fake/extra/bin"}
 
 
 async def look_during(conn, project, tmp_path, before):
@@ -107,7 +106,7 @@ async def look_during(conn, project, tmp_path, before):
 
     def in_thread():
         box["env"] = dict(os.environ)
-        box["extra"], box["sandbox"], box["db"] = extra_path(), sandbox_enabled(), str(db.default_db_path())
+        box["extra"], box["db"] = extra_path(), str(db.default_db_path())
 
     t = threading.Thread(target=in_thread)
     t.start()

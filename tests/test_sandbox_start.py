@@ -38,7 +38,6 @@ def test_the_start_check_runs_a_sandbox_inside_a_sandbox(tmp_path, monkeypatch, 
 
 
 def test_no_run_starts_and_the_reason_is_plain(tmp_path, monkeypatch):
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     monkeypatch.setattr(sandbox, "nested_available", lambda: (False, "the system refused"))
     sdk = FakeSDK()
 
@@ -77,7 +76,6 @@ def test_a_refused_run_says_first_what_to_do(tmp_path, monkeypatch, refused_case
     """A run error is cut at 200 characters, so the action comes first."""
     a_bwrap(tmp_path / "bin", f'case "$*" in {refused_case}) echo "not permitted by this system" >&2; exit 1;; esac')
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     monkeypatch.setattr(sandbox, "nested_available", REAL_NESTED)
     sdk = FakeSDK()
 

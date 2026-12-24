@@ -38,7 +38,6 @@ def on_disk():
 
 def test_what_an_agent_can_write_in_the_git_folder(on_disk, monkeypatch):
     tmp_path = on_disk
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "1")
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     stage_wrapper(tmp_path / "data")
