@@ -500,20 +500,13 @@ HOSTS = ["127.0.0.1", "localhost", "[::1]", "127.0.0.2"]
 @pytest.mark.parametrize("vector", VECTORS)
 def test_a_mockup_cannot_show_another_local_server_whatever_the_vector(tmp_path, victims, host, vector):
     """Loopback is open for the render's own server only: a navigation, a frame, an image or a fetch to any other
-    port, name or address renders nothing of the other server. The magenta page is that server's answer."""
+    port, name or address renders nothing of the other server. The magenta page is that server's answer. The other
+    server also gets no request at all (no read, no side effect)."""
     url = target_url(victims, host)
     if url is None:
         pytest.skip("no IPv6 loopback")
     png = png_of(tmp_path, vector_page(vector, url))
     assert CANARY not in pixels(png)
-
-
-@NEEDS_CHROME
-def test_the_victim_is_never_asked(tmp_path, victims):
-    """Not only the picture: the other server gets no request at all (no read, no side effect)."""
-    for host in ("127.0.0.1", "127.0.0.2"):
-        for vector in ("location.href", "form"):
-            png_of(tmp_path, vector_page(vector, target_url(victims, host)))
     assert sum(v.hits for v in victims.values()) == 0
 
 
@@ -813,27 +806,34 @@ def victims_kept(victims: Path) -> bool:
 
 WRITERS = ["render_png", "write_mockup", "write_accepted", "rerender"]
 RACES = ["link", "swap"]
+# write_mockup under a racing link has two rows: its page and its pictures. Never screens.yaml: it is read first, so a
+# link there ends almost every call before any write. The fixed-order table below holds its write.
+RACED = [(writer, race) for race in RACES for writer in WRITERS] + [("write_mockup pictures", "link")]
+RACED_CALLS = 50
 
 
-@pytest.mark.parametrize("race", RACES)
-@pytest.mark.parametrize("writer", WRITERS)
-def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, writer, race):
+@pytest.mark.parametrize(("writer", "race"), RACED, ids=[f"{w}-{r}" for w, r in RACED])
+def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, monkeypatch, writer, race):
     """Each writer runs while a racer keeps a link at its names, or keeps swapping the folder for a link. The
     victims outside the repo must keep their bytes. A write may fail (the folder was a link at that moment): the
     victims are the assertion."""
     repo, victims, project = raced
+    # The writes raced here are moshpit's own, on the host. The sandboxed Chrome writes only its private folder, so
+    # its picture is handed over without starting it: the racer then gets many attempts where a start cost a second.
+    monkeypatch.setattr(render, "_run_in_sandbox", lambda *args: b"PNGDATA")
     design_root = repo / ".moshpit" / "design"
     folder = design_root / "v1" if writer != "write_accepted" else design_root
-    names = {"render_png": ["a.png", "a.phone.png"], "write_mockup": ["a.html", "a.png", "a.phone.png", "screens.yaml"],
+    names = {"render_png": ["a.png", "a.phone.png"], "write_mockup": ["a.html"], "write_mockup pictures": ["a.png", "a.phone.png"],
              "rerender": ["a.png", "a.phone.png"], "write_accepted": ["accepted"]}[writer]
     calls = {
+        "write_mockup pictures": lambda: design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t"),
         "render_png": lambda: render.render_png(repo, FOLDER, "a.html", "a.png", (400, 300)),
         "write_mockup": lambda: design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t"),
         "rerender": lambda: design.rerender(conn_of, None, project, 1, actor_id="t"),
         "write_accepted": lambda: design.write_accepted(conn_of, project),
     }
     with Racer(folder, names, victims, race) as racer:
-        for _ in range(8):
+        for _ in range(RACED_CALLS):
             with contextlib.suppress(Exception):
                 calls[writer]()
             # the racer must have run alongside: wait for it to have gone round at least once per call
@@ -862,6 +862,55 @@ def test_a_failed_accept_never_puts_its_file_back_through_a_folder_swapped_for_a
     assert (victims / "accepted").read_bytes() == b"KEEP"
     assert victims_kept(victims)
     assert (repo / ".moshpit" / "design.real" / "accepted").read_bytes() == b"1\n"  # the new bytes stay, uncommitted
+
+
+def link_to_victim(victims: Path, place: Path) -> None:
+    place.unlink(missing_ok=True)
+    place.symlink_to(victims / place.name)
+
+
+# the write of a file: (the writer, the names a link takes just before that write)
+FIXED_ORDER = {"accepted": ("write_accepted", ["accepted"]),
+               "pictures": ("rerender", ["a.png", "a.phone.png"]),
+               "screens.yaml": ("write_mockup", ["screens.yaml"])}
+
+
+@pytest.mark.parametrize(("writer", "names"), FIXED_ORDER.values(), ids=FIXED_ORDER)
+def test_a_link_placed_just_before_a_write_is_replaced_and_never_written_through(raced, conn_of, monkeypatch,
+                                                                                writer, names):
+    """The races above find this only by chance of timing: here the link takes the name at a fixed moment."""
+    repo, victims, project = raced
+    folder = repo / ".moshpit" / "design" / ("v1" if writer != "write_accepted" else "")
+    placed = []
+
+    def place():  # one name a call: the one about to be written (the two pictures are rendered one after the other)
+        if len(placed) < len(names):
+            link_to_victim(victims, folder / names[len(placed)])
+            placed.append(names[len(placed)])
+
+    real_snapshot = design.snapshot
+
+    def snapshot_then_link(*args):  # the last thing before the accepted file is written
+        old = real_snapshot(*args)
+        place()
+        return old
+
+    def chrome_then_link(*args):  # after the old picture is removed and before the new one and screens.yaml land
+        place()
+        return b"PNGDATA"
+
+    if writer == "write_accepted":
+        monkeypatch.setattr(design, "snapshot", snapshot_then_link)
+        design.write_accepted(conn_of, project)
+    else:
+        monkeypatch.setattr(render, "_run_in_sandbox", chrome_then_link)
+        if writer == "rerender":
+            design.rerender(conn_of, None, project, 1, actor_id="t")
+        else:
+            design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t")
+
+    assert placed == names and victims_kept(victims)
+    assert [name for name in names if (folder / name).is_symlink()] == []
 
 
 @pytest.mark.parametrize("name", ["a.png", "a.phone.png"])
