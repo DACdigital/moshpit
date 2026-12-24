@@ -54,6 +54,10 @@ fi
 """
 
 
+# Not `lfs`: a machine with git-lfs has `filter.lfs.process` set, which would call the stand-in in another way.
+FILTER = "standin"
+
+
 def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatch):
     log, program = tmp_path / "downloads.log", tmp_path / "bin" / "git-lfs"
     program.parent.mkdir()
@@ -63,8 +67,8 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     monkeypatch.setenv(VAR, "0")
     run_git(repo, "config", "lfs.url", "ssh://git@lfs.invalid/x.git")
     for key, value in (("clean", "git-lfs clean %f"), ("smudge", "git-lfs smudge %f"), ("required", "true")):
-        run_git(repo, "config", f"filter.lfs.{key}", value)
-    (repo / ".gitattributes").write_text("*.bin filter=lfs -text\n")
+        run_git(repo, "config", f"filter.{FILTER}.{key}", value)
+    (repo / ".gitattributes").write_text(f"*.bin filter={FILTER} -text\n")
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-qm", "lfs")
     pointer = "version https://git-lfs.github.com/spec/v1\n"
