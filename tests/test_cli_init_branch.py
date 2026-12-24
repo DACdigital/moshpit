@@ -195,6 +195,7 @@ def test_an_unexpected_error_after_the_commit_says_what_was_left(tmp_path, capsy
     assert "Add moshpit project definition" in _log(repo)
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, capsys):
     repo = _new_repo(tmp_path / "r", "master")
     _commit(repo)
@@ -213,6 +214,7 @@ def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, 
     assert _log(repo) == before
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_write_template_names_a_failed_commit_without_a_path(tmp_path):
     from moshpit.template import CommitFailed, write_template
     repo = _new_repo(tmp_path / "r", "master")

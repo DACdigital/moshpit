@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import moshpit
 from moshpit import db
+from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
@@ -273,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     except NoBranch as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except (TemplateError, ProjectExists) as e:
+    except (TemplateError, ProjectExists, GateError) as e:
         _left(wrote)
         print(f"error: {e}", file=sys.stderr)
         return 1

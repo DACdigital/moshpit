@@ -1,0 +1,104 @@
+name: guard-mutation
+
+# Review input, not a required check: each guard a PR adds under src/ is removed, and a test must fail without it.
+# The report is in the job summary. See tools/guard_mutation.py.
+
+on:
+  pull_request:
+
+concurrency:
+  group: guard-mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard-mutation:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Any guard added?
+        id: guards
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          count="$(python3 -m tools.guard_mutation --base "origin/$BASE_REF" --count | tail -n 1)"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" = 0 ]; then
+            printf '## Guard mutation\n\nNo guard added under `src/`.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        if: steps.guards.outputs.count != '0'
+        with:
+          version: "0.11.17"
+      - name: Install Python from pyproject
+        if: steps.guards.outputs.count != '0'
+        run: uv python install
+      - name: Install dependencies
+        if: steps.guards.outputs.count != '0'
+        run: uv sync --locked
+      - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+        if: steps.guards.outputs.count != '0'
+        # The tests run with CI=true: a missing tool fails them. Same step as in tests.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat passt
+          # The README's setup for Ubuntu ("Linux sandbox"): the sandbox tests need a sandbox inside a sandbox.
+          sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+          sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+          test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1  # still on: the profile is what allows it
+          pasta --version
+          bwrap --version
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
+      - name: Git identity for tests that commit
+        if: steps.guards.outputs.count != '0'
+        run: |
+          git config --global user.name "moshpit ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.guards.outputs.count != '0'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI (typecheck and bundle, used by the layout tests)
+        if: steps.guards.outputs.count != '0'
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Playwright browser (keyed on the locked dependencies, which pin the Playwright version)
+        if: steps.guards.outputs.count != '0'
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - name: Install Chromium for Playwright tests
+        if: steps.guards.outputs.count != '0'
+        run: uv run playwright install --with-deps chromium
+      - name: Guard mutation
+        if: steps.guards.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          status=0
+          uv run python -m tools.guard_mutation --base "origin/$BASE_REF" --pr "$PR_NUMBER" \
+            --max-mutants 50 --max-seconds 1500 > "$RUNNER_TEMP/guard.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/guard.txt"
+          {
+            printf '## Guard mutation\n\n```\n'
+            grep '^guard-mutation' "$RUNNER_TEMP/guard.txt" || echo "no report: see the job log"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

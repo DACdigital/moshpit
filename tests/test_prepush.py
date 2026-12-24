@@ -61,14 +61,15 @@ def _commit(repo: Path, rel: str) -> None:
     _git(repo, "commit", "-q", "-m", "change")
 
 
-def _run(repo: Path, tmp_path: Path, *, cwd: str = ".", script: str = "scripts/prepush.sh", env: dict | None = None):
+def _run(repo: Path, tmp_path: Path, *, cwd: str = ".", script: str = "scripts/prepush.sh", env: dict | None = None,
+         args: tuple[str, ...] = ()):
     plain = tmp_path / "plain-cgroup"
     plain.write_text("0::/user.slice/app.slice/term.service\n", encoding="utf-8")
     drop = ("TEST_SH_IN_SCOPE", "PREPUSH_WRAPPED", "PR_BODY_FILE", "PREPUSH_BASE", "TMPDIR")
     base = {k: v for k, v in os.environ.items() if k not in drop}
     base.update({"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FAKE_LOG": str(tmp_path / "log"),
                  "TEST_SH_CGROUP_FILE": str(plain), **(env or {})})
-    proc = subprocess.run([script], cwd=repo / cwd, capture_output=True, text=True, env=base, timeout=60,
+    proc = subprocess.run([script, *args], cwd=repo / cwd, capture_output=True, text=True, env=base, timeout=60,
                           check=False)
     log = tmp_path / "log"
     return proc, (log.read_text(encoding="utf-8") if log.exists() else "")
@@ -171,7 +172,7 @@ def test_the_result_line_names_everything_that_was_skipped_or_unmapped(fake, tmp
     body = tmp_path / "body.md"
     body.write_text("body\n", encoding="utf-8")
     env = {k: str(body) if v == "BODY" else v for k, v in env.items()}
-    proc, _ = _run(fake, tmp_path, env=env)
+    proc, _ = _run(fake, tmp_path, env=env, args=("--full",))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stdout.splitlines()[-1] == last
 
@@ -218,7 +219,7 @@ def test_the_guard_mutation_exit_code_decides_the_prepush_result(fake, tmp_path,
     body = tmp_path / "body.md"
     body.write_text("body\n", encoding="utf-8")
     _mutation_exit(tmp_path, code)
-    proc, log = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)})
+    proc, log = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)}, args=("--full",))
     assert f"-m tools.guard_mutation --base origin/main --pr-body-file {body}" in log
     if ok:
         assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -226,3 +227,91 @@ def test_the_guard_mutation_exit_code_decides_the_prepush_result(fake, tmp_path,
     else:
         assert proc.returncode == 1
         assert "prepush: FAIL at guard mutation" in proc.stderr and "PASS" not in proc.stdout
+
+
+SHORT = "prepush: PASS (short: importing tests, fail-to-pass and guard mutation are left to CI"
+
+
+def _importer(repo: Path) -> None:
+    """src/calc.py with a test of its own name, a test that only imports it, and a guard test of the repo."""
+    for rel, text in (("src/calc.py", "x = 1\n"), ("tests/test_calc.py", "def test_c():\n    pass\n"),
+                      ("tests/test_uses.py", "import calc\n"), ("tests/test_module_state.py", "def test_m():\n    pass\n")):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _commit(repo, "src/calc.py")
+
+
+def _test_runs(log: str) -> str:
+    return " ".join(line for line in log.splitlines() if line.startswith("uv run pytest"))
+
+
+def test_the_short_run_takes_the_guard_tests_and_the_tests_of_the_touched_files(fake, tmp_path):
+    _importer(fake)
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+    proc, log = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    ran = _test_runs(log)
+    assert "tests/test_calc.py" in ran and "tests/test_module_state.py" in ran and "tests/test_uses.py" not in ran
+    assert "uv run lint-imports" in log
+    assert "fail-to-pass" not in log and "guard_mutation" not in log
+    assert proc.stdout.splitlines()[-1] == SHORT + ")"
+
+
+@pytest.mark.parametrize("args", [("--full",), ("--full", "origin/main"), ("origin/main", "--full")])
+def test_the_full_run_adds_the_importing_tests_fail_to_pass_and_the_guard_check(fake, tmp_path, args):
+    _importer(fake)
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+    proc, log = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)}, args=args)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "tests/test_uses.py" in _test_runs(log) and "tests/test_module_state.py" in _test_runs(log)
+    assert "fail-to-pass --base origin/main" in log and "tools.guard_mutation --base origin/main" in log
+    assert proc.stdout.splitlines()[-1] == "prepush: PASS"
+
+
+def _failing(name: str, repo: Path, tmp_path: Path) -> None:
+    if name == "select tests":
+        (repo / "tools" / "select_tests.py").write_text("raise SystemExit(2)\n", encoding="utf-8")
+    elif name == "tests":
+        _exe(tmp_path / "bin" / "uv", 'echo "uv $*" >> "$FAKE_LOG"\ncase "$*" in "run pytest"*) exit 1 ;; esac')
+    else:
+        _exe(repo / "scripts" / "fail-to-pass.sh", "exit 1")
+
+
+@pytest.mark.parametrize(("name", "args", "with_body"), [
+    ("tests", (), False), ("select tests", (), False), ("tests", ("--full",), True),
+    ("fail-to-pass", ("--full",), True), ("fail-to-pass", ("--full",), False),
+], ids=["red tests", "a failed selection", "red tests, full run", "fail-to-pass by body file", "fail-to-pass by PR"])
+def test_a_failed_step_ends_the_run_without_a_pass(fake, tmp_path, name, args, with_body):
+    _commit(fake, "tests/test_a.py")
+    _failing(name, fake, tmp_path)
+    if name == "fail-to-pass":
+        _git(fake, "add", "-A")
+        _git(fake, "commit", "-q", "-m", "stub", "--allow-empty")
+    if not with_body:
+        _exe(tmp_path / "bin" / "gh", "echo 7")
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+
+    proc, _ = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)} if with_body else {}, args=args)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"prepush: FAIL at {name}" in proc.stderr and "PASS" not in proc.stdout
+
+
+def test_every_guard_test_the_prepush_names_exists():
+    text = (ROOT / "scripts" / "prepush.sh").read_text(encoding="utf-8")
+    named = re.findall(r"^  (tests/test_\w+\.py)$", text, re.M)
+    assert "tests/test_process_import_guard.py" in named and "tests/test_module_state.py" in named
+    assert "tests/test_forge_no_env_scan.py" in named  # reads every file of src/moshpit/integrations
+    assert [n for n in named if not (ROOT / n).is_file()] == []
+
+
+def test_an_unknown_flag_stops_the_run(fake, tmp_path):
+    proc, log = _run(fake, tmp_path, args=("--ful",))
+    assert proc.returncode == 1 and "unknown option --ful" in proc.stderr
+    assert "uv " not in log

@@ -196,6 +196,7 @@ def _break_commits(repo):
     hook.chmod(0o755)
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_a_failed_commit_leaves_the_source_file_as_it_was(repo):
     """The write of a source file and its commit are one step: when the commit fails, the file is as it was before
     (a new one is removed), nothing stays staged, and the error is kept."""

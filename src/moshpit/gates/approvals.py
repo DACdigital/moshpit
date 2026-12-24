@@ -19,6 +19,7 @@ from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
 from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_prompt, settle_question
+from moshpit.gitsafe import no_programs
 from moshpit.privacy import git_env
 from moshpit.safe_read import write_bytes_under
 
@@ -50,7 +51,8 @@ STEP_FAILED = "decision step failed"  # the audit action of a step after a decis
 MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
 # The refusals a person can clear without a new commit, so that the same approval can still merge.
 MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "MERGE_SCAN_FAILED",
-                     "CHECKS_REQUIRED", "GIT_FAILED")
+                     "CHECKS_REQUIRED", "GIT_FAILED",
+                     "GIT_CONDITIONAL_INCLUDE")
 
 
 @dataclass
@@ -95,9 +97,11 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
             continue
         why = steps[aid][MERGE_STEP]
         commit = None if r["status"] == "done" else branch_commit(r["repo_path"], r["branch"])
-        if r["status"] == "done" or commit != why.get("commit"):
+        # While git is not run in the repo, no commit can be read: that says nothing about the branch having moved.
+        unread = why.get("code") == "GIT_CONDITIONAL_INCLUDE" and None in (commit, why.get("commit"))
+        if r["status"] == "done" or (commit != why.get("commit") and not unread):
             del steps[aid][MERGE_STEP]
-        elif commit and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
+        elif (commit or unread) and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
             retry.add(aid)
     return {aid: StepFailures("; ".join(d["message"] for d in by_step.values()), aid in retry) for aid, by_step in steps.items() if by_step}
 
@@ -403,7 +407,7 @@ def _approve_spec(conn, pid: str, item: str) -> None:
 
 
 def _head(repo: str) -> str | None:
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
+    r = subprocess.run(["git", "-C", repo, *no_programs(repo), "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
                        env=git_env())
     return r.stdout.strip() if r.returncode == 0 else None
 

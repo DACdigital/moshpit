@@ -106,22 +106,29 @@ def _pinned_git_dir(repo) -> str | None:
     return os.path.realpath(dot_git)
 
 
-def _git(repo, *args, env=None):
+def _git(repo, *args, env=None, protocols: tuple[str, ...] = ()):
     """One git call in `repo`, with GIT_DIR and GIT_COMMON_DIR pinned to the repo's own `.git` (see _pinned_git_dir),
     so git does not discover a repo or follow a .git file or symlink. The pin does not stop git from reading a
     commondir (git 2.43 does, whatever GIT_COMMON_DIR says): `_pinned_git_dir` refuses one on every call, and a
-    commondir written after that check is a race it cannot close. No pin: PushRefused."""
+    commondir written after that check is a race it cannot close. No pin: PushRefused.
+    `protocols` is what this call may use for the network (none: no network). It replaces what `env` says."""
     git_dir = _pinned_git_dir(repo)
     if git_dir is None:
         raise PushRefused(GIT_DIR_MISMATCH)
     base = {k: v for k, v in (git_env() if env is None else env).items() if not _dropped_var(k)}
     base["GIT_DIR"] = base["GIT_COMMON_DIR"] = git_dir
+    base["GIT_ALLOW_PROTOCOL"] = ":".join(protocols)  # it beats every protocol.* key of the config
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
                           timeout=TIMEOUT_S)
 
 
 # Protocols git may use besides ssh. Empty in production; tests that push to a local bare repo set ("file",).
 EXTRA_PROTOCOLS: tuple[str, ...] = ()
+
+
+def _net_protocols() -> tuple[str, ...]:
+    """What GIT_ALLOW_PROTOCOL of a network call names: the same protocols as its `-c` options."""
+    return (*EXTRA_PROTOCOLS, "ssh")
 
 
 def _net_opts(extra: tuple[str, ...] | None = None) -> list[str]:
@@ -393,7 +400,7 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     old = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}", env=env)
     old_sha = old.stdout.strip() if old.returncode == 0 else "none"
     # Repo hooks never run here: this process is not sandboxed and its env names the deploy key.
-    r = _git(repo, *_net_opts(), *argv, env=env)
+    r = _git(repo, *_net_opts(), *argv, env=env, protocols=_net_protocols())
     detail = {**base, "old": old_sha, "new": merge_commit, "range": f"{old_sha[:8]}..{merge_commit[:8]}"}
     if r.returncode != 0:
         # No retry, no force: a rejected push (for example not a fast-forward) waits for a human.
@@ -433,7 +440,8 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
         else:
             with mirror.push_lock(str(config.data_dir_of(conn)), pid):  # a push under way ends first: it cannot remake the branch
                 r = _git(repo, *_net_opts(), "push", "origin", "--delete", f"refs/heads/{branch}",
-                         env={**env, "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
+                         env={**env, "LC_ALL": "C"},  # LC_ALL: the "does not exist" check reads English
+                         protocols=_net_protocols())
             err = (r.stderr or r.stdout).strip()
             if r.returncode == 0:
                 outcome, action = "deleted", "remote branch deleted"
