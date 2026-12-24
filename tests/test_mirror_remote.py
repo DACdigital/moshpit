@@ -461,6 +461,8 @@ def test_the_history_questions_of_a_push(made, data, remote):
     assert not mirror_remote.contains(*at, sha=sha, older="main")
     count = partial(mirror_remote.count_ahead, *at, sha=sha)
     assert (count(base=first, start=first), count(base=first, start=sha)) == (0, 1)
+    beside = put_task_branch(made, remote, "b")
+    assert count(base=first, start=beside) is None
     assert [count(base=None, start=sha), count(base=first, start=None), count(base=first, start=ANY),
             count(base=ANY, start=sha)] == [None] * 4
 
