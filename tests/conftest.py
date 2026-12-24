@@ -179,6 +179,17 @@ def fake_push_files(folder, data_dir, pid):
     return str(key)
 
 
+@pytest.fixture
+def repo_hooks_run():
+    """For a test that uses a repo hook to make a real git step fail: moshpit's git calls run no hook, so this one
+    option is replaced (by a repeat of another) in this test only."""
+    from moshpit import privacy
+    at = privacy.NO_PROGRAMS.index("core.hooksPath=/dev/null")
+    privacy.NO_PROGRAMS[at] = "gc.auto=0"
+    yield
+    privacy.NO_PROGRAMS[at] = "core.hooksPath=/dev/null"
+
+
 def init_repo(path):
     """A git repo on branch main with one commit."""
     path.mkdir()

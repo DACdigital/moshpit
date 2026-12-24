@@ -96,6 +96,7 @@ def test_commit_paths_with_nothing_to_commit_is_none_even_when_the_twin_is_stage
     assert _staged(repo) == [ft]  # the twin is still staged: nothing of ours touched it
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 @pytest.mark.parametrize("name,twin", NAMES + DIRS)
 def test_failed_commit_leaves_nothing_of_ours_staged_and_the_twin_alone(repo, name, twin):
     fn, ft = _files(repo, name, twin, is_dir=_is_dir(name, twin))
@@ -105,19 +106,24 @@ def test_failed_commit_leaves_nothing_of_ours_staged_and_the_twin_alone(repo, na
     _put(repo, fn, "name-2\n")
     _put(repo, ft, "twin-2\n")
     run_git(repo, "add", "-A", "--", f":(literal){ft}")  # stage the twin only
-    run_git(repo, "config", "commit.cleanup", "no-such-mode")  # git add works, git commit fails
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
     with pytest.raises(GateError):
         gitio.commit_paths(repo, [name], "note")
     assert _staged(repo) == [ft]  # our path is unstaged again; the twin's own staging is not ours to undo
     assert (repo / fn).read_text() == "name-2\n"  # the working file keeps its change
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 @pytest.mark.parametrize("name,twin", NAMES)
 def test_failed_commit_with_nothing_else_staged_leaves_nothing_staged(repo, name, twin):
     _put(repo, name, "name-1\n")
     _commit_all(repo, "base")
     _put(repo, name, "name-2\n")
-    run_git(repo, "config", "commit.cleanup", "no-such-mode")  # git add works, git commit fails
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
     with pytest.raises(GateError):
         gitio.commit_paths(repo, [name], "note")
     assert _staged(repo) == []

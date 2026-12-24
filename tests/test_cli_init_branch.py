@@ -195,10 +195,15 @@ def test_an_unexpected_error_after_the_commit_says_what_was_left(tmp_path, capsy
     assert "Add moshpit project definition" in _log(repo)
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, capsys):
     repo = _new_repo(tmp_path / "r", "master")
     _commit(repo)
-    run_git(repo, "config", "commit.cleanup", "no-such-mode")  # git add works, git commit fails
+    hooks = repo.parent / (repo.name + "-hooks")  # a hook that refuses the commit; set for this tmp repo only
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    run_git(repo, "config", "core.hooksPath", str(hooks))
     before, dbp = _log(repo), tmp_path / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 1
     cap = capsys.readouterr()
@@ -209,11 +214,16 @@ def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, 
     assert _log(repo) == before
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_write_template_names_a_failed_commit_without_a_path(tmp_path):
     from moshpit.template import CommitFailed, write_template
     repo = _new_repo(tmp_path / "r", "master")
     _commit(repo)
-    run_git(repo, "config", "commit.cleanup", "no-such-mode")
+    hooks = repo.parent / (repo.name + "-hooks")
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    run_git(repo, "config", "core.hooksPath", str(hooks))
     with pytest.raises(CommitFailed) as e:
         write_template(repo, "r")
     assert str(e.value) == (".moshpit/ was written but not committed; commit it yourself, "
