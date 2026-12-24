@@ -257,6 +257,8 @@ export const api = {
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
     get<{ items: Approval[]; crew_answered?: number }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
+  waitingApprovals: (pid: string) =>
+    get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ waiting: 'true', inbox: 'false' })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
   decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>

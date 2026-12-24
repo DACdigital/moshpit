@@ -88,7 +88,7 @@ export default function ProjectHome() {
   const nav = useNavigate()
   const { overview } = useStore()
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
-  const appr = useAsync(() => api.approvals(pid!, undefined, false), [pid], tick)
+  const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
 
   // /next may not exist yet: use the overview card as a fallback.

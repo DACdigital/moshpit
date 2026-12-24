@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
@@ -48,6 +48,8 @@ STEP_FAILED = "decision step failed"  # the audit action of a step after a decis
 
 
 MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
+# The refusals a person can clear without a new commit, so that the same approval can still merge.
+MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "GIT_FAILED")
 
 
 @dataclass
@@ -56,34 +58,47 @@ class StepFailures:
     merge_retry: bool  # the approved merge did not happen, and asking for it again can work
 
 
+def branch_commit(repo: str, branch: str | None) -> str | None:
+    """The commit a task branch is at, None when git cannot say (the branch is gone)."""
+    try:
+        return gitsafe.branch_sha(repo, branch or "")
+    except (GateError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, StepFailures]:
     """Approval id -> what failed after the decision: its note, cover or exception entry (or accepted design file) was
-    not saved, or its merge did not happen. A merge counts until the task is done. Derived from the failure audit
+    not saved, or its merge did not happen. A merge counts until the task is done or its branch has another commit. Derived from the failure audit
     rows, so it holds after a reload, in another tab and for another human. A reverse of the approval starts it over:
     the warning is gone until a step fails again. The text has no path."""
     sql = "SELECT object_id, action, detail FROM audit_event WHERE project_id = ? AND object_type = 'approval' AND action IN (?, ?)"
     args: list = [project_id, STEP_FAILED, "reversed approval"]
     if approval_id:
         sql, args = sql + " AND object_id = ?", [*args, approval_id]
-    steps: dict[str, dict[str, str]] = {}
+    steps: dict[str, dict[str, dict]] = {}
     for r in conn.execute(sql + " ORDER BY id", args):
         if r["action"] != STEP_FAILED:
             steps.pop(r["object_id"], None)
             continue
         d = json.loads(r["detail"] or "{}")
         if d.get("message"):
-            steps.setdefault(r["object_id"], {})[d.get("step", "")] = d["message"]
+            steps.setdefault(r["object_id"], {})[d.get("step", "")] = d
     retry = set()
     for aid in [k for k, by_step in steps.items() if MERGE_STEP in by_step]:
-        r = conn.execute("SELECT t.status, NOT EXISTS (SELECT 1 FROM approval b WHERE"
+        r = conn.execute("SELECT t.status, t.branch, p.repo_path, NOT EXISTS (SELECT 1 FROM approval b WHERE"
                          " b.project_id = a.project_id AND b.task_id = a.task_id AND b.gate = 'merge' AND"
                          " b.rowid > a.rowid) AS current FROM approval a JOIN task t ON t.project_id = a.project_id"
-                         " AND t.id = a.task_id WHERE a.project_id = ? AND a.id = ?", (project_id, aid)).fetchone()
-        if r and r["status"] == "done":
+                         " AND t.id = a.task_id JOIN project p ON p.id = a.project_id"
+                         " WHERE a.project_id = ? AND a.id = ?", (project_id, aid)).fetchone()
+        if not r:
+            continue
+        why = steps[aid][MERGE_STEP]
+        commit = None if r["status"] == "done" else branch_commit(r["repo_path"], r["branch"])
+        if r["status"] == "done" or commit != why.get("commit"):
             del steps[aid][MERGE_STEP]
-        elif r and r["status"] == "review" and r["current"]:  # the two things merge_task asks for
+        elif commit and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
             retry.add(aid)
-    return {aid: StepFailures("; ".join(by_step.values()), aid in retry) for aid, by_step in steps.items() if by_step}
+    return {aid: StepFailures("; ".join(d["message"] for d in by_step.values()), aid in retry) for aid, by_step in steps.items() if by_step}
 
 
 def _with_failures(a: dict, failures: dict[str, StepFailures]) -> dict:
@@ -93,14 +108,18 @@ def _with_failures(a: dict, failures: dict[str, StepFailures]) -> dict:
 
 
 def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None = None,
-                   inbox: bool | None = None) -> list[dict]:
-    """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those."""
+                   inbox: bool | None = None, waiting: bool = False) -> list[dict]:
+    """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those. waiting=True gives
+    only what waits for a person: the open ones and the approved merges to retry."""
     sql, args = "SELECT * FROM approval WHERE project_id = ?", [project_id]
     if status:
         sql, args = sql + " AND status = ?", [*args, status]
     if inbox is not None:
         sql += (" AND gate IN ('question','proposal')" if inbox else " AND gate NOT IN ('question','proposal')")
     failures = step_failures(conn, project_id)
+    if waiting:
+        retry = [aid for aid, f in failures.items() if f.merge_retry]
+        sql, args = sql + f" AND (status = 'open' OR id IN ({','.join('?' * len(retry))}))", [*args, *retry]
     return [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
 
 
