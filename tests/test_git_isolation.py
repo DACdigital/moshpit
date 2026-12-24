@@ -80,6 +80,18 @@ def test_ensure_identity_adds_only_what_is_missing(tmp_path):
     assert template.ensure_identity(repo, "p") is False
 
 
+def test_ensure_identity_keeps_an_identity_from_an_included_file(tmp_path):
+    from moshpit import template
+    repo, included = tmp_path / "top", tmp_path / "work.gitconfig"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    included.write_text("[user]\n\tname = someone\n")
+    git("-C", str(repo), "config", "include.path", str(included))
+    assert template.ensure_identity(repo, "p") is True
+    included.unlink()  # an agent cannot read a file outside the project: its commits still have the same name
+    assert git("-C", str(repo), "config", "--local", "--get-regexp", "^user").stdout.splitlines() == [
+        "user.name someone", "user.email p-po@noreply.invalid"]
+
+
 def test_ensure_identity_through_a_symlink_to_the_top_of_a_repo(tmp_path):
     from moshpit import template
     repo = tmp_path / "real"
