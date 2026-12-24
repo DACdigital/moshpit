@@ -279,6 +279,7 @@ def test_an_odd_file_name_still_heads_its_lines(repo, name):
     p = changed(repo, {name: (FILE, "x\n")}).payload()
     header, = (line for line in p["config_diff"].split("\n") if line.startswith("+++ "))
     assert header == f"+++ b/{p['config_changed'][0]}" and header.endswith("b.md")
+    assert p["config_diff"].startswith("diff --git a/{0} b/{0}\n".format(p["config_changed"][0]))
 
 
 def test_a_file_that_becomes_a_folder_shows_each_file_once(repo):
