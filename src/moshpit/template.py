@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit import branchname
-from moshpit.gitsafe import no_programs
+from moshpit.gitsafe import host_env, no_programs
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe, write_new_under
@@ -35,7 +35,7 @@ def slugify(name: str) -> str:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, text=True, check=check, env=git_env())
+    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, text=True, check=check, env=host_env(repo))
 
 
 def identity_args(repo: Path) -> list[str]:
@@ -133,7 +133,7 @@ def _is_repo_top(repo: Path) -> bool:
     and not a linked worktree (its `git config --local` writes the config shared with the main repo). The parent
     is a ceiling, so git cannot look above `repo` for an enclosing repo."""
     real = Path(repo).resolve()
-    env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
+    env = {**host_env(real), "GIT_CEILING_DIRECTORIES": str(real.parent)}
     r = subprocess.run(["git", "-C", str(real), *no_programs(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
                         "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
     lines = r.stdout.splitlines()

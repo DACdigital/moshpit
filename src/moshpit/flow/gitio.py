@@ -6,8 +6,8 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.gitsafe import no_programs
-from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_env, git_identity_args, safe_text, scrub_paths
+from moshpit.gitsafe import host_env, no_programs
+from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_identity_args, safe_text, scrub_paths
 from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
@@ -23,7 +23,7 @@ def _plain(args: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True, env=git_env())
+    r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True, env=host_env(repo))
     if check and r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r
@@ -31,7 +31,7 @@ def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.Complete
 
 def git_bytes(repo: Path | str, *args: str) -> subprocess.CompletedProcess[bytes]:
     """`git` with the output as bytes, for `-z` lists: a file name need not be UTF-8. The caller checks returncode."""
-    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, env=git_env())
+    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, env=host_env(repo))
 
 
 def head(repo: Path | str, ref: str = "HEAD") -> str | None:
@@ -62,7 +62,7 @@ def identity_args(repo: Path | str) -> list[str]:
 
 def commit_paths(repo: Path | str, paths: list[str], message: str, *, force: bool = False) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed.
-    git_env() makes every path literal: a name with a glob character in it (`a*`) is that one file.
+    `host_env` makes every path literal: a name with a glob character in it (`a*`) is that one file.
     `force` also stages a path the project's .gitignore covers: for a file the human chose to add."""
     with REPO_LOCK:
         try:
@@ -142,7 +142,7 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
     Raises GitReadError when git itself fails: the answer is then unknown."""
     def run(*args: str) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, env=git_env())
+            return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, env=host_env(repo))
         except OSError as e:
             raise GitReadError(type(e).__name__) from None
 

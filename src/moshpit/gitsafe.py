@@ -43,13 +43,44 @@ from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 # ---------------------------------------------------------------- the options of a call on a repo
 
 
+def _common_dir(path: Path | str) -> Path | None:
+    """The common git dir of the repo or worktree that holds `path`, by the layout alone: no `commondir` file is read.
+    None where there is no repo."""
+    here = Path(path).resolve()
+    for d in (here, *here.parents):
+        dot = d / ".git"
+        if dot.is_dir():
+            return dot
+        if dot.is_file():
+            try:
+                text = read_text_safe(dot, max_bytes=4096)
+            except (OSError, ValueError):
+                return None
+            if not text.startswith("gitdir:"):
+                return None
+            gitdir = (d / text.removeprefix("gitdir:").strip()).resolve()
+            common = gitdir.parent.parent  # <common>/worktrees/<id> is a worktree; a submodule's gitdir stands alone
+            return common if gitdir.parent.name == "worktrees" and (common / "HEAD").is_file() else gitdir
+    return None
+
+
+def host_env(repo: Path | str) -> dict[str, str]:
+    """The env of a git call on a project repo or one of its worktrees: `git_env` and the common git dir. Without it git
+    takes the config, and the attributes, from wherever a `commondir` file says."""
+    env = git_env()
+    common = _common_dir(repo)
+    if common:
+        env["GIT_COMMON_DIR"] = str(common)
+    return env
+
+
 def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
     """NO_PROGRAMS, and the switch-off of every hook that the config of `repo` or of a submodule of it defines. Git 2.54
     and later runs such a hook without a hook file. It goes off by its name: the switch of a whole event does not hold
-    when the config also uses the event's name as a hook's name. `env` is that of the call (`git_env` by default).
+    when the config also uses the event's name as a hook's name. `env` is that of the call (`host_env(repo)` by default).
     Raises GateError 409 when the repo's own config has a conditional include: git reads it again in a new worktree and
     may then find other settings than the ones listed here."""
-    names = _hook_names(Path(repo), git_env() if env is None else env)
+    names = _hook_names(Path(repo), host_env(repo) if env is None else env)
     # --config-env, not -c: a name may hold `=`, where -c would cut the key.
     return [*NO_PROGRAMS, *(f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" for name in sorted(names))]
 
@@ -88,7 +119,7 @@ def _hook_names(repo: Path, env: Mapping[str, str], at: str = "") -> set[str]:
     for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
         path = entry.partition("\t")[2]
         if entry.startswith("160000 ") and (repo / path / ".git").exists():
-            names |= _hook_names(repo / path, git_env(), f"{at}/{path}" if at else path)
+            names |= _hook_names(repo / path, host_env(repo / path), f"{at}/{path}" if at else path)
     return names
 
 

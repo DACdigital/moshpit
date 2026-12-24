@@ -1,5 +1,6 @@
 """Merge a reviewed task branch into main, then a guarded push if configured. Conflicts park the task as stuck."""
 
+import os
 import sqlite3
 from pathlib import Path
 from typing import NoReturn
@@ -193,6 +194,9 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
     approval = approvals.get(conn, pid, latest["id"])
     main = project["main_branch"]
+    if os.path.lexists(os.path.join(repo, ".git", "commondir")):  # git reads branches through it, whatever the env says
+        raise GateError(409, "GIT_COMMONDIR", "the project repo has a .git/commondir file, which a main checkout never "
+                        "has. Nothing was merged. Remove .git/commondir, then ask for the merge again")
     cur = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()  # a full ref name: no tag can match it
     if cur != f"refs/heads/{main}":
         raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur.removeprefix('refs/heads/') or 'no branch'}', "
