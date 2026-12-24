@@ -270,12 +270,13 @@ def test_a_merge_of_a_repo_with_a_commondir_file_says_so_and_can_be_retried(gate
     assert f.task(tid)["status"] == "done"
 
 
-@pytest.mark.parametrize("when", ["after the merge preview", "as git merges, and it stays", "as git merges, then it goes"])
+@pytest.mark.parametrize("when", ["after the merge preview", "as git merges, and it stays", "as git merges, then it goes",
+                                  "as git merges, and it names nothing"])
 def test_a_commondir_file_that_appears_during_a_merge_leaves_the_task_open(gate, tmp_path, monkeypatch, when):
     f, tid, aid = gate
     before = run_git(f.repo, "rev-parse", "main")
     file = f.repo / ".git" / "commondir"
-    plant = lambda: file.write_text(f"{copy_of_the_git_folder(f, tmp_path)}\n")  # noqa: E731
+    plant = lambda: file.write_text(f"{tmp_path / 'nowhere' if when.endswith('nothing') else copy_of_the_git_folder(f, tmp_path)}\n")  # noqa: E731
     check, git = merge.merge_guard.check, merge.git
 
     def preview(*args, **kwargs):

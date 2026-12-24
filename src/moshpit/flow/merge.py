@@ -222,6 +222,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             sha, check=False)
     if r.returncode != 0:
+        _refuse_commondir(repo)  # git may have failed because of the file: say so, and leave the task in review
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)
         lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
