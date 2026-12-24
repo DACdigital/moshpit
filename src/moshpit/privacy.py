@@ -56,17 +56,18 @@ def cut_file_quotes(text: str) -> str:
     return _YAML_QUOTE.sub("", _cap(text))
 
 
-# The fixed starts of keys, once for the cleaners here, `key_kinds` and `secret_line`.
+# The fixed starts of keys, once for the cleaners here, `key_kinds` and `secret_line`. Each also ends normal words (task-,
+# highs_, disk_live_, wxapp-). So no letter or digit may stand before one, except the last one of an escape: \n, \x0a,
+# \u000a, \303 or %20.
+_EDGE = (r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv0])|(?<=\\[0-7]{3})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})"
+         r"|(?<=%[0-9A-Fa-f]{2}))")
 _GITHUB, _GITLAB, _SLACK = r"(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)", r"(?:glpat|gldt|glrt)-", r"(?:xox[a-z]?|xapp)-"
-_FORGE = rf"(?:{_GITHUB}|{_GITLAB}|{_SLACK})"
-# Only `sk-` also ends normal words (task-, disk-). So no letter or digit may stand before it, except the last one of an
-# escape: \n, \x0a, \u000a, \303 or %20. The other starts count wherever they stand.
-_API = (r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv0])|(?<=\\[0-7]{3})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})"
-        r"|(?<=%[0-9A-Fa-f]{2}))sk-")
-_AWS, _GOOGLE, _STRIPE = r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", r"AIza[\w-]{30,}", r"(?:sk|rk)_live_"
+_API, _STRIPE = "sk-", r"(?:sk|rk)_live_"
+_FORGE = rf"{_EDGE}(?:{_GITHUB}|{_GITLAB}|{_SLACK})"
+_AWS, _GOOGLE = r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", r"AIza[\w-]{30,}"
 _PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 # Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
-_TOKEN = re.compile(rf"(?:{_API}[\w-]{{8,}}|{_FORGE}[\w-]*)", re.IGNORECASE)
+_TOKEN = re.compile(rf"(?:{_EDGE}{_API}[\w-]{{8,}}|{_FORGE}[\w-]*)", re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
 # A whole URL, read once. Its query is cut: a key of a package index or a remote sits there.
 _URL = re.compile(r"\b\w+://[^\s\"'`<>]*")
@@ -100,7 +101,7 @@ _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|se
 # marks, the next line that is not empty goes too.
 _REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
 _PEM = re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)")
-_CLOUD_KEY = re.compile(rf"(?:{_AWS}|{_GOOGLE}|{_STRIPE}[\w-]{{8,}})")
+_CLOUD_KEY = re.compile(rf"{_EDGE}(?:{_AWS}|{_GOOGLE}|{_STRIPE}[\w-]{{8,}})")
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
 _CONFIG_SECRETS = (
     (_PEM, "<secret>"),
@@ -119,19 +120,23 @@ _CONFIG_SECRETS = (
 # is below that of a real key. Every pattern takes the rest of its word, so none reads a character twice: linear.
 _KEY_KINDS = tuple((kind, re.compile(shape)) for kind, shape in (
     ("private key", rf"-----BEGIN {_PEM_MARK}"),
-    ("GitHub token", rf"{_GITHUB}\w{{30,}}"),
-    ("GitLab token", rf"{_GITLAB}[\w-]{{20,}}"),
-    ("Slack token", rf"{_SLACK}[\w-]{{30,}}"),
-    ("AWS access key", _AWS),
-    ("Google API key", _GOOGLE),
-    ("Stripe live key", rf"{_STRIPE}\w{{20,}}"),
+    ("GitHub token", rf"{_EDGE}{_GITHUB}\w{{30,}}"),
+    ("GitLab token", rf"{_EDGE}{_GITLAB}[\w-]{{20,}}"),
+    ("Slack token", rf"{_EDGE}{_SLACK}[\w-]{{30,}}"),
+    ("AWS access key", _EDGE + _AWS),
+    ("Google API key", _EDGE + _GOOGLE),
+    ("Stripe live key", rf"{_EDGE}{_STRIPE}\w{{20,}}"),
 ))
-_API_WORD = re.compile(rf"{_API}([\w-]{{20,}})")
+_API_WORD = re.compile(rf"{_EDGE}{_API}([\w-]{{20,}})")
 _API_RUN = re.compile(r"\w{20}")  # without a dash: `sk-loading-spinner-container-wide` is a name
+# Whether a text has the start of a key at all: fast, so ordinary lines cost nothing.
+_ANY_KEY = re.compile("|".join(("-----BEGIN ", _GITHUB, _GITLAB, _SLACK, _API, _STRIPE, _AWS, _GOOGLE)))
 
 
 def _whole_keys(text: str) -> list[tuple[str, int]]:
     """The kind of each whole key in a text, and where the first one of that kind starts."""
+    if not _ANY_KEY.search(text):
+        return []
     found = [(kind, m.start()) for kind, shape in _KEY_KINDS if (m := shape.search(text))]
     api = next((word for word in _API_WORD.finditer(text) if _API_RUN.search(word[1])), None)
     return [*found, ("API key (sk-)", api.start())] if api else found
@@ -168,7 +173,7 @@ def _hide_config_secrets(text: str) -> str:
 # linear. A login is `user:password@` before the first slash of a URL. A placeholder (/home/$USER) names nobody.
 _REAL_SECRETS = (
     _CLOUD_KEY, _JWT,
-    re.compile(rf"(?:{_API}|{_FORGE})(?=[\w-]{{0,200}}\d)[\w-]{{16,}}", re.IGNORECASE),
+    re.compile(rf"(?:{_EDGE}{_API}|{_FORGE})(?=[\w-]{{0,200}}\d)[\w-]{{16,}}", re.IGNORECASE),
     re.compile(r"\bBearer[ \t]+(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{16,}", re.IGNORECASE),
     re.compile(r"://[^\s/@:]*:[^\s/]+@"),
     re.compile(rf"(?<![A-Za-z0-9])(?!/\w+/[$*{{~]){_HOME_DIR.pattern}"),
