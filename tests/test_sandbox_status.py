@@ -3,6 +3,7 @@ import logging
 
 from fastapi.testclient import TestClient
 
+from moshpit import sandbox
 from moshpit.api import create_app
 from moshpit.workers import claude
 
@@ -55,3 +56,15 @@ def test_no_warning_when_the_sandbox_can_run(tmp_path, monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         create_app(tmp_path / "db" / "m.db")
     assert not any("sandbox" in r.getMessage().lower() for r in caplog.records)
+
+
+def test_status_says_when_no_agent_run_can_start(monkeypatch):
+    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
+    monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
+    monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
+    monkeypatch.setattr(sandbox, "nested_available", lambda: (False, "the system refused"))
+
+    s = claude.sandbox_status()
+
+    assert not s["ok"] and s["enabled"] and not s["missing"]
+    assert "the system refused" in s["message"] and "Project commands still run" in s["message"]
