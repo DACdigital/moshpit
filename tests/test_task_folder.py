@@ -229,7 +229,7 @@ def test_a_folder_that_somebody_else_made_meanwhile_is_left_alone(repo, monkeypa
     m = WorktreeManager(repo)
 
     def other():
-        m.path_for("T-1").mkdir()
+        m.path_for("T-1").mkdir(exist_ok=True)  # runs after each update-ref, the cleanup's too
         (m.path_for("T-1") / "theirs").write_text("x\n")
 
     around(monkeypatch, "run", "update-ref", other)
