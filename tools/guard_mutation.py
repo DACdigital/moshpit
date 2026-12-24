@@ -545,7 +545,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
               f"body: {EXEMPT_PREFIX}<file>: <guard text>: <reason>")
         return 1
     if incomplete:
-        print(f"guard-mutation: INCOMPLETE {detail}; CI does not run this check, so say so in the PR")
+        print(f"guard-mutation: INCOMPLETE {detail}; the guards listed as not checked need a look by hand")
         return 3
     print(f"guard-mutation: PASS {detail}")
     return 0

@@ -90,6 +90,7 @@ guards=(
   tests/test_check_raw_exceptions.py
   tests/test_command_routes.py
   tests/test_commands_store.py
+  tests/test_forge_no_env_scan.py
   tests/test_git_pinned_calls.py
   tests/test_gitsafe_hygiene.py
   tests/test_hygiene.py
