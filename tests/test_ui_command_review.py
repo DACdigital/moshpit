@@ -546,7 +546,7 @@ def test_a_waiting_owner_shows_in_your_move(server, open_home):
     assert "Agents run on the Claude seat of ada." in offer.inner_text()
     offer.get_by_role("button", name="Adopt seat owner").click()
     page.get_by_text("Claude seat: ada").wait_for()
-    assert page.get_by_text("Agents are waiting for you to accept the seat owner").count() == 0
+    page.get_by_text("Agents are waiting for you to accept the seat owner").wait_for(state="detached")  # its own reload
 
 
 def test_kept_hosts_say_nobody_accepted_them(server, open_home):
