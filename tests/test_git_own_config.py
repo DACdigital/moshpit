@@ -52,6 +52,7 @@ def test_an_entry_of_the_own_config_is_refused(made, tmp_path, monkeypatch, key,
     value = (value or str(prog)).replace("{repo}", str(repo)).replace("{tmp}", str(tmp_path))
     run_git(repo, "config", key, value)
     message = refused(repo, key)
+    assert "your own git config" not in message  # moshpit does not read it, so that is no place to keep a setting
     if key == "include.path":
         assert f"--fixed-value --unset-all include.path {shlex.quote(value)}" in message
     elif key.startswith("merge."):
