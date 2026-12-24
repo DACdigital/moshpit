@@ -274,8 +274,8 @@ def test_the_text_git_puts_beside_the_line_numbers_is_not_on_the_card(repo):
     assert "@@ -7,3 +7,4 @@" in got
 
 
-def test_a_file_name_with_a_home_folder_still_heads_its_lines(repo):
-    name = f".moshpit/roles/a-{HOME}/b.md"
+@pytest.mark.parametrize("name", [f".moshpit/roles/a-{HOME}/b.md", ".moshpit/roles/a\u202eb.md"])
+def test_an_odd_file_name_still_heads_its_lines(repo, name):
     p = changed(repo, {name: (FILE, "x\n")}).payload()
     header, = (line for line in p["config_diff"].split("\n") if line.startswith("+++ "))
     assert header == f"+++ b/{p['config_changed'][0]}" and header.endswith("b.md")
