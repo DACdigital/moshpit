@@ -297,8 +297,8 @@ def test_a_folder_that_cannot_be_read_is_refused(conn, repo):
 
 def test_a_merge_git_cannot_work_out_is_refused(conn, repo):
     c = Case(conn, repo, branch={"base.txt": (FILE, "b\n")}, main_later={"base.txt": (FILE, "m\n")})
-    blob = run_git(repo, "rev-parse", "main~1:base.txt")
-    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()  # the common version of the file is gone
+    blob = run_git(repo, "rev-parse", "main:base.txt")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()  # main's version: only the merge reads it
     c.refused("MERGE_CHECK_ERROR")
 
 

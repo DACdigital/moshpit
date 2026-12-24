@@ -310,6 +310,9 @@ NEAR_MISSES = {
     "ls-remote patterns": [("remote", None, ["ls-remote", "--refs"], [URL, p], []) for p in (
         "refs/heads/task/*x", "refs/heads/task/a*", "refs/heads/task/\n", "refs/heads/task/a\n", "refs/heads/*",
         "refs/heads/task/a/b", "refs/heads/task/*/", "refs/tags/*")],
+    "ls-remote main": [("remote", None, ["ls-remote", "--refs"], [URL, *r], []) for r in (
+        ["refs/heads/main\n"], ["refs/heads/main*"], ["refs/heads/"], ["refs/heads/-x"], ["refs/heads/a..b"], ["main"],
+        ["refs/tags/main"], ["refs/heads/main", "refs/heads/dev"], ["refs/heads/task/a", "refs/heads/main"])],
     "remote urls": [("remote", None, ["ls-remote", "--refs"], [u], []) for u in (
         "ssh://git@host/x.git\n", "ssh://git@host/x.git junk", "ssh://git@host/x.git;", "git@host:x.git\n",
         "git@host:x.git;", "git@host:x.git x", "ssh://git@host:99999999/x.git", "ssh://-oProxy@host/x.git",

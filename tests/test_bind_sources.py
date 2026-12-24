@@ -257,12 +257,12 @@ def test_no_bind_source_is_a_symlink_to_home_or_a_secret(world, monkeypatch, cal
 
 
 BIND_FLAGS = {"--bind", "--ro-bind", "--bind-try", "--ro-bind-try", "--dev-bind", "--dev-bind-try"}
-# The only functions that may write a path bind: the fixed system dirs, and the probe that binds /.
-PATH_BIND_FUNCS = {"_bind_system", "available"}
+# The only functions that may write a path bind: the fixed system dirs, and the two probes that bind / to run `true`.
+PATH_BIND_FUNCS = {"_bind_system", "available", "nested_available"}
 
 
 def test_no_path_bind_outside_the_fixed_system_dirs():
-    """Every source an agent can write is bound by fd: a path-bind flag appears nowhere in src/ but in the two
+    """Every source an agent can write is bound by fd: a path-bind flag appears nowhere in src/ but in the
     functions above. Every fd bind in build_bwrap names its source, and the names are sandbox.BIND_SOURCES."""
     import ast
     found, labels = set(), set()
