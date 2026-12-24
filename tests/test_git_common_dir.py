@@ -84,3 +84,36 @@ def test_an_attributes_file_alone_starts_nothing(made):  # noqa: F811
     (repo / "README.md").write_text("changed\n")
     every_call(repo, head)
     assert not marker.exists()
+
+
+def layout(top, name):
+    """A folder of the named repo layout, under `top`."""
+    repo = init_repo(top / "r")
+    if name == "subfolder":
+        (repo / "d").mkdir()
+        return repo / "d"
+    if name in ("linked worktree", "relative pointer"):
+        run_git(repo, "worktree", "add", "-q", "-b", "side", str(top / "wt"), "main")
+        if name == "relative pointer":
+            (top / "wt" / ".git").write_text("gitdir: ../r/.git/worktrees/wt\n")
+        return top / "wt"
+    if name.startswith("separate git dir"):
+        where = top / ("worktrees" if name.endswith("worktrees") else "stores") / "g"
+        where.parent.mkdir()
+        run_git(top, "init", "-q", f"--separate-git-dir={where}", str(top / "sep"))
+        return top / "sep"
+    if name == "no gitdir line":
+        (top / "odd").mkdir()
+        (top / "odd" / ".git").write_text("../r/.git\n")
+        return top / "odd"
+    return repo
+
+
+@pytest.mark.parametrize("name", ["main checkout", "subfolder", "linked worktree", "relative pointer",
+                                  "separate git dir", "separate git dir under worktrees", "no gitdir line"])
+def test_the_common_dir_is_the_one_git_names(tmp_path, name):
+    folder = layout(tmp_path, name)
+    git = subprocess.run(["git", "-C", str(folder), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True)
+    named = gitsafe.host_env(folder).get("GIT_COMMON_DIR")
+    assert named == (git.stdout.strip() if git.returncode == 0 else None)

@@ -7,6 +7,7 @@ the bus (after commit), so the UI and waiting workers can react.
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 from dataclasses import dataclass
@@ -63,7 +64,10 @@ class StepFailures:
 
 
 def branch_commit(repo: str, branch: str | None) -> str | None:
-    """The commit a task branch is at, None when git cannot say (the branch is gone)."""
+    """The commit a task branch is at, None when git cannot say: the branch is gone, or a `.git/commondir` file makes
+    git read the branches of another folder."""
+    if os.path.lexists(os.path.join(repo, ".git", "commondir")):
+        return None
     try:
         return gitsafe.branch_sha(repo, branch or "")
     except (GateError, OSError, ValueError, subprocess.SubprocessError):
