@@ -93,7 +93,8 @@ class EngineGate:
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
-        conn, fx = self._connect(), {}
+        conn = self._connect()
+        fx: dict = {}
         try:
             a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
                                  decider_id=decided_by, note=reason, effects=self._effects(conn, fx))
@@ -103,7 +104,8 @@ class EngineGate:
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *, project_id: str) -> dict:
         """The lead answers a crew question (moshpit_answer); allowed only when the question is set to the lead."""
-        conn, fx = self._connect(), {}
+        conn = self._connect()
+        fx: dict = {}
         try:
             a = approvals.decide(conn, self.bus, project_id, approval_id, "answer", decider_kind="lead",
                                  decider_id=decided_by, note=reason, answer=answer, effects=self._effects(conn, fx))
