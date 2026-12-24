@@ -31,15 +31,65 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import git_env
+from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
-NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
+
+# ---------------------------------------------------------------- the options of a call on a repo
+
+
+def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
+    """NO_PROGRAMS, and the switch-off of every hook that the config of `repo` or of a submodule of it defines. Git 2.54
+    and later runs such a hook without a hook file. It goes off by its name: the switch of a whole event does not hold
+    when the config also uses the event's name as a hook's name. `env` is that of the call (`git_env` by default).
+    Raises GateError 409 when the repo's own config has a conditional include: git reads it again in a new worktree and
+    may then find other settings than the ones listed here."""
+    names = _hook_names(Path(repo), git_env() if env is None else env)
+    # --config-env, not -c: a name may hold `=`, where -c would cut the key.
+    return [*NO_PROGRAMS, *(f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" for name in sorted(names))]
+
+
+def _refuse_include(at: str, scope: str, origin: str, key: str) -> None:
+    """Raise for the conditional include `key`. `at` is the submodule's path, "" for the project itself. The message
+    names no path but those of the entry and of the submodule."""
+    from moshpit.gates.errors import GateError
+    file = Path(origin.removeprefix("file:"))
+    git = f"git -C {shlex.quote(at)} config" if at else "git config"
+    note = ""
+    if file.name in ("config", "config.worktree") and ".git" in file.parts:
+        where = "--worktree" if scope == "worktree" else "--local"
+    else:
+        where = f"--file <path of {shlex.quote(file.name)}>"
+        note = f" The entry is in `{file.name}`, which an include.path pulls in."
+    raise GateError(409, "GIT_CONDITIONAL_INCLUDE", (
+        f"moshpit does not run git here: the repository's own git config has a conditional include, `{key}`. It can "
+        f"give a task worktree other settings than the ones moshpit reads first.{note} To remove it: "
+        f"{git} {where} --unset-all {shlex.quote(key)}"))
+
+
+def _hook_names(repo: Path, env: Mapping[str, str], at: str = "") -> set[str]:
+    def read(*args: str) -> list[str]:
+        r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
+        return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, or no repo yet
+
+    # Every key is listed and filtered here: a pattern of git can miss a name, by the locale.
+    listed = read("config", "-z", "--list", "--name-only", "--show-scope", "--show-origin")
+    names = set()
+    for scope, origin, key in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
+        if key.startswith("includeif.") and scope in ("local", "worktree"):  # the user's own config is left alone
+            _refuse_include(at, scope, origin, key)
+        if key.startswith("hook.") and key.endswith(".event"):
+            names.add(key[len("hook."):-len(".event")])
+    for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
+        path = entry.partition("\t")[2]
+        if entry.startswith("160000 ") and (repo / path / ".git").exists():
+            names |= _hook_names(repo / path, git_env(), f"{at}/{path}" if at else path)
+    return names
 
 
 # ---------------------------------------------------------------- the older pinned calls
@@ -58,7 +108,7 @@ def pinned(repo: Path | str, cwd: Path | str | None = None) -> tuple[list[str], 
     gitdir, common = _locate(repo, cwd)
     env = git_env()
     env.update(GIT_DIR=str(gitdir), GIT_COMMON_DIR=str(common))
-    return list(NO_PROGRAMS), env
+    return no_programs(cwd or repo, env), env
 
 
 def registered_gitdir(repo: Path | str, cwd: Path | str | None = None) -> Path:
@@ -150,7 +200,6 @@ FIXED_C = ("core.fsmonitor=", "core.hooksPath=/dev/null", "gc.auto=0", "maintena
            # no helper program runs on bytes an agent wrote (a signature in a commit): git finds none to start
            "gpg.program=/bin/false", "gpg.ssh.program=/bin/false", "gpg.x509.program=/bin/false")
 
-DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
 _SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*\Z")
 _VERSION = re.compile(r"git version (\d+)\.(\d+)")
 
@@ -256,7 +305,7 @@ def fixed_env(mode: str, git_dir: Path | str, scratch: Path | str, *, common_dir
         raise ValueError("an ssh command goes with remote mode and nothing else")
     env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(scratch), "TMPDIR": str(scratch),
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_DIR": str(git_dir)}
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_DIR": str(git_dir)}
     if mode == "agent":
         if common_dir is None:
             raise ValueError("agent mode pins the common dir too")

@@ -218,7 +218,11 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
         marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
         _stuck(conn, bus, pid, tid, files, marker)
-    merge_commit = head(repo)
+    try:
+        merge_commit = head(repo)  # the merge itself may have brought in an entry for which git is not run
+    except GateError as e:
+        raise GateError(e.status, e.code, f"{main} already has the merge commit, but the task is not done: ask for "
+                        f"the merge again after this. {e.message}") from e
     assert merge_commit is not None  # the merge just succeeded
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,
                                  note=f"merged as {merge_commit[:8]}", via="gate")

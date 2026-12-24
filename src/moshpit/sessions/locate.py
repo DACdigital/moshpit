@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe
+from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, open_safe, plain_files_under
 from moshpit.sessions import SESSION_MAX_BYTES
 
@@ -53,7 +54,7 @@ def repo_cwds(repo: Path) -> list[str]:
     cwds = [str(repo)]
     try:
         r = gitsafe.run(repo, "worktree", "list", "--porcelain", "-z")
-    except (ValueError, OSError, RuntimeError):
+    except (ValueError, OSError, RuntimeError, GateError):
         # RuntimeError: resolve() of a symlink-loop repo path raises inside gitsafe, naming the path; it is
         # not ours to catch there, so a loop counts as a git failure here and no path-carrying error escapes
         return cwds

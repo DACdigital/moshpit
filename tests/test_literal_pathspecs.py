@@ -96,6 +96,7 @@ def test_commit_paths_with_nothing_to_commit_is_none_even_when_the_twin_is_stage
     assert _staged(repo) == [ft]  # the twin is still staged: nothing of ours touched it
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 @pytest.mark.parametrize("name,twin", NAMES + DIRS)
 def test_failed_commit_leaves_nothing_of_ours_staged_and_the_twin_alone(repo, name, twin):
     fn, ft = _files(repo, name, twin, is_dir=_is_dir(name, twin))
@@ -114,6 +115,7 @@ def test_failed_commit_leaves_nothing_of_ours_staged_and_the_twin_alone(repo, na
     assert (repo / fn).read_text() == "name-2\n"  # the working file keeps its change
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 @pytest.mark.parametrize("name,twin", NAMES)
 def test_failed_commit_with_nothing_else_staged_leaves_nothing_staged(repo, name, twin):
     _put(repo, name, "name-1\n")

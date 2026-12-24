@@ -33,6 +33,8 @@ Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
 
+moshpit does not run git in a repository whose own git config has a conditional include (`includeIf`). The error names the entry and the command that removes it. Includes in your user or system git config are not affected.
+
 ### Linux sandbox
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
@@ -354,18 +356,18 @@ uv run pre-commit install
 
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs; the `pytest` and `git matrix (...)` checks are green only when every part succeeded and the parts together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs the whole suite on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The job also fails on any skipped test outside its short allow list.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does. It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs all three (the full suite, and the `fail-to-pass` and `guard-mutation` jobs). It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 
 - It does not fetch. BASE is compared as it is now, so run `git fetch` first; a stale `origin/main` gives a different diff than CI sees.
 - CI runs more: `audit.yml` (`uv audit`, `npm audit`, gitleaks, zizmor), the UI build and the Playwright tests. Prepush runs none of them.
-- Related tests are picked from the diff, uncommitted and untracked files included (the run says so). A test is picked when it imports a changed module or names a changed file. A test that reaches a changed module only through other modules is not picked; CI finds it. A change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
+- Related tests are picked from the diff, uncommitted and untracked files included (the run says so). By default a test is picked when it is a touched test file, is named after a changed module, or names a changed file; `--full` also picks every test that imports a changed module. A test that reaches a changed module only through other modules is not picked; CI finds it. With `--full`, a change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
 - A changed file no test is found for is printed as `prepush: unmapped: PATH` (ui/, `conftest.py`, `pyproject.toml`, a module no test names).
-- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`. Push on a line with brackets only when you know CI covers what is listed.
+- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`, and without `--full` it always starts with `short:`. Push on a line with brackets only when you know CI covers what is listed.
 
 ```
-scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; PR_BODY_FILE=path for fail-to-pass)
+scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI
