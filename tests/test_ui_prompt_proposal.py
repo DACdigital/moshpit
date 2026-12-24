@@ -146,3 +146,13 @@ def test_reverse_is_offered_only_where_it_does_something(site, page):  # noqa: F
         c = card(page, site, title)
         expect(c.locator(".verdict")).to_be_visible()
         assert c.get_by_role("button", name="Reverse").count() == buttons, title
+
+
+def test_the_gates_screen_says_what_automatic_means_for_a_prompt(site, page):  # noqa: F811
+    from playwright.sync_api import expect
+
+    page.goto(f"{site.url}/#/p/demo/gates")
+    row = page.locator("tr", has_text="New role")
+    expect(row).to_contain_text("Automatic also applies the lead's prompt changes for other agents, with nobody looking first.")
+    expect(page.get_by_text("nobody looking first")).to_have_count(1)  # on this gate only
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
