@@ -36,6 +36,6 @@ Out of scope:
 
 moshpit runs AI agents that execute commands and edit files on your machine. The Bash sandbox and the permission gates reduce the risk. They do not remove it. Run moshpit on a machine and under an account that you are ready to expose to this. The README lists what agent Bash can read (see "With the Bash sandbox on"). With `MOSHPIT_BASH_SANDBOX=0` it can read everything your account can.
 
-With the edit tools, agents may edit only files inside their task's worktree. The Claude Code CLI enforces it by an allow rule that moshpit gives it for that worktree; moshpit refuses every other edit call. This also refuses `.git`, `.claude` and other files the CLI protects, such as `.mcp.json`, `.vscode`, `.husky` and shell start files. A run is not started when the worktree path has characters that the rule cannot hold, such as `[`.
+With the edit tools, agents may edit only files inside their task's worktree. The Claude Code CLI enforces it by an allow rule that moshpit gives it for that worktree; moshpit refuses every other edit call. The README lists the files the edit tools refuse inside a worktree, and the worktree paths for which no run starts.
 
 Keep the server bound to 127.0.0.1. This is the default, and `moshpit serve` has no option to change it. Do not put it behind a proxy or a tunnel that makes it reachable from other machines.

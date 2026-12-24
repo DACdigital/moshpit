@@ -73,9 +73,46 @@ def test_ordinary_files_are_edited_and_the_rest_is_refused(place):
     assert all(error for _, error in answers.values()), answers
     assert outside_files(place) == before and (work / ".git").read_text() == "FAKE-gitdir\n"
     assert not any((work / p).exists() for p in (".claude", "sub", ".mcp.json")) and not (place.temp / "new.txt").exists()
-    for path, words in [(refused[0], "only inside your worktree"), (refused[4], ".claude folder"),
-                        (refused[6], ".git file or folder"), (refused[8], "Do not try again")]:
+    for path, words in [(refused[0], "only inside your worktree"),
+                        (refused[4], "You may not edit .claude/settings.json: agents do not edit a .claude folder"),
+                        (refused[6], "You may not edit .git: git reads a .git file or folder"),
+                        (refused[8], "You may not edit .mcp.json:")]:
         assert words in answers[path][0], (path, answers[path])
+    assert all("A person has to make this change" in answers[p][0] for p in refused[4:]), answers
+
+
+# The files and folders the README names as not editable. A new CLI version that drops one fails here.
+PROTECTED = [
+    ".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile",
+    ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json",
+    ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs", ".pnp.data.json", ".pnpmfile.cjs",
+    "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc", ".pre-commit-config.yaml",
+    "lefthook.yml", ".lefthook.yml", "lefthook.yaml", ".lefthook.yaml", "gradle-wrapper.properties",
+    "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json", ".vscode/a", ".idea/a", ".claude/a",
+    ".husky/a", ".cargo/a", ".devcontainer/a", ".yarn/a", ".mvn/a", ".claude-science/a", ".config/git/a",
+    ".docker/config.json", ".docker/contexts/a", ".docker/cli-plugins/a"]
+
+
+def test_a_protected_file_is_refused_by_name(place):
+    calls = [write(place.work / "sub" / name) for name in PROTECTED]
+
+    api = run(place, calls, **EDITOR)
+
+    wrong = [name for i, name in enumerate(PROTECTED)
+             if not api.results[i][1] or f"You may not edit sub/{name}:" not in api.results[i][0]]
+    assert wrong == [] and not (place.work / "sub").exists(), api.results
+
+
+def test_a_role_without_the_notebook_tool_is_told_so(place):
+    book = place.work / "a.ipynb"
+    book.write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}')
+    calls: list[Call] = [("Read", {"file_path": str(book)}), ("NotebookEdit", {
+        "notebook_path": str(book), "new_source": NEW, "cell_type": "code", "edit_mode": "insert"})]
+
+    text, error = run(place, calls, **EDITOR).results[1]
+
+    assert error and "a.ipynb: your role does not have the NotebookEdit tool" in text, text
+    assert NEW not in book.read_text()
 
 
 def test_a_worktree_named_through_a_link_is_edited(place):
@@ -177,3 +214,29 @@ def test_nothing_is_written_outside_while_the_files_change(disk_place, monkeypat
     errors = [api.results[i][1] for i in range(first, last)]
     assert errors.count(True) >= 1 and errors.count(False) >= 30, (errors.count(True), errors.count(False))
     assert OUTSIDE not in text
+
+
+# Names a real project has, among them ones that are patterns when they stand in a rule.
+ORDINARY = ["app/[id]/page.tsx", "app/(group)/x.ts", "docs/a name with a space.md", "src/{a,b}/*?.ts"]
+
+
+def test_ordinary_names_inside_are_written_and_edited(disk_place, monkeypatch):
+    """With the Bash sandbox on, as a build role runs: files that exist, new files in new folders, and a folder the
+    agent has just made with Bash."""
+    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX")
+    place = disk_place
+    work = place.work
+    for name in ORDINARY:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(INSIDE)
+    new = ["new/[slug]/(a b)/page.tsx", "new/deeper/than/before.py"]
+    made = ["made/[id]/old.txt", "made/[id]/new.txt"]
+    calls: list[Call] = [("Read", {"file_path": str(work / name)}) for name in ORDINARY]
+    calls += [change(work / name) for name in ORDINARY] + [write(work / name) for name in new]
+    calls += [("Bash", {"command": f"mkdir -p 'made/[id]' && printf {INSIDE} > '{made[0]}'", "description": "x"}),
+              ("Read", {"file_path": str(work / made[0])}), change(work / made[0]), write(work / made[1])]
+
+    api = run(place, calls, allowed_tools=["Read", "Edit", "Write", "Bash"], disallowed_tools=[])
+
+    assert [api.results[i] for i in range(len(calls)) if api.results[i][1]] == []
+    assert [name for name in ORDINARY + new + made if (work / name).read_text() != NEW] == []

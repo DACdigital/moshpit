@@ -67,11 +67,8 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # Edits are allowed only inside the worktree, and the CLI decides it, by a rule (`edit_rules`) on the path it then
 # writes. A check in moshpit would look at the path at another moment than the write, so the permission callback never
 # allows an edit: every edit call that reaches it is refused.
-ROLE_EDIT_REFUSED = "Your role may not edit this file. Do not try again."
+A_PERSON = "A person has to make this change: put it in your report and do not try again."
 EDIT_OUTSIDE_REFUSED = "You may edit files only inside your worktree. Do not try again."
-CLAUDE_PATH_DENY = "You may not edit anything in a .claude folder. Do not try again."
-EDIT_REFUSED = ("This edit is not allowed: agents do not edit tool settings, shell start files or hook folders. "
-                "Do not try again.")
 # What a worktree path may hold besides letters and digits. The rule is a pattern, so another character can make it
 # match nothing, or more than the worktree.
 RULE_PATH_CHARS = frozenset(" ._-+@=,()~#&'/")
@@ -378,9 +375,6 @@ def inside(workdir: str, path: str) -> bool:
     return p == root or root in p.parents
 
 
-GIT_PATH_DENY = "Never write a .git file or folder: git reads it before every command. Use git commands in Bash."
-
-
 def has_part(workdir: str, path: str, name: str) -> bool:
     """True when `path` (inside `workdir`) has a part `name`, as it is written or where its links lead."""
     root = Path(workdir).resolve()
@@ -389,15 +383,34 @@ def has_part(workdir: str, path: str, name: str) -> bool:
                for part in (p.relative_to(root).parts if p.is_relative_to(root) else p.parts))
 
 
+def shown_path(workdir: str, path: str) -> str:
+    """The file as a refusal names it: from the worktree root when it is below it, else as it was given."""
+    full = os.path.join(os.path.abspath(workdir), os.path.expanduser(path))
+    for root in (os.path.abspath(workdir), os.path.realpath(workdir)):
+        if full.startswith(root + os.sep):
+            return full[len(root) + 1:]
+    return path or "this file"
+
+
 def edit_refusal(workdir: str, path: str) -> str:
     """Why an edit call was refused, in words for the agent. Only the text: the call is refused whatever this says."""
     if path and not inside(workdir, path):
         return EDIT_OUTSIDE_REFUSED
+    name = shown_path(workdir, path)
     if path and has_part(workdir, path, ".git"):
-        return GIT_PATH_DENY
-    if path and has_part(workdir, path, ".claude"):
-        return CLAUDE_PATH_DENY
-    return EDIT_REFUSED
+        why = "git reads a .git file or folder before every command"
+    elif path and has_part(workdir, path, ".claude"):
+        why = "agents do not edit a .claude folder"
+    else:
+        why = "agents do not edit tool settings, shell start files or hook folders"
+    return f"You may not edit {name}: {why}. {A_PERSON}"
+
+
+def role_refusal(allowed_tools: list[str], tool: str, name: str) -> str:
+    """Why the role's list refuses this edit call: it lacks the tool, or its pattern for the tool leaves the file out."""
+    if any(fnmatch.fnmatch(tool, entry.partition("(")[0]) for entry in allowed_tools):
+        return f"You may not edit {name}: your role's {tool} tool does not cover it. {A_PERSON}"
+    return f"You may not edit {name}: your role does not have the {tool} tool. {A_PERSON}"
 
 
 def edit_rules(workdir: str, allowed_tools: list[str]) -> list[str]:
@@ -807,10 +820,11 @@ class ClaudeAdapter:
             tool = (hook_input or {}).get("tool_name")
             if tool in EDIT_TOOLS and not _read_only(spec):  # a read-only run is refused below, with its own words
                 tool_input = (hook_input or {}).get("tool_input") or {}
-                path = tool_input.get("file_path") or tool_input.get("notebook_path")
+                path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
                 if not tool_allowed(spec.allowed_tools, tool, {"file_path": path}):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": ROLE_EDIT_REFUSED}}
+                                                   "permissionDecisionReason": role_refusal(
+                                                       spec.allowed_tools, tool, shown_path(spec.workdir, path))}}
             if tool == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
                 if len(command) > MAX_COMMAND:
