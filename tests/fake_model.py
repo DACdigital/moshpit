@@ -34,14 +34,16 @@ def _events(model: str, block: dict, stop: str):
 
 
 @contextlib.contextmanager
-def serve(commands: list, results: list | None = None, requests: list | None = None):
+def serve(commands: list, results: list | None = None, requests: list | None = None, keys: list | None = None):
     """The base URL of a server that lives as long as the block. `results` gets each tool result as the CLI sent it,
-    whole: the events a run gives are shortened. `requests` gets the text of every request."""
+    whole: the events a run gives are shortened. `requests` gets the text of every request, `keys` its API key."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             block, stop = _reply(body, commands)
+            if keys is not None:
+                keys.append(self.headers["x-api-key"])
             if requests is not None:
                 requests.append(json.dumps(body))
             if results is not None:

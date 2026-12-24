@@ -32,7 +32,7 @@ def disk():
         yield Path(folder)
 
 
-def drive(folder, commands, path_front=None, client=None, main_checkout=False):
+def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None):
     """One run of the real CLI in `folder/work`: the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = folder / "work", folder / "config"
@@ -41,7 +41,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False):
     stage_wrapper(folder / "data")
 
     async def go(url, short):
-        env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "fake-key", "TMPDIR": short,
+        env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": api_key, "TMPDIR": short,
                "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
         if path_front:
             env["PATH"] = os.pathsep.join(p for p in (str(path_front), extra_path(), os.environ["PATH"]) if p)
@@ -61,7 +61,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False):
         return seen
 
     results: list = []
-    with fake_model.serve(commands, results) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
+    with fake_model.serve(commands, results, keys=keys) as url,tempfile.TemporaryDirectory(dir="/tmp") as short:
         events = asyncio.run(go(url, short))
     ran = work / "ran"
     return events, ran.read_text().split() if ran.exists() else [], results
