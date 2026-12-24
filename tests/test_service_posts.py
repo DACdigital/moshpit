@@ -6,7 +6,7 @@ import pytest
 
 from moshpit import db
 from moshpit.flow.service import FlowService
-from moshpit.integrations import forge
+from moshpit.integrations import forge, task_push
 from tests.test_post_guard import HOLDS
 
 
@@ -42,3 +42,8 @@ def test_the_stop_of_one_task_lets_the_calls_of_another_through(host):
     host.conn.commit()
     host.run()
     assert len(host.calls) == 1
+
+
+def test_without_push_settings_no_task_is_said_to_add_nothing(host):
+    project = {"id": "p", "main_branch": "main"}
+    assert task_push.adds_nothing(host.conn, project, {"id": "T-1"}, "a" * 40, None) is False
