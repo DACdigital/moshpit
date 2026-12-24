@@ -125,7 +125,7 @@ jobs:
         run: |
           sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
           sudo rm /etc/apparmor.d/moshpit-bwrap
-          if [ -e /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+          if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
           if bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true; then echo "::error::the nested sandbox still starts after the undo"; exit 1; fi
 
   release-tag:
