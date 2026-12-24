@@ -791,6 +791,7 @@ PUBLIC = {
     "check_ready": lambda d, key: mirror_remote.check_ready(d, PID, MAIN, ref="refs/heads/task/a", sha=ANY),
     "contains": lambda d, key: mirror_remote.contains(d, PID, MAIN, sha=ANY, older=ANY),
     "count_ahead": lambda d, key: mirror_remote.count_ahead(d, PID, MAIN, base=ANY, start=ANY, sha=ANY),
+    "adds_nothing": lambda d, key: mirror_remote.adds_nothing(d, PID, MAIN, remote=REMOTE_URL, start=ANY, sha=ANY),
     # the host key scan of `mirror trust-host`: tests/test_mirror_trust_host.py
     "remote_host": lambda d, key: mirror_remote.remote_host(REMOTE_URL),
     "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
@@ -802,7 +803,7 @@ PUBLIC = {
     "fetch_main": lambda d, key: mirror_remote.fetch_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
 }
 NETWORK = ["ls_remote", "push_ref", "server_main", "fetch_main"]
-LOCAL = ["pushed_sha", "set_pushed", "check_ready", "contains", "count_ahead"]  # on the mirror only
+LOCAL = ["pushed_sha", "set_pushed", "check_ready", "contains", "count_ahead", "adds_nothing"]  # on the mirror only
 
 
 def _fixed(err: mirror.MirrorUnavailable, tmp_path: Path, category: str) -> None:
