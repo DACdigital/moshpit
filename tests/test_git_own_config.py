@@ -29,7 +29,7 @@ def refused(repo, key):
     if key.startswith("filter."):  # no command and no new home: removing or moving a filter that encrypts leaks
         assert message.startswith("moshpit does not support a project with this filter")
         assert ("Only if the filter does not protect secrets: take it out of the attributes file, then remove its "
-                "entries from the git config.") in message
+                "entries from the project's git config.") in message
         assert "--unset-all" not in message and "--global" not in message
     else:
         assert f"--unset-all {key}" in message
