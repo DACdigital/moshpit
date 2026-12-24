@@ -128,6 +128,7 @@ def test_main_push_and_delete_carry_the_protocol_options(env, monkeypatch):
 
     def spy(cmd, **kw):
         if "push" in cmd:
+            assert "IdentitiesOnly=yes" in kw["env"]["GIT_SSH_COMMAND"]  # the push's own, not the switch-off
             seen.append(cmd)
         return real(cmd, **kw)
     monkeypatch.setattr(push.subprocess, "run", spy)
