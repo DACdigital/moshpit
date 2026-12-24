@@ -5,12 +5,15 @@ import ast
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import gitsafe, mirror, mirror_import, sandbox
+from moshpit.flow.gitio import REPO_LOCK, git
 from tests.conftest import init_repo, run_git
+from tests.waiting import until
 
 needs_sandbox = pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
 PID = "toy"
@@ -620,3 +623,77 @@ def test_a_lock_left_on_the_task_ref_does_not_block_the_import(data, made, clone
     lock.write_text("")
     assert imp_task(data, clone) == head
     assert not lock.exists() and ref(made, TASK_REF) == head
+
+
+# ---------------------------------------------------------------- an import and other work at the same time
+
+
+def in_thread(fn) -> tuple[threading.Thread, list]:
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(fn()), daemon=True)
+    t.start()
+    return t, out
+
+
+@needs_sandbox
+def test_two_imports_of_one_project_wait_for_each_other(data, based, clone, monkeypatch):
+    sha = task_branch(clone)
+    fetching, go, real = [], threading.Event(), gitsafe.fetch_import
+
+    def fetch(*a, **kw):
+        fetching.append(1)
+        assert go.wait(60)
+        return real(*a, **kw)
+    monkeypatch.setattr(gitsafe, "fetch_import", fetch)
+    first = in_thread(lambda: imp_task(data, clone))
+    until(lambda: fetching, "the first import fetches")
+    second = in_thread(lambda: imp_task(data, clone))
+    second[0].join(0.5)
+    assert second[0].is_alive() and len(fetching) == 1  # it did not start its fetch
+    go.set()
+    for t, out in (first, second):
+        t.join(60)
+        assert out == [sha]
+
+
+def merged(clone: Path) -> None:
+    run_git(clone, "checkout", "-q", "main")
+    git(clone, "merge", "-q", "--no-ff", "-m", "merge", f"task/{TASK}")
+
+
+def merged_and_deleted(clone: Path) -> None:
+    merged(clone)
+    git(clone, "branch", "-d", f"task/{TASK}")
+
+
+@needs_sandbox
+@pytest.mark.parametrize("when", ["before the fetch", "after the fetch"])
+@pytest.mark.parametrize("change", [merged, merged_and_deleted, lambda c: commit(c, "newer")], ids=["merge", "merge and delete", "commit"])
+def test_a_merge_or_commit_in_the_same_project_during_an_import_leaves_it_whole(data, made, based, clone, monkeypatch, when, change):
+    """The commit is read once and fetched by its id, so the import gives the commit it started with."""
+    sha, real = task_branch(clone), gitsafe.fetch_import
+
+    def meanwhile():
+        def work():
+            with REPO_LOCK:  # as a merge or a plan write does
+                change(clone)
+            return True
+        t, out = in_thread(work)
+        t.join(30)
+        assert out == [True], "the change waited for the import"
+
+    def fetch(*a, **kw):
+        if when == "before the fetch":
+            meanwhile()
+        r = real(*a, **kw)
+        if when == "after the fetch":
+            meanwhile()
+        return r
+    monkeypatch.setattr(gitsafe, "fetch_import", fetch)
+    assert imp_task(data, clone) == sha == ref(made, TASK_REF)
+    assert "missing" not in run_git(made, "rev-list", "--objects", "--missing=print", sha)
+    run_git(made, "fsck", "--strict")
+    monkeypatch.setattr(gitsafe, "fetch_import", real)
+    if change is not merged_and_deleted:
+        assert imp_task(data, clone) == run_git(clone, "rev-parse", f"task/{TASK}") == ref(made, TASK_REF)
+
