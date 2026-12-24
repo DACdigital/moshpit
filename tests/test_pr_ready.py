@@ -96,6 +96,7 @@ def app(forge):  # noqa: F811
     forge.gh, forge.flow = FakeGh(), forge.f.c.app.state.flow
     forge.flow.pr_runner = lambda argv, **k: forge.gh(argv, **k)
     forge.flow.forge_for = lambda project, task: None
+    forge.flow.auto_merge_request = True  # as in the app; build_flow turns it off
     configure(forge.data, "demo", forge.key)
     forge.f.ok(forge.f.c.put("/v1/projects/demo/autonomy", json={"autonomy": "autonomous"}))
     forge.gates = lambda: forge.f.sql("SELECT status FROM approval WHERE gate = 'merge'")
@@ -128,16 +129,30 @@ def test_a_pull_request_that_comes_after_the_gate_is_marked_ready_too(app):
 
 
 @needs_sandbox
+def test_the_gate_a_person_asks_for_marks_it_ready(app):
+    app.flow.auto_merge_request = False
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
+    app.idle()
+    assert app.gates() == [] and app.state(tid) == "pr_open"
+    app.f.ok(app.f.post(f"/tasks/{tid}/merge-request"))
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+
+
+@needs_sandbox
 def test_a_reopened_gate_marks_it_ready(app):
     app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)
     tid = build_one(app.f)[0]
     app.f.until(app.gates, "the gate")
     app.idle()
     assert app.state(tid) == "pr_open"
-    with app.flow.conn() as c:
-        c.execute("UPDATE approval SET status = 'rejected' WHERE gate = 'merge'")
-        c.commit()
-        app.flow._reopen_merge(c, "demo", tid, "the branch moved")
+
+    def reopen():
+        with app.flow.conn() as c:
+            c.execute("UPDATE approval SET status = 'rejected' WHERE gate = 'merge'")
+            c.commit()
+            app.flow._reopen_merge(c, "demo", tid, "the branch moved")
+    app.f.c.portal.call(reopen)
     app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
 
 
