@@ -100,7 +100,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
                 <Icon name="check" />Answered by {coveredBy}
               </Link>
             )}
-            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && !(prompt && (a.decider_kind === 'human' || a.status === 'rejected')) && (
+            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && (
               <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
           </div>
