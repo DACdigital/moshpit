@@ -170,9 +170,13 @@ CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is
 async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float) -> bytes:
     """What `--version` prints for the CLI a run would start: the same wrapper and env. b"" when there is no answer."""
     try:
+        here = neutral.folder()
+    except neutral.Refused as e:  # as it is: "update the CLI" would be the wrong remedy
+        raise RuntimeError(e.reason) from None
+    try:
         # The runner ends the whole process group at a limit and does not wait for a child that left the group.
         ran = await asyncio.to_thread(
-            project_sandbox.run_host_group, [cli_path, "--version"], cwd=neutral.folder(), env=env,
+            project_sandbox.run_host_group, [cli_path, "--version"], cwd=here, env=env,
             timeout=timeout, max_output=CLI_VERSION_OUTPUT)
     except OSError:
         return b""

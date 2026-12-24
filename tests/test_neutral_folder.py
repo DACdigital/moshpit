@@ -3,12 +3,14 @@ project there could hold settings the program reads (npx: `.npmrc`)."""
 
 import asyncio
 import json
+import os
 import stat
 from pathlib import Path
 
 import pytest
 
-from moshpit import folder_dialog, gitsafe, neutral, sandbox
+from moshpit import cli, folder_dialog, gitsafe, neutral, sandbox
+from moshpit.api import create_app
 from moshpit.integrations import plane
 from moshpit.workers import claude
 
@@ -26,10 +28,11 @@ def project(tmp_path, monkeypatch) -> Path:
 
 
 def fake_program(bin_dir: Path, name: str, says: str = "") -> Path:
-    """A program that appends the folder it was started in to <name>.cwd and prints `says`."""
+    """A program that appends the folder it was started in to <name>.cwd, its arguments to <name>.args, and prints
+    `says`."""
     bin_dir.mkdir(exist_ok=True)
     exe = bin_dir / name
-    exe.write_text(f"#!/bin/sh\npwd -P >> '{bin_dir / name}.cwd'\necho '{says}'\n")
+    exe.write_text(f"#!/bin/sh\npwd -P >> '{bin_dir / name}.cwd'\necho \"$@\" >> '{bin_dir / name}.args'\necho '{says}'\n")
     exe.chmod(0o755)
     return exe
 
@@ -49,14 +52,18 @@ def test_the_folder_is_private_empty_and_in_the_data_dir(project, tmp_path):
     assert neutral.folder() == str(d) and d.is_dir()
 
 
-@pytest.mark.parametrize("wrong", ["link", "file", "mode"])
+@pytest.mark.parametrize("wrong", ["link", "file", "mode", "owner"])
 def test_a_folder_that_is_not_ours_alone_is_refused_and_nothing_starts(project, tmp_path, monkeypatch, wrong):
     d = Path(neutral.folder())
     if wrong == "mode":
         d.chmod(0o755)
+    elif wrong == "owner":
+        uid = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: uid + 1)
     else:
         d.rmdir()
         d.symlink_to(project) if wrong == "link" else d.write_text("")
+        d.chmod(0o700)  # so that the type alone refuses it (a link: its target)
     with pytest.raises(neutral.Refused):
         neutral.folder()
     bin_dir = tmp_path / "bin"
@@ -84,6 +91,9 @@ def test_a_folder_that_is_not_ours_alone_is_refused_and_nothing_starts(project, 
 
     with pytest.raises(plane.NoPlaneServer, match="neutral"):
         asyncio.run(start())
+    cli = str(bin_dir / "claude")
+    with pytest.raises(RuntimeError, match="neutral"):
+        asyncio.run(claude.cli_version_line(cli, {"MOSHPIT_CHILD_CLI": cli}, 20))
     assert not list(bin_dir.glob("*.cwd"))
 
 
@@ -167,3 +177,21 @@ def test_the_sandbox_probes(project, tmp_path, monkeypatch, entry):
     seen = (bin_dir / "bwrap.cwd").read_text()
     assert len(seen.split()) == 3
     assert_neutral(seen, project)
+    assert f"-- {bin_dir / 'unshare'} " in (bin_dir / "bwrap.args").read_text()
+    fds: list[int] = []
+    try:  # a project command starts the same program as the probes asked
+        assert sandbox.build_bwrap(["true"], cwd=tmp_path / "bin" if entry == "absolute" else project, kind="test",
+                                   fds=fds)[0] == str(bin_dir / "bwrap")
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+@pytest.mark.parametrize("start", ["server", "command line"])
+def test_the_folder_is_beside_the_database_in_use(tmp_path, start):
+    data = tmp_path / "elsewhere"
+    if start == "server":
+        create_app(data / "m.db")
+    else:
+        cli.main(["mirror", "setup", "nope", "--db", str(data / "m.db")])
+    assert Path(neutral.folder()) == data.resolve() / "neutral"

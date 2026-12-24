@@ -4,11 +4,12 @@ import asyncio
 import contextlib
 import json
 import logging
+from pathlib import Path
 
 import pytest
 import yaml
 
-from moshpit import audit, db
+from moshpit import audit, db, neutral
 from moshpit.events import EventBus
 from moshpit.integrations import plane
 from moshpit.integrations.plane import NoPlaneServer, PlaneApi, PlaneScopeError, PlaneSync
@@ -149,6 +150,15 @@ def test_missing_plane_server_disables_with_one_log_line(env, caplog):
     assert [r.getMessage() for r in caplog.records] == ["plane sync disabled: no plane MCP server"]
     assert env.actions().count("plane sync disabled") == 1
     assert s.status["mock"].startswith("disabled")
+
+
+def test_a_refused_start_folder_is_named_in_the_status_and_the_audit(env):
+    (env.dir / "fake-claude.json").write_text(json.dumps({"mcpServers": {"plane": {"command": "x"}}}))
+    Path(neutral.folder()).chmod(0o755)
+    s = PlaneSync(env.path, EventBus(), backoff=(0,))
+    assert run(s.sync_project("mock"))["status"] == "disabled"
+    assert "neutral" in s.status["mock"] and "0755" in s.status["mock"]
+    assert "0755" in json.dumps(audit.list_events(env.conn, "mock", limit=50)[0])
 
 
 def test_unlaunchable_server_disables_and_never_leaks_env(env, caplog):

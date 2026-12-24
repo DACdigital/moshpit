@@ -55,7 +55,11 @@ class PlaneError(Exception):
 
 
 class NoPlaneServer(Exception):
-    """No "plane" server in the MCP config, or it cannot be launched."""
+    """No "plane" server in the MCP config, or it cannot be launched. `shown` is what the status and the audit say."""
+
+    def __init__(self, message: str, shown: str = "no plane MCP server"):
+        super().__init__(message)
+        self.shown = shown
 
 
 def check_call(project_id: str, tool: str, args: dict) -> None:
@@ -185,7 +189,7 @@ async def stdio_session(cfg: dict):
     try:
         here = neutral.folder()
     except neutral.Refused as e:
-        raise NoPlaneServer(e.reason) from None
+        raise NoPlaneServer(e.reason, shown=e.reason) from None
     params = StdioServerParameters(command=srv["command"], args=[str(a) for a in srv.get("args") or []],
                                    env=env or None, cwd=here)
     secrets = [v for v in env.values() if len(v) >= 4]
@@ -309,12 +313,12 @@ class PlaneSync:
 
     # one sync with retries ---------------------------------------------------------------------
 
-    def _disable(self, pid: str) -> None:
-        self.status[pid] = "disabled: no plane MCP server"
+    def _disable(self, pid: str, why: str) -> None:
+        self.status[pid] = f"disabled: {why}"
         if pid not in self._disabled:
             self._disabled.add(pid)
-            log.warning("plane sync disabled: no plane MCP server")
-            self._audit(pid, "plane sync disabled", {"reason": "no plane MCP server"})
+            log.warning("plane sync disabled: %s", why)
+            self._audit(pid, "plane sync disabled", {"reason": why})
 
     def _config_failed(self, pid: str, e: Exception) -> dict:
         self.status[pid] = "failed"
@@ -343,8 +347,8 @@ class PlaneSync:
                     writes = await self._sync(api, pid, cfg)
                 self.status[pid] = "ok"
                 return {"status": "ok", "writes": writes}
-            except NoPlaneServer:
-                self._disable(pid)
+            except NoPlaneServer as e:
+                self._disable(pid, e.shown)
                 return {"status": "disabled"}
             except BaseException as e:
                 if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt)):
