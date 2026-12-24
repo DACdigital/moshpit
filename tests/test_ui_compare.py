@@ -272,6 +272,11 @@ def test_fits_a_390_px_phone(browser, base_url):
             .filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible')
             .map(e => e.tagName + '.' + e.className)""")
         assert clipped == [], f"content is cut or scrolls sideways: {clipped}"
+        # the role tag of each agent reads as one line, not one letter under another
+        lines = page.locator("table.cmp td .rl").evaluate_all("""tags => tags.map(t => {
+            const r = document.createRange(); r.selectNodeContents(t);
+            return new Set([...r.getClientRects()].map(c => Math.round(c.top))).size })""")
+        assert lines == [1] * page.locator("table.cmp tbody tr").count(), f"lines per role tag: {lines}"
         box = page.locator("table.cmp").bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"] + 0.5, "the table pushes the page wider than the screen"
 
