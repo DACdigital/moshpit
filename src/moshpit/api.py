@@ -168,6 +168,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     for r in p["roles"]:
         del r["prompt"]
     p["seat_owner"] = seat.owner(conn, pid)
+    p["seat_waiting"] = seat.waiting(conn, pid)
     p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
@@ -392,8 +393,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         except LoadError as e:
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
         flow = getattr(app.state, "flow", None)
-        if flow:  # a sync can add or activate agents: a start that waited for one can go now
-            flow.kick_start_queue()
+        if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
+            flow.dispatch_resumed()
         return project_detail(conn, pid, app.state.runs.data_dir)
 
     @app.get("/v1/projects/{pid}/agents")

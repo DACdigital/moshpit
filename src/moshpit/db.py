@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -143,6 +143,8 @@ def init_db(path: Path | str) -> None:
                 migrate_command_proposals(conn)
             if current < 32:
                 migrate_repo_commands(conn)
+            if current < 33:
+                migrate_settings(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
@@ -165,7 +167,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
     v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again).
     v31 adds stop_work, stop_lift, held_step and builder_note (new tables only).
-    v32 adds repo_command (a new table) and fills it (see migrate_repo_commands)."""
+    v32 adds repo_command (a new table) and fills it (see migrate_repo_commands).
+    v33 turns sandbox_hosts and seat_owner into proposals (data only, see migrate_settings)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -227,8 +230,8 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
 MIGRATED_REASON = "migrated: not approved"
 
 
-# Still in the tables, but nothing writes them since v32 and only the migrations read them.
-OLD_COMMAND_COLUMNS = ("setup_command", "test_command", "eval_command")
+# Still in the tables, but nothing writes them since v32 (sandbox_hosts: v33) and only the migrations read them.
+OLD_COMMAND_COLUMNS = ("setup_command", "test_command", "eval_command", "sandbox_hosts")
 
 
 def _old_commands(conn: sqlite3.Connection) -> list[tuple[str, str, str, str, str | None]]:
@@ -283,6 +286,47 @@ def migrate_repo_commands(conn: sqlite3.Connection) -> None:
         except commands.CommandError as e:
             error = e
         commands.note_repo(conn, pid, name, text, source, commit, error)
+
+
+def _old_seat_owner(repo_path: str) -> str | None:
+    """`seat_owner` in the project.yaml of a repository, as it was read before v33; None when there is none or the file
+    cannot be read. Only the migration uses it, to make the proposal: the database never held the value."""
+    from moshpit import safe_yaml
+    try:
+        data = safe_yaml.load(read_text_safe(Path(repo_path) / ".moshpit" / "project.yaml"))
+        value = data.get("seat_owner")
+    except Exception as e:  # noqa: BLE001 - what a YAML text can raise is open (see safe_yaml); one project must not stop the upgrade
+        log.warning("seat_owner not read for the upgrade: %s", type(e).__name__)
+        return None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def migrate_settings(conn: sqlite3.Connection) -> None:
+    """v33: sandbox_hosts and seat_owner become proposals, as the commands did in v29. One exception, so that the upgrade
+    never opens a host to an agent: until a person decides, the old hosts that are on the built-in list stay in force,
+    also when none is left (no network). A setting the store knows already is skipped, so a second run adds nothing."""
+    from moshpit import commands
+    source = ".moshpit/project.yaml"
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks it
+    commit = "synced_commit" if "synced_commit" in have else "NULL AS synced_commit"
+    for r in conn.execute(f"SELECT id, repo_path, sandbox_hosts, {commit} FROM project ORDER BY id").fetchall():
+        pid, owner = r["id"], _old_seat_owner(r["repo_path"])
+        for name, text in (("sandbox_hosts", r["sandbox_hosts"]), ("seat_owner", owner and json.dumps(owner))):
+            if text is None or conn.execute(
+                    "SELECT 1 FROM repo_command WHERE project_id = :p AND name = :n UNION SELECT 1 FROM project_setting"
+                    " WHERE project_id = :p AND key = :n UNION SELECT 1 FROM command_proposal WHERE project_id = :p"
+                    " AND name = :n", {"p": pid, "n": name}).fetchone():
+                continue
+            if name == "sandbox_hosts":
+                from moshpit.workers.claude import SANDBOX_DOMAINS
+                commands.keep_hosts(conn, pid, [h for h in json.loads(text) if h in SANDBOX_DOMAINS])
+            error = None
+            try:
+                commands.propose(conn, pid, name, text, source_file=source, source_commit=r["synced_commit"],
+                                 reason=MIGRATED_REASON, actor_id="migration")
+            except commands.CommandError as e:
+                error = e
+            commands.note_repo(conn, pid, name, text, source, r["synced_commit"], error)
 
 
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:

@@ -129,6 +129,7 @@ class ProjectDef(Strict):
     acceptance_command: str | None = None
     # Hosts that sandboxed agent Bash may reach. None: moshpit default (package registries and GitHub).
     # [] means no network; approved dependencies are then installed by moshpit (D-29).
+    # This and seat_owner are only offers: a person accepts them on the project home (see commands.py).
     sandbox_hosts: list[str] | None = None
     template: str = "default"
     seat_owner: str | None = None  # user id whose Claude seat every agent of the project runs on (see seat.py)

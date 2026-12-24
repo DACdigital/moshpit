@@ -1082,9 +1082,12 @@ class RunManager:
 
     @staticmethod
     def _check_seat(c, pid: str, agent_id: str) -> None:
-        """One project, one owner's seat: an agent set to another person's seat does not start. Every start path
+        """One project, one owner's seat: an agent set to another person's seat does not start, and one without a seat
+        waits, held like a start in a pause, while the owner is not accepted. Every start path
         reaches this through `_load` (before any side effect, and again when a queued entry launches) or
         `_entry` (the handoff continuation)."""
+        if wait := seat_rule.waits(c, pid, agent_id):
+            raise RunError(409, stops.HELD, wait)
         wrong = seat_rule.mismatch(c, pid, agent_id)
         if wrong:
             raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
@@ -1165,7 +1168,9 @@ class RunManager:
 
     def _blocked(self, pid: str, task_id: str | None, agent_id: str, lead: bool, person: bool, handoff: bool = False):
         with self._db() as c:
-            return stops.blocked(c, pid, task_id=task_id, agent_id=agent_id, lead=lead, person=person, handoff=handoff)
+            why = stops.blocked(c, pid, task_id=task_id, agent_id=agent_id, lead=lead, person=person, handoff=handoff)
+            wait = None if why else seat_rule.waits(c, pid, agent_id)
+            return (stops.HELD, wait) if wait else why
 
     def _why_blocked(self, e: _Entry) -> tuple[str, str] | None:
         return self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, e.manual, e.handoff_from is not None)
@@ -1321,7 +1326,7 @@ class RunManager:
         return e.predecessor is not None and (e.project_id, e.predecessor) in self.live
 
     def _can_start(self, e: _Entry) -> bool:
-        if (self._why_blocked(e) or ("",))[0] == stops.HELD:  # dispatch is paused: it waits in the queue
+        if (self._why_blocked(e) or ("",))[0] == stops.HELD:  # dispatch is paused, or no seat yet: it waits in the queue
             return False
         if self.disk_block():  # the disk is nearly full: the run waits in the queue, the recheck timer drains it
             self._schedule_disk_recheck()
@@ -1507,6 +1512,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            hosts = commands.setting(c, e.project_id, "sandbox_hosts")
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1544,7 +1550,7 @@ class RunManager:
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
-            sandbox_hosts=None if project["sandbox_hosts"] is None else tuple(json.loads(project["sandbox_hosts"])),
+            sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs)
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
@@ -1624,10 +1630,7 @@ class RunManager:
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
-        try:
-            uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"], strict=True)["id"]
-        except seat_rule.SeatConfigError as e:
-            raise RunError(409, "SEAT_CONFIG", str(e)) from None
+        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"])["id"]
         row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
         return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 
@@ -2713,7 +2716,7 @@ class RunManager:
         rows = c.execute("SELECT r.project_id, r.id, a.seat_user_id FROM run r"
                          " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                          " ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?", (self.RESTORE_RUNS,)).fetchall()
-        keys: dict[tuple[str, str | None], str | None] = {}  # one project.yaml read per project and agent seat
+        keys: dict[tuple[str, str | None], str | None] = {}  # one lookup per project and agent seat
         keyed = []
         for r in rows:
             ident = (r["project_id"], r["seat_user_id"])
