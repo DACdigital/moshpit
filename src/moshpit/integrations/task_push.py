@@ -51,11 +51,7 @@ def _settings(data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
         raise _Stop("refused", "PUSH_CONFIG", "push.task_branches must be true or false")
     if not cfg or not cfg.get("remote") or not cfg.get("key"):
         raise _Stop("refused", "PUSH_CONFIG", "push config needs remote and key")
-    try:
-        allowed = branch_allowed(cfg.get("branches") or [], branch)
-    except config.ConfigError as e:
-        raise _Stop("refused", "PUSH_CONFIG", f"push.branches is invalid: {e}") from None
-    if not allowed:
+    if not branch_allowed(cfg.get("branches") or [], branch):
         raise _Stop("skipped", "BRANCH_NOT_ALLOWED", "push.branches does not allow this branch")
     try:
         key = Path(str(cfg["key"])).expanduser()

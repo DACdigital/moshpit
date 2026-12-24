@@ -167,7 +167,7 @@ def test_the_push_is_off_unless_the_flag_is_set(w, flag):
 @pytest.mark.parametrize(("over", "outcome", "code"), [
     *(({"task_branches": v}, "refused", "PUSH_CONFIG") for v in ("yes", "true", 1, 0, [])),
     ({"remote": None}, "refused", "PUSH_CONFIG"), ({"key": None}, "refused", "PUSH_CONFIG"),
-    ({"branches": ["task*"]}, "refused", "PUSH_CONFIG"), ({"branches": "task/*"}, "refused", "PUSH_CONFIG"),
+    ({"branches": ["task*"]}, "failed", "PUSH_CONFIG"), ({"branches": "task/*"}, "failed", "PUSH_CONFIG"),
     ({"remote": "https://x@forge.invalid/r.git"}, "refused", "PUSH_CONFIG"),
     ({"key": "/no/such/key"}, "refused", "PUSH_CONFIG"), ({"key": "~no-such-user-fake/k"}, "refused", "PUSH_CONFIG"),
     ({"branches": ["main"]}, "skipped", "BRANCH_NOT_ALLOWED"), ({"branches": None}, "skipped", "BRANCH_NOT_ALLOWED"),
