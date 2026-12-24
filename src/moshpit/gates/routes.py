@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import db
+from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import approvals, tasks
 from moshpit.gates.autonomy import set_autonomy, set_mcp_can_decide
 from moshpit.gates.engine import load_policy, preview
@@ -86,6 +87,13 @@ def _check_project(conn, pid: str) -> None:
         raise GateError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
 
 
+def _refuse_prompt_change(conn, pid: str, aid: str, request: Request) -> JSONResponse | None:
+    """A decision that writes a prompt comes from the UI only, like a save in the prompt editor."""
+    if approvals.is_prompt_change(approvals.get(conn, pid, aid)):
+        return refuse_unless_operator_ui(request, writes_commands=False)
+    return None
+
+
 @router.post("/approvals", status_code=201)
 def raise_gate(pid: str, body: RaiseGate, request: Request, conn: sqlite3.Connection = Conn):
     """Raise a gate. The body is the approval, exactly as GET returns it. A denied gate has no approval: 403."""
@@ -112,6 +120,8 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
         raise GateError(403, "LEAD_SESSION_ONLY", "the HTTP API decides as the human; the lead agent decides "
                         "through moshpit_decide in its own session")
     covers = check_covers(body.outcome, body.covers)
+    if body.outcome == "approve" and (refused := _refuse_prompt_change(conn, pid, aid, request)):
+        return refused
     a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
                          decider_id=request.app.state.actor, note=body.note, answer=body.answer)
     flow = getattr(request.app.state, "flow", None)
@@ -133,6 +143,8 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
 @router.post("/approvals/{aid}/reverse")
 def reverse(pid: str, aid: str, body: Note, request: Request, conn: sqlite3.Connection = Conn):
     _check_project(conn, pid)
+    if refused := _refuse_prompt_change(conn, pid, aid, request):
+        return refused
     return approvals.reverse(conn, request.app.state.bus, pid, aid, decider_id=request.app.state.actor,
                              note=body.note)
 
