@@ -81,6 +81,20 @@ def test_the_addresses_of_this_computer_include_loopback_and_a_network_address()
     assert "127.0.0.1" in found and LAN4 in found and len(found) == len(set(found))
 
 
+@pytest.mark.parametrize("status, said", [(-1, "getifaddrs failed"), (0, "no loopback address")],
+                         ids=["the-call-fails", "an-empty-answer"])
+def test_an_unusable_answer_of_the_c_library_is_an_error(status, said):
+    class Library:
+        def getifaddrs(self, _first):
+            return status
+
+        def freeifaddrs(self, _first):
+            pass
+
+    with pytest.raises(OSError, match=said):
+        netguard.own_addresses(Library())
+
+
 # the socket address as Linux and as the BSDs (macOS) lay it out: family, then port, then the address
 @pytest.mark.parametrize("raw, bsd, address", [
     (socket.AF_INET.to_bytes(2, "little") + b"\0\0" + bytes([192, 0, 2, 1]), False, "192.0.2.1"),

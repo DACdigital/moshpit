@@ -7,6 +7,7 @@ import ipaddress
 import socket
 import sys
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 # The CLI's name for a network request of the sandbox in the permission callback.
 NETWORK_TOOL = "SandboxNetworkAccess"
@@ -39,10 +40,10 @@ def sockaddr_ip(raw: bytes, bsd: bool) -> str | None:
     return socket.inet_ntop(socket.AF_INET6, bytes(address))
 
 
-def own_addresses() -> tuple[str, ...]:
+def own_addresses(libc: Any = None) -> tuple[str, ...]:
     """Every IPv4 and IPv6 address of this machine's interfaces, as they are now. Raises OSError when they cannot be
     read, or when the answer has no loopback address and so cannot be right."""
-    libc = ctypes.CDLL(None, use_errno=True)
+    libc = libc or ctypes.CDLL(None, use_errno=True)
     first = ctypes.POINTER(_Ifaddrs)()
     if libc.getifaddrs(ctypes.byref(first)) != 0:
         raise OSError(ctypes.get_errno(), "getifaddrs failed")
@@ -67,13 +68,13 @@ def own_addresses() -> tuple[str, ...]:
 
 
 def _bare(host: str) -> str:
-    """The host without port, brackets, zone and final dot."""
+    """The host without port, brackets and final dot."""
     h = host.strip().lower()
     if h.startswith("["):
         h = h[1:].partition("]")[0]
     elif h.count(":") == 1:
         h = h.partition(":")[0]
-    return h.partition("%")[0].rstrip(".")
+    return h.rstrip(".")
 
 
 def _is_own(address: str, own: set) -> bool:
