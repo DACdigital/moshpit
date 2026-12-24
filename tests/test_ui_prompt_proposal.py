@@ -45,7 +45,7 @@ def fits(page, c):  # noqa: F811
         and c.locator("pre.diff").evaluate("d => d.scrollWidth <= d.clientWidth")
 
 
-def test_a_person_sees_the_whole_change_and_approves_it(site, page):  # noqa: F811
+def test_see_it_all_and_approve(site, page):  # noqa: F811
     from playwright.sync_api import expect
 
     old = now(site)["text"]
@@ -77,7 +77,7 @@ def test_a_person_sees_the_whole_change_and_approves_it(site, page):  # noqa: F8
     expect(page.locator(".versions li").first).to_contain_text("proposed by A-05: two bugs came back")
 
 
-def test_a_rejected_change_changes_nothing(site, page):  # noqa: F811
+def test_reject(site, page):  # noqa: F811
     from playwright.sync_api import expect
 
     old, commits = now(site)["text"], run_git(site.repo, "log", "--format=%H", "--", ROLE_FILE)
@@ -91,7 +91,7 @@ def test_a_rejected_change_changes_nothing(site, page):  # noqa: F811
     assert run_git(site.repo, "log", "--format=%H", "--", ROLE_FILE) == commits
 
 
-def test_a_change_applied_without_a_person_is_shown_and_undone(site, page):  # noqa: F811
+def test_undo_an_automatic_change(site, page):  # noqa: F811
     from playwright.sync_api import expect
 
     set_gate(site, "auto")
@@ -109,7 +109,7 @@ def test_a_change_applied_without_a_person_is_shown_and_undone(site, page):  # n
     assert now(site)["text"] == old
 
 
-def test_reverse_is_offered_only_where_it_does_something(site, page):  # noqa: F811
+def test_where_reverse_is_offered(site, page):  # noqa: F811
     """The server never reverses a person's own decision, and a rejected prompt change wrote nothing to take back."""
     from playwright.sync_api import expect
 
@@ -148,7 +148,7 @@ def test_reverse_is_offered_only_where_it_does_something(site, page):  # noqa: F
         assert c.get_by_role("button", name="Reverse").count() == buttons, title
 
 
-def test_the_gates_screen_says_what_automatic_means_for_a_prompt(site, page):  # noqa: F811
+def test_gates_screen_text(site, page):  # noqa: F811
     from playwright.sync_api import expect
 
     page.goto(f"{site.url}/#/p/demo/gates")
